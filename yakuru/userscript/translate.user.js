@@ -5712,6 +5712,7 @@ const TAB_PART_MIN = 0.4;            // 元素看得到的部分至少佔方框�
 // 單一格動畫幀和上一格隔超過這麼久＝頁面這段時間沒在畫（分頁切到背景、視窗最小化、鎖定螢幕）：限制的等待與看門狗都不算這一格、
 // 從這一格重新起算（不因此退回、計次或停分享）。看得見的頁面動畫幀至少每秒 2 格
 const TAB_STALL_MS = 500;
+const TAB_REF_KEEP = 4;              // 最多留幾張 tab 紀錄的基準圖（只露出一部分時比「基準圖的同一截」用；一個見開 2 張，留一倍餘量）
 
 // 限制後裁出來的大小：縮回建立當下的整頁倍率（k0），只縮不放——送伺服器的圖和舊路同尺寸。rw／rh＝裁切區的影片像素、k＝這一格的倍率
 function tabLimDims(rw, rh, k, k0) {
@@ -6931,6 +6932,7 @@ const pure = {
   TAB_MOVE_MAX,
   TAB_PART_MIN,
   TAB_STALL_MS,
+  TAB_REF_KEEP,
   tabLimDims,
   tabMarkSpots,
   tabMarkColors,
@@ -12445,11 +12447,13 @@ function startImage(diag, loaderHost) {
   // 原圖換了沒：img／blob 比網址、bg 比 background-image、canvas 比寬高，再看簽章——只在請求進行中或有疊層時、
   // 每 PAGE_SIG_MS 取樣一次（force：裝上譯圖之前，當場取樣）；還沒擷取（沒有簽章）時只看寬高。
   // tab（讀不到像素、從分頁畫面擷取）：只能看 canvas 的寬高與方框大小有沒有變，基準是裁切那一格記下的——在那之前（等允許、等版面穩定）
-  // 響應式閱讀器會照分享列出現後的視窗重設尺寸，不算換圖；內容換了沒在裝上之前由 tabRecheck 再驗、之後靠「使用者動了」
+  // 響應式閱讀器會照分享列出現後的視窗重設尺寸，不算換圖；內容換了沒在裝上之前由 tabRecheck 再驗、之後靠「使用者動了」。
+  // 只拍閱讀器容器生效中，每一輪取樣逐張比過底下（limJudgeAll）：判成換了（limChanged）就算換了；位置動了不算（照現在的方框裁）
   function srcChanged(ent, force) {
     const el = ent.img;
     if (ent.kind === 'tab') {
       if (!ent.crop) return false;
+      if (ent.limChanged) return true;
       if (el.width !== ent.cw || el.height !== ent.ch) return true;
       const r = el.getBoundingClientRect();
       return Math.abs(r.width - ent.bw) > TAB_FULL_TOL || Math.abs(r.height - ent.bh) > TAB_FULL_TOL;
@@ -12485,6 +12489,7 @@ function startImage(diag, loaderHost) {
     followForget(ent, why);
     const unsent = tabUnsent(ent);
     ents.delete(ent.img);
+    refDrop(ent);
     if (onBtn === ent) onBtn = null;
     ent.my = -1;
     for (const h of [ent.req, ent.handle]) if (h && typeof h.abort === 'function') h.abort();
@@ -12787,7 +12792,10 @@ function startImage(diag, loaderHost) {
     const my = ++seq;
     ent.my = my;
     ent.phase = 'loading';
-    if (ent.kind === 'tab') Object.assign(ent, { crop: null, sent: false, held: false, peeking: false, shownAt: 0, peekN: 0 });
+    if (ent.kind === 'tab') {
+      refDrop(ent);
+      Object.assign(ent, { crop: null, sent: false, held: false, peeking: false, shownAt: 0, peekN: 0, limOkAt: 0, limChanged: false });
+    }
     setStatus(ent, 'imgWorking', true);
     label(ent);
     place(ent);
@@ -12854,7 +12862,7 @@ function startImage(diag, loaderHost) {
     // 新來源：擷取（讀像素、簽章、編碼；tab 從分頁畫面裁切）→ 交內容。擷取期間收掉、重按、換頁 → 丟棄
     const t0 = performance.now();
     (ent.kind === 'tab' ? tabCapture(ent, live) : capture(ent)).then(g((cap) => {
-      if (!live()) return;
+      if (!live()) { if (cap && cap.ref) release(cap.ref); return; }
       if (cap.issue) {
         diag('img-capture', { ok: false, kind: ent.kind, issue: cap.issue });
         // 跟讀自動開始的那一張在擷取時不是整張看得到（讀設定的空檔版面動了）：看不到就等——不提示、不記成處理過，
@@ -12864,10 +12872,12 @@ function startImage(diag, loaderHost) {
       }
       if (ent.kind === 'canvas') { ent.sig = cap.sig; ent.sigAt = performance.now(); }
       if (ent.kind === 'bg') { ent.nw = cap.nw; ent.nh = cap.nh; }
-      // sigVia：簽章是哪一路拍的（'lim'＝只拍閱讀器容器、'full'＝整個分頁；跨路比對用）
+      // sigVia：簽章是哪一路拍的（'lim'＝只拍閱讀器容器、'full'＝整個分頁；跨路比對用）。限制路拍的：留下送出去的那張當基準圖（ref，
+      // 只露出一部分時比同一截用），這一刻起算有效判定（limOkAt；見 limValid）
       if (ent.kind === 'tab') {
         Object.assign(ent, { sig: cap.sig, crop: cap.crop, at: cap.at, nw: cap.w, nh: cap.h, bw: cap.at.width, bh: cap.at.height, cw: cap.cw, ch: cap.ch,
-          sigVia: cap.via, xSame: null, limOkAt: cap.via === 'lim' ? performance.now() : 0 });
+          sigVia: cap.via, xSame: null, limOkAt: cap.via === 'lim' ? performance.now() : 0, limChanged: false });
+        refKeep(ent, cap.ref || null);
       }
       followSaw(ent, ent.kind === 'canvas' || ent.kind === 'tab' ? cap.sig : ent.src);
       diag('img-capture', { ok: true, kind: ent.kind, w: cap.w, h: cap.h, bytes: cap.bytes, q: cap.q, ms: Math.round(performance.now() - t0), via: cap.via });
@@ -13242,13 +13252,16 @@ function startImage(diag, loaderHost) {
   function release(c) { c.width = 0; c.height = 0; }
 
   // 來源簽章：src（網頁的 canvas、<img> 或自己的擷取 canvas）整張縮成 PAGE_SIG_SIDE 見方 → 灰階。
-  // 被跨來源圖污染的來源在 getImageData 丟 SecurityError（由呼叫端分辨）
-  function sigOf(src) {
+  // 被跨來源圖污染的來源在 getImageData 丟 SecurityError（由呼叫端分辨）。part＝[x, y, w, h]：只縮來源的這一塊（來源的像素）
+  function sigOf(src, part) {
     const { c, x } = scratch(PAGE_SIG_SIDE, PAGE_SIG_SIDE);
-    x.drawImage(src, 0, 0, PAGE_SIG_SIDE, PAGE_SIG_SIDE);
-    const sig = pageSigOf(x.getImageData(0, 0, PAGE_SIG_SIDE, PAGE_SIG_SIDE).data);
-    release(c);
-    return sig;
+    try {
+      if (part) x.drawImage(src, part[0], part[1], part[2], part[3], 0, 0, PAGE_SIG_SIDE, PAGE_SIG_SIDE);
+      else x.drawImage(src, 0, 0, PAGE_SIG_SIDE, PAGE_SIG_SIDE);
+      return pageSigOf(x.getImageData(0, 0, PAGE_SIG_SIDE, PAGE_SIG_SIDE).data);
+    } finally {
+      release(c);
+    }
   }
   const isSecurityError = (e) => !!e && e.name === 'SecurityError';
 
@@ -13821,6 +13834,16 @@ function startImage(diag, loaderHost) {
     const el = p.el;
     const ent = ents.get(el);
     const held = !!ent && ent.kind === 'tab' && ent.phase === 'done' && ent.held === true;
+    // 只拍閱讀器容器生效中，已送出的 tab 紀錄顯示或藏起來看這一輪的逐張判定（limJudgeAll；沒換的當場顯示回來），這裡不看鍵、不補看。
+    // 判成換了的等 check 收掉：先記下這一輪的鍵，收掉之後緊鄰的下一輪就算穩定、照常翻新的一頁
+    if (ent && ent.kind === 'tab' && ent.phase !== 'idle' && p.unreadable && tab && tab.lim) {
+      const s = tab.lim.sampling;
+      if (s && s.verdict.get(ent) === 'changed') {
+        const key = followKey(p);
+        if (key) follow.last.set(el, { key, round });
+      }
+      return;
+    }
     if (ent && ent.phase !== 'idle' && !held) {
       if (ent.kind === 'tab' && ent.phase === 'done') followPeek(ent, now);
       return;
@@ -13847,6 +13870,7 @@ function startImage(diag, loaderHost) {
         ent.xSame = { via, n };
         if (!(x && x.via === via && x.n === n - 1)) return;
         Object.assign(ent, { sig: key, sigVia: via, xSame: null });
+        if (via !== 'lim') refDrop(ent);   // 基準換成整頁路的：限制路的基準圖用不到了
       }
       if (!changed && !tabMovedFrom(ent)) {
         if (ent.peeking || now - ent.heldAt >= FOLLOW_HOLD_MS) followShow(ent, now);
@@ -13894,8 +13918,10 @@ function startImage(diag, loaderHost) {
     place(ent);
   }
 
-  // 顯示回來之後第 2／5／10 秒各補看一次：藏起來，下一輪看一格（和原頁相同 → 立刻顯示回來）
+  // 顯示回來之後第 2／5／10 秒各補看一次：藏起來，下一輪看一格（和原頁相同 → 立刻顯示回來）。
+  // 只拍閱讀器容器生效中不補看：每一輪都比過底下，拿不到判定的那一輪已經藏起來
   function followPeek(ent, now) {
+    if (tab && tab.lim) return;
     if (!ent.shownAt || !(ent.peekN < FOLLOW_PEEKS.length) || now - ent.shownAt < FOLLOW_PEEKS[ent.peekN]) return;
     ent.peekN++;
     Object.assign(ent, { held: true, peeking: true });
@@ -14091,17 +14117,20 @@ function startImage(diag, loaderHost) {
   const TAB_ACT_OPTS = { capture: true, passive: true };
   function tabLive() { return [...ents.values()].filter((e) => e.kind === 'tab' && e.phase !== 'idle' && !e.tabAsk); }
   // 還沒送出的（等版面穩定、讀設定、擷取中）不默默收掉：作廢、在圖上提示再按一次；已送出或疊層在的收掉。
-  // 跟讀中疊層在的不收：藏起來，由跟讀從串流畫面看有沒有換頁（followOne）
+  // 跟讀中疊層在的不收：藏起來，由跟讀從串流畫面看有沒有換頁（followOne）。
+  // 只拍閱讀器容器生效中、這張有有效判定（最近一輪確實比過底下、沒換，見 limValid）的不藏也不收（kept）：底下換了由下一輪取樣收掉
   const onTabAct = g((e) => {
     if (!tabUserAct(e)) return;
     const hit = tabLive();
     const unsent = hit.filter(tabUnsent);
+    let kept = 0;
     for (const ent of hit) {
       if (unsent.includes(ent)) tabAbandon(ent, 'imgTabPartly');
+      else if (limValid(ent)) kept++;
       else if (follow && ent.phase === 'done') followHold(ent, performance.now());
       else drop(ent, 'user');
     }
-    if (hit.length) diag('img-page', { action: 'tab-user', n: hit.length, unsent: unsent.length, type: e.type });
+    if (hit.length) diag('img-page', Object.assign({ action: 'tab-user', n: hit.length, unsent: unsent.length, type: e.type }, kept ? { kept } : {}));
     watchTab();
   }, 'img-tab-act');
 
@@ -14192,8 +14221,10 @@ function startImage(diag, loaderHost) {
         try { sig = sigOf(f.c); } catch (e) { release(f.c); throw e; }
         if (pageSigFlat(sig)) { release(f.c); return { issue: 'imgPageUnreadable' }; }
         return encode(f.c, 0).then((enc) => {
-          release(f.c);
-          return enc.issue ? enc : Object.assign(enc, { sig, crop: at.box, at: at.rect, cw: at.cw, ch: at.ch, w: f.w, h: f.h, via: out.via || 'full' });
+          // 限制路拍的：送出去的那張留著當基準圖（ref；send 記到紀錄上，收掉時放掉）
+          const keep = out.via === 'lim' && !enc.issue;
+          if (!keep) release(f.c);
+          return enc.issue ? enc : Object.assign(enc, { sig, crop: at.box, at: at.rect, cw: at.cw, ch: at.ch, w: f.w, h: f.h, via: out.via || 'full', ref: keep ? f.c : null });
         }, (e) => { release(f.c); throw e; });
       });
     }));
@@ -14448,6 +14479,7 @@ function startImage(diag, loaderHost) {
     const b = tabBoxOf(el);
     if (!tabFullyVisible(b.rect, clipBoxOf(el, b.rect, b.cs), finiteOr(win.innerWidth, 0), finiteOr(win.innerHeight, 0))) return null;
     if (s && !limInside(t.lim, el, b.box, s.V)) { s.outside = true; return null; }   // 跟讀要看的頁不在容器裡：這一輪做完就退回（limRound）
+    if (s && s.keys.has(el)) return s.keys.get(el);   // 這一格剛在逐張判定裁過（同一格、同一份換算）
     const v = t.video;
     const sc = s ? s.k : tabScale(v.videoWidth, v.videoHeight, win.innerWidth, win.innerHeight);
     const f = sc ? tabCut(v, sc, b.box, s ? { origin: s.V, k0: t.limK0 } : undefined) : null;
@@ -14697,7 +14729,9 @@ function startImage(diag, loaderHost) {
   // 任何一個標記）、大小和容器看得到的那塊同比例」的影格，在那一格同步 read() 並裁切，建立 t.lim。結果寫在 est.out：
   // 成功 { frame, at } 或 { issue }（限制成立、這張這次不成）；失敗 { why }（已解除限制，照舊路）；{ why, stop }（解除不成、串流已停）
   async function limOpen(t, est, target, x) {
-    const L = { target, rt: null, iso: null, isoReadds: 0, round: null, roundAt: 0, n: 0, checkAt: 0, geo: null, moveAt: null, prevAt: null, paused: false, sampling: null };
+    // idle＝最近一輪完成之後累計的靜止時間（有效判定逾期用）；lapse／moveHeld＝這一段已經因逾期／一直在動把譯圖藏過；sum＝上一輪逐張判定的摘要（診斷）
+    const L = { target, rt: null, iso: null, isoReadds: 0, round: null, roundAt: 0, n: 0, checkAt: 0, geo: null, moveAt: null, prevAt: null, paused: false, sampling: null,
+      idle: 0, lapse: false, moveHeld: false, sum: '' };
     const gone = () => est.dead || tab !== t || t.track.readyState === 'ended' || t.limPend !== L || !x.live();
     est.L = L;
     est.tag = String(target.tagName || '').toLowerCase().slice(0, 16);
@@ -14918,7 +14952,10 @@ function startImage(diag, loaderHost) {
   // 在動：不開新的一輪、進行中的作廢、看門狗不計時；連續在動超過 TAB_MOVE_MAX → 退回 moving。
   // 每 PAGE_SIG_MS 跑一次 limCheck（只看結構與方框，在動時也跑）；退回理由 → 退回；'pause' 或在動 → 不開新的一輪，改跑一次不取鍵的跟讀取樣。
   // 靜止、距上一輪完成 ≥ PAGE_SIG_MS → 開一輪：自己 ping、等一格這一輪開始之後拍的、大小和容器看得到的那塊同比例、<video> 上就是它的影格
-  //（取樣時刻）→ 在那一格跑取鍵的跟讀取樣（tabPeek 只在這時回鍵）。看門狗：這一輪累計的靜止時間超過 TAB_FRAME_MS 還沒有取樣時刻 → silent
+  //（取樣時刻）→ 在那一格先逐張比過已送出的 tab 紀錄（limJudgeAll），再跑取鍵的跟讀取樣（tabPeek 只在這時回鍵）。
+  // 看門狗：這一輪累計的靜止時間超過 TAB_FRAME_MS 還沒有取樣時刻 → silent。
+  // 譯圖：連續在動超過 FOLLOW_HOLD_MS、或最近一輪完成後累計的靜止時間超過 PAGE_SIG_MS＋TAB_FRAME_MS（有效判定逾期，例如動動停停、每段靜止都
+  // 短到一輪做不完）→ 翻好的照「沒有判定」藏起來一次（limHoldAll），之後一輪內補判、沒換就顯示回來。在動時有效判定不逾期（凍結）
   function limRound(t, now) {
     const L = t.lim;
     const V = limView(L);
@@ -14944,7 +14981,13 @@ function startImage(diag, loaderHost) {
       if (L.moveAt === null) L.moveAt = now;
       L.round = null;
       if (now - L.moveAt > TAB_MOVE_MAX) return limDrop(t, 'moving');
-    } else L.moveAt = null;
+      if (!L.moveHeld && now - L.moveAt > FOLLOW_HOLD_MS) { L.moveHeld = true; limHoldAll(now, 'moving'); }
+    } else {
+      L.moveAt = null;
+      L.moveHeld = false;
+      L.idle += dt;
+      if (!L.lapse && L.idle > PAGE_SIG_MS + TAB_FRAME_MS) { L.lapse = true; limHoldAll(now, 'lapse'); }
+    }
     if (now - L.checkAt >= PAGE_SIG_MS) {
       L.checkAt = now;
       const why = limCheck(t, L);
@@ -14964,18 +15007,138 @@ function startImage(diag, loaderHost) {
     limNudge(t, R, now);
     const k = V && limFresh(t, R) ? tabScale(t.vf.w, t.vf.h, V.right - V.left, V.bottom - V.top) : null;
     if (k) {
-      const s = { k, V, outside: false };
+      // keys：這一格逐張判定裁過的鍵（tabPeek 直接用）；verdict：每張的判定（followOne 看）
+      const s = { k, V, outside: false, keys: new Map(), verdict: new Map() };
       L.sampling = s;
-      try { followTick(true); } finally { L.sampling = null; }
+      try {
+        limJudgeAll(t, L, s, now);
+        followTick(true);
+      } finally { L.sampling = null; }
       if (t.lim !== L) return undefined;
       // 跟讀這一輪要看的頁（屬於閱讀區、整張看得到）不在容器裡：限制後的影格永遠看不到它，退回舊路（安全方向；limCheck 只看閱讀區裡的）
       if (s.outside) return limDrop(t, 'outside');
-      Object.assign(L, { roundAt: now, round: null });
+      Object.assign(L, { roundAt: now, round: null, idle: 0, lapse: false });
       L.n++;
       return undefined;
     }
     if (R.still > TAB_FRAME_MS) return limDrop(t, 'silent');
     return undefined;
+  }
+
+  // 取樣時刻逐張判定（包 2）：每一張已送出的 tab 紀錄（等結果中或翻好的）都在這一格比過底下。
+  // 沒換 → 記下有效判定的時刻（limOkAt），藏著的當場顯示回來；換了 → limChanged（下一格的 check 收掉，同讀得到的 canvas）；
+  // 沒有判定 → 翻好而且顯示著的藏起來（已經藏著的不再藏、不刪跟讀記下的鍵）——顯示著的譯圖每一輪都驗過。等結果中的沒有判定不動（裝上前再驗）。
+  // 判定的摘要（每種幾張、幾張是只露出一部分比的）有變才記一行診斷
+  function limJudgeAll(t, L, s, now) {
+    const n = { same: 0, changed: 0, none: 0, part: 0 };
+    for (const ent of [...ents.values()]) {
+      if (ent.kind !== 'tab' || ent.phase === 'idle' || !ent.sent || !ent.sig) continue;
+      const v = limJudge(t, L, s, ent);
+      s.verdict.set(ent, v.v);
+      if (v.part) n.part++;
+      if (v.v === 'changed') { n.changed++; ent.limChanged = true; }
+      else if (v.v === 'same') {
+        n.same++;
+        ent.limOkAt = now;
+        if (ent.held) followShow(ent, now);
+      } else {
+        n.none++;
+        if (ent.phase === 'done' && !ent.held) followHold(ent, now);
+      }
+    }
+    const sum = `${n.same},${n.changed},${n.none},${n.part}`;
+    if (sum !== L.sum) {
+      L.sum = sum;
+      diag('img-page', Object.assign({ action: 'tab-lim-judge' }, n));
+    }
+  }
+
+  // 一張的判定：{ v: 'same'｜'changed'｜''（沒有判定）, part（只露出一部分比的）}。
+  // 元素不在容器的子樹裡 → 沒有判定。整張看得到（同 tabPeek）→ 照這一格的倍率與原點整張裁、算簽章和擷取時的比：一片同色或 pageSigChanged → 換了。
+  // 基準是整頁路拍的（跨路）：換了照換了；沒換要緊鄰兩輪（lim.n）都這樣才換基準（改成這一路的鍵、這一格的裁切留成基準圖），換之前不算數。
+  // 只露出一部分（看得到的部分佔內容區 ≥ TAB_PART_MIN）而且有這一路的基準圖 → 影格裁看得到的那一截、基準圖照內容區裡的比例裁同一截，
+  // 各自縮成 32×32 比：一邊一片同色另一邊不是 → 換了；兩邊都一片同色 → 沒有判定。其他 → 沒有判定
+  function limJudge(t, L, s, ent) {
+    const el = ent.img;
+    const none = { v: '', part: false };
+    if (el.isConnected === false || !followUp(el).includes(L.target)) return none;
+    const vw = finiteOr(win.innerWidth, 0);
+    const vh = finiteOr(win.innerHeight, 0);
+    const b = tabBoxOf(el);
+    const clip = clipBoxOf(el, b.rect, b.cs);
+    const V = s.V;
+    const v = t.video;
+    if (tabFullyVisible(b.rect, clip, vw, vh) && limInside(L, el, b.box, V)) {
+      const f = tabCut(v, s.k, b.box, { origin: V, k0: t.limK0 });
+      if (!f) return none;
+      let sig = null;
+      try { sig = sigOf(f.c); } catch (e) { release(f.c); if (isSecurityError(e)) return none; throw e; }
+      const flat = pageSigFlat(sig);
+      s.keys.set(el, flat ? null : sig);
+      if (flat || pageSigChanged(sig, ent.sig)) { release(f.c); return { v: 'changed', part: false }; }
+      if (ent.sigVia === 'lim') { release(f.c); return { v: 'same', part: false }; }
+      const x = ent.xSame;
+      ent.xSame = { via: 'lim', n: L.n };
+      if (!(x && x.via === 'lim' && x.n === L.n - 1)) { release(f.c); return none; }
+      Object.assign(ent, { sig, sigVia: 'lim', xSame: null });
+      refKeep(ent, f.c);
+      return { v: 'same', part: false };
+    }
+    const bx = b.box;
+    const P = { left: Math.max(bx.left, clip.left, V.left), top: Math.max(bx.top, clip.top, V.top), right: Math.min(bx.right, clip.right, V.right), bottom: Math.min(bx.bottom, clip.bottom, V.bottom) };
+    const bw = bx.right - bx.left;
+    const bh = bx.bottom - bx.top;
+    const seen = P.right > P.left && P.bottom > P.top ? (P.right - P.left) * (P.bottom - P.top) : 0;
+    if (!(bw > 0 && bh > 0) || seen < TAB_PART_MIN * bw * bh) return none;
+    const ref = ent.ref;
+    if (!ref || ent.sigVia !== 'lim' || !(ref.width > 0 && ref.height > 0)) return none;
+    const r = tabCropRect(P, s.k, v.videoWidth, v.videoHeight, V);
+    if (!r) return none;
+    const rp = [(P.left - bx.left) / bw * ref.width, (P.top - bx.top) / bh * ref.height, (P.right - P.left) / bw * ref.width, (P.bottom - P.top) / bh * ref.height];
+    let a = null;
+    let c = null;
+    try {
+      a = sigOf(v, [r.x, r.y, r.w, r.h]);
+      c = sigOf(ref, rp);
+    } catch (e) { if (isSecurityError(e)) return none; throw e; }
+    const fa = pageSigFlat(a);
+    const fc = pageSigFlat(c);
+    if (fa && fc) return { v: '', part: true };
+    return { v: fa !== fc || pageSigChanged(a, c) ? 'changed' : 'same', part: true };
+  }
+
+  // 這張有有效判定：限制生效中、最近完成的那一輪判定沒換（或在那之後用限制路擷取），而且那一輪之後累計的靜止時間沒超過
+  // PAGE_SIG_MS＋TAB_FRAME_MS（在動時凍結）。有的話使用者的按鍵、點擊、滾輪不藏也不收
+  function limValid(ent) {
+    const L = tab && tab.lim;
+    return !!L && ent.kind === 'tab' && ent.limOkAt >= L.roundAt && !L.lapse && L.idle <= PAGE_SIG_MS + TAB_FRAME_MS;
+  }
+
+  // 翻好、顯示著的 tab 紀錄照「沒有判定」藏起來（一直在動、有效判定逾期）；已經藏著的不再藏
+  function limHoldAll(now, why) {
+    let n = 0;
+    for (const ent of [...ents.values()]) {
+      if (ent.kind !== 'tab' || ent.phase !== 'done' || ent.held) continue;
+      followHold(ent, now);
+      n++;
+    }
+    if (n) diag('img-page', { action: 'tab-lim-hold', why, n });
+  }
+
+  // 基準圖（限制路擷取時送出去的那張；只露出一部分時比同一截用）：只留最近 TAB_REF_KEEP 張紀錄的，多的放掉最舊的；收掉、重翻、
+  // 基準換成整頁路的時候放掉
+  const refs = [];
+  function refKeep(ent, c) {
+    refDrop(ent);
+    if (!c) return;
+    ent.ref = c;
+    refs.push(ent);
+    while (refs.length > TAB_REF_KEEP) refDrop(refs[0]);
+  }
+  function refDrop(ent) {
+    const i = refs.indexOf(ent);
+    if (i !== -1) refs.splice(i, 1);
+    if (ent.ref) { release(ent.ref); ent.ref = null; }
   }
 
   // 生效中的狀態檢查（不需要影格）：回 ''（可以開新的一輪）｜'pause'｜退回理由。

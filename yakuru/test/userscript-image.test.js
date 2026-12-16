@@ -3343,6 +3343,9 @@ test('只拍閱讀器容器（純邏輯）tabCropRect 的原點：不給＝(0,0)
   assert.equal(us.TAB_PING_MS, 100);
   assert.equal(us.TAB_MOVE_MAX, 3 * us.FOLLOW_HOLD_MS);
   assert.equal(us.TAB_PART_MIN, 0.4);
+  assert.equal(us.TAB_STALL_MS, 500);
+  assert.ok(us.TAB_STALL_MS < us.TAB_FRAME_MS, '停頓的門檻比等待的上限短：一格停頓就算，不會先被當成等滿');
+  assert.equal(us.TAB_REF_KEEP, 4);
 });
 
 test('分頁畫面（純邏輯）校準標記：四角的錨點與讀色中心；顏色是飽和色（灰階頁面對不上）、避開 0 與 255；tabColorMatch 每個色頻差不超過容許', () => {
@@ -6169,7 +6172,8 @@ test('只拍閱讀器容器 [14]：堆疊環境——容器已有 transform → 
     await tabGo(env);
     assert.equal(grabsOf(env)[0].lim, 'ok');
     assert.deepEqual(isoOf(wrap), [undefined, undefined], '已經是堆疊環境：不寫');
-    assert.equal(limCrops(env).length, 1);
+    assert.deepEqual(env.by('img-capture').map((d) => d.via), ['lim'], '擷取用的是限制後的那一格');
+    assert.equal(env.crops.filter((c) => c.a[2] > 2 && !c.lim).length, 0, '沒有從整頁影格裁');
   }
   {
     const env = limEnv();
@@ -7011,7 +7015,45 @@ test('只拍閱讀器容器 [39]：計次——計次的理由累積到 5 次後
   assert.equal(env.tracks[0].stops, 0);
 });
 
-test('只拍閱讀器容器 [40]：跨路——第一張舊路擷取（建立被拒）、第二張建立成功：裝上前再驗跨路沒換 → 裝；使用者動了之後，跨路的「沒換」只有一輪不算數（繼續藏），緊鄰兩輪才換基準、顯示回來；跨路換了 → swapped', async () => {
+test('只拍閱讀器容器 [40]：跨路——第一張舊路擷取（建立被拒）、第二張建立成功：裝上前再驗跨路沒換 → 裝；第一張翻好之後才建立限制：跨路的「沒換」只有一輪不算數（藏起來），緊鄰的下一輪才換基準（留下基準圖）、顯示回來；跨路換了 → swapped', async () => {
+  {
+    // 第一張翻好、顯示著（整頁路），之後第二張出現、建立限制：第一張在限制後的每一輪都要比，跨路的第一輪不算數
+    const env = limEnv();
+    env.scr.limMode = 'reject';
+    const { wrap } = giga(env, { lefts: [52] });
+    hideBall(env);
+    await tabGo(env);
+    await tabDoneAll(env);
+    frame(env);
+    const o1 = ovOf(env);
+    assert.ok(shown(o1));
+    assert.deepEqual(env.by('img-capture').map((d) => d.via), ['full']);
+    env.scr.limMode = 'ok';
+    addCanvas(env, { rect: rectAt(600, 0, 548, 800), w: 822, h: 1200, content: 'p600', tainted: true, css: { pointerEvents: 'none' }, parent: wrap });
+    await pump(env, 80);
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    const seq = [];
+    let prev = null;
+    const rec = () => { const s = shown(o1); if (s !== prev) seq.push([s, env.t]); prev = s; };
+    await pump(env, 60, { before: rec });
+    assert.equal(grabsOf(env).filter((d) => d.lim === 'ok').length, 1, '第二張建立限制');
+    for (let i = 0, s = last(env, SUBMIT); s && i < 10; i++, s = last(env, SUBMIT)) {
+      reply(s, 200, { status: 'done', result: RESULT }, 'X-Cache: MISS');
+      await settle(env);
+      await pump(env, 40, { before: rec });
+    }
+    await pump(env, 60, { before: rec });
+    assert.deepEqual(seq.map((x) => x[0]), [true, false, true], '跨路的第一輪不算數（藏），緊鄰的下一輪換基準、顯示回來');
+    const gap = seq[2][1] - seq[1][1];
+    assert.ok(gap >= us.PAGE_SIG_MS - 20 && gap <= us.PAGE_SIG_MS + 300, `隔一輪：${gap}`);
+    assert.deepEqual(env.by('img-clear'), []);
+    assert.equal(submits(env), 2, '第一張沒有重送');
+    // 換了基準之後是這一路的：之後只露出一部分也比得了（有基準圖）
+    env.shift(400);
+    await pump(env, 60);
+    assert.ok(shown(o1), '只露出一半：比基準圖的同一截、沒換 → 照常顯示');
+  }
   const setup = async (change) => {
     const env = limEnv();
     env.scr.limMode = 'reject';
@@ -7033,20 +7075,8 @@ test('只拍閱讀器容器 [40]：跨路——第一張舊路擷取（建立被
     assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-recheck').map((d) => d.same), [true, true], '裝上前再驗（第一張跨路）沒換 → 裝');
     const ovs = part(env, 'ov');
     const [o1, o2] = [52, 600].map((l) => ovs.find((o) => o.style.props.left === `${l}px`));
+    await pump(env, 60);
     assert.ok(shown(o1) && shown(o2));
-    arrow(env);
-    await pump(env, 190, { before: wiggle(env) });   // 超過 3 秒、一直在動：沒有取樣
-    assert.ok(!shown(o1) && !shown(o2));
-    const n = limCrops(env).length;
-    let s1 = null;
-    let s2 = null;
-    await pump(env, 80, { before: () => {
-      const c = limCrops(env).length - n;
-      if (s1 === null && c >= 2) s1 = [shown(o1), shown(o2)];
-      if (s2 === null && c >= 3) s2 = [shown(o1), shown(o2)];   // 第二輪只剩藏著的第一張要看
-    } });
-    assert.deepEqual(s1, [false, true], '第一輪：同一路的顯示回來，跨路的還不算數');
-    assert.deepEqual(s2, [true, true], '緊鄰第二輪：換基準、顯示回來');
     assert.deepEqual(env.by('img-clear'), []);
   }
   {
@@ -7192,6 +7222,412 @@ test('只拍閱讀器容器 [44]：退回而且次數用完之後照舊路——
   assert.deepEqual(a.seq, ['00', '11', '00', '11', '00', '11', '00', '11'], '藏 → 3 秒後顯示 → 2／5／10 秒補看');
   assert.deepEqual(a.req, b.req);
   assert.deepEqual(a.clear, b.clear);
+});
+
+// ===========================================================================
+// 只拍閱讀器容器（plans/yakuru-tab-element-capture.md 包 2，測試 45–55）：有有效判定時不藏；每一輪比對底下；只露出一部分也判定
+// ===========================================================================
+
+const keptOf = (env) => env.by('img-page').filter((d) => d.action === 'tab-user').map((d) => d.kept || 0);
+const holdsOf = (env) => env.by('img-page').filter((d) => d.action === 'tab-lim-hold').map((d) => [d.why, d.n]);
+const judgesOf = (env) => env.by('img-page').filter((d) => d.action === 'tab-lim-judge');
+const blank = (env) => dispatch(env, env.dom.body, 'pointerdown', { clientX: 1000, clientY: 400 });   // 點空白處
+const wheel = (env) => dispatch(env, env.dom.body, 'wheel', { deltaY: 100 });
+// 推進 n 格，回疊層藏著的格數
+async function pumpHid(env, n, ov, before) {
+  let hid = 0;
+  await pump(env, n, { before: (i) => { if (before) before(i); if (!shown(ov)) hid++; } });
+  return hid;
+}
+// 動動停停：偶數格動 1 px（來回）、奇數格靜止——每段靜止都短到一輪做不完
+const jitter = (env) => (i) => { if (i % 2 === 0) env.shift(i % 4 === 0 ? 1 : -1); };
+
+test('只拍閱讀器容器 [45]：症狀——限制生效、跟讀中：方向鍵（沒翻頁）、點空白、滾輪（沒有捲動）各一次，推進約 17 秒 → 疊層全程顯示、沒有新請求、沒有 img-clear；同一段操作在沒有 RestrictionTarget 時會藏起來', async () => {
+  const run = async (restrict) => {
+    const env = restrict ? limEnv() : tabEnv({ lazy: true });
+    await limFollow(env);
+    const ov = ovOf(env);
+    const n = env.requests.length;
+    const acts = { 0: () => arrow(env), 180: () => blank(env), 360: () => wheel(env) };
+    const hid = await pumpHid(env, 1000, ov, (i) => { if (acts[i]) acts[i](); });
+    return { env, hid, req: env.requests.slice(n).map((r) => r.path) };
+  };
+  const a = await run(true);
+  assert.equal(grabsOf(a.env)[0].lim, 'ok');
+  assert.equal(a.hid, 0, '疊層全程顯示');
+  assert.deepEqual(a.req, [], '沒有新請求');
+  assert.deepEqual(a.env.by('img-clear'), []);
+  assert.deepEqual(keptOf(a.env), [1, 1, 1], '三次都有有效判定：不藏不收');
+  assert.deepEqual(limDrops(a.env), []);
+  const b = await run(false);
+  assert.ok(b.hid > 100, `沒有限制時照舊藏起來（症狀）：${b.hid}`);
+});
+
+test('只拍閱讀器容器 [46]：滾輪真的捲動整頁（頁上緣捲出視窗）——捲 100、200、300 px 每次都發 wheel → 疊層全程顯示、跟著元素移動、沒有新請求、每次停下後都有取樣；捲到看得到的不到 TAB_PART_MIN → 藏起來；捲回來一輪內顯示', async () => {
+  const env = limEnv();
+  const { cvs } = await limFollowWith(env, scrollReader);
+  assert.equal(grabsOf(env)[0].lim, 'ok');
+  const ov = ovOf(env);
+  const cv = cvs[0];
+  const n = env.requests.length;
+  const scroll = async (dy, frames) => {
+    wheel(env);
+    let hid = 0;
+    for (let i = 0; i < frames; i++) { env.shift(dy / frames); await pump(env, 1); if (!shown(ov)) hid++; }   // 平滑捲動
+    return hid;
+  };
+  let hid = 0;
+  const tops = [];
+  for (let k = 0; k < 3; k++) {
+    hid += await scroll(100, 6);
+    const c0 = limCrops(env).filter((c) => c.label === 'p52').length;
+    hid += await pumpHid(env, 50, ov);
+    assert.ok(limCrops(env).filter((c) => c.label === 'p52').length > c0, `捲 ${(k + 1) * 100} px：停下後有取樣`);
+    const b = cssBox(ov).map((x) => Math.round(parseFloat(x)));
+    tops.push(`${b[1]}+${b[3]}`);   // 疊層的上緣與高（只畫看得到的那一截）
+  }
+  assert.equal(hid, 0, '捲 100、200、300 px：疊層全程顯示');
+  assert.deepEqual(tops, ['50+600', '0+550', '0+450'], '疊層跟著頁移動、只蓋看得到的那一截');
+  assert.ok(Math.abs(cv.rect.top + 150) < 0.5);
+  assert.deepEqual(env.requests.slice(n), [], '沒有新請求');
+  assert.deepEqual(env.by('img-clear'), []);
+  assert.deepEqual(limDrops(env), []);
+  assert.ok(judgesOf(env).some((d) => d.part === 1 && d.same === 1), '頁上緣捲出視窗後：比基準圖的同一截');
+  await scroll(300, 18);   // 共捲 600：頁只露出 150／600
+  await pump(env, 50);
+  assert.equal(shown(ov), false, '看得到的不到 TAB_PART_MIN：藏起來');
+  await scroll(-300, 18);
+  let back = null;
+  await pump(env, 60, { before: (i) => { if (back === null && shown(ov)) back = i; } });
+  assert.ok(back !== null && back * 17 <= us.PAGE_SIG_MS + 100, `捲回來一輪內顯示：${back}`);
+  assert.deepEqual(env.by('img-clear'), []);
+  assert.deepEqual(env.requests.slice(n), []);
+});
+
+test('只拍閱讀器容器 [47]：只露出一部分——約一半：同一頁每一輪都沒換、疊層顯示，換頁一輪內 swapped；約 30%（不到 TAB_PART_MIN）→ 沒有判定、藏起來，捲回來顯示；那一截一片同色而基準圖不是 → 換了；兩截都一片同色 → 沒有判定（藏起來、不收）', async () => {
+  {
+    const env = limEnv();
+    const { cvs } = await limFollow(env);
+    const ov = ovOf(env);
+    env.shift(400);   // 容器與頁一起往上捲 400：頁只露出下半
+    assert.equal(await pumpHid(env, 120, ov), 0, '同一頁：疊層一直顯示');
+    assert.ok(judgesOf(env).some((d) => d.part === 1 && d.same === 1), JSON.stringify(judgesOf(env)));
+    assert.deepEqual(env.by('img-clear'), []);
+    cvs[0].content = 'p52-next';
+    const t0 = env.t;
+    let at = null;
+    await pump(env, 60, { before: () => { if (at === null && env.by('img-clear').length) at = env.t; } });
+    assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped'], '只露出一半也看得出換頁');
+    assert.ok(at - t0 <= us.PAGE_SIG_MS + 200, String(at - t0));
+  }
+  {
+    const env = limEnv();
+    await limFollow(env);
+    const ov = ovOf(env);
+    env.shift(560);   // 只露出 240／800＝30%
+    await pump(env, 60);
+    assert.equal(shown(ov), false, '不到 TAB_PART_MIN：沒有判定 → 藏起來');
+    const j = judgesOf(env).slice(-1)[0];
+    assert.deepEqual([j.same, j.changed, j.none, j.part], [0, 0, 1, 0]);
+    assert.equal(await pumpHid(env, 60, ov), 60, '之後每一輪都還藏著');
+    env.shift(-560);
+    let back = null;
+    await pump(env, 60, { before: (i) => { if (back === null && shown(ov)) back = i; } });
+    assert.ok(back !== null && back * 17 <= us.PAGE_SIG_MS + 100, `捲回來一輪內顯示：${back}`);
+    assert.deepEqual(env.by('img-clear'), []);
+  }
+  {
+    const env = limEnv();
+    const { cvs } = await limFollow(env);
+    env.shift(400);
+    await pump(env, 40);
+    cvs[0].content = 'blank';   // 頁變成一片白：影格那一截一片同色，基準圖那一截不是
+    await pump(env, 60);
+    assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped'], '一截一片同色、另一截不是 → 換了');
+  }
+  {
+    const env = limEnv();
+    const { cvs } = await limFollow(env);
+    const ref = env.dom.ctl.toBlobs[0].canvas;   // 送出去的那張＝基準圖
+    assert.ok(ref.width > 0, '基準圖留著');
+    env.shift(400);
+    await pump(env, 40);
+    ref.content = 'blank';   // 基準圖那一截也是一片白
+    cvs[0].content = 'blank';
+    await pump(env, 60);
+    assert.deepEqual(env.by('img-clear'), [], '兩截都一片同色：沒有判定，不收');
+    assert.equal(shown(ovOf(env)), false, '沒有判定 → 藏起來');
+  }
+});
+
+test('只拍閱讀器容器 [48]：症狀——真的翻頁：內容換了 → 約 600 ms 內 swapped（之前疊層沒有整張藏起來），收掉後緊鄰的下一輪就自動翻新頁、重用串流、走限制後的軌道', async () => {
+  const env = limEnv();
+  const { cvs } = await limFollow(env);
+  const ov = ovOf(env);
+  await pump(env, 13);
+  cvs[0].content = 'p52-next';
+  const t0 = env.t;
+  const s0 = starts(env);
+  let at = null;
+  let hid = 0;
+  let startAt = null;
+  await pump(env, 100, { before: () => {
+    if (at === null) { if (env.by('img-clear').length) at = env.t; else if (!shown(ov)) hid++; }
+    if (startAt === null && starts(env) > s0) startAt = env.t;
+  } });
+  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped']);
+  assert.ok(at - t0 <= 600, String(at - t0));
+  assert.equal(hid, 0, '收掉之前沒有整張藏起來');
+  assert.ok(startAt !== null && startAt - at <= us.PAGE_SIG_MS + 200, `收掉後緊鄰的下一輪就翻：${startAt - at}`);
+  const bodies = await autoDone(env, 80);
+  assert.deepEqual(bodies.map((b) => jpegOf(b.imageBase64)), ['JPEG:tab:p52-next:0.92']);
+  assert.equal(env.media.calls.length, 1, '重用串流');
+  assert.equal(grabsOf(env).slice(-1)[0].stage, 'lim');
+  assert.ok(shown(ovOf(env)));
+});
+
+// 推到剛完成一輪取樣（這張的判定裁切多了一次）
+async function untilRound(env, label = 'p52') {
+  const c0 = limCrops(env).filter((c) => c.label === label).length;
+  for (let i = 0; i < 80 && limCrops(env).filter((c) => c.label === label).length === c0; i++) await pump(env, 1);
+}
+
+test('只拍閱讀器容器 [49]：幾何在動——連續捲動同時限制後的軌道不出格 → 不開新的一輪、不退回（看門狗不計時）、有效判定不逾期（中途的滾輪不藏）；停下後才由看門狗退回。連續在動超過 FOLLOW_HOLD_MS → 翻好的藏起來一次，停下後一輪內顯示回來', async () => {
+  {
+    const env = limEnv();
+    await limFollow(env);
+    const ov = ovOf(env);
+    await untilRound(env);
+    await pump(env, 25);   // 上一輪完成後已靜止約 0.4 秒
+    env.scr.silent = true;
+    const w = wiggle(env);
+    let pings = 0;
+    let last = pingColor(env);
+    const hid = await pumpHid(env, 82, ov, (i) => {   // 約 1.4 秒：不凍結的話有效判定早就逾期
+      w(i);
+      if (i === 80) wheel(env);
+      const c = pingColor(env);
+      if (c !== last) pings++;
+      last = c;
+    });
+    assert.equal(hid, 0, '在動時疊層一直顯示');
+    assert.equal(pings, 0, '在動時不開新的一輪');
+    assert.deepEqual(limDrops(env), [], '看門狗不計時');
+    assert.deepEqual(keptOf(env), [1], '有效判定不逾期：滾輪不藏');
+    let drop = null;
+    await pump(env, 120, { before: (i) => { if (drop === null && limDrops(env).length) drop = i; } });
+    assert.deepEqual(limDrops(env).map((d) => d.why), ['silent'], '停下後一輪內補判：軌道不出格 → 看門狗退回');
+    assert.ok(drop * 17 >= us.TAB_FRAME_MS, `停下後才開始計時：${drop * 17}`);
+  }
+  {
+    const env = limEnv();
+    await limFollow(env);
+    const ov = ovOf(env);
+    const t0 = env.t;
+    let hideT = null;
+    await pump(env, 200, { before: (i) => { wiggle(env)(i); if (hideT === null && !shown(ov)) hideT = env.t; } });
+    assert.deepEqual(holdsOf(env), [['moving', 1]], '藏起來一次');
+    assert.ok(hideT - t0 >= us.FOLLOW_HOLD_MS && hideT - t0 <= us.FOLLOW_HOLD_MS + 100, String(hideT - t0));
+    let back = null;
+    await pump(env, 60, { before: (i) => { if (back === null && shown(ov)) back = i; } });
+    assert.ok(back !== null && back * 17 <= us.PAGE_SIG_MS + 100, `停下後一輪內顯示回來：${back}`);
+    assert.deepEqual(env.by('img-clear'), []);
+    assert.deepEqual(limDrops(env), []);
+  }
+});
+
+test('只拍閱讀器容器 [50]：一直在動、動動停停——每格都動：FOLLOW_HOLD_MS 後藏起來一次（不重複），TAB_MOVE_MAX 後退回 moving、之後照舊路；動動停停（每段靜止都短到一輪做不完）：判定逾期的當下藏起來、沒有 silent，停下後一輪內顯示回來', async () => {
+  {
+    const env = limEnv();
+    await limFollow(env);
+    const ov = ovOf(env);
+    const n = env.requests.length;
+    let drop = null;
+    await pump(env, 600, { before: (i) => { if (drop === null) { wiggle(env)(i); if (limDrops(env).length) drop = env.t; } } });
+    assert.deepEqual(holdsOf(env), [['moving', 1]], '只藏一次（已經藏著的不重複）');
+    assert.deepEqual(limDrops(env).map((d) => [d.why, d.limFails]), [['moving', 1]]);
+    assert.ok(shown(ov), '退回後照舊路比過、沒換 → 顯示回來');
+    assert.deepEqual(env.by('img-clear'), []);
+    assert.deepEqual(env.requests.slice(n).filter((r) => r.path === SUBMIT), []);
+  }
+  {
+    const env = limEnv();
+    await limFollow(env);
+    const ov = ovOf(env);
+    await untilRound(env);
+    const t0 = env.t;
+    let hideT = null;
+    const j = jitter(env);
+    await pump(env, 450, { before: (i) => { j(i); if (hideT === null && !shown(ov)) hideT = env.t; } });
+    assert.deepEqual(holdsOf(env), [['lapse', 1]], '判定逾期的當下藏起來');
+    assert.ok(hideT - t0 >= 2 * (us.PAGE_SIG_MS + us.TAB_FRAME_MS) - 100, `只算靜止的格：${hideT - t0}`);
+    assert.deepEqual(limDrops(env), [], '沒有 silent');
+    let back = null;
+    await pump(env, 60, { before: (i) => { if (back === null && shown(ov)) back = i; } });
+    assert.ok(back !== null && back * 17 <= us.PAGE_SIG_MS + 100, `停下後一輪內顯示回來：${back}`);
+  }
+});
+
+test('只拍閱讀器容器 [51]：使用者動作——有有效判定 → 不藏不收（等結果中的也不收）；基準是整頁路的（沒有有效判定）→ 翻好的藏起來、等結果中的收掉；判定逾期 → 等結果中的收掉；還沒送出的照舊作廢', async () => {
+  // 第一張整頁路（建立被拒）、第二張建立限制，兩張都在等結果
+  const env = limEnv();
+  env.scr.limMode = 'reject';
+  giga(env);
+  hideBall(env);
+  pageKey(env);
+  await env.grant();
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  await settle(env);
+  // 第二張一送出就按（還沒有任何一輪判定：整頁路的那張還是跨路）
+  for (let i = 0; i < 80 && env.by('img-capture').length < 2; i++) { if (grabsOf(env).length >= 1) env.scr.limMode = 'ok'; await pump(env, 1); }
+  assert.deepEqual(env.by('img-capture').map((d) => d.via), ['full', 'lim']);
+  assert.deepEqual(judgesOf(env), [], '還沒有任何一輪判定');
+  arrow(env);
+  assert.deepEqual(env.by('img-clear').map((d) => [d.why, d.phase]), [['user', 'loading']], '整頁路的那張收掉');
+  assert.deepEqual(keptOf(env), [1], '限制路的那張不收');
+  {
+    // 判定逾期：等結果中的收掉
+    const e2 = limEnv();
+    giga(e2, { lefts: [52] });
+    hideBall(e2);
+    await tabGo(e2);
+    arrow(e2);
+    assert.deepEqual(keptOf(e2), [1]);
+    await untilRound(e2);
+    await pump(e2, 450, { before: jitter(e2) });
+    arrow(e2);
+    assert.deepEqual(e2.by('img-clear').map((d) => [d.why, d.phase]), [['user', 'loading']], '逾期：照舊路收掉');
+  }
+  {
+    // 第一張翻好（整頁路）之後才建立限制：還沒有一輪判定時按鍵 → 第一張藏起來；第二張擷取中按 → 照舊作廢
+    for (const when of ['sent', 'unsent']) {
+      const e3 = limEnv();
+      e3.scr.limMode = 'reject';
+      const { wrap } = giga(e3, { lefts: [52] });
+      hideBall(e3);
+      await tabGo(e3);
+      await tabDoneAll(e3);
+      frame(e3);
+      const o1 = ovOf(e3);
+      e3.scr.limMode = 'ok';
+      addCanvas(e3, { rect: rectAt(600, 0, 548, 800), w: 822, h: 1200, content: 'p600', tainted: true, css: { pointerEvents: 'none' }, parent: wrap });
+      await pump(e3, 80);
+      for (const r of live(e3, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+      await settle(e3);
+      if (when === 'sent') for (let i = 0; i < 40 && !live(e3, SUBMIT).length; i++) await pump(e3, 1);
+      assert.equal(live(e3, SUBMIT).length, when === 'sent' ? 1 : 0, when);
+      arrow(e3);
+      assert.equal(shown(o1), false, `${when}：第一張沒有有效判定 → 藏起來`);
+      const u = e3.by('img-page').filter((d) => d.action === 'tab-user').slice(-1)[0];
+      if (when === 'sent') assert.deepEqual([u.n, u.unsent, u.kept], [2, 0, 1], '第二張（限制路、剛送出）不收');
+      else assert.deepEqual([u.n, u.unsent, u.kept], [2, 1, undefined], '擷取中的照舊作廢');
+      assert.deepEqual(e3.by('img-clear'), [], when);
+    }
+  }
+});
+
+test('只拍閱讀器容器 [52]：藏著的譯圖——限制生效時這一輪比過沒換 → 當場顯示（不等 3 秒）；之後不補看（12 秒內不再藏）', async () => {
+  const env = limEnv();
+  await limFollow(env);
+  const ov = ovOf(env);
+  await untilRound(env);
+  let hideT = null;
+  const j = jitter(env);
+  for (let i = 0; i < 500 && hideT === null; i++) { j(i); await pump(env, 1); if (!shown(ov)) hideT = env.t; }   // 逾期 → 藏起來
+  assert.deepEqual(holdsOf(env), [['lapse', 1]]);
+  let backT = null;
+  await pump(env, 60, { before: () => { if (backT === null && shown(ov)) backT = env.t; } });
+  assert.ok(backT !== null && backT - hideT < us.FOLLOW_HOLD_MS, `沒換 → 當場顯示，不等 3 秒：${backT - hideT}`);
+  const n = env.requests.length;
+  assert.equal(await pumpHid(env, 720, ov), 0, '顯示回來之後不補看');
+  assert.deepEqual(env.requests.slice(n), []);
+});
+
+test('只拍閱讀器容器 [53]：基準圖——第 5 張限制路的紀錄進來後最舊那張的基準圖放掉，它只露出一部分時沒有判定（藏起來）、其他張照常比；紀錄收掉時基準圖放掉', async () => {
+  const env = limEnv();
+  const nav = env.dom.document.createElement('div');
+  nav.rect = rectAt(0, 0, 1200, 800);
+  env.dom.body.appendChild(nav);
+  const wrap = env.dom.document.createElement('div');
+  wrap.css = { pointerEvents: 'none' };
+  wrap.rect = rectAt(0, 0, 1200, 800);
+  env.dom.body.appendChild(wrap);
+  const at = [[0, 0], [600, 0], [0, 400], [600, 400]];
+  const cvs = at.map(([l, t], i) => addCanvas(env, { rect: rectAt(l, t, 590, 390), w: 885, h: 585, content: `q${i}`, tainted: true, css: { pointerEvents: 'none' }, parent: wrap }));
+  env.at = () => [nav, env.dom.body, env.dom.html];
+  hideBall(env);
+  await tabGo(env);
+  await tabDoneAll(env);
+  frame(env);
+  assert.deepEqual(env.by('img-capture').map((d) => d.via), ['lim', 'lim', 'lim', 'lim']);
+  const refOf = (label) => env.dom.ctl.toBlobs.find((b) => b.canvas.content === `tab:${label}`).canvas;
+  assert.ok(['q0', 'q1', 'q2', 'q3'].every((q) => refOf(q).width > 0), '四張都留著基準圖');
+  // 第五張：疊在閱讀區中間、比其他張大一點（候選照面積取前 4 張；在閱讀區裡，跟讀照常翻）
+  cvs.push(addCanvas(env, { rect: rectAt(300, 200, 600, 400), w: 900, h: 600, content: 'q4', tainted: true, css: { pointerEvents: 'none' }, parent: wrap }));
+  await pump(env, 80);
+  await autoDone(env, 80);
+  assert.equal(env.by('img-capture').length, 5);
+  assert.ok(refOf('q4').width > 0);
+  const gone = ['q0', 'q1', 'q2', 'q3'].filter((q) => refOf(q).width === 0);
+  assert.equal(gone.length, 1, `放掉一張：${gone}`);
+  const old = Number(gone[0].slice(1));
+  const keep = [0, 1, 2, 3].find((i) => i !== old);
+  // 最舊那張與另一張各自往上挪出視窗一半（只露出一半）
+  for (const i of [old, keep]) cvs[i].rect = rectAt(at[i][0], -195, 590, 390);
+  await pump(env, 80);
+  const ovs = part(env, 'ov');
+  const ovOld = ovs.find((o) => o.style.props.left === `${at[old][0]}px` && o.style.props.top === '0px' && Math.round(parseFloat(o.style.props.height)) === 195 && !shown(o));
+  assert.ok(ovOld, '最舊那張沒有基準圖：沒有判定 → 藏起來');
+  assert.equal(ovs.filter((o) => Math.round(parseFloat(o.style.props.height)) === 195 && shown(o)).length, 1, '另一張有基準圖：比同一截、沒換 → 照常顯示');
+  assert.deepEqual(env.by('img-clear'), []);
+  // 收掉：基準圖放掉
+  cvs[4].remove();
+  await pump(env, 5);
+  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['removed']);
+  assert.equal(refOf('q4').width, 0, '收掉時基準圖放掉');
+});
+
+test('只拍閱讀器容器 [54]：退回時已貼的譯圖——顯示著的全部藏起來，之後照舊路 3 秒＋2／5／10 秒補看、沒有請求；已經藏著的不再藏一次（不重新計時）', async () => {
+  {
+    const env = limEnv();
+    await limFollow(env, { lefts: [52, 600] });
+    const ovs = part(env, 'ov');
+    assert.equal(ovs.filter(shown).length, 2);
+    env.scr.silent = true;   // 看門狗退回（解除不受影響）
+    const n = env.requests.length;
+    const seq = [];
+    let prev = '';
+    let dropT = null;
+    let backT = null;
+    await pump(env, 1100, { before: () => {
+      const s = ovs.map((o) => (shown(o) ? 1 : 0)).join('');
+      if (s !== prev) seq.push(s);
+      prev = s;
+      if (dropT === null && limDrops(env).length) dropT = env.t;
+      if (dropT !== null && backT === null && s === '11') backT = env.t;
+    } });
+    assert.deepEqual(limDrops(env).map((d) => d.why), ['silent']);
+    assert.deepEqual(seq, ['11', '00', '11', '00', '11', '00', '11', '00', '11'], '退回 → 藏 → 3 秒後顯示 → 2／5／10 秒補看');
+    assert.ok(backT - dropT >= us.FOLLOW_HOLD_MS, String(backT - dropT));
+    assert.deepEqual(env.requests.slice(n), []);
+    assert.deepEqual(env.by('img-clear'), []);
+  }
+  {
+    // 一直在動：3 秒時已經藏起來；9 秒退回 moving 時不再藏一次 → 舊路照「藏起來的時刻」算 3 秒，退回後不到 3 秒就顯示回來
+    const env = limEnv();
+    await limFollow(env);
+    const ov = ovOf(env);
+    let dropT = null;
+    let backT = null;
+    await pump(env, 700, { before: (i) => {
+      if (dropT === null) { wiggle(env)(i); if (limDrops(env).length) dropT = env.t; }
+      if (dropT !== null && backT === null && shown(ov)) backT = env.t;
+    } });
+    assert.deepEqual(holdsOf(env), [['moving', 1]]);
+    assert.deepEqual(limDrops(env).map((d) => d.why), ['moving']);
+    assert.ok(backT !== null && backT - dropT < us.FOLLOW_HOLD_MS, `不重新計時：${backT - dropT}`);
+    assert.deepEqual(env.by('img-clear'), []);
+  }
 });
 
 // [22] 等同性：既有的分頁畫面與跟讀 tab 測試（tabTest 登記的）在有 RestrictionTarget 的環境下用參數再跑一輪——
