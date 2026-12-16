@@ -64,22 +64,22 @@
 ## 涉及檔案
 
 - `yakuru/userscript/translate.user.js`
-  - 純邏輯段（約 5649–5747）：`tabCropRect` 加可省略的原點參數；新增純函式 `tabLimDims`；常數 `TAB_LIM_TRIES`（5）、`TAB_ISO_READD`（3）、`TAB_PART_MIN`（0.4）、`TAB_REF_KEEP`（4）、`TAB_PING_MS`（100）、`TAB_MOVE_MAX`（3 × `FOLLOW_HOLD_MS`）。
+  - 純邏輯段（約 5649–5747）：`tabCropRect` 加可省略的原點參數；新增純函式 `tabLimDims`；常數 `TAB_LIM_TRIES`（5）、`TAB_ISO_READD`（3）、`TAB_PART_MIN`（0.4）、`TAB_REF_KEEP`（4）、`TAB_PING_MS`（100）、`TAB_MOVE_MAX`（3 × `FOLLOW_HOLD_MS`）、`TAB_STALL_MS`（500）。
   - 圖片模組 `startImage`（12095–14420）：
     - 狀態宣告（12147–12156）
     - `srcChanged`（12416）、`drop`（12450）、`tick`（12490）
     - `send`（12792；tab 紀錄的欄位在 12832 記下）
     - `followEnd`（13471）、`followTick`（13727）、`followOne`（13776）、`followHold`（13828）、`followPeek`（13843）
     - `tabStop`（14003）、`tabCleanup`（14021）、`onTabAct`（14038）、`watchTab`（14067）
-    - `tabCapture`（14114）、`tabRecheck`（14146）、`tabGrab`（14226）、`tabCut`（14331）、`tabPeek`（14342）
-    - 新增的 `lim*` 函式與 `tabGrabLim`、`tabTargetOf`
+    - `tabCapture`（14114）、`tabRecheck`（14146）、`tabHide`、`tabGrab`（14226）、`tabCut`（14331）、`tabPeek`（14342）、`sigOf`（多一個可省略的「只縮來源的這一塊」參數）
+    - 新增的 `lim*` 函式（含 `limSince`、`limJudgeAll`／`limJudge`、`limValid`、`limHoldAll`）與 `tabGrabLim`、`tabTargetOf`、`markHits`、`holdStyle`、`refKeep`／`refDrop`
   - 版號：第 4 行 `@version`、第 33 行 `VERSION`。不動 `[shell-begin]`～`[shell-end]`。
 - `yakuru/package.json`：version。
 - `yakuru/settings.html` 第 2322 行一帶：分享分頁用法的三語文字（包 2）。
 - 測試：
   - `yakuru/test/userscript-image.test.js`：`makeEnv`（520）、假 `getComputedStyle`（566–570）、`makeDom` 的假 `<video>`（364–372）、`tabEnv`／`tabSnap`／`tabDraw`（3371–3450），以及新測試。
   - `yakuru/test/settings-i18n.test.js`：7290–7301（包 2）。
-  - 版號樣本：`userscript-static:87、282–283`、`userscript-browser:504`、`userscript-google:13–14`、`userscript-image:1215、1226`、`userscript-live:2333`、`userscript-plamo:67`、`userscript-script-gate:32、58`。
+  - 版號樣本：`userscript-static:87、282–283`、`userscript-browser:504`、`userscript-google:13–14`、`userscript-image:1215、1226`、`userscript-live:2333`、`userscript-plamo:67`、`userscript-script-gate:32、58`。載入器測試 `userscript-browser`、`userscript-webpage-browser` 裡當「比安裝版新的覆蓋版」的樣本照以往做法順移一版（0.15.79→0.15.80、0.15.80→0.15.81），安裝版本身的樣本 `data-imt-userscript` 改成 0.15.79。
 
 ## 步驟（分階段）
 
@@ -109,6 +109,8 @@
 3. 在留下的祖先裡一律挑**最外層**的。它是不是堆疊環境只決定要不要寫 `isolation`（0.2），不影響挑哪一個。
 4. 一個都沒有就回 `null`，理由 `notarget`，這一次擷取照舊路走，不計次。頁面被捲到候選不整個在視窗內也是 `notarget`；下一次擷取再試。
 
+選容器之前（`limTargetFor`）先看支援（0.4）；支援但這條串流的 `<video>` 還沒通知過任何一格（`t.vfcSeen`：標記段或 `onLimFrame` 的回呼被呼叫過才設）→ 理由 `novfc`，不呼叫任何限制的 API、不計次、不設不再試，這一次照舊路，之後的擷取再看一次。理由：建立與解除都只能靠新的一格的通知確認；有 `requestVideoFrameCallback` 卻不通知時，建立會等不到影格而退回、解除也確認不了而停掉分享。
+
 **為什麼挑最外層。** 會隨翻頁移動的是「每頁的外包層」和「整條橫向軌道」：
 - 前者整個在視窗內，「最近、整個在視窗內」的規則會誤選它。
 - 後者比視窗寬，(a) 自動排除。
@@ -117,7 +119,7 @@
 
 **和 `followRootOf` 的關係。** 兩者不共用。`followRootOf` 只給 `followGone` 判斷閱讀器還在不在：多個 anchor 時取組合樹上最近的共同祖先；一個 anchor 時往上走、取第一個有兩個以上子元素的祖先。它可能正好是每頁外包層或軌道。限制目標只掛在串流上（`t.lim.target`）。
 
-**選錯會被狀態檢查接住。** 目標的規則是猜的；接住它的是三道狀態檢查：建立時影格要合格（0.4）；每 `PAGE_SIG_MS` 的 `limCheck` 發現看得到的元素不在目標裡就退回（0.5）；拿不到判定的紀錄照舊路藏起來（0.6）。
+**選錯會被狀態檢查接住。** 目標的規則是猜的；接住它的是四道狀態檢查：建立時影格要合格（0.4）；每 `PAGE_SIG_MS` 的 `limCheck` 發現看得到的元素不在目標裡就退回（0.5）；取樣時跟讀要看的頁整張看得到卻不在目標裡（例如跨頁的另一半掛在別的外包層、不在閱讀區所以 `limCheck` 不看它）也退回（0.5）；拿不到判定的紀錄照舊路藏起來（0.6）。
 
 **疊層一定在目標外。**
 - 圖片宿主只有 `ensureHost` 掛在 `<html>`，沒有任何地方會把它搬進網站容器。
@@ -160,7 +162,9 @@
   - 還沒有 `since`：呼叫 `limPing`，回傳不是 0 就記成 `since`（自己開始等之後的第一個 ping）。
   - 已經有 `since`、還沒等到合用的影格，而最近一次 ping 已超過 `TAB_PING_MS` → 再呼叫 `limPing`。沒有回應、或有回應但那一格不合用（例如大小還是舊的），都照這個間隔重發。
   - `since` 不跟著重發往後推。
+- **頁面沒在畫的那一格不算（`TAB_STALL_MS`，500 ms）。** 分頁切到背景、視窗最小化、鎖定螢幕時動畫幀停掉，回來的第一格和上一格可能隔好幾秒。單一格動畫幀和上一格隔超過 `TAB_STALL_MS`：限制的每一個等待（`limWait`、建立、`tabGrabLim`、`limOff`、一輪取樣的看門狗）與「一直在動」「有效判定逾期」的累計都不算這一格，從這一格重新起算（`limSince`）；需要的話照 `TAB_PING_MS` 重新 ping。不因此退回、計次或停分享。舊路的等待不變。依據：看得見的頁面動畫幀至少每秒 2 格；門檻比 `TAB_FRAME_MS` 短，一格停頓就算，不會先被當成等滿。
 - **新鮮度只用 `captureTime`，對 `since` 比。** 影格 `cap > since` 才算這次等待開始之後拍的。不可以對最近一次 ping 比：每次重發都會把門檻往後推，串流約 30 fps 時可能永遠對不上。`expectedDisplayTime` 不用。建立時第一格沒有數值型的 `captureTime` → 理由 `nocapt`（0.4）。
+  - 唯一的例外是解除（`limOff`）：要解除的串流可能就是因為 `nocapt` 建立失敗的那一條，影格不帶 `captureTime`。這時改看「`since` 之後又通知了新的一格」（`onLimFrame` 記的格數），再加上四角標記都讀得到（限制中的影格讀不到標記），兩個都成立才算解除完成。
 - **等影格的地方一律自己 ping。** 不假設頁面會自己重畫：解除後、捲動停下後的靜止頁面不會補出新格。
 - **用的那一格要是畫在 `<video>` 上的那一格。** 裁切前再確認 `video.videoWidth／videoHeight` 和 `t.vf` 的寬高相同；不同（又來了一格）就等下一格動畫幀。
 
@@ -171,9 +175,9 @@
   ```js
   const limFrom = (() => { try { return typeof RestrictionTarget !== 'undefined' && RestrictionTarget && typeof RestrictionTarget.fromElement === 'function' ? RestrictionTarget.fromElement.bind(RestrictionTarget) : null; } catch (_) { return null; } })();
   ```
-- 執行時另外要 `typeof track.restrictTo === 'function'`、`typeof video.requestVideoFrameCallback === 'function'`。缺任何一個就是 `unsupported`，這條串流不再試，不呼叫任何限制的 API。
+- 執行時另外要 `typeof track.restrictTo === 'function'`、`typeof video.requestVideoFrameCallback === 'function'`。缺任何一個就是 `unsupported`，這條串流不再試，不呼叫任何限制的 API。有這個函式但還沒通知過任何一格 → `novfc`（0.1）。
 
-**有上限的等待。** `limWait(promise)`：和一個數動畫幀的計時賽跑，超過 `TAB_FRAME_MS` 回 `{ timeout: true }`，否則回 `{ value }` 或 `{ error }`。`fromElement`、`restrictTo(rt)`、`restrictTo(null)` 三個 await 都經過它，所以佇列不會被一個不回的 Promise 卡死。
+**有上限的等待。** `limWait(promise)`：和一個數動畫幀的計時賽跑，超過 `TAB_FRAME_MS` 回 `{ timeout: true }`，否則回 `{ value }` 或 `{ error }`（頁面沒在畫的那一格照 0.3 重新起算）。`fromElement`、`restrictTo(rt)`、`restrictTo(null)` 三個 await 都經過它，所以佇列不會被一個不回的 Promise 卡死。
 
 **流程。** `tabGrab` 的標記段（`stage==='mark'`）四個標記都對上時，原本是拿掉標記進 `clear` 段；現在條件成立（0.1）時先進限制段（`stage='lim'`），這時宿主藏著、標記還在：
 
@@ -189,11 +193,11 @@
    - 超過 `TAB_FRAME_MS`：一格新鮮的都沒來 → `silent`（沒有堆疊環境時就是這樣）；有來但都是整頁影格 → `noeffect`；有來、不是整頁、大小不合 → `ratio`。
 5. **失敗的收尾**（有呼叫過 `restrictTo(rt)` 才需要）：`limOff(t)`（0.8），標記已經在就沿用。成功 → `limIsoOff`、依理由計次（0.8），拿掉標記進 `clear` 段，照舊路裁。`limOff` 不成 → `tabStop('limit')`，這次擷取回 `imgPageUnreadable`。
 6. **成功。** 建立 `t.lim`（見下），在一格合格的新鮮影格上同步呼叫 `read()` 並裁切（0.7），回傳帶 `via:'lim'`。標記與宿主的恢復照 `finish` 原本的 finally。實測這一段約 20 ms，這次擷取多藏的時間可以忽略。
-7. 診斷：`tab-grab` 那一行加 `lim`（`ok`／理由）、`k`、`limMs`、`tag`（目標的 tagName，不帶網址或 class）。
+7. 診斷：`tab-grab` 那一行加 `lim`（`ok`／理由）、`k`、`limMs`、`tag`（目標的 tagName，不帶網址或 class）、`limFails`。
 
-`t.lim = { target, rt, iso, isoReadds: 0, round: null, roundAt, n: 0, checkAt, geo, moveAt }`。
+`t.lim = { target, rt, iso, isoReadds: 0, round: null, roundAt, n: 0, checkAt, geo, moveAt, prevAt, paused, sampling, idle: 0, lapse: false, moveHeld: false, sum }`（`idle`＝最近一輪完成之後累計的靜止時間；`lapse`／`moveHeld`＝這一段已經因判定逾期／一直在動把譯圖藏過；`sampling`＝取樣時刻那一格的倍率、V 與逐張判定；`sum`＝上一輪判定的摘要）。
 
-**`tabGrab` 的回傳。** `{ frame: { c, w, h }, at, via }`，`via` 是 `'full'`（舊路）或 `'lim'`。`tabCapture` 把 `via` 帶在結果裡，`via==='lim'` 時也帶出送出去的那張 canvas（`ref`，0.6），不 release；`send`（12832）把它們記成 `ent.sigVia`、`ent.ref`，`via==='lim'` 時設 `ent.limOkAt`。`send` 因為 `!live()` 丟掉結果時要 release `ref`。
+**`tabGrab` 的回傳。** `{ frame: { c, w, h }, at, via }`，`via` 是 `'full'`（舊路）或 `'lim'`。`tabCapture` 把 `via` 帶在結果裡，`via==='lim'` 而且編碼成功時也帶出送出去的那張 canvas（`ref`，0.6），不 release；`send`（12832）把它們記成 `ent.sigVia`、`ent.ref`（經 `refKeep`），`via==='lim'` 時設 `ent.limOkAt`（`performance.now()`，見 0.5 的有效判定），並清掉 `ent.limChanged`。`send` 因為 `!live()` 丟掉結果時要 release `ref`。
 
 **限制段進行中的中斷**（按 Alt+P 還原、track ended、全螢幕、模組出錯）：都會走 `tabGrab` 的 `finish`。`finish` 多做一件事：這次擷取呼叫過 `restrictTo(rt)` 而還沒確認解除時，`limIsoOff`，並在 `tab === t` 而且軌道還活著時發一次 `limOff`、存成 `t.unlim`（0.8）。標記、懸浮球、宿主 z-index 照原本的 finally 還原。
 
@@ -203,21 +207,22 @@
 
 **`limRound(rafNow)`**：限制生效時由 `tick` 每格動畫幀呼叫（取代 `tick` 裡的 `followTick()`）。
 
-1. **量幾何。** 記下 `innerWidth`、`innerHeight`、V（目標方框 ∩ 視窗）、每張 tab 紀錄（`phase!=='idle'`）的內容區方框。和上一格動畫幀比，任一邊差 1 px 以上（同 `followSame`）就是**在動**。
+1. **量幾何。** 記下 `innerWidth`、`innerHeight`、V（目標方框 ∩ 視窗）、每張 tab 紀錄（`phase!=='idle'`）的方框。和上一格動畫幀比，任一邊差 1 px 以上（同 `followSame`）就是**在動**。這一格和上一格隔超過 `TAB_STALL_MS`（0.3）：進行中的一輪、「一直在動」都從這一格重新起算，這一格不算進有效判定的累計。
 2. **在動時**：
    - 不開新的一輪；進行中的一輪作廢（`lim.round = null`）。
    - 看門狗不計時，不因為等不到影格或影格大小不合而退回。
    - 已有的有效判定不逾期（凍結）。
    - 每 `PAGE_SIG_MS` 仍跑一次不取鍵的 `followTick`（和 `limCheck` 回 `'pause'` 時相同，見第 3 步），所以 `followGone`、全螢幕檢查、讀得到的候選照常。
-   - 連續在動超過 `FOLLOW_HOLD_MS`：done 的 tab 紀錄照「沒有判定」處理一次（0.6，包 2），停下後一輪內補判。
+   - 連續在動超過 `FOLLOW_HOLD_MS`：done 而且顯示著的 tab 紀錄照「沒有判定」藏起來一次（`limHoldAll`，診斷 `tab-lim-hold why:moving`；已經藏著的不再藏），停下後一輪內補判、沒換就顯示回來。停下後再連續動超過 `FOLLOW_HOLD_MS` 會再處理一次。
    - 連續在動超過 `TAB_MOVE_MAX`（＝3 × `FOLLOW_HOLD_MS`）→ `limDrop('moving')`，計次。它代打的狀態是「這個頁面的版面不會停下來」；這種頁面回舊路後行為和 0.15.78 相同。
 3. **距上一次 `limCheck` ≥ `PAGE_SIG_MS`**：跑 `limCheck`（它只看結構與方框、不需要影格，在動時也跑）。回退回理由 → `limDrop(理由)`；回 `'pause'`、或這時在動 → 不開新的一輪，改跑一次不取鍵的 `followTick`（下面）。
 4. **靜止、沒有進行中的一輪、距上一輪完成 ≥ `PAGE_SIG_MS`** → 開一輪：`lim.round = { at: rafNow, since: 0, still: 0 }`。
 5. **進行中的一輪**（靜止時）：
    - 照 0.3 等影格：還沒有 `round.since` 就呼叫 `limPing` 取得；沒有回應、或有回應但那一格大小還是舊的（對不上 V×k），照 `TAB_PING_MS` 重發，等大小對上。
    - **取樣時刻**＝這一格動畫幀同時符合：`round.since` 之後 V 與各紀錄方框都沒再變、`t.vf.cap > round.since`、`tabScale(t.vf.w, t.vf.h, V.w, V.h)` 兩軸一致（得到這一格的 k）、`<video>` 上的就是這一格（0.3）。
-   - 在取樣時刻統一做：所有已送出的 tab 紀錄的判定（0.6，包 2）、取鍵的 `followTick`。做完 `lim.roundAt = rafNow`、`lim.n++`、`lim.round = null`。
-6. **看門狗**：這一輪開始後累計的靜止時間超過 `TAB_FRAME_MS` 還沒有取樣時刻 → `limDrop('silent')`。重發不重新計時。生效中的大小不合不另外算 `ratio`：在動時不計時；靜止後影格大小一直對不上 V×k，算在這裡。
+   - 在取樣時刻統一做，順序固定：先逐張判定所有已送出的 tab 紀錄（`limJudgeAll`，0.6），再跑取鍵的 `followTick`（`tabPeek` 對判定時裁過的元素直接用同一個鍵，不再裁一次）。做完 `lim.roundAt = rafNow`、`lim.idle = 0`、`lim.n++`、`lim.round = null`。
+   - 這一輪跟讀要看的頁（整張看得到的候選，含靠並排規則進來的跨頁另一半）不在目標子樹裡或不在 V 裡：`tabPeek` 不給鍵並記下，這一輪做完就 `limDrop('outside')`。限制後的影格永遠看不到它，不退回的話那一頁永遠不翻；`limCheck` 的 `outside` 只看閱讀區裡的候選，接不到它。
+6. **看門狗**：這一輪開始後累計的靜止時間超過 `TAB_FRAME_MS` 還沒有取樣時刻 → `limDrop('silent')`。重發不重新計時；頁面沒在畫的那一格照 0.3 重新計時。生效中的大小不合不另外算 `ratio`：在動時不計時；靜止後影格大小一直對不上 V×k，算在這裡。
 
 **跟讀的取樣由 `limRound` 帶動。** 限制生效時 `followTick` 不照自己的節流跑，每 `PAGE_SIG_MS` 最多跑一次，只在兩個時刻：
 - 取樣時刻：取鍵。`tabPeek` 只在這時回鍵（其他時候回 `null`），所以每一個鍵都來自「這一輪開始等之後拍的影格」。
@@ -234,18 +239,18 @@
 
 第 5 步排在第 6 步之前：目標整個移出畫面、新頁出現在別的容器裡時，V 是空的，但 `outside` 會先成立，不會靜靜停住。
 
-**有效判定**＝`ent.limOkAt >= lim.roundAt`（最近完成的那一輪拿到「沒換」，或這張是在那之後用限制路擷取的），而且最近一輪沒有逾期：`lim.roundAt` 之後累計的**靜止**時間 ≤ `PAGE_SIG_MS + TAB_FRAME_MS`。譯圖在限制期間能持續顯示、能忽略使用者動作，條件都是這一個。
+**有效判定**（`limValid`）＝限制生效中、`ent.limOkAt >= lim.roundAt`（最近完成的那一輪拿到「沒換」，或這張是在那之後用限制路擷取、送出的），而且最近一輪沒有逾期：`lim.idle`（`lim.roundAt` 之後累計的**靜止**時間，在動與頁面沒在畫的格不算）≤ `PAGE_SIG_MS + TAB_FRAME_MS`、這一段還沒判過逾期。譯圖在限制期間能持續顯示、能忽略使用者動作，條件都是這一個。
 
-**判定逾期的當下就處理。** 累計靜止時間超過 `PAGE_SIG_MS + TAB_FRAME_MS` 而沒有完成的一輪（例如動動停停、每段靜止都短到一輪做不完，看門狗每段都重新計時而不會觸發）：逾期當下就照「沒有判定」處理那一張（0.6，包 2）——跟讀中而且疊層在的 → `followHold`；已經 held 的不重複。
+**判定逾期的當下就處理。** 累計靜止時間超過 `PAGE_SIG_MS + TAB_FRAME_MS` 而沒有完成的一輪（例如動動停停、每段靜止都短到一輪做不完，看門狗每段都重新計時而不會觸發）：逾期當下就把 done 而且顯示著的 tab 紀錄照「沒有判定」藏起來（`limHoldAll`，診斷 `tab-lim-hold why:lapse`；已經藏著的不重複），一段只做一次，下一輪完成時清掉。V 是空的（暫停）時同樣累計、同樣會逾期。
 
-**「等不到影格」和「沒生效」怎麼分。** 每一輪都親手製造重畫，所以靜止時「一直沒有影格」只會是管線壞了或目標不合格，不會是頁面靜止。V 是空的時不開新的一輪，不算失敗。
+**「等不到影格」和「沒生效」怎麼分。** 每一輪都親手製造重畫，所以靜止時「一直沒有影格」只會是管線壞了或目標不合格，不會是頁面靜止。V 是空的時不開新的一輪，不算失敗；擷取與裝上前再驗（`tabGrabLim`）遇到 V 是空的也不等影格：當場呼叫 `read()`，回提示鍵照提示鍵收尾（再驗：元素動過＝`changed`；擷取：不是整張看得到＝`imgTabPartly`），回得出方框＝元素看得到卻不在 V 裡＝`limDrop('outside')`、改走舊路。
 
 #### 0.6 逐張判定、部分可見、跨路
 
-**逐張判定**（包 2；取樣時刻，對每一張已送出的 tab 紀錄）。元素的內容區方框 b 和 V 相交，看得到的比例 `vis`＝(b ∩ 祖先裁切 ∩ V) 的面積 ÷ b 的面積：
+**逐張判定**（`limJudgeAll`／`limJudge`；取樣時刻，對每一張已送出的 tab 紀錄：等結果中的與 done 的）。元素的內容區方框 b 和 V 相交，看得到的比例 `vis`＝(b ∩ 祖先裁切 ∩ V) 的面積 ÷ b 的面積：
 
 1. 元素不在目標子樹裡 → 沒有判定（看得到夠多的已經被 `limCheck` 的 `outside` 接住）。
-2. **整張看得到**（各邊容許 `TAB_FULL_TOL`）→ 整張裁（0.7）、算簽章，和 `ent.sig` 比：
+2. **整張看得到**（同 `tabPeek`：`tabFullyVisible` 而且內容區在 V 裡，各邊容許 `TAB_FULL_TOL`）→ 整張裁（0.7）、算簽章，和 `ent.sig` 比：
    - 一片同色而 `ent.sig` 不是 → **換了**；`pageSigChanged(鍵, ent.sig)` → **換了**；否則**沒換**。
    - `ent.sigVia !== 'lim'` 時照下面的跨路規則。
 3. **`TAB_PART_MIN` ≤ `vis` < 1**，而且這張有基準圖 `ent.ref`、`ent.sigVia === 'lim'` → 從影格裁看得到的那一截；把 `ent.ref` 裁成同一截（照元素方框裡的比例換算到基準圖的像素）；兩截各自 `sigOf` 成 32×32，用 `pageSigChanged` 比。
@@ -254,9 +259,11 @@
 4. **`vis` < `TAB_PART_MIN`** → 沒有判定。
 
 結果：
-- **沒換** → `ent.limOkAt = now`。
-- **換了** → `ent.limChanged = true`；`srcChanged` 看到它回 `true`，`check` 接著 `drop(ent, 'swapped')`。翻頁後約半秒內拿掉，同讀得到的 canvas。done 和已送出等結果中的都適用。
-- **沒有判定**：done 而且還沒藏的 → `followHold(ent, now)`；已經 held 的不再呼叫（不刪 `follow.last`）；已送出等結果中的不動（裝上前由 `tabRecheck` 再驗）。這保證「顯示著的譯圖每一輪都驗過」。
+- **沒換** → `ent.limOkAt = now`；藏著的（held）當場 `followShow`，不等滿 `FOLLOW_HOLD_MS`。顯示回來放在判定這一步做（不靠 `followOne` 的 held 分支），因為只露出一部分的元素不一定是跟讀的候選。
+- **換了** → `ent.limChanged = true`；`srcChanged` 看到它就回 `true`（不論限制還在不在：它只會在限制路的取樣時被設），下一格的 `check` 接著 `drop(ent, 'swapped')`。翻頁後約半秒內拿掉，同讀得到的 canvas。done 和已送出等結果中的都適用。同一格裡 `followOne` 先記下這一輪的鍵（`follow.last`），收掉之後緊鄰的下一輪鍵一樣就算穩定、照常翻新的一頁。
+- **沒有判定**：done 而且還沒藏的 → `followHold(ent, now)`；已經 held 的不再呼叫；已送出等結果中的不動（裝上前由 `tabRecheck` 再驗）。這保證「顯示著的譯圖每一輪都驗過」。
+- 每輪判定的摘要（`same`／`changed`／`none`／`part` 各幾張；`part`＝只露出一部分比的）和上一輪不同時記一行診斷 `tab-lim-judge`。
+- 限制生效時 `followOne` 對已送出的 tab 紀錄不看鍵、不補看（顯示或藏起來都由上面的判定決定）；`followPeek` 開頭 `t.lim` 在就 return。
 
 **`TAB_PART_MIN = 0.4` 的依據**（`elcap2` M7，比法「基準圖裁成同一截」，`pageSigChanged` 的格子門檻是 16）：
 
@@ -272,12 +279,12 @@
 
 **部分可見只用在比對**（取樣時刻的判定、`srcChanged`、held 分支）。擷取（`tabGrabLim`）與裝上前再驗（`tabRecheck`）仍要整張看得到，規則不變。跟讀找新頁的候選（還沒有紀錄的元素）也只在整張看得到時取鍵。
 
-**基準圖 `ent.ref`。** 限制路擷取成功時，除了 `ent.sig`，留下送出去的那張 canvas。只留最近 `TAB_REF_KEEP`（4）張 tab 紀錄的基準圖（一個見開 2 張，留一倍餘量）；第 5 張進來時 release 最舊那張的 `ref`、設成 `null`。紀錄被 `drop` 時一起 release。
+**基準圖 `ent.ref`。** 限制路擷取成功時，除了 `ent.sig`，留下送出去的那張 canvas（`refKeep`）。只留最近 `TAB_REF_KEEP`（4）張 tab 紀錄的基準圖（一個見開 2 張，留一倍餘量）；第 5 張進來時 release 最舊那張的 `ref`、設成 `null`（它之後只露出一部分時沒有判定）。紀錄被 `drop`、重按「譯」（`activate`）、基準換成整頁路的（舊路 held 分支的跨路換基準）時一起 release（`refDrop`）。比對用的兩截：影格那一截直接從 `<video>` 縮成 32×32，基準圖那一截照「看得到的部分在內容區裡的比例」換算到基準圖的像素再縮成 32×32（`sigOf` 的「只縮來源的這一塊」參數）。
 
 **跨路**（兩個方向同一條規則）。每張紀錄記 `ent.sigVia`（`'full'`／`'lim'`）。這一路的鍵和基準不同路時：
 - 拿這一路的鍵和原本的 `ent.sig` 比。判成換了 → 照換了處理。
-- 判成沒換：記下 `ent.xSame = 這一輪的編號`；緊鄰的上一輪也是跨路沒換（限制路看 `lim.n`、舊路看 `follow.round`）→ 把 `ent.sig` 換成這一路的鍵、`ent.sigVia` 改成這一路；換成 `'lim'` 時這一格的裁切也留成 `ent.ref`。
-- 換基準之前，跨路的「沒換」不算有效判定（照沒有判定處理）。
+- 判成沒換：記下 `ent.xSame = 這一輪的編號`；緊鄰的上一輪也是跨路沒換（限制路看 `lim.n`、舊路看 `follow.round`）→ 把 `ent.sig` 換成這一路的鍵、`ent.sigVia` 改成這一路；換成 `'lim'` 時這一格的裁切也留成 `ent.ref`，換成 `'full'` 時放掉 `ent.ref`。
+- 換基準之前，跨路的「沒換」不算有效判定（照沒有判定處理）。限制路每一輪都判已送出的紀錄（含等結果中的），所以整頁路拍的紀錄在建立限制後兩輪內就換成限制路的基準；翻好、顯示著的那張在第一輪會藏起來，緊鄰的下一輪顯示回來（約半秒）。
 - `tabRecheck` 跨路：照比，沒換就裝、換了就不裝；不換基準。
 - 已知代價：DPR1 時兩路裁切差一列，14 頁裡 5 頁跨路會被判成換了。所以每次換路（建立之後才出現的舊路紀錄、退回、重建）可能多翻一次，方向安全。正常流程（跟讀開著的第一次擷取就建立限制）所有紀錄都是 `'lim'`，不跨路。
 
@@ -291,14 +298,14 @@
 #### 0.8 退回、解除、計次、跟讀結束
 
 **理由。**
-- 建立時：`unsupported`、`notarget`、`reject`、`timeout`、`silent`、`noeffect`、`ratio`、`nocapt`、`iso`。
+- 建立時：`unsupported`、`novfc`、`notarget`、`reject`、`timeout`、`silent`、`noeffect`、`ratio`、`nocapt`、`iso`（另有程式出錯的 `error`，計次）。
 - 生效中：`gone`、`host`、`iso`、`silent`、`outside`、`moving`。
 - 分享的不是這個分頁：舊路的標記段先 `tabStop('wrong')`，不會進限制。
 
 **解除限制用串流上的狀態把關：`t.unlim`。**
-- `limOff(t)`：`limWait(track.restrictTo(null))`。成功後把宿主的 z-index 暫時提到最高（同 `tabHide` 的寫法，但不藏疊層與懸浮球），放四角標記（標記已經在就沿用），照 0.3 ping、沒回應就重發，等一格同時符合：`cap > since`、`tabScale(videoW, videoH, 當下的 innerWidth, innerHeight)` 兩軸一致、四角標記都讀得到。拿到就拿掉 ping 元素、停 `onLimFrame`。
+- `limOff(t)`：`limWait(track.restrictTo(null))`。成功後把宿主的 z-index 暫時提到最高、懸浮球的宿主藏起來（同 `tabHide` 的寫法，但不藏疊層：懸浮球和提高後的圖片宿主同層，會蓋住四角標記），放四角標記（擷取中已經在的那一組還連著就沿用；被擷取收尾拿掉了就自己放一組、從頭等），照 0.3 ping、沒回應就重發，等一格同時符合：這次等待之後拍的（0.3；不帶 `captureTime` 的串流看 `since` 之後又來了新的一格）、`tabScale(videoW, videoH, 當下的 innerWidth, innerHeight)` 兩軸一致、四角標記都讀得到。拿到就拿掉 ping 元素、停 `onLimFrame`，診斷 `tab-unlim ok:true`。
   - **每一步先確認串流還是這一條**：`restrictTo(null)` 回來後、放標記前、每次等影格的回呼，都先看 `tab === t` 而且軌道沒結束；不成立就立刻結束，不 `tabStop`（串流已經停了或換了；ping 元素與 `onLimFrame` 由停串流時的 `limEnd` 收）。
-  - **收尾在 finally**：不論成功、失敗、中途結束，都拿掉自己放的標記、還原自己改的宿主 z-index。只還原自己改的：記下改之前的值與自己寫的值，宿主的 z-index 已經不是自己寫的（被新的擷取改過）就不動；沿用的標記不是自己放的，不拿。
+  - **收尾在 finally**：不論成功、失敗、中途結束，都拿掉自己放的標記、放開自己改的宿主 z-index 與懸浮球樣式；沿用的標記不是自己放的，不拿。宿主 z-index 與懸浮球的 `display` 由擷取（`tabHide`）和解除（`limOff`）共用一份計數式的暫改（`holdStyle`）：同一項記一份「改之前的值」，每個呼叫端各自放手，最後一個放手的才寫回原值——舊串流的解除還沒做完、新串流已經在擷取時，誰先結束都不會把另一個還在用的改回去，全部結束後回到最初的值。
   - 不比限制前的整頁尺寸：使用者隱藏分享列、改視窗大小、開側邊欄後尺寸本來就不同，而且會被串流尺寸上限截住。
   - 被拒、逾時、`TAB_FRAME_MS` 內等不到這樣的一格 → 軌道狀態不明 → `tabStop('limit')`（`tab === t` 時）。`tabStop` 的跟讀結束條件把 `'limit'` 加進清單（14014），跟讀結束、懸浮球旁提示 `imgFollowOff`（既有訊息）。
 - 整件事存成 `t.unlim`（Promise），完成後設回 `null`。同一條串流同時只有一個 `t.unlim`：已經有就沿用，不重複發。
@@ -309,14 +316,14 @@
 2. `why === 'outside'` 才把目標加進 `t.limBan`；依理由計次（下）；診斷 `tab-lim-drop`（理由、`t.limFails`）。
 3. `t.unlim = t.unlim || limOff(t)`。
 4. 已貼的譯圖：
-   - done 的 tab 紀錄一律 `followHold(ent, now)`（已經 held 的不再呼叫），等於「使用者剛動過」。舊路從這一刻起照 3 秒加 2／5／10 秒補看的規則確認底下有沒有換。理由：最後一次有效判定到退回之間，最長有 `PAGE_SIG_MS`＋`TAB_FRAME_MS` 的靜止時間沒看到底下，這段時間的使用者動作可能被忽略了。
+   - done 的 tab 紀錄一律 `followHold(ent, now)`（已經 held 的不再呼叫），等於「使用者剛動過」。舊路從這一刻起照 3 秒加 2／5／10 秒補看的規則確認底下有沒有換。理由：最後一次有效判定到退回之間，最長有 `PAGE_SIG_MS`＋`TAB_FRAME_MS` 的靜止時間沒看到底下，這段時間的使用者動作可能被忽略了。已經 held 的（例如一直在動超過 `FOLLOW_HOLD_MS` 時藏起來的）不重新計時：舊路照它藏起來的那一刻算 3 秒，退回後可能不到 3 秒就比過、顯示回來（之後照常 2／5／10 秒補看）。
    - 已送出還在等結果的：裝上前由 `tabRecheck` 再驗（0.6）。
    - 還沒送出的：擷取會先等 `t.unlim` 再走舊路。
 
 **計次。**
 - 一個計數 `t.limFails`，滿 `TAB_LIM_TRIES`（5）這條串流不再試。5 是起點，階段 A 看各理由的實際分布後定。
 - 計次的理由：`reject`、`timeout`、`silent`、`ratio`、`iso`、`gone`、`host`、`outside`、`moving`。
-- 不計次：`unsupported`、`notarget`。`unsupported` 直接設 `t.limNo`。
+- 不計次：`unsupported`、`notarget`、`novfc`。`unsupported` 直接設 `t.limNo`；`novfc` 不設（之後的擷取再看一次）。
 - 建立時的 `noeffect`、`nocapt` 直接設 `t.limNo`（這條串流不再試）。
 - 沒滿時，下一次擷取的標記段之後會再試（重選目標，排除 `limBan` 與它們的內層）。只有 `outside` 會 ban，所以其他理由退回後通常會在同一個目標上重建成功。
 - 下一條串流全部重算。
@@ -331,17 +338,19 @@
 
 ### 包 1：建立、驗證、解除、看門狗、退回；擷取、再驗、跟讀取樣走限制後的軌道（不藏、不放標記）
 
-- **新增**：`limFrom`、`limWait`、`tabTargetOf`、`limStackCtx`、`limIsoOn`／`limIsoOff`、ping 元素與 `limPing`、`onLimFrame`、`tabGrab` 的限制段（0.4）、`limRound`（0.5，不含逐張判定）、`limCheck`、`limDrop`、`limOff` 與 `t.unlim`、`limRelease`、`limEnd`、`tabLimDims`、`tabCropRect` 的原點參數，常數 `TAB_LIM_TRIES`／`TAB_ISO_READD`／`TAB_PING_MS`／`TAB_MOVE_MAX`，狀態 `t.lim`／`t.unlim`／`t.limK0`／`t.limFails`／`t.limNo`／`t.limBan`／`t.ping`／`t.vf`。
+- **新增**：`limFrom`、`limWait`、`limSince`、`tabTargetOf`、`limStackCtx`、`limIsoOn`／`limIsoOff`、ping 元素與 `limPing`、`onLimFrame`、`tabGrab` 的限制段（0.4）、`limRound`（0.5，不含逐張判定）、`limCheck`、`limDrop`、`limOff` 與 `t.unlim`、`limRelease`、`limEnd`、`holdStyle`、`markHits`、`tabLimDims`、`tabCropRect` 的原點參數，常數 `TAB_LIM_TRIES`／`TAB_ISO_READD`／`TAB_PING_MS`／`TAB_MOVE_MAX`／`TAB_PART_MIN`（`limCheck` 的 `outside`）／`TAB_STALL_MS`，狀態 `t.lim`／`t.limPend`／`t.unlim`／`t.limK0`／`t.limFails`／`t.limNo`／`t.limBan`／`t.ping`／`t.vf`／`t.vfcSeen`。
 - **`tabGrab`（14226）開頭分流**：先等 `t.unlim`；`t.lim` 在時走新的 `tabGrabLim(read, live)`：
   - 不呼叫 `tabHide`、不放標記、不設 `grabEnd`（沒有要恢復的東西）。
   - 照 0.3 ping、沒回應就重發：要 `cap > since`（這次擷取開始等之後的第一個 ping）、從 `since` 之後元素方框與 V 都沒再變、大小合格的影格；在那一格同步呼叫 `read()`。
   - `read()` 回的方框所屬元素要在目標的子樹裡、方框在 V 裡（容許 `TAB_FULL_TOL`）；不符合 → `limDrop('outside')`。
   - 靜止累計超過 `TAB_FRAME_MS` → `limDrop('silent')`。`limCheck` 回退回理由 → `limDrop`。`t.lim` 已被別處收掉 → 不再 drop。這三種都接著等 `t.unlim`，然後在同一個佇列工作裡改跑舊路，使用者看到的流程不中斷。
   - 一直在動、總共等超過 `FOLLOW_HOLD_MS` → 這次擷取回 `imgTabPartly`（不退回、不計次）：跟讀自動開始的那張照 `send` 既有規則不提示、穩定後再試。
+  - V 是空的 → 不等影格，當場照 `read()` 判（0.5）。
+  - 頁面沒在畫的那一格（0.3）：靜止與總共的累計都從這一格重新起算。
   - 裁切與輸出尺寸照 0.7；回 `{ frame, at, via:'lim' }`。
 - **`tabCapture`（14114）／`send`（12832）**：帶出並記下 `via`、`ref`（0.4、0.6）；`'lim'` 時設 `ent.limOkAt`。
-- **`tabRecheck`（14146）**：`t.lim` 在時經 `tabGrabLim`；這次的 `via` 和 `ent.sigVia` 不同時照 0.6 的跨路規則比。
-- **`tabPeek`（14342）**：`t.unlim` 還在 → `null`。`t.lim` 在時：不看 `grabEnd`；只在取樣時刻回鍵；只收整張看得到的元素；裁切與輸出尺寸照 0.7；一片同色照既有規則回 `null`。
+- **`tabRecheck`（14146）**：`t.lim` 在時經 `tabGrabLim`；這次的 `via` 和 `ent.sigVia` 不同時照 0.6 的跨路規則比。`tabGrabLim` 回 `imgTabPartly`（版面一直在動、等不到靜止的一格；再驗的 `read()` 不會回這個鍵）→ 當成 `changed`（`drop(ent, 'swapped')`、跟讀清掉處理過的紀錄、停下後再翻），不當提示鍵往外傳：整張其實看得到，提示「不是整張看得到」又留著處理過的鍵，這一頁就不會再翻。
+- **`tabPeek`（14342）**：`t.unlim` 還在 → `null`。`t.lim` 在時：不看 `grabEnd`；只在取樣時刻回鍵；只收整張看得到的元素；整張看得到卻不在目標裡或不在 V 裡 → 回 `null` 並記下，這一輪做完退回 `outside`（0.5）；裁切與輸出尺寸照 0.7；一片同色照既有規則回 `null`。
 - **`tick`**：`t.lim` 在時每格呼叫 `limRound`，不直接呼叫 `followTick`（0.5）。
 - **`followOne` 第 13787 行**（我們的提示框蓋在這張上就不看）：`t.lim` 在時不需要，因為提示框不在影格裡。改成只在舊路才跳過。
 - **held 分支的跨路比對**：鍵和 `ent.sig` 不同路時照 0.6（兩個方向都是）。
@@ -352,15 +361,20 @@
 
 ### 包 2：有有效判定時不藏；每輪比對底下；部分可見也判定；設定頁文字
 
-- **逐張判定**（0.6）接進 `limRound` 的取樣時刻；基準圖 `ent.ref` 與 `TAB_REF_KEEP`、`TAB_PART_MIN`；`drop` 時 release `ref`。
-- **`srcChanged`（12416）**：`ent.kind === 'tab'`、`ent.crop` 存在而且 `t.lim` 在時，沿用原本的寬高檢查，再加 `ent.limChanged` → 回 `true`。位置動了不用管，因為每次都照現在的方框裁切。
-- **沒有判定**：照 0.6 的「沒有判定」規則；連續在動超過 `FOLLOW_HOLD_MS` 時、有效判定逾期的當下也照它處理（0.5）。
+- **逐張判定**（0.6，`limJudgeAll`／`limJudge`）接進 `limRound` 的取樣時刻（在 `followTick` 之前）；基準圖 `ent.ref` 與 `TAB_REF_KEEP`（`refKeep`／`refDrop`）、`TAB_PART_MIN`；`drop`、`activate` 時 release `ref`；`tabPeek` 直接用判定時裁過的鍵。
+- **`srcChanged`（12416）**：`ent.kind === 'tab'`、`ent.crop` 存在時，`ent.limChanged` → 回 `true`，其餘沿用原本的寬高檢查。位置動了不用管，因為每次都照現在的方框裁切。
+- **沒有判定**：照 0.6 的「沒有判定」規則；連續在動超過 `FOLLOW_HOLD_MS` 時、有效判定逾期的當下也照它處理（0.5，`limHoldAll`）。
 - **`onTabAct`（14038）**：`t.lim` 在時：
   - 還沒送出的照舊（`tabUnsent` → `tabAbandon`）。
-  - 已送出的（loading 或 done）：有**有效判定**（0.5）就不藏不收；沒有就照舊路規則（done → `followHold`，loading → `drop(ent, 'user')`）。
-- **`followOne`（13776）的 held 分支**：`t.lim` 在時不看鍵、看這一輪的判定：沒換 → 馬上 `followShow`，不等滿 `FOLLOW_HOLD_MS`；換了 → 等 `check` 收掉；沒有判定 → 繼續藏著。
+  - 已送出的（loading 或 done）：有**有效判定**（0.5，`limValid`）就不藏不收；沒有就照舊路規則（done → `followHold`，loading → `drop(ent, 'user')`）。
+  - 診斷 `tab-user` 有不藏不收的張數時多一欄 `kept`（沒有時這一行和舊路逐字相同）。
+- **`followOne`（13776）**：`t.lim` 在時，已送出的 tab 紀錄（等結果中、done、held）一律不看鍵、不補看就返回：沒換的已在判定那一步當場 `followShow`；換了的先記下這一輪的鍵（0.6）、等 `check` 收掉；沒有判定的繼續藏著。
 - **`followPeek`（13843）**：開頭加「`t.lim` 在就 return」（每一輪都在比，拿不到判定的那一輪已經藏起來，不需要補看）。
-- **設定頁**：`settings.html` 第 2322 行一帶的三語用法，開跟讀的那一段改成：「開著跟讀、Edge／Chrome 新版：按鍵、點擊、滾輪不會讓譯圖閃回原圖，換了頁約半秒內自動換新；頁面捲到只剩一小部分看得到、或瀏覽器不支援時照舊會先藏起來」。沒開跟讀的說明不變。`settings-i18n.test.js` 7290–7301 的正規式同步改。
+- **設定頁**：`settings.html` 的 `img.howDesc` 三語，開跟讀的那一段改成（沒開跟讀與「網站自己換頁」的說明不變）：
+  - 繁中：「這種頁面開著「翻頁後自動翻譯」時：在新版的 Edge 或 Chrome 上，按鍵、點擊或滾輪不會讓譯圖閃回原圖，換了頁約半秒內自動換成新的一頁；頁面捲到只剩一小部分看得到、或瀏覽器不支援時，按鍵、點擊或滾輪照舊會讓譯圖先藏起來，換了頁就翻新的一頁、沒換就顯示回來。」
+  - 英文：「On these pages, with "Translate the next page automatically" on: in recent versions of Edge or Chrome, a key press, click, or scroll doesn't make the translated images flash back to the original, and when the page changes, the new page replaces them in about half a second; if the page is scrolled so that only a small part of it is visible, or the browser doesn't support this, a key press, click, or scroll still hides the translated images first: if the page changed, the new page is translated; if not, they come back.」
+  - 日文：「このようなページでは、「ページをめくったら自動で翻訳」がオンのとき、新しい Edge や Chrome では、キー操作・クリック・スクロールをしても翻訳画像が原画像に戻ってちらつくことはなく、ページが変わると約 0.5 秒で新しいページに切り替わります。ページの一部しか見えないところまでスクロールしたときや、ブラウザーが対応していないときは、これまでどおりキー操作・クリック・スクロールをすると翻訳画像がいったん隠れ、ページが変わっていれば新しいページを翻訳し、変わっていなければ元に戻ります。」
+  - `settings-i18n.test.js` 的「分頁畫面＋翻頁後自動翻譯」那條正規式同步改。
 - **估計**：腳本約 +110 行；設定頁三語各 1 段；測試約 +350 行。
 
 ### 收尾（兩包完成後）
@@ -396,6 +410,8 @@
   - 否則 V = 方框 ∩ 視窗；空的就不出格。影格大小是 `round(V × scale)`；`marks` 為空、`self` 為 false；`pages` 只收在目標裡的 canvas（部分看得到的照看得到的那一截）；另記原點 `off = {V.left, V.top}`。
   - `env.scr.limSize = { w, h }` → 限制後的影格固定是這個大小（模擬大小對不上 V×k）。
 - `env.scr.race = n`：接下來 n 格在通知 rVFC 之後、下一格動畫幀之前，`<video>` 再換成另一個大小的一格，那一格的 rVFC 回呼晚一格動畫幀才送到（模擬 `<video>` 上的不是 `t.vf` 記的那一格）。
+- `env.scr.mute`：`<video>` 有 `requestVideoFrameCallback` 卻從不通知（畫面照樣換）。
+- 動畫幀停頓：測試自己把替身時鐘一次往前推好幾秒（`stallNow`：先停幾格不出影格讓等待停在進行中，再跳、回來的那一格也還沒有新影格）。
 - 整頁影格：大小是視窗 × scale；`env.scr.cap = { w, h }` 時等比縮到不超過它（模擬串流尺寸上限）。
 - `tabDraw`：裁切區換算加上 `off`。
 - `vframe`：回呼的 metadata 帶 `{ mediaTime, width, height, presentedFrames, captureTime }`，`captureTime` 是替身時鐘的拍攝時刻。`env.scr.noCaptureTime` 拿掉 `captureTime`；`env.scr.stale` 讓下一格帶「早於最近一次 ping」的 `captureTime` 和 ping 之前的內容（模擬 ping 前拍、ping 後才送到）。
@@ -446,14 +462,14 @@
     - 要擷取的元素不在目標裡 → `outside` 後同一次擷取改走舊路成功；
     - track 結束 → 既有的 `stream` 結束跟讀。
 33. **取樣端退回撞上進行中的擷取**：`tabGrabLim` 等影格時由取樣端觸發 `gone` → 沒有 `tab-wrong`、串流沒停、同一次擷取等解除後改走舊路成功。
-34. **`tabGrabLim` 一直在動**：限制生效，擷取開始後每格動畫幀都 `env.scrollBy` 1 px、總共等超過 `FOLLOW_HOLD_MS`（還沒到 `TAB_MOVE_MAX`）→ 這次擷取回 `imgTabPartly`；沒有 `tab-lim-drop`、`limFails` 不變、`t.lim` 還在。
+34. **`tabGrabLim` 一直在動**：限制生效，裝上前再驗期間每格動畫幀都動 1 px（±1 px 抖動，整張一直看得到）、總共等超過 `FOLLOW_HOLD_MS`（還沒到 `TAB_MOVE_MAX`）→ `tabGrabLim` 回 `imgTabPartly`，再驗當成換了收掉（`swapped`），不提示 `imgTabPartly`；停下後這一頁再翻一次並裝上；沒有 `tab-lim-drop`、`limFails` 不變、`t.lim` 還在。
 35. **一直在動的出口**：限制生效、跟讀中，每格動畫幀都 `env.scrollBy` 1 px、不停 → 期間每 `PAGE_SIG_MS` 仍跑一次不取鍵的 `followTick`（過程中移除閱讀器 → 跟讀結束）；不移除時 `TAB_MOVE_MAX` 後 `tab-lim-drop moving`、`limFails` 加一，之後照舊路。
 36. **視窗改大後退回不停分享**：限制生效後把 `innerHeight` 改大（模擬隱藏分享列）、或視窗寬高都改大並設 `env.scr.cap` → 觸發退回 → `restrictTo(null)` 之後四角標記讀得到、串流沒停、沒有 `tab-stop`，之後舊路擷取成功、標記拿掉。
 37. **`outside` 在目標整個移出時也會觸發**：整層平移的閱讀器、目標選到每頁外包層；翻頁讓目標整個移出畫面（V 空）、新頁在另一個外包層 → `outside` 退回（不是 `'pause'` 停住），照舊路翻出新頁；被 ban 的目標與它的內層不再被選。新頁只有一半看得到（≥ `TAB_PART_MIN`）時也一樣。
 38. **退回後下一次擷取重建成功**：`gone` 或 `silent` 退回（不 ban）→ 下一次擷取在同一個目標上重建、`lim ok`；`outside` 退回 → 下一次擷取選到沒被 ban 的目標、`lim ok`。
 39. 計次：計次的理由累積到 5 次後不再試；`notarget` 不計；`noeffect`、`nocapt` 一次就不再試；診斷帶 `limFails`。
 40. **跨路**：
-    - 第一次建立被拒、第二次擷取才建立：第一張（`'full'`）整張看得到、沒換 → 緊鄰兩輪沒換後改成 `'lim'`、留下 `ref`；只有一輪時仍算沒有判定；內容換了 → `swapped`。
+    - 第一張翻好（`'full'`、建立被拒）之後第二張出現、建立限制：第一張整張看得到、沒換 → 第一輪沒有判定（藏起來），緊鄰的下一輪改成 `'lim'`、留下 `ref`、顯示回來（隔一輪）；之後只露出一半也比得了；沒有請求、沒有 `img-clear`。內容換了 → `swapped`。
     - 退回後 held 的 `'lim'` 紀錄在舊路：沒換而且緊鄰兩輪沒換 → 改成 `'full'`，照舊路規則滿 3 秒顯示回來。
     - 裝上前再驗跨路：沒換 → 裝；換了 → 不裝。
 41. 靜止頁（`lazy`，沒有任何操作）：限制後 20 秒內每一輪都有取樣時刻、不誤退回。
@@ -461,25 +477,35 @@
 43. 提示框蓋在候選上：限制生效時照常取樣（不跳過）；舊路照舊跳過（既有「跟讀 [30]」在 `restrict` 關時不變）。
 44. **退回後照舊路，和 0.15.78 相同**：強迫退回而且次數用完 → 之後按鍵 → 藏 3 秒、2／5／10 秒補看，和不給 `restrict` 時同一段操作的序列（請求、`img-clear`、疊層狀態）相同。
 
+另外的包 1 測試（取樣端的 `outside` 與審查補的邊角）：
+- 跟讀要看的頁（跨頁的另一半：不在閱讀區、靠並排規則進來）掛在別的外包層 → 這一輪做完就 `outside`、照舊路翻（不會一直拿不到鍵而永遠不翻）。
+- 送出之後容器整個捲出畫面、版面靜止，結果回來時裝上前再驗 → 當場判成換了；不等 1 秒、不退回 `silent`、不計次、不閃四角標記。
+- `env.scr.mute`（有 rVFC 卻不通知）→ 不呼叫 `restrictTo`（理由 `novfc`、不計次）、不停分享；照舊路擷取，之後的擷取也一樣。
+- 動畫幀停 5 秒再回來（`stallNow`），分別落在取樣一輪進行中、建立等第一格合格影格時、`tabGrabLim` 等影格時、`limOff` 等整頁影格時 → 都不退回、不計次、不停分享；之後照常。
+
 ### 包 2
 
-45. **症狀三情境之一、二**：限制生效、跟讀中：`arrow`（沒翻頁）、`pointerdown`（空白處）、`wheel`（沒有捲動）各發一次，推進約 17 秒 → 疊層全程顯示、沒有新請求、沒有 `img-clear`。
-46. **滾輪真的捲動整頁**（替身會捲）：可捲動的 fixture，`env.scrollBy` 捲 100、200、300 px（canvas 上緣出視窗、方框跟著變），每次都發 `wheel` → 疊層全程顯示、跟著元素移動、沒有新請求；捲到可見比例低於 `TAB_PART_MIN` → 藏起來；捲回來一輪內顯示。
-47. **部分可見的三種**（可見約 50%）：
-    - 同一頁 → 每一輪都是沒換、疊層顯示；
-    - 換頁 → 一輪內 `swapped`；
-    - 低於下限（約 30%）→ 沒有判定、`followHold`，下一輪不再重複呼叫（`follow.last` 沒被刪）；
-    - 其中一截一片同色而另一截不是 → 換了；兩截都一片同色 → 沒有判定。
-48. **症狀三情境之三：真的翻頁**：`cv.content` 改 → 約 600 ms 內 `swapped`，緊鄰兩輪穩定後自動翻新頁，重用串流；期間沒有整張藏 3 秒。
-49. **幾何在動時**：用 `env.scrollBy` 連續捲 1 秒，同時 `env.scr.silent = true` → 不開新的一輪、沒有 `tab-lim-drop`（看門狗不計時）、有效判定不逾期、使用者動作仍不藏；停下後一輪內補判（`silent` 時接著才退回）。連續在動超過 `FOLLOW_HOLD_MS` → done 的紀錄藏起來一次，停下後一輪內顯示回來。
+45. **症狀三情境之一、二**：限制生效、跟讀中：`arrow`（沒翻頁）、`pointerdown`（空白處）、`wheel`（沒有捲動）每 3 秒各發一次，推進約 17 秒 → 疊層全程顯示、沒有新請求、沒有 `img-clear`、三次 `tab-user` 都是 `kept:1`；同一段操作在不給 `restrict` 時會藏起來（症狀本身）。
+46. **滾輪真的捲動整頁**（替身會捲）：可捲動的 fixture，每次發 `wheel` 再分 6 格平滑捲 100 px，共 100、200、300 px（canvas 上緣出視窗）→ 疊層全程顯示、跟著元素移動（上緣與高 `50+600`、`0+550`、`0+450`：只蓋看得到的那一截）、每次停下後都有取樣、判定是「只露出一部分、沒換」、沒有新請求；再捲到可見比例低於 `TAB_PART_MIN`（25%）→ 藏起來；捲回來一輪內顯示。
+47. **部分可見**：
+    - 約 50%：同一頁 → 每一輪都是沒換、疊層顯示；換頁 → 一輪內 `swapped`；
+    - 約 30%（低於下限）→ 沒有判定、藏起來，之後每一輪都還藏著；捲回來一輪內顯示；
+    - 那一截一片同色而基準圖那一截不是 → 換了（`swapped`）；兩截都一片同色 → 沒有判定（藏起來、不收）。
+48. **症狀三情境之三：真的翻頁**：`cv.content` 改 → 600 ms 內 `swapped`（之前疊層沒有藏起來），收掉後緊鄰的下一輪就自動翻新頁（`PAGE_SIG_MS`＋200 ms 內），重用串流、走限制後的軌道。
+49. **幾何在動時**：上一輪完成後靜止約 0.4 秒，再連續動 1.4 秒（不凍結的話有效判定早就逾期），同時 `env.scr.silent = true` → 在動時疊層一直顯示、不開新的一輪（沒有 ping）、沒有 `tab-lim-drop`（看門狗不計時）、最後一刻的滾輪 `kept`；停下後才開始計時，`TAB_FRAME_MS` 以後退回 `silent`。連續在動超過 `FOLLOW_HOLD_MS` → done 的紀錄藏起來一次（`tab-lim-hold moving`），停下後一輪內顯示回來。
 50. **一直在動、動動停停**：
-    - 每格動畫幀都 `env.scrollBy` 1 px、不停 → `FOLLOW_HOLD_MS` 後 done 的紀錄藏起來一次（已經 held 的不重複 `followHold`）、期間 `followTick` 照跑；`TAB_MOVE_MAX` 後 `tab-lim-drop moving`，之後照舊路規則。
-    - 動動停停（每段靜止都短於一輪需要的時間，例如靜止 2 格動畫幀、捲 1 px，反覆）→ 累計靜止超過 `PAGE_SIG_MS + TAB_FRAME_MS` 的當下 done 的紀錄藏起來；沒有 `tab-lim-drop silent`。
-51. `onTabAct`：有有效判定 → 不藏不收；判定逾期或沒有判定 → done 藏起來、loading 收掉；還沒送出的照舊作廢。
-52. held 分支：限制生效時沒換 → 馬上顯示（不等 3 秒）；`followPeek` 不再補看。
-53. 基準圖：第 5 張紀錄進來後最舊那張的 `ref` 被 release，它部分可見時沒有判定；`drop` 時 `ref` 被 release。
-54. 退回時已貼的譯圖：全部 `held`，之後照 3 秒＋補看（仿既有「跟讀 [21]」）；已經 held 的不重複 `followHold`。
-55. 既有的跟讀與分頁畫面測試（「跟讀 [11]」到「[24]」、「[29]」、「[30]」、「[35]」、「[40]」等）在 `restrict` 關閉的 `tabEnv` 下照舊通過，預期不變；設定頁三語測試更新。
+    - 每格動畫幀都動 1 px、不停 → `FOLLOW_HOLD_MS` 後 done 的紀錄藏起來一次（只有一次）；`TAB_MOVE_MAX` 後 `tab-lim-drop moving`，之後照舊路比過、沒換 → 顯示回來，沒有請求、沒有 `img-clear`。
+    - 動動停停（偶數格動 1 px、奇數格靜止，每段靜止都短到一輪做不完）→ 累計靜止超過 `PAGE_SIG_MS + TAB_FRAME_MS` 的當下 done 的紀錄藏起來（`tab-lim-hold lapse`，只算靜止的格）；沒有 `tab-lim-drop silent`；停下後一輪內顯示回來。
+51. `onTabAct`：
+    - 第一張整頁路、第二張限制路，兩張都在等結果、還沒有任何一輪判定時按鍵 → 整頁路的那張收掉（`user`、loading），限制路的那張不收（`kept`）。
+    - 等結果中的限制路紀錄：按鍵 → 不收；動動停停讓判定逾期之後再按 → 收掉。
+    - 第一張翻好（整頁路）之後才建立限制、還沒有任何一輪判定：第二張剛送出時按 → 第一張藏起來、第二張 `kept`；第二張還在擷取時按 → 第一張藏起來、第二張照舊作廢（`unsent:1`）。
+52. held：動動停停讓判定逾期而藏起來，停下後這一輪比過沒換 → 當場顯示（離藏起來不到 3 秒）；之後 12 秒內不補看（一格都沒藏）、沒有請求。
+53. 基準圖：4 張限制路的紀錄都留著基準圖；第 5 張（比其他張大一點，候選照面積取前 4 張）進來後剛好放掉一張；那一張只露出一半時沒有判定（藏起來），另一張只露出一半的照常比、顯示；紀錄收掉（元素移除）時它的基準圖放掉。
+54. 退回時已貼的譯圖：
+    - 兩張顯示著、看門狗退回 → 全部藏起來，之後照舊路 3 秒後顯示、2／5／10 秒補看（序列 `11 00 11 00 11 00 11 00 11`），沒有請求、沒有 `img-clear`（仿既有「跟讀 [21]」）。
+    - 一直在動：3 秒時已經藏起來，9 秒退回 `moving` 時不再藏一次（不重新計時）→ 退回後不到 3 秒就比過、顯示回來。
+55. 既有的跟讀與分頁畫面測試（「跟讀 [11]」到「[24]」、「[29]」、「[30]」、「[35]」、「[40]」等）在 `restrict` 關閉的 `tabEnv` 下照舊通過，預期不變；等同性（[22]）三輪照過；設定頁三語測試更新。
 
 **整套**：在 `yakuru/` 跑 `npm test`。`userscript-static` 的 `setTimeout` 仍是 6 個、沒有 `setInterval`、圖片段沒有 `unsafeWindow`。
 
@@ -493,7 +519,7 @@
   2. `GM_getValue`／`GM_setValue`：頁內物件，預先放好配對的伺服器位址與通行碼（鍵名照 `pairedOrigin`／`readCredential` 的實作，實作時讀碼確認）和設定快取。
   3. `GM_xmlhttpRequest`：用 `Runtime.addBinding` 把請求交給 Node。Node 回假的 `/api/settings`（`imageContent:true`）、`/translate/image/submit`、`/poll`（固定的 done 結果與一張純色譯圖），再用 `Runtime.evaluate` 呼叫回應。不花真的翻譯額度，驗的是腳本行為。
   4. Alt+P：`Input.dispatchKeyEvent`（`modifiers: 1`），是使用者手勢、`isTrusted` 成立；分享視窗由 `--auto-accept-this-tab-capture` 自動允許。
-  5. 觀察：`Runtime.consoleAPICalled` 收 `[yakuru:diag]`，看 `tab-grab` 的 `lim` 欄位、`tab-lim-drop`、`img-clear`；`Page.captureScreenshot` 看譯圖有沒有閃（疊層在 closed shadow root 裡，只能看畫面）。
+  5. 觀察：`Runtime.consoleAPICalled` 收 `[yakuru:diag]`，看 `tab-grab` 的 `lim` 欄位（`ok`／理由、`k`、`limMs`、`tag`、`limFails`）、`tab-lim-judge`（每輪判定的摘要：`same`／`changed`／`none`／`part`）、`tab-user` 的 `kept`、`tab-lim-hold`（`moving`／`lapse`）、`tab-lim-drop`、`tab-unlim`、`img-clear`；`Page.captureScreenshot` 看譯圖有沒有閃（疊層在 closed shadow root 裡，只能看畫面）。
 - **限制**：注入的是主世界，不是 Tampermonkey 的環境，所以腳本環境裡拿不拿得到 `RestrictionTarget`，這一階段驗不到。
 - **項目**：少年ジャンプ＋一話，跟讀開著
   - 包 1：`lim ok`、`k`、`limMs`、目標 tag；擷取時不閃、懸浮球不藏；送出的圖尺寸和舊路相同；跟讀翻頁照常。
@@ -546,7 +572,10 @@
 - **部分可見的下限**：`TAB_PART_MIN`（0.4）只在少年ジャンプ＋一話（DPR1、1.5）量過；白底很像的頁對這一話沒有，只能用底部白邊代替。可見比例低於下限時照舊藏起來。
 - **限制路單次判「換了」就收**：目標子樹裡畫在 canvas 上方的東西（控制列、提示、章末面板）出現時可能被當成換頁、收掉重送。少年ジャンプ＋一般版面實測沒有這種元件；其他站、全畫面模式未驗證。階段 A 量。
 - **`TAB_ISO_READD`（3）、`TAB_LIM_TRIES`（5）、`TAB_PART_MIN`（0.4）、`TAB_REF_KEEP`（4）、`TAB_MOVE_MAX`（3 × `FOLLOW_HOLD_MS`）是起點**：`TAB_ISO_READD` 代打「網站在一段限制內不會一直洗樣式」，`TAB_LIM_TRIES` 代打「失敗不會一直發生」，`TAB_MOVE_MAX` 代打「這個頁面的版面不會停下來」。用完的結果是這條串流走舊路（功能時有時無）。階段 A 看分布後定。
-- **跨路比對**：DPR1 時兩路裁切差一列，14 頁裡 5 頁跨路會被判成換了（DPR1.5 時 0 頁）。每次換路可能多翻一次，方向安全；階段 A 數退回次數，常發生再處理。
+- **跨路比對**：DPR1 時兩路裁切差一列，14 頁裡 5 頁跨路會被判成換了（DPR1.5 時 0 頁）。每次換路可能多翻一次，方向安全；階段 A 數退回次數，常發生再處理。沒換的跨路紀錄在建立限制後的第一輪會藏起來約半秒（第二輪換基準後顯示回來）。
+- **`TAB_STALL_MS`（500 ms）** 代打「頁面這段時間沒在畫」：分頁切到背景、最小化、鎖定螢幕回來的那一格不算進等待與看門狗。看得見的頁面若一直每格都隔超過 0.5 秒（每秒不到 2 格），看門狗與有效判定的逾期都不會累計：限制後的軌道壞了也不會退回，但這時也拿不到判定，使用者一動就照舊路藏起來；回來的第一輪立刻開始，底下在背景時換了頁，回來後一輪內收掉。
+- **`novfc`**：有 `requestVideoFrameCallback` 卻還沒通知過任何一格的串流不試限制，下一次擷取再看；真的一直不通知時每次擷取都照舊路，和 0.15.78 相同。
+- **基準圖記憶體**：最多 4 張送出去的大小（約 1096×1600），收掉、重翻、換回整頁路時放掉。
 - **跟讀結束時收掉顯示中的譯圖**：跟讀不是用 Alt+P 結束而且有解除限制時，done 的 tab 紀錄照沒開跟讀的規則收掉；沒有其他 tab 紀錄時 `tabMaybeStop` 接著停掉串流，之後再按 Alt+P 要重新允許分享。
 - **退回時的處理**：跟讀中會藏一次（3 秒），使用者看得到。這是安全方向。
 - **反白翻譯的宿主**搬進目標容器時會被拍進去，和舊路相同（舊路也不藏它）。
