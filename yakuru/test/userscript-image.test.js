@@ -517,7 +517,9 @@ const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_regist
 // bitmap：true＝提供 createImageBitmap（呼叫 env.makeBitmap，預設回 800×600 的假 bitmap、記在 env.bitmaps）；dpr＝devicePixelRatio
 // fakeNow：true＝performance.now() 回 env.t（測試自己推時間；canvas 的取樣間隔用）
 // media：navigator.mediaDevices（分頁畫面的測試給假的 getDisplayMedia；沒給＝沒有這個 API）
-function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = false, bitmap = false, dpr, fakeNow = false, media } = {}) {
+// restrict：true＝提供 RestrictionTarget（只拍某個元素；plans/yakuru-tab-element-capture.md）。fromElement 記在 env.lims.from，
+// 行為看 env.scr.fromMode：'ok'（預設，回 { __el }）｜'reject'｜'hang'（一直不回）
+function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = false, bitmap = false, dpr, fakeNow = false, media, restrict = false } = {}) {
   const dom = makeDom();
   const clock = makeClock();
   const logs = [];
@@ -563,10 +565,12 @@ function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = 
     IntersectionObserver: IO,
     ResizeObserver: class { observe() {} disconnect() {} },
     Element: dom.El,
+    // 行內的 isolation 蓋過 css（被測程式寫的是行內樣式；替身判斷堆疊環境也讀這裡）
     getComputedStyle: (el) => ({
       display: 'block', visibility: 'visible', contentVisibility: 'visible', fontSize: '16px', lineHeight: '24px',
       overflowX: 'visible', overflowY: 'visible', opacity: '1', objectFit: 'fill', objectPosition: '50% 50%', backgroundImage: 'none', backgroundSize: 'auto', backgroundPosition: '0% 0%',
-      backgroundColor: 'rgba(0, 0, 0, 0)', ...(el.css || {}),
+      backgroundColor: 'rgba(0, 0, 0, 0)', ...(env.cssAll || {}), ...(el.css || {}),
+      ...(el.style && el.style.props && el.style.props.isolation ? { isolation: el.style.props.isolation } : {}),
     }),
     location: loc,
     navigator: media ? { language: 'en-US', mediaDevices: media } : { language: 'en-US' },
@@ -575,6 +579,18 @@ function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = 
     queueMicrotask,
   };
   if (bitmap) ctx.createImageBitmap = (b) => { env.bitmapArgs.push(b); return env.makeBitmap(b); };
+  env.lims = { from: [], to: [] };
+  if (restrict) {
+    ctx.RestrictionTarget = {
+      fromElement(el) {
+        env.lims.from.push(el);
+        const m = (env.scr && env.scr.fromMode) || 'ok';
+        if (m === 'hang') return new Promise(() => {});
+        if (m === 'reject') return Promise.reject(Object.assign(new Error('x'), { name: 'NotSupportedError' }));
+        return Promise.resolve({ __el: el });
+      },
+    };
+  }
   const gm = {
     GM_getValue: (k, d) => { reads[k] = (reads[k] || 0) + 1; return k in gmStore ? gmStore[k] : d; },
     GM_setValue: (k, v) => { gmStore[k] = v; },
@@ -3304,6 +3320,31 @@ test('分頁畫面（純邏輯）tabScale：影片畫面÷視窗的兩軸倍率�
   assert.equal(us.tabCropRect(rectAt(0, 0, 100, 100), null, 1200, 800), null);
 });
 
+test('只拍閱讀器容器（純邏輯）tabCropRect 的原點：不給＝(0,0)、結果逐一和原本相同；給了＝先減原點再乘倍率、限在影格內；tabLimDims：縮回建立當下的整頁倍率、只縮不放；常數', () => {
+  // 不給原點：和 (0,0) 逐一相同（舊路的呼叫不變）
+  for (const [box, sc, w, h] of [[rectAt(52, 0, 548, 800), { sx: 1, sy: 1 }, 2550, 1220], [rectAt(52.4, 10.6, 548, 780), { sx: 2, sy: 2 }, 2400, 1600],
+    [rectAt(-10, -5, 100, 100), { sx: 1, sy: 1 }, 1200, 800], [rectAt(1300, 0, 100, 100), { sx: 1, sy: 1 }, 1200, 800]]) {
+    assert.deepEqual(us.tabCropRect(box, sc, w, h), us.tabCropRect(box, sc, w, h, { left: 0, top: 0 }));
+  }
+  // 容器在 (100, 50)、影格是容器看得到的那塊 × 2
+  assert.deepEqual(us.tabCropRect(rectAt(152, 50, 548, 600), { sx: 2, sy: 2 }, 2000, 1200, { left: 100, top: 50 }), { x: 104, y: 0, w: 1096, h: 1200 });
+  assert.deepEqual(us.tabCropRect(rectAt(90, 40, 100, 100), { sx: 1, sy: 1 }, 500, 500, { left: 100, top: 50 }), { x: 0, y: 0, w: 90, h: 90 }, '限在影格內');
+  assert.deepEqual(us.tabCropRect(rectAt(550, 0, 100, 100), { sx: 1, sy: 1 }, 500, 500, { left: 100, top: 50 }), { x: 450, y: 0, w: 50, h: 50 });
+  assert.equal(us.tabCropRect(rectAt(0, 0, 50, 50), { sx: 1, sy: 1 }, 500, 500, { left: 100, top: 50 }), null, '整個在影格外');
+  // 輸出尺寸：k＝k0 → 裁切區原樣（再照伺服器上限縮）；k 比 k0 大 → 縮回 k0；k 比 k0 小 → 不放大
+  assert.deepEqual(us.tabLimDims(1096, 1600, 2, 2), { w: 1096, h: 1600 });
+  assert.deepEqual(us.tabLimDims(1096, 1600, 2, 1.5), { w: 822, h: 1200 });
+  assert.deepEqual(us.tabLimDims(1096, 1600, 1.5, 2), { w: 1096, h: 1600 }, '不放大');
+  assert.deepEqual(us.tabLimDims(8192, 2048, 1, 1), us.pageScaleDims(8192, 2048), '照伺服器的上限縮');
+  assert.deepEqual(us.tabLimDims(500, 400, 0, 2), { w: 500, h: 400 }, '倍率不明＝不縮');
+  assert.equal(us.tabLimDims(0, 400, 1, 1), null);
+  assert.equal(us.TAB_LIM_TRIES, 5);
+  assert.equal(us.TAB_ISO_READD, 3);
+  assert.equal(us.TAB_PING_MS, 100);
+  assert.equal(us.TAB_MOVE_MAX, 3 * us.FOLLOW_HOLD_MS);
+  assert.equal(us.TAB_PART_MIN, 0.4);
+});
+
 test('分頁畫面（純邏輯）校準標記：四角的錨點與讀色中心；顏色是飽和色（灰階頁面對不上）、避開 0 與 255；tabColorMatch 每個色頻差不超過容許', () => {
   assert.equal(us.TAB_MARK_PX, 8);
   assert.deepEqual(us.tabMarkSpots(1185, 760), [
@@ -3368,7 +3409,21 @@ const ASK_OPTS = { video: { displaySurface: 'browser' }, audio: false, preferCur
 const HIDE_CSS = /\.btn,\.st,\.ov\{display:none !important;\}/;
 const M = us.MESSAGES.en;
 
-function tabEnv({ surface = 'browser', scale = 1, other = false, opts = {} } = {}) {
+// 只拍閱讀器容器（plans/yakuru-tab-element-capture.md）的替身：
+// - restrict：提供 RestrictionTarget 與 track.restrictTo。env.scr.limMode（restrictTo(rt)）／unlimMode（restrictTo(null)）：
+//   'ok'｜'reject'（OperationError: Not implemented.）｜'hang'；unlimMode 另有 'noop'（resolve 了但限制沒解除，之後照限制拍）。
+//   'ok' 時 env.scr.limit＝限制的元素（null＝整個分頁）；呼叫記在 env.lims.to
+// - 限制中：元素不是堆疊環境、silent → 不出格、<video> 留著上一格；noEffect → 照整個分頁拍；V＝元素方框 ∩ 視窗，空的不出格；
+//   影格大小 V × scale（cap 截住；limSize 固定成這個大小）、沒有標記、看不到自己的東西、只有元素子樹裡的 canvas、原點 off＝V 的左上角
+// - lazy：只在有重畫時出格（頁面 canvas 的內容、元素方框、標記、自己的東西、視窗大小、被限制元素的 isolation 變了，或 ping 換色
+//   而且沒被宿主裡層級更高的不透明元素蓋住）；限制狀態改變本身不出格。missPing＝接下來幾次 ping 不出格；oldSize＝接下來幾次 ping 後
+//   的那一格照上一格的大小與內容拍；stale＝下一格帶「早於最近一次 ping」的 captureTime 和上一格的內容；race＝接下來幾格通知之後
+//   <video> 換成另一個大小（比例不對）的一格、它的通知晚一格才送到；noCaptureTime＝通知不帶 captureTime；cap＝影格的大小上限
+let TAB_VARIANT = null;   // 等同性（包 1 測試 22）：既有的分頁畫面測試再跑一輪時套用的參數（'reject'｜'notarget'｜'nofollow'）
+const TAB_TRACE = [];     // 每個 tabEnv 建好就登記（等同性比對用）
+
+function tabEnv({ surface = 'browser', scale = 1, other = false, opts = {}, restrict = false, lazy = false } = {}) {
+  const variant = TAB_VARIANT;
   const media = { calls: [] };
   media.getDisplayMedia = function getDisplayMedia(o) {
     const call = { opts: o, self: this };
@@ -3376,13 +3431,30 @@ function tabEnv({ surface = 'browser', scale = 1, other = false, opts = {} } = {
     if (media.throwName) throw Object.assign(new Error('x'), { name: media.throwName });   // 同步丟例外（腳本啟動時就留住這個函式）
     return new Promise((resolve, reject) => { call.resolve = resolve; call.reject = reject; });
   };
-  const env = pageEnv({ media, ...opts });
+  const withLim = restrict || !!variant;
+  const env = pageEnv({ media, restrict: withLim, ...opts });
   const ctl = env.dom.ctl;
-  Object.assign(env, { media, tracks: [], crops: [], scr: { scale, other, skipMark: -1, size: null, snap: null, snaps: [] } });
+  Object.assign(env, { media, tracks: [], crops: [], scr: { scale, other, skipMark: -1, size: null, snap: null, snaps: [],
+    lazy, limit: null, fromMode: 'ok', limMode: 'ok', unlimMode: 'ok', silent: false, noEffect: false, limSize: null, cap: null,
+    missPing: 0, oldSize: 0, stale: false, race: 0, noCaptureTime: false, last: null, pend: null, n: 0, prevT: 0, pingAt: 0 } });
+  if (variant === 'reject') env.scr.limMode = 'reject';
+  if (variant === 'notarget') env.cssAll = { transformStyle: 'preserve-3d' };   // 沒有一個祖先合格（只有選容器看這個屬性）
+  TAB_TRACE.push(env);
   env.makeStream = (s = surface) => {
     const track = makeTarget({ kind: 'video', readyState: 'live', stops: 0,
       stop() { this.stops++; this.readyState = 'ended'; },
       getSettings: () => ({ displaySurface: s, cursor: 'motion', frameRate: 30 }) });
+    if (withLim) {
+      track.restrictTo = (rt) => {
+        env.lims.to.push(rt ? rt.__el : null);
+        const mode = rt ? env.scr.limMode : env.scr.unlimMode;
+        if (mode === 'hang') return new Promise(() => {});
+        if (mode === 'reject') return Promise.reject(Object.assign(new Error('Not implemented.'), { name: 'OperationError' }));
+        if (!(mode === 'noop' && !rt)) env.scr.limit = rt ? rt.__el : null;
+        return Promise.resolve();
+      };
+    }
+    env.scr.limit = null;
     env.tracks.push(track);
     return { getTracks: () => [track], getVideoTracks: () => [track] };
   };
@@ -3393,11 +3465,47 @@ function tabEnv({ surface = 'browser', scale = 1, other = false, opts = {} } = {
     tr.readyState = 'ended';
     for (const l of [...tr.ls]) if (l.type === 'ended') l.fn({ type: 'ended' });
   };
-  env.vframe = () => {
-    env.scr.snap = tabSnap(env);
-    env.scr.snaps.push(env.scr.snap);
-    for (const r of ctl.vfc.splice(0)) r.cb(env.t, { mediaTime: env.t });
+  const notify = (snap, cap) => {
+    const meta = { mediaTime: env.t, width: snap.w, height: snap.h, presentedFrames: ++env.scr.n, captureTime: cap };
+    if (env.scr.noCaptureTime) delete meta.captureTime;
+    for (const r of ctl.vfc.splice(0)) r.cb(env.t, meta);
   };
+  env.vframe = () => {
+    const s = env.scr;
+    const prevT = s.prevT;
+    s.prevT = env.t;
+    if (s.pend) { const p = s.pend; s.pend = null; notify(p, p.cap); }   // race：那一格的通知晚一格動畫幀才送到
+    let snap = tabSnap(env);
+    if (!snap) return;   // 限制後不出格：<video> 留著上一格
+    let cap = env.t;
+    if (s.lazy) {
+      const cur = { scene: sceneOf(env), ping: pingOf(env) };
+      const sceneNew = !s.last || s.last.scene !== cur.scene;
+      const pingNew = !!s.last && s.last.ping !== cur.ping;
+      if (pingNew) s.pingAt = prevT;   // ping 換色發生在上一次拍之後的那一格動畫幀
+      if (!sceneNew && !pingNew) return;
+      if (!sceneNew && s.missPing > 0) { s.missPing--; s.last = cur; return; }
+      if (pingNew && !sceneNew && s.oldSize > 0 && s.snap) { s.oldSize--; snap = { ...s.snap }; }
+      if (s.stale && s.snap) {   // ping 之前拍、之後才送到：內容是上一格的，下一次照常再拍
+        s.stale = false;
+        snap = { ...s.snap, w: snap.w, h: snap.h, k: snap.k, off: snap.off };
+        cap = s.pingAt - 1;
+      } else s.last = cur;
+    }
+    s.snap = snap;
+    s.snaps.push(snap);
+    notify(snap, cap);
+    if (s.race > 0) {   // 通知之後、下一格動畫幀之前 <video> 換成另一個大小（比例不對）的一格
+      s.race--;
+      s.snap = { ...snap, w: Math.round(snap.w * 1.5), race: true };
+      s.pend = { ...s.snap, cap: env.t };
+    }
+  };
+  // 捲動：所有頁面元素的方框往上移 dy（視窗不動）
+  env.shift = (dy) => {
+    for (const e of env.dom.body.descendants()) if (e.rect && (e.rect.width || e.rect.height)) e.rect = rectAt(e.rect.left, e.rect.top - dy, e.rect.width, e.rect.height);
+  };
+  env.scrollBy = async (dy, frames = 1) => { for (let i = 0; i < frames; i++) { env.shift(dy / frames); await pump(env, 1); } };
   ctl.frameSize = () => env.scr.size || (env.scr.snap ? { w: env.scr.snap.w, h: env.scr.snap.h } : null);
   ctl.frameDraw = (video, a) => tabDraw(env, a);
   return env;
@@ -3406,13 +3514,61 @@ function tabEnv({ surface = 'browser', scale = 1, other = false, opts = {} } = {
 const ballOf = (env) => env.dom.document.getElementById('yakuru-ball');
 const hideOn = (env) => kids(env).some((k) => k.tagName === 'STYLE' && HIDE_CSS.test(k.textContent));
 const marksOf = (env) => kids(env).filter((k) => k.classList.contains('mk'));
+const pingEl = (env) => kids(env).find((k) => k.classList.contains('pg')) || null;
+// 替身的堆疊環境：isolation、transform、定位＋z-index、fixed／sticky、透明度、filter
+function stackingOf(env, el) {
+  const s = env.ctx.getComputedStyle(el);
+  const pos = s.position || 'static';
+  return s.isolation === 'isolate' || (!!s.transform && s.transform !== 'none') || pos === 'fixed' || pos === 'sticky'
+    || (pos !== 'static' && !!s.zIndex && s.zIndex !== 'auto') || Number(s.opacity) < 1 || (!!s.filter && s.filter !== 'none');
+}
+// 自己宿主裡元素的層級（行內 z-index；沒有就照 IMG_CSS：.ov 1、.btn 2、.st 3）與方框（行內的 left／top／width／height）
+const zOf = (k) => Number(k.style.props['z-index'] || (k.classList.contains('ov') ? 1 : k.classList.contains('btn') ? 2 : k.classList.contains('st') ? 3 : 0));
+// ping 的顏色；被宿主裡層級不低於它、看得到的不透明元素（疊層、按鈕、狀態框、標記）蓋住＝'covered'（換色也拍不到）
+function pingOf(env) {
+  const p = pingEl(env);
+  if (!p) return '';
+  const vh = env.win.innerHeight;
+  const x = 0.5;
+  const y = p.style.props.top === '50%' ? vh / 2 : parseFloat(p.style.props.top) + 0.5;
+  const hidden = hideOn(env);
+  const cover = kids(env).some((k) => k !== p && ['ov', 'btn', 'st', 'mk'].some((c) => k.classList.contains(c)) && shown(k)
+    && !(hidden && !k.classList.contains('mk')) && zOf(k) >= zOf(p) && (() => {
+    const q = k.style.props;
+    const l = parseFloat(q.left);
+    const t = parseFloat(q.top);
+    return x >= l && x < l + parseFloat(q.width) && y >= t && y < t + parseFloat(q.height);
+  })());
+  return cover ? 'covered' : p.style.props['background-color'];
+}
+// 畫面上看得到的東西（不含 ping）：視窗、所有元素的方框、頁面 canvas 的內容、標記、自己的東西、被限制元素的 isolation
+function sceneOf(env) {
+  const snap = tabSnap(env, true);
+  const rects = [...env.dom.body.descendants()].filter((e) => e.rect).map((e) => [e.rect.left, e.rect.top, e.rect.width, e.rect.height].join(','));
+  const lim = env.scr.limit;
+  return JSON.stringify([env.win.innerWidth, env.win.innerHeight, rects, snap.pages, snap.marks, snap.self, lim ? env.ctx.getComputedStyle(lim).isolation || '' : '']);
+}
 
-function tabSnap(env) {
-  const { scale, other, skipMark } = env.scr;
+function tabSnap(env, full = false) {
+  const { scale, other, skipMark, limit, cap } = env.scr;
   const vw = env.win.innerWidth;
   const vh = env.win.innerHeight;
-  const ball = ballOf(env);
+  const fit = (w, h) => {
+    const f = cap ? Math.min(1, cap.w / w, cap.h / h) : 1;
+    return { w: Math.round(w * f), h: Math.round(h * f) };
+  };
   const hidden = hideOn(env);
+  const allPages = [...env.dom.html.descendants()].filter((e) => e.tagName === 'CANVAS' && e.page && e.isConnected);
+  if (limit && !full && !env.scr.noEffect) {
+    if (env.scr.silent || limit.isConnected === false || !stackingOf(env, limit)) return null;
+    const r = limit.getBoundingClientRect();
+    const V = { left: Math.max(r.left, 0), top: Math.max(r.top, 0), right: Math.min(r.right, vw), bottom: Math.min(r.bottom, vh) };
+    if (!(V.right > V.left && V.bottom > V.top)) return null;
+    const d = env.scr.limSize || fit((V.right - V.left) * scale, (V.bottom - V.top) * scale);
+    const pages = allPages.filter((e) => limit.contains(e)).map((e) => ({ rect: e.getBoundingClientRect(), content: e.content }));
+    return { w: d.w, h: d.h, k: d.w / (V.right - V.left), off: { left: V.left, top: V.top }, marks: [], self: false, hidden, pages, lim: true };
+  }
+  const ball = ballOf(env);
   const selfShown = (!!ball && ball.style.getPropertyValue('display') !== 'none')
     || (!hidden && kids(env).some((k) => ['btn', 'st', 'ov'].some((c) => k.classList.contains(c)) && shown(k)));
   const marks = other ? [] : marksOf(env).map((k, i) => {
@@ -3423,29 +3579,30 @@ function tabSnap(env) {
     const top = p.top !== undefined ? parseFloat(p.top) : vh - parseFloat(p.bottom) - h;
     return { left, top, right: left + w, bottom: top + h, color: p['background-color'].match(/\d+/g).map(Number), i };
   }).filter((m) => m.i !== skipMark);
-  const pages = [...env.dom.html.descendants()].filter((e) => e.tagName === 'CANVAS' && e.page && e.isConnected)
-    .map((e) => ({ rect: e.getBoundingClientRect(), content: e.content }));
-  return { w: Math.round(vw * scale), h: Math.round(vh * scale), marks, self: selfShown, hidden, pages };
+  const pages = allPages.map((e) => ({ rect: e.getBoundingClientRect(), content: e.content }));
+  const d = fit(vw * scale, vh * scale);
+  return { w: d.w, h: d.h, k: d.w / vw, off: { left: 0, top: 0 }, marks, self: selfShown, hidden, pages };
 }
 
 function tabDraw(env, a) {
   const snap = env.scr.snap;
   if (!snap) return 'blank';
-  const k = env.scr.scale;
+  const k = snap.k || env.scr.scale;
+  const off = snap.off || { left: 0, top: 0 };
   const [sx, sy, sw, sh] = a;
   if (sw * sh <= 4) {
-    const x = (sx + 0.5) / k;
-    const y = (sy + 0.5) / k;
+    const x = (sx + 0.5) / k + off.left;
+    const y = (sy + 0.5) / k + off.top;
     const m = snap.marks.find((r) => x >= r.left && x < r.right && y >= r.top && y < r.bottom);
     const c = m ? m.color : GRAY;
     return (n) => { const out = new Uint8ClampedArray(n * 4); for (let i = 0; i < n; i++) out.set([...c, 255], i * 4); return out; };
   }
-  const box = { left: sx / k, top: sy / k, right: (sx + sw) / k, bottom: (sy + sh) / k };
+  const box = { left: sx / k + off.left, top: sy / k + off.top, right: (sx + sw) / k + off.left, bottom: (sy + sh) / k + off.top };
   const ov = (r) => Math.max(0, Math.min(r.right, box.right) - Math.max(r.left, box.left)) * Math.max(0, Math.min(r.bottom, box.bottom) - Math.max(r.top, box.top));
   const best = snap.pages.map((p) => ({ p, a: ov(p.rect) })).filter((x) => x.a > 0).sort((x, y) => y.a - x.a)[0];
   const flags = (snap.self ? '+self' : '') + (snap.marks.some((m) => ov(m) > 0) ? '+mark' : '');
   const label = best ? best.p.content : 'blank';
-  env.crops.push({ a: a.slice(), label, flags });
+  env.crops.push({ a: a.slice(), label, flags, lim: !!snap.lim, race: !!snap.race });
   return label === 'blank' && !flags ? 'blank' : `tab:${label}${flags}`;
 }
 

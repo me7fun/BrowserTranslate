@@ -5688,16 +5688,34 @@ function tabScale(videoW, videoH, viewW, viewH) {
   return Math.abs(sx - sy) / Math.max(sx, sy) <= TAB_RATIO_TOL ? { sx, sy } : null;
 }
 
-// CSS 方框（視窗座標）→ 影片畫面上的裁切區 { x, y, w, h }（整數像素、限在畫面內）；空的回 null
-function tabCropRect(box, scale, videoW, videoH) {
+// CSS 方框（視窗座標）→ 影片畫面上的裁切區 { x, y, w, h }（整數像素、限在畫面內）；空的回 null。
+// origin：影片畫面左上角在視窗裡的位置（只拍閱讀器容器時是容器看得到的那塊的左上角；不給＝整個分頁，(0,0)）
+function tabCropRect(box, scale, videoW, videoH, origin) {
   if (!box || !scale) return null;
+  const o = origin || { left: 0, top: 0 };
   const W = finiteOr(videoW, 0);
   const H = finiteOr(videoH, 0);
-  const x0 = Math.max(0, Math.round(box.left * scale.sx));
-  const y0 = Math.max(0, Math.round(box.top * scale.sy));
-  const x1 = Math.min(W, Math.round(box.right * scale.sx));
-  const y1 = Math.min(H, Math.round(box.bottom * scale.sy));
+  const x0 = Math.max(0, Math.round((box.left - o.left) * scale.sx));
+  const y0 = Math.max(0, Math.round((box.top - o.top) * scale.sy));
+  const x1 = Math.min(W, Math.round((box.right - o.left) * scale.sx));
+  const y1 = Math.min(H, Math.round((box.bottom - o.top) * scale.sy));
   return x1 > x0 && y1 > y0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
+}
+
+// ---- 只拍閱讀器容器（Element Capture；plans/yakuru-tab-element-capture.md）：跟讀開著時把分享中的串流限制成只拍閱讀器容器，
+// Yakuru 的疊層、按鈕、懸浮球都在容器外、拍不進去，擷取與跟讀取樣不必再藏東西、放標記 ----
+const TAB_LIM_TRIES = 5;             // 一條串流最多失敗幾次（計次的理由）就不再試、整條走舊路
+const TAB_ISO_READD = 3;             // 一段限制裡網站拿掉 isolation（或堆疊環境消失）最多補寫幾次，再一次就退回
+const TAB_PING_MS = 100;             // 製造重畫之後這麼久沒拍到新的一格（或那一格不合用）就換色再 ping 一次
+const TAB_MOVE_MAX = 3 * FOLLOW_HOLD_MS;   // 版面連續在動超過這麼久就退回（這個頁面的版面不會停下來）
+const TAB_PART_MIN = 0.4;            // 元素看得到的部分至少佔方框這個比例才算「看得到」（看得到卻不在容器裡＝選錯容器）
+
+// 限制後裁出來的大小：縮回建立當下的整頁倍率（k0），只縮不放——送伺服器的圖和舊路同尺寸。rw／rh＝裁切區的影片像素、k＝這一格的倍率
+function tabLimDims(rw, rh, k, k0) {
+  const K = finiteOr(k, 0);
+  const K0 = finiteOr(k0, 0);
+  const s = K > 0 && K0 > 0 ? Math.min(1, K0 / K) : 1;
+  return pageScaleDims(Math.round(finiteOr(rw, 0) * s), Math.round(finiteOr(rh, 0) * s));
 }
 
 // 四個校準標記：視窗四角（左上、右上、左下、右下）各一個，回 CSS 的錨點與讀色的中心點（視窗座標）。cw／ch＝視窗內容區的寬高（不含捲軸）
@@ -6904,6 +6922,12 @@ const pure = {
   tabFullyVisible,
   tabScale,
   tabCropRect,
+  TAB_LIM_TRIES,
+  TAB_ISO_READD,
+  TAB_PING_MS,
+  TAB_MOVE_MAX,
+  TAB_PART_MIN,
+  tabLimDims,
   tabMarkSpots,
   tabMarkColors,
   tabColorMatch,
