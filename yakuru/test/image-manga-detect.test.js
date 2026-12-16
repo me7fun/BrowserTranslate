@@ -253,15 +253,20 @@ def page():
     return c
 def run(g):
     out = {}
+    marked = []
     for name in ('walls', 'nowall'):
         orig = md.wall_pieces
         if name == 'nowall':
             md.wall_pieces = lambda *a, **kw: set()
+        else:
+            # 照常跑，另外記下 wall_pieces 每次標出幾個碎片（直接量判斷本身，不只看最後的框：退路會把框補回來）
+            md.wall_pieces = lambda *a, **kw: marked.append(len(orig(*a, **kw))) or orig(*a, **kw)
         try:
             r = md.detect(g)
         finally:
             md.wall_pieces = orig
         out[name] = {'manga': r['manga'], 'regions': [{k: q[k] for k in ('box', 'dir', 'kind')} for q in r['regions']]}
+    out['marked'] = sum(marked)
     return out
 res = {}
 c = page()
@@ -296,10 +301,12 @@ async function genWall(t) {
   return r.last.res;
 }
 
-test('真筆畫不當成框線碎片（detect-v3）：泡裡的 ー、一、…、！ 這類細筆畫，每個泡都剛好一個框框住整段字、bubble、直書；框和把碎片判斷整個關掉（detect-v2 之前）時完全相同', { skip: SKIP, timeout: 300000 }, async (t) => {
+test('真筆畫不當成框線碎片（detect-v3）：泡裡的 ー、一、…、！ 這類細筆畫，wall_pieces 一個碎片都不標；每個泡都剛好一個框框住整段字、bubble、直書；框和把碎片判斷整個關掉（detect-v2 之前）時完全相同', { skip: SKIP, timeout: 300000 }, async (t) => {
   const res = await genWall(t);
   if (!res) return;
   const s = res.strokes;
+  // 直接量 wall_pieces：這張頁的框線都沒斷，一個碎片都不該標（只比最後的框不夠——把筆畫標成牆時，退路會把框補回來）
+  assert.equal(s.marked, 0, `wall_pieces 標出的碎片數：${s.marked}`);
   assert.equal(s.walls.manga, true);
   assert.deepEqual(s.walls, s.nowall, '和不判碎片時完全相同');
   for (const tb of s.truth) {
