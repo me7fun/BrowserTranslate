@@ -3421,6 +3421,8 @@ const M = us.MESSAGES.en;
 //   <video> 換成另一個大小（比例不對）的一格、它的通知晚一格才送到；noCaptureTime＝通知不帶 captureTime；cap＝影格的大小上限
 let TAB_VARIANT = null;   // 等同性（包 1 測試 22）：既有的分頁畫面測試再跑一輪時套用的參數（'reject'｜'notarget'｜'nofollow'）
 const TAB_TRACE = [];     // 每個 tabEnv 建好就登記（等同性比對用）
+const TAB_TESTS = [];     // 既有的分頁畫面與跟讀 tab 測試（等同性：檔尾用參數再跑一輪、比對軌跡）
+function tabTest(name, fn) { TAB_TESTS.push({ name, fn }); return test(name, fn); }
 
 function tabEnv({ surface = 'browser', scale = 1, other = false, opts = {}, restrict = false, lazy = false } = {}) {
   const variant = TAB_VARIANT;
@@ -3485,18 +3487,20 @@ function tabEnv({ surface = 'browser', scale = 1, other = false, opts = {}, rest
       if (pingNew) s.pingAt = prevT;   // ping 換色發生在上一次拍之後的那一格動畫幀
       if (!sceneNew && !pingNew) return;
       if (!sceneNew && s.missPing > 0) { s.missPing--; s.last = cur; return; }
-      if (pingNew && !sceneNew && s.oldSize > 0 && s.snap) { s.oldSize--; snap = { ...s.snap }; }
+      if (pingNew && !sceneNew && s.oldSize > 0 && s.older) { s.oldSize--; snap = { ...s.older }; }   // 捲到一半的那一格（再上一格）
       if (s.stale && s.snap) {   // ping 之前拍、之後才送到：內容是上一格的，下一次照常再拍
         s.stale = false;
         snap = { ...s.snap, w: snap.w, h: snap.h, k: snap.k, off: snap.off };
         cap = s.pingAt - 1;
       } else s.last = cur;
     }
-    s.snap = snap;
-    s.snaps.push(snap);
+    if (s.snap && !s.snap.race) s.older = s.snap;
+    s.snap = { ...snap, cap };
+    s.snaps.push(s.snap);
     notify(snap, cap);
     if (s.race > 0) {   // 通知之後、下一格動畫幀之前 <video> 換成另一個大小（比例不對）的一格
       s.race--;
+      s.races = (s.races || 0) + 1;
       s.snap = { ...snap, w: Math.round(snap.w * 1.5), race: true };
       s.pend = { ...s.snap, cap: env.t };
     }
@@ -3602,7 +3606,7 @@ function tabDraw(env, a) {
   const best = snap.pages.map((p) => ({ p, a: ov(p.rect) })).filter((x) => x.a > 0).sort((x, y) => y.a - x.a)[0];
   const flags = (snap.self ? '+self' : '') + (snap.marks.some((m) => ov(m) > 0) ? '+mark' : '');
   const label = best ? best.p.content : 'blank';
-  env.crops.push({ a: a.slice(), label, flags, lim: !!snap.lim, race: !!snap.race });
+  env.crops.push({ a: a.slice(), label, flags, lim: !!snap.lim, race: !!snap.race, cap: snap.cap, t: env.t });
   return label === 'blank' && !flags ? 'blank' : `tab:${label}${flags}`;
 }
 
@@ -3643,7 +3647,7 @@ const tabActs = (env) => env.by('img-page').map((d) => d.action).filter((a) => /
 const winCount = (env, type) => env.win.ls.filter((l) => l.type === type).length;
 const tips = (env) => part(env, 'st').map((s) => s.textContent);
 
-test('分頁畫面（閒置）：有 getDisplayMedia 也不多任何監聽、不建 <video>、不呼叫', async () => {
+tabTest('分頁畫面（閒置）：有 getDisplayMedia 也不多任何監聽、不建 <video>、不呼叫', async () => {
   const env = tabEnv();
   giga(env);
   await settle(env);
@@ -3656,7 +3660,7 @@ test('分頁畫面（閒置）：有 getDisplayMedia 也不多任何監聽、不
   assert.deepEqual(env.by('img-page'), []);
 });
 
-test('分頁畫面：GigaViewer 兩頁 → Alt+P 的事件處理函式裡同步呼叫 getDisplayMedia（實測過的參數）、兩張提示請按允許；允許後各自讀設定、藏宿主、校準、裁切、送內容（kind: tab）；送出去的圖沒有自己的東西與標記；宿主恢復', async () => {
+tabTest('分頁畫面：GigaViewer 兩頁 → Alt+P 的事件處理函式裡同步呼叫 getDisplayMedia（實測過的參數）、兩張提示請按允許；允許後各自讀設定、藏宿主、校準、裁切、送內容（kind: tab）；送出去的圖沒有自己的東西與標記；宿主恢復', async () => {
   const env = tabEnv();
   giga(env);
   await settle(env);
@@ -3711,7 +3715,7 @@ test('分頁畫面：GigaViewer 兩頁 → Alt+P 的事件處理函式裡同步�
   for (const s of ['p52', 'p600', 'JPEG', 'rgb(']) assert.ok(!all.includes(s), s);
 });
 
-test('分頁畫面：高解析螢幕（影片畫面是視窗的兩倍）→ 裁切區乘倍率、送出的大小是實際像素；疊層照 CSS 方框蓋回', async () => {
+tabTest('分頁畫面：高解析螢幕（影片畫面是視窗的兩倍）→ 裁切區乘倍率、送出的大小是實際像素；疊層照 CSS 方框蓋回', async () => {
   const env = tabEnv({ scale: 2 });
   giga(env, { lefts: [52] });
   await tabGo(env);
@@ -3723,7 +3727,7 @@ test('分頁畫面：高解析螢幕（影片畫面是視窗的兩倍）→ 裁�
   assert.deepEqual(cssBox(ovOf(env)), ['52px', '0px', '548px', '800px']);
 });
 
-test('分頁畫面：開始分享後版面位移（多一條分享列、視窗變矮、頁面重新置中）→ 等版面穩定、照新的方框裁', async () => {
+tabTest('分頁畫面：開始分享後版面位移（多一條分享列、視窗變矮、頁面重新置中）→ 等版面穩定、照新的方框裁', async () => {
   const env = tabEnv();
   const { cvs } = giga(env, { h: 700 });
   for (const c of cvs) c.rect = rectAt(c.rect.left, 50, 548, 700);
@@ -3742,7 +3746,7 @@ test('分頁畫面：開始分享後版面位移（多一條分享列、視窗�
   assert.ok(cropped.length >= 2 && cropped.every((c) => /^(52|600),30,548,700$/.test(c)), cropped.join('|'));
 });
 
-test('分頁畫面：版面一直在動 → 最多等 30 格動畫幀，照當下的方框做', async () => {
+tabTest('分頁畫面：版面一直在動 → 最多等 30 格動畫幀，照當下的方框做', async () => {
   const env = tabEnv();
   const { cvs } = giga(env, { lefts: [52], h: 700 });
   cvs[0].rect = rectAt(52, 50, 548, 700);
@@ -3759,7 +3763,7 @@ test('分頁畫面：版面一直在動 → 最多等 30 格動畫幀，照當�
   assert.equal(live(env, SUBMIT).length, 1, '照當下的方框做了');
 });
 
-test('分頁畫面：同一頁第二次（已有串流）不再呼叫 getDisplayMedia；選單觸發也直接擷取', async () => {
+tabTest('分頁畫面：同一頁第二次（已有串流）不再呼叫 getDisplayMedia；選單觸發也直接擷取', async () => {
   const env = tabEnv();
   giga(env, { lefts: [52] });
   await tabGo(env, { settings: NOFOLLOW() });
@@ -3786,7 +3790,7 @@ test('分頁畫面：同一頁第二次（已有串流）不再呼叫 getDisplay
   assert.equal(live(env, SUBMIT).length, 1, '選單照樣擷取');
 });
 
-test('分頁畫面：譯圖裝上後，使用者動了（方向鍵、pointerdown、wheel）就收掉；游標移動、單獨按 Alt、事件目標在自己的宿主裡、網頁自己發的不算；監聽只在有 tab 紀錄時掛', async () => {
+tabTest('分頁畫面：譯圖裝上後，使用者動了（方向鍵、pointerdown、wheel）就收掉；游標移動、單獨按 Alt、事件目標在自己的宿主裡、網頁自己發的不算；監聽只在有 tab 紀錄時掛', async () => {
   const env = tabEnv();
   giga(env, { lefts: [52] });
   await settle(env);
@@ -3841,7 +3845,7 @@ test('分頁畫面：譯圖裝上後，使用者動了（方向鍵、pointerdown
   assert.equal(env.media.calls.length, 2);
 });
 
-test('分頁畫面：再按一次 Alt+P → 全部收掉、track.stop()；之後再按會重新要求；track 的 ended、全螢幕、網頁卸載也停掉串流', async () => {
+tabTest('分頁畫面：再按一次 Alt+P → 全部收掉、track.stop()；之後再按會重新要求；track 的 ended、全螢幕、網頁卸載也停掉串流', async () => {
   const env = tabEnv();
   giga(env);
   await tabGo(env);
@@ -3887,7 +3891,7 @@ test('分頁畫面：再按一次 Alt+P → 全部收掉、track.stop()；之後
   assert.equal(winCount(env2, 'pagehide'), before, '監聽跟著拆');
 });
 
-test('分頁畫面：使用者按取消（NotAllowedError）或任何錯誤 → 提示沒有取得許可、不讀設定、不重試；同步丟例外也一樣', async () => {
+tabTest('分頁畫面：使用者按取消（NotAllowedError）或任何錯誤 → 提示沒有取得許可、不讀設定、不重試；同步丟例外也一樣', async () => {
   for (const name of ['NotAllowedError', 'NotSupportedError', 'InvalidStateError', 'AbortError']) {
     const env = tabEnv();
     giga(env);
@@ -3911,7 +3915,7 @@ test('分頁畫面：使用者按取消（NotAllowedError）或任何錯誤 → 
   assert.equal(env.requests.length, 0);
 });
 
-test('分頁畫面：分享的不是瀏覽器分頁（displaySurface）→ 立刻停掉、提示選錯；是分頁但四角標記讀不回來（別的分頁、一角被蓋住）或比例不對 → 停掉、提示選錯、不送', async () => {
+tabTest('分頁畫面：分享的不是瀏覽器分頁（displaySurface）→ 立刻停掉、提示選錯；是分頁但四角標記讀不回來（別的分頁、一角被蓋住）或比例不對 → 停掉、提示選錯、不送', async () => {
   {
     const env = tabEnv({ surface: 'window' });
     giga(env);
@@ -3941,7 +3945,7 @@ test('分頁畫面：分享的不是瀏覽器分頁（displaySurface）→ 立�
   }
 });
 
-test('分頁畫面：沒有 getDisplayMedia、或在框架裡 → 照舊提示讀不到（0.16.16）；不是整張看得到 → 提示請讓整頁在畫面裡、不呼叫；選單觸發又沒有串流 → 提示請按 Alt+P、不呼叫', async () => {
+tabTest('分頁畫面：沒有 getDisplayMedia、或在框架裡 → 照舊提示讀不到（0.16.16）；不是整張看得到 → 提示請讓整頁在畫面裡、不呼叫；選單觸發又沒有串流 → 提示請按 Alt+P、不呼叫', async () => {
   {
     const env = pageEnv();
     giga(env);
@@ -3982,7 +3986,7 @@ test('分頁畫面：沒有 getDisplayMedia、或在框架裡 → 照舊提示�
   }
 });
 
-test('分頁畫面：懸浮球面板那一列也是使用者手勢——點擊的處理函式裡同步呼叫 getDisplayMedia', async () => {
+tabTest('分頁畫面：懸浮球面板那一列也是使用者手勢——點擊的處理函式裡同步呼叫 getDisplayMedia', async () => {
   const env = tabEnv();
   giga(env);
   await settle(env);
@@ -3996,7 +4000,7 @@ test('分頁畫面：懸浮球面板那一列也是使用者手勢——點擊�
   assert.equal(env.by('img-page').find((d) => d.action === 'tab-ask').trigger, 'panel');
 });
 
-test('分頁畫面：等允許期間還原（再按 Alt+P）、全螢幕、站內換頁、候選被移除 → 要求作廢；之後才回來的串流立刻停掉、不擷取；等待中再按不會發第二個要求', async () => {
+tabTest('分頁畫面：等允許期間還原（再按 Alt+P）、全螢幕、站內換頁、候選被移除 → 要求作廢；之後才回來的串流立刻停掉、不擷取；等待中再按不會發第二個要求', async () => {
   const cases = {
     key: (env) => { const ev = pageKey(env); assert.equal(ev.defaultPrevented, true); },
     fullscreen: (env) => { env.dom.document.fullscreenElement = env.dom.body; dispatch(env, env.dom.document, 'fullscreenchange'); },
@@ -4025,7 +4029,7 @@ test('分頁畫面：等允許期間還原（再按 Alt+P）、全螢幕、站�
   assert.ok(!tips(env).includes(M.imgTabDenied));
 });
 
-test('分頁畫面：等不到新的一格（1000 ms）、擷取中 track 結束 → 放棄、提示讀不到；宿主最後一定恢復顯示；沒有 requestVideoFrameCallback 時每兩格動畫幀看一次', async () => {
+tabTest('分頁畫面：等不到新的一格（1000 ms）、擷取中 track 結束 → 放棄、提示讀不到；宿主最後一定恢復顯示；沒有 requestVideoFrameCallback 時每兩格動畫幀看一次', async () => {
   {
     const env = tabEnv();
     giga(env, { lefts: [52] });
@@ -4071,7 +4075,7 @@ test('分頁畫面：等不到新的一格（1000 ms）、擷取中 track 結束
   }
 });
 
-test('分頁畫面：擷取中丟例外（畫影片時 context 掉了）→ 宿主在 finally 恢復、串流停掉、模組照既有規則停用', async () => {
+tabTest('分頁畫面：擷取中丟例外（畫影片時 context 掉了）→ 宿主在 finally 恢復、串流停掉、模組照既有規則停用', async () => {
   const env = tabEnv();
   giga(env, { lefts: [52] });
   pageKey(env);
@@ -4097,7 +4101,7 @@ test('分頁畫面：擷取中丟例外（畫影片時 context 掉了）→ 宿�
   assert.equal(hideOn(env2), false);
 });
 
-test('分頁畫面：擷取之後、譯圖回來之前網站自己換了頁（再取一格的簽章不同）→ 不裝、收掉；沒換的那張照裝', async () => {
+tabTest('分頁畫面：擷取之後、譯圖回來之前網站自己換了頁（再取一格的簽章不同）→ 不裝、收掉；沒換的那張照裝', async () => {
   const env = tabEnv();
   const { cvs } = giga(env);
   await tabGo(env);
@@ -4112,7 +4116,7 @@ test('分頁畫面：擷取之後、譯圖回來之前網站自己換了頁（�
   assert.equal(env.bitmaps.filter((b) => b.closed).length, 1, '沒裝的 bitmap 收回');
 });
 
-test('分頁畫面：讀得到的候選和讀不到的同時在 → 讀得到的照舊各走各的（不經過分頁畫面）；tab 那張方框大小變了也算換頁', async () => {
+tabTest('分頁畫面：讀得到的候選和讀不到的同時在 → 讀得到的照舊各走各的（不經過分頁畫面）；tab 那張方框大小變了也算換頁', async () => {
   const env = tabEnv();
   const { cvs } = giga(env, { lefts: [52] });
   addCanvas(env, { rect: rectAt(600, 0, 548, 800), content: 'clean', css: { pointerEvents: 'none' }, parent: cvs[0].parentNode });
@@ -4140,7 +4144,7 @@ test('分頁畫面：三語訊息齊全', () => {
 
 // ---- Codex 審查（分頁畫面）----
 
-test('分頁畫面（Codex #1）：校準期間兩張一樣大的頁面互換位置 → 每張照自己的元素在裁切那一格的方框裁（不會兩次都讀到同一頁），疊層蓋在各自的元素上', async () => {
+tabTest('分頁畫面（Codex #1）：校準期間兩張一樣大的頁面互換位置 → 每張照自己的元素在裁切那一格的方框裁（不會兩次都讀到同一頁），疊層蓋在各自的元素上', async () => {
   const env = tabEnv();
   const { cvs } = giga(env);
   pageKey(env);
@@ -4160,7 +4164,7 @@ test('分頁畫面（Codex #1）：校準期間兩張一樣大的頁面互換位
   assert.equal(part(env, 'ov').length, 2);
 });
 
-test('分頁畫面（Codex #1）：裝上之前再驗——元素現在的方框和擷取時不同（內容沒換、只是位置動了）→ 不裝、照原圖換了收掉；相同才裝', async () => {
+tabTest('分頁畫面（Codex #1）：裝上之前再驗——元素現在的方框和擷取時不同（內容沒換、只是位置動了）→ 不裝、照原圖換了收掉；相同才裝', async () => {
   const env = tabEnv();
   const { cvs } = giga(env, { lefts: [52] });
   await tabGo(env);
@@ -4181,7 +4185,7 @@ test('分頁畫面（Codex #1）：裝上之前再驗——元素現在的方框
   assert.ok(shown(ovOf(env2)), '容許內照裝');
 });
 
-test('分頁畫面（Codex #2）：響應式閱讀器在分享列出現、視窗變矮時重設 canvas 內部尺寸 → 不當成換圖，照常擷取送出；裁切那一格記下的尺寸之後才比（裝上後再變就拿掉）', async () => {
+tabTest('分頁畫面（Codex #2）：響應式閱讀器在分享列出現、視窗變矮時重設 canvas 內部尺寸 → 不當成換圖，照常擷取送出；裁切那一格記下的尺寸之後才比（裝上後再變就拿掉）', async () => {
   const env = tabEnv();
   const { cvs } = giga(env, { h: 700 });
   for (const c of cvs) c.rect = rectAt(c.rect.left, 0, 548, 700);
@@ -4203,7 +4207,7 @@ test('分頁畫面（Codex #2）：響應式閱讀器在分享列出現、視窗
   assert.equal(part(env, 'ov').length, 1);
 });
 
-test('分頁畫面（Codex #2）：送出之前被丟掉的 tab 紀錄——使用者動了要提示、元素被移除；都沒有在等或在用的 tab 紀錄時串流停掉（不會沒翻到、分享還開著）', async () => {
+tabTest('分頁畫面（Codex #2）：送出之前被丟掉的 tab 紀錄——使用者動了要提示、元素被移除；都沒有在等或在用的 tab 紀錄時串流停掉（不會沒翻到、分享還開著）', async () => {
   {
     const env = tabEnv({ opts: { gmStore: paired({ settingsCache: NOFOLLOW_CACHE() }) } });
     giga(env);
@@ -4239,7 +4243,7 @@ test('分頁畫面（Codex #2）：送出之前被丟掉的 tab 紀錄——使�
   }
 });
 
-test('分頁畫面（Codex #2）：翻過一次沒成（提示還在、紀錄還留著）就再按 Alt+P → 沿用的紀錄不拿上一次裁切記下的尺寸比；等版面穩定時閱讀器重設 canvas 內部尺寸也照常送', async () => {
+tabTest('分頁畫面（Codex #2）：翻過一次沒成（提示還在、紀錄還留著）就再按 Alt+P → 沿用的紀錄不拿上一次裁切記下的尺寸比；等版面穩定時閱讀器重設 canvas 內部尺寸也照常送', async () => {
   const env = tabEnv();
   const { cvs } = giga(env, { lefts: [52] });
   await tabGo(env, { settings: NOFOLLOW() });
@@ -4573,7 +4577,7 @@ test('跟讀 [10]：全螢幕、播放器打開 → 跟讀結束；站內換頁�
   }
 });
 
-test('跟讀 [11]：分享分頁——譯圖裝上後按方向鍵 → 疊層藏起來（不是收掉）；串流畫面連續兩次取樣相同而且和原頁不同 → 舊紀錄收掉、重用串流自動擷取並翻新頁', async () => {
+tabTest('跟讀 [11]：分享分頁——譯圖裝上後按方向鍵 → 疊層藏起來（不是收掉）；串流畫面連續兩次取樣相同而且和原頁不同 → 舊紀錄收掉、重用串流自動擷取並翻新頁', async () => {
   const env = tabEnv();
   const cv = await tabFollow(env);
   assert.deepEqual(env.by('img-follow'), [{ on: true }]);
@@ -4599,7 +4603,7 @@ test('跟讀 [11]：分享分頁——譯圖裝上後按方向鍵 → 疊層藏�
   assert.deepEqual(env.by('img-error'), []);
 });
 
-test('跟讀 [12]：分享分頁——使用者動了但畫面沒換 → 藏滿 3 秒疊層顯示回來，沒有新的請求', async () => {
+tabTest('跟讀 [12]：分享分頁——使用者動了但畫面沒換 → 藏滿 3 秒疊層顯示回來，沒有新的請求', async () => {
   const env = tabEnv();
   await tabFollow(env);
   const ov = ovOf(env);
@@ -4614,7 +4618,7 @@ test('跟讀 [12]：分享分頁——使用者動了但畫面沒換 → 藏滿 
   assert.deepEqual(env.by('img-clear'), []);
 });
 
-test('跟讀 [13]：分享分頁——跟讀期間沒有作用中的 tab 紀錄時串流不停；按 Alt+P 還原 → 串流停；使用者從瀏覽器停止分享 → 跟讀結束、提示一次', async () => {
+tabTest('跟讀 [13]：分享分頁——跟讀期間沒有作用中的 tab 紀錄時串流不停；按 Alt+P 還原 → 串流停；使用者從瀏覽器停止分享 → 跟讀結束、提示一次', async () => {
   {
     const env = tabEnv();
     giga(env, { lefts: [52] });
@@ -4638,7 +4642,7 @@ test('跟讀 [13]：分享分頁——跟讀期間沒有作用中的 tab 紀錄�
   }
 });
 
-test('跟讀 [14]：分享分頁沒在跟讀（設定關）→ 使用者一動照舊收掉', async () => {
+tabTest('跟讀 [14]：分享分頁沒在跟讀（設定關）→ 使用者一動照舊收掉', async () => {
   const env = tabEnv({ opts: { gmStore: paired({ settingsCache: NOFOLLOW_CACHE() }) } });
   giga(env, { lefts: [52] });
   await tabGo(env, { settings: NOFOLLOW() });
@@ -4651,7 +4655,7 @@ test('跟讀 [14]：分享分頁沒在跟讀（設定關）→ 使用者一動�
   assert.deepEqual(env.by('img-follow'), []);
 });
 
-test('跟讀 [15]：tabPeek 和 tabGrab 對同一格畫面、同一個元素算出的裁切區相同（高解析螢幕：倍率 2）', async () => {
+tabTest('跟讀 [15]：tabPeek 和 tabGrab 對同一格畫面、同一個元素算出的裁切區相同（高解析螢幕：倍率 2）', async () => {
   const env = tabEnv({ scale: 2 });
   await tabFollow(env);
   const grabs = env.crops.filter((c) => c.a[2] > 2);
@@ -4667,7 +4671,7 @@ test('跟讀 [15]：tabPeek 和 tabGrab 對同一格畫面、同一個元素算�
   assert.ok(peeks.every((c) => c.a.join(',') === want), peeks.map((c) => c.a.join(',')).join('|'));
 });
 
-test('跟讀 [17]：藏著的 tab 紀錄——連跑好幾格定位（check／place）疊層仍然藏著；看串流畫面時疊層是藏的（拍到的是底下的頁面）', async () => {
+tabTest('跟讀 [17]：藏著的 tab 紀錄——連跑好幾格定位（check／place）疊層仍然藏著；看串流畫面時疊層是藏的（拍到的是底下的頁面）', async () => {
   const env = tabEnv();
   await tabFollow(env);
   const ov = ovOf(env);
@@ -4700,7 +4704,7 @@ test('跟讀 [18]：站內換頁由 tick() 自己發現（沒有其他事件叫�
   assert.equal(jpegOf((await autoGo(env)).body.imageBase64), 'JPEG:page-2:0.92');
 });
 
-test('跟讀 [19]：跟讀中 pageActive 是空的三種情況（沒有字的那一頁之後、兩頁之間、tab 疊層藏著）再按 Alt+P → 都是結束跟讀', async () => {
+tabTest('跟讀 [19]：跟讀中 pageActive 是空的三種情況（沒有字的那一頁之後、兩頁之間、tab 疊層藏著）再按 Alt+P → 都是結束跟讀', async () => {
   // 沒有字的那一頁之後
   {
     const env = pageEnv();
@@ -4765,7 +4769,7 @@ test('跟讀 [20]：穩定判斷——處理過 A 之後取樣依序是 B、A、
   assert.equal(jpegOf((await autoGo(env)).body.imageBase64), 'JPEG:page-2:0.92');
 });
 
-test('跟讀 [21]：分享分頁晚換頁——按鍵 → 藏起來；3 秒內畫面都和原頁相同 → 顯示回來；之後（沒有任何使用者事件）畫面換了 → 第 2／5／10 秒的補看發現 → 收掉、自動翻新頁；補看時畫面沒換 → 立刻顯示回來、沒有請求；三次之後不再補看', async () => {
+tabTest('跟讀 [21]：分享分頁晚換頁——按鍵 → 藏起來；3 秒內畫面都和原頁相同 → 顯示回來；之後（沒有任何使用者事件）畫面換了 → 第 2／5／10 秒的補看發現 → 收掉、自動翻新頁；補看時畫面沒換 → 立刻顯示回來、沒有請求；三次之後不再補看', async () => {
   {
     const env = tabEnv();
     const cv = await tabFollow(env);
@@ -4873,7 +4877,7 @@ test('跟讀 [23]：翻了 A → 顯示 B 的時間夠把 A 的譯圖收掉、B 
   }
 });
 
-test('跟讀 [24]：分享分頁——自動翻的那一頁已送出、結果回來前使用者動了 → 請求收掉；畫面沒換 → 穩定後重送一次並裝上譯圖；畫面換了 → 翻新的一頁；還沒送出就被作廢的也一樣重試', async () => {
+tabTest('跟讀 [24]：分享分頁——自動翻的那一頁已送出、結果回來前使用者動了 → 請求收掉；畫面沒換 → 穩定後重送一次並裝上譯圖；畫面換了 → 翻新的一頁；還沒送出就被作廢的也一樣重試', async () => {
   // 讓跟讀自動開始翻 p52-next，回設定、推進到送出（還沒回結果）
   async function autoSent(env, cv) {
     arrow(env);
@@ -5161,7 +5165,7 @@ test('跟讀 [28]：直向捲動的閱讀器（同時看得到 2–3 張、一�
 });
 
 // 分享分頁（讀不到像素、從串流看）：跨頁兩張翻好 → 使用者翻頁：一張翻過的元素換上新內容留在畫面上、另一個沒翻過的元素搬進來 → 兩張都翻
-test('跟讀 [29]：分享分頁——翻頁後畫面上一張是翻過的元素（新內容）、一張是沒翻過的元素 → 兩張都自動翻', async () => {
+tabTest('跟讀 [29]：分享分頁——翻頁後畫面上一張是翻過的元素（新內容）、一張是沒翻過的元素 → 兩張都自動翻', async () => {
   const env = tabEnv();
   const { cvs } = giga(env, { lefts: [52, 600, -1200] });
   hideBall(env);
@@ -5189,7 +5193,7 @@ test('跟讀 [29]：分享分頁——翻頁後畫面上一張是翻過的元素
 
 // 分享分頁：自動翻的新一頁回「沒有字」或失敗 → 圖中央出提示框（我們自己畫在頁面上的，分享的畫面裡看得到）。
 // 假的分頁畫面：宿主裡有看得到的狀態框時，每一格裁切都帶 +self（＝提示框大到蓋過簽章門檻）
-test('跟讀 [30]：分享分頁——新的一頁翻完沒有字／失敗，提示框出現在被取樣的那張上：提示期間與提示收起後都不再送同一頁；真的換頁照常翻', async () => {
+tabTest('跟讀 [30]：分享分頁——新的一頁翻完沒有字／失敗，提示框出現在被取樣的那張上：提示期間與提示收起後都不再送同一頁；真的換頁照常翻', async () => {
   for (const [label, answer] of [
     ['沒有字', (s) => reply(s, 200, { status: 'done', result: { ...RESULT, blocks: [] } }, 'X-Cache: MISS')],
     ['失敗', (s) => reply(s, 500, { error: { code: 'INTERNAL', message: 'x' } })],
@@ -5312,7 +5316,7 @@ test('跟讀 [34]：站內換網址後閱讀器藏起來（canvas 還在文件�
   }
 });
 
-test('跟讀 [35]：分享分頁——自動開始的那一頁讀設定期間版面動了（擷取時不是整張看得到）→ 不提示、不記成處理過；回到整張看得到、穩定後再試一次', async () => {
+tabTest('跟讀 [35]：分享分頁——自動開始的那一頁讀設定期間版面動了（擷取時不是整張看得到）→ 不提示、不記成處理過；回到整張看得到、穩定後再試一次', async () => {
   const env = tabEnv();
   const cv = await tabFollow(env);
   arrow(env);
@@ -5623,7 +5627,7 @@ test('跟讀 [47]：閱讀器容器是 display:contents（沒有自己的方框�
   }
 });
 
-test('跟讀 [48]：開始時的頁讀得到，之後換上讀不到的 canvas（被跨來源圖污染）、沒有分享中的串流 → 連續兩輪後結束跟讀、懸浮球旁提示一次「請按 Alt+P」（不自動請分享）；之後按一次 Alt+P 就請瀏覽器分享', async () => {
+tabTest('跟讀 [48]：開始時的頁讀得到，之後換上讀不到的 canvas（被跨來源圖污染）、沒有分享中的串流 → 連續兩輪後結束跟讀、懸浮球旁提示一次「請按 Alt+P」（不自動請分享）；之後按一次 Alt+P 就請瀏覽器分享', async () => {
   const env = tabEnv();
   const reader = readerBox(env);
   const cv = addCanvas(env, { rect: rectAt(200, 0, 800, 800), parent: reader });
@@ -5644,7 +5648,7 @@ test('跟讀 [48]：開始時的頁讀得到，之後換上讀不到的 canvas�
   assert.equal(env.media.calls.length, 1, '按一次 Alt+P 就請瀏覽器分享');
 });
 
-test('跟讀 [49]：跨頁一頁有譯圖、另一頁換成讀不到的 canvas（沒有串流）→ 結束並提示請按 Alt+P → 按一次就請瀏覽器分享（有譯圖的那頁留著、不重送，照常進跟讀）；讀不到的那張之後被移除、或變成讀得到 → 這一下照一般規則還原', async () => {
+tabTest('跟讀 [49]：跨頁一頁有譯圖、另一頁換成讀不到的 canvas（沒有串流）→ 結束並提示請按 Alt+P → 按一次就請瀏覽器分享（有譯圖的那頁留著、不重送，照常進跟讀）；讀不到的那張之後被移除、或變成讀得到 → 這一下照一般規則還原', async () => {
   const setup = async () => {
     const env = tabEnv();
     const reader = readerBox(env);
@@ -5703,7 +5707,7 @@ test('跟讀 [39]：跨頁兩張、一張翻好一張沒有字，視窗高度變
   assert.equal(starts(env), 4, '新的一頁兩張都自動開始');
 });
 
-test('跟讀 [40]：分享分頁——允許後瀏覽器的分享列讓視窗高度 900→850、跨頁其中一張沒有字 → 下一頁換成新元素兩張都送', async () => {
+tabTest('跟讀 [40]：分享分頁——允許後瀏覽器的分享列讓視窗高度 900→850、跨頁其中一張沒有字 → 下一頁換成新元素兩張都送', async () => {
   const env = tabEnv();
   env.win.innerHeight = 900;
   const { wrap, cvs } = giga(env, { lefts: [52, 600] });
@@ -5958,7 +5962,7 @@ test('只拍閱讀器容器 [2]：閒置有 RestrictionTarget、沒有任何擷�
   assert.equal(pingEl(env), null);
 });
 
-test('只拍閱讀器容器 [3]：跟讀中建立成功——第一次擷取照舊藏宿主＋標記，標記段後 lim ok、k 符合倍率、容器是最外層的 wrap；送出的圖和舊路同尺寸、拍的是限制後的那一格；下一次擷取不藏、不放標記、不藏懸浮球，送出去的沒有 +self／+mark', async () => {
+test('只拍閱讀器容器 [3]／[19]：跟讀中建立成功（兩張同時擷取只試一次）——第一次擷取照舊藏宿主＋標記，標記段後 lim ok、k 符合倍率、容器是最外層的 wrap；送出的圖和舊路同尺寸、拍的是限制後的那一格；下一次擷取不藏、不放標記、不藏懸浮球，送出去的沒有 +self／+mark', async () => {
   const env = limEnv({ scale: 2 });
   const { wrap, cvs } = giga(env);
   hideBall(env);
@@ -6405,3 +6409,677 @@ test('只拍閱讀器容器 [5]：限制生效中直接按 Alt+P 還原 → 不�
   assert.deepEqual(isoOf(wrap), [undefined, undefined]);
   assert.equal(pingEl(env), null);
 });
+
+// 小容器：600×400 在 (300, 200)，一張 260×380 的頁
+function smallReader(env) {
+  const r = unhitReader(env, { lefts: [], tainted: true });
+  r.wrap.rect = rectAt(300, 200, 600, 400);
+  r.cvs = [addCanvas(env, { rect: rectAt(320, 210, 260, 380), w: 390, h: 570, content: 'p320', tainted: true, css: { pointerEvents: 'none' }, parent: r.wrap })];
+  return r;
+}
+// 可以捲動的閱讀器：容器貼齊視窗頂、頁在容器裡（往下捲 100 px 頁仍整張看得到）
+function scrollReader(env) {
+  const r = unhitReader(env, { lefts: [], tainted: true });
+  r.cvs = [addCanvas(env, { rect: rectAt(52, 150, 548, 600), w: 822, h: 900, content: 'p52', tainted: true, css: { pointerEvents: 'none' }, parent: r.wrap })];
+  return r;
+}
+// 推進並記下 ping 換色（換色發生在上一格動畫幀）；回換色時刻的清單
+async function pumpPings(env, n, before) {
+  const at = [];
+  let last = pingColor(env);
+  await pump(env, n, { before: (i) => {
+    const c = pingColor(env);
+    if (c && last && c !== last) at.push({ t: env.t - 17, c });
+    last = c;
+    if (before) before(i);
+  } });
+  return at;
+}
+
+test('只拍閱讀器容器 [23]：容器不在 (0,0)、倍率 2 → 建立那一格、裝上前再驗（tabGrabLim）與跟讀取樣（tabPeek）的裁切區相同', async () => {
+  const env = limEnv({ scale: 2 });
+  insetReader(env);
+  hideBall(env);
+  await tabGo(env);
+  await tabDoneAll(env);
+  frame(env);
+  arrow(env);
+  await pump(env, 60);
+  const want = '104,0,896,1334,0,0,896,1334';   // (152 − 100) × 2、高 667 × 2；輸出縮回 k0＝2（不縮）
+  const mine = limCrops(env).filter((c) => c.label === 'p152');
+  assert.ok(mine.length >= 3, String(mine.length));
+  assert.ok(mine.every((c) => c.a.join(',') === want), mine.map((c) => c.a.join(',')).join('|'));
+  assert.ok(env.by('img-page').some((d) => d.action === 'tab-recheck' && d.same === true));
+});
+
+test('只拍閱讀器容器 [24]：輸出尺寸——整頁被大小上限截住（k0 1.5）、限制後沒被截（k 2）→ 縮回 k0，和舊路同尺寸；之後限制後的影格也被截住（k 比 k0 小）→ 不放大', async () => {
+  const sizes = async (restrict, cap) => {
+    const env = restrict ? limEnv({ scale: 2 }) : tabEnv({ scale: 2, lazy: true });
+    env.scr.cap = cap;
+    smallReader(env);
+    hideBall(env);
+    await tabGo(env);
+    return env;
+  };
+  const a = await sizes(true, { w: 1800, h: 1200 });
+  const b = await sizes(false, { w: 1800, h: 1200 });
+  assert.equal(grabsOf(a)[0].lim, 'ok');
+  assert.equal(grabsOf(a)[0].k, 2);
+  assert.deepEqual(b.dom.ctl.toBlobs.map((x) => `${x.w}x${x.h}`), ['390x570'], '舊路：k0＝1.5');
+  assert.deepEqual(a.dom.ctl.toBlobs.map((x) => `${x.w}x${x.h}`), ['390x570'], '限制路縮回 k0：和舊路同尺寸');
+  // k0＝2 建立，之後限制後的影格被截住（1200×800 → 1000×667，k≈1.667）→ 裝上前再驗照裁切區的大小，不放大回 2
+  const c = await sizes(true, null);
+  assert.deepEqual(c.dom.ctl.toBlobs.map((x) => `${x.w}x${x.h}`), ['520x760']);
+  c.scr.cap = { w: 1000, h: 1000 };
+  const n = c.crops.length;
+  await tabDoneAll(c);
+  const re = c.crops.slice(n).filter((x) => x.lim && x.a[2] > 2);
+  assert.ok(re.length >= 1);
+  assert.deepEqual(re[0].a.slice(2, 4), re[0].a.slice(6, 8), '輸出＝裁切區（不放大）');
+  assert.ok(re[0].a[6] < 520 && re[0].a[6] > 400, re[0].a.join(','));
+});
+
+test('只拍閱讀器容器 [25]：ping——一直沒回應時每滿 TAB_PING_MS 才換下一色、三色輪替；ping 在宿主裡、視窗左緣垂直置中、層級 5；解除時沿用擷取中的標記、只靠 ping 製造的重畫也拿得到整頁影格', async () => {
+  const env = limEnv();
+  await limFollow(env);
+  env.scr.missPing = 1000;   // 換色都拍不到
+  const at = await pumpPings(env, 50);
+  assert.ok(at.length >= 4, String(at.length));
+  for (let i = 1; i < at.length; i++) {
+    assert.ok(at[i].t - at[i - 1].t >= us.TAB_PING_MS, `第 ${i} 次：隔 ${at[i].t - at[i - 1].t} ms`);
+    assert.notEqual(at[i].c, at[i - 1].c);
+  }
+  assert.equal(new Set(at.map((x) => x.c)).size, 3, '三色輪替');
+  const p = pingEl(env);
+  assert.equal(p.parentNode, host(env)._shadow);
+  assert.deepEqual(['position', 'left', 'top', 'width', 'height', 'z-index', 'pointer-events'].map((k) => p.style.props[k]), ['fixed', '0px', '50%', '1px', '1px', '5', 'none']);
+  // 解除沿用擷取中的標記：限制狀態改變本身不出格，拿到整頁影格只能靠 ping
+  const e2 = limEnv();
+  e2.scr.limMode = 'reject';
+  giga(e2, { lefts: [52] });
+  hideBall(e2);
+  await tabGo(e2);
+  assert.equal(grabsOf(e2)[0].lim, 'reject');
+  assert.deepEqual(unlims(e2).map((d) => d.ok), [true]);
+});
+
+async function limFollowWith(env, fixture) {
+  const r = fixture(env);
+  hideBall(env);
+  await tabGo(env);
+  await tabDoneAll(env);
+  frame(env);
+  return r;
+}
+
+test('只拍閱讀器容器 [26]：ping 沒回應就重發——捲動停下後這一輪的第一個 ping 沒出格 → TAB_PING_MS 後換色重發、拿到取樣時刻（用的那一格晚於這一輪的第一個 ping）；有回應但大小還是捲到一半的 → 照 TAB_PING_MS 重發、大小對上才取樣；都沒有 silent', async () => {
+  for (const kind of ['miss', 'old']) {
+    const env = limEnv();
+    await limFollowWith(env, scrollReader);
+    assert.equal(grabsOf(env)[0].lim, 'ok', kind);
+    arrow(env);   // 藏起來：每一輪都看一眼這張
+    await pump(env, 10);
+    await env.scrollBy(100, 5);
+    if (kind === 'miss') env.scr.missPing = 1; else env.scr.oldSize = 1;
+    const n = env.crops.length;
+    const at = await pumpPings(env, 60);
+    const crops = env.crops.slice(n).filter((c) => c.lim && c.a[2] > 2);
+    assert.ok(crops.length >= 1, kind);
+    const first = crops[0];
+    const round = at.filter((x) => x.t <= first.t && x.t > first.t - 400);
+    assert.ok(round.length >= 2, `${kind}：重發過（${round.map((x) => x.t).join(',')}，取樣 ${first.t}）`);
+    assert.ok(round[1].t - round[0].t >= us.TAB_PING_MS, kind);
+    assert.ok(first.cap > round[0].t, `${kind}：取樣用的那一格晚於這一輪的第一個 ping`);
+    assert.equal(first.label, 'p52', kind);
+    assert.equal(first.a[3], 600, `${kind}：照捲動後的大小裁`);
+    assert.deepEqual(limDrops(env), [], kind);
+  }
+});
+
+test('只拍閱讀器容器 [27]：ping 的層級——頁貼到視窗左緣、譯圖疊層蓋住視窗左緣中點 → 限制生效 20 秒內每一輪照樣出格、沒有 silent', async () => {
+  const env = limEnv();
+  await limFollowWith(env, (e) => unhitReader(e, { lefts: [0], w: 600, h: 800, tainted: true }));
+  assert.equal(grabsOf(env)[0].lim, 'ok');
+  const ov = ovOf(env);
+  assert.ok(shown(ov));
+  assert.deepEqual(cssBox(ov), ['0px', '0px', '600px', '800px'], '疊層蓋住左緣中點');
+  const at = await pumpPings(env, 1180);
+  assert.deepEqual(limDrops(env), []);
+  assert.ok(at.length >= 35, String(at.length));
+});
+
+test('只拍閱讀器容器 [28]：同一格多個呼叫端——限制取樣開新一輪與擷取（tabGrabLim）開始等影格落在各種相位（含同一格動畫幀）→ 都沒有 silent、擷取都成功', async () => {
+  for (let d = 0; d <= 31; d++) {
+    const env = limEnv();
+    const { cvs } = await limFollow(env);
+    arrow(env);
+    cvs[0].content = 'p52-next';
+    await pump(env, 70);
+    assert.deepEqual(env.by('img-clear').map((x) => x.why), ['swapped'], `d=${d}`);
+    await pump(env, d);
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env, 40);
+    assert.equal(jpegOf(last(env, SUBMIT).body.imageBase64), 'JPEG:tab:p52-next:0.92', `d=${d}`);
+    assert.equal(grabsOf(env).slice(-1)[0].stage, 'lim', `d=${d}`);
+    assert.deepEqual(limDrops(env), [], `d=${d}`);
+  }
+});
+
+test('只拍閱讀器容器 [29]：新鮮度——新的一輪開始的那一格網站換了頁，下一格是 ping 之前拍、之後才送到的舊頁（captureTime 早於 ping）→ 那一格不拿來取樣，取樣用的是後一格（新頁）', async () => {
+  const env = limEnv();
+  const { cvs } = await limFollow(env);
+  arrow(env);
+  let sampleT = null;
+  let changedAt = null;
+  let seen = env.crops.length;
+  await pump(env, 120, { before: () => {
+    if (changedAt === null && env.crops.slice(seen).some((c) => c.lim)) sampleT = env.t - 17;
+    seen = env.crops.length;
+    if (changedAt === null && sampleT !== null) {
+      env.rafq.unshift(() => {   // 這一格動畫幀裡、新的一輪開始之前
+        if (changedAt !== null || env.t - sampleT < us.PAGE_SIG_MS) return;
+        changedAt = env.crops.length;
+        cvs[0].content = 'p52-next';
+        env.scr.stale = true;
+      });
+    }
+  } });
+  assert.ok(changedAt !== null);
+  const after = env.crops.slice(changedAt).filter((c) => c.lim && c.a[2] > 2);
+  assert.ok(after.length >= 1);
+  assert.deepEqual(after.filter((c) => c.label === 'p52').map((c) => c.cap), [], '舊頁那一格不拿來取樣');
+  assert.equal(after[0].label, 'p52-next');
+  assert.deepEqual(env.by('img-clear').map((x) => x.why), ['swapped']);
+});
+
+test('只拍閱讀器容器 [30]：裁切前確認 <video> 上的就是記下的那一格——<video> 換成另一格（比例不對）、它的通知晚一格才到 → 那幾格不裁切、等下一格；擷取與取樣的裁切區、內容和沒有這種情況時相同', async () => {
+  const run = async (race) => {
+    const env = limEnv();
+    giga(env);
+    hideBall(env);
+    pageKey(env);
+    await env.grant();
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env, 60, { before: () => { if (race && grabsOf(env).length === 1 && !env.scr.armed) { env.scr.armed = 1; env.scr.race = 1; } } });
+    await tabDoneAll(env);
+    frame(env);
+    arrow(env);
+    await pumpPings(env, 60, () => { if (race && env.scr.armed === 1) { env.scr.armed = 2; env.scr.race = 3; } });
+    return env;
+  };
+  const a = await run(true);
+  const b = await run(false);
+  assert.ok(a.scr.races >= 2, String(a.scr.races));
+  assert.deepEqual(a.crops.filter((c) => c.race), [], '換成別格的那幾格動畫幀沒有裁切');
+  const key = (env) => [...new Set(limCrops(env).map((c) => `${c.a.join(',')}:${c.label}`))].sort();
+  assert.deepEqual(key(a), key(b));
+  assert.deepEqual(a.requests.filter((r) => r.path === SUBMIT).map((r) => jpegOf(r.body.imageBase64)), b.requests.filter((r) => r.path === SUBMIT).map((r) => jpegOf(r.body.imageBase64)));
+});
+
+test('只拍閱讀器容器 [31]：看門狗——限制生效、疊層顯示中，限制後的軌道不再出格（silent）而網站換了頁 → 約 1.5 秒內退回 silent、疊層藏起來，之後舊路取樣發現換頁 → swapped → 自動翻新頁', async () => {
+  const env = limEnv();
+  const { cvs } = await limFollow(env);
+  const ov = ovOf(env);
+  assert.ok(shown(ov));
+  env.scr.silent = true;
+  cvs[0].content = 'p52-next';
+  const t0 = env.t;
+  let dropT = null;
+  let hidAtDrop = null;
+  await pump(env, 100, { before: () => { if (dropT === null && limDrops(env).length) { dropT = env.t; hidAtDrop = !shown(ov); } } });
+  assert.deepEqual(limDrops(env).map((d) => [d.why, d.limFails]), [['silent', 1]]);
+  assert.ok(dropT - t0 <= 1600, String(dropT - t0));
+  assert.equal(hidAtDrop, true, '退回當下疊層藏起來');
+  const n = starts(env);
+  await pump(env, 120);
+  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped']);
+  assert.equal(starts(env), n + 1, '自動翻新頁');
+  const bodies = await autoDone(env, 150);   // 這次擷取會再試建立一次（還是 silent → 1 秒後解除、照舊路）
+  assert.deepEqual(bodies.map((b) => jpegOf(b.imageBase64)), ['JPEG:tab:p52-next:0.92']);
+  assert.ok(grabsOf(env).some((d) => d.lim === 'silent' && d.limFails === 2), '新頁那次擷取再試了一次建立');
+});
+
+const wiggle = (env) => (i) => env.shift(i % 2 ? -1 : 1);   // 每格動畫幀都動 1 px（來回，不會跑走）
+
+test('只拍閱讀器容器 [32]：中途退回（limCheck）——容器被移除（含捲動進行中）→ gone；網站拿掉 isolation → 補寫並記一行、那一段不開新的一輪，連續超過 3 次 → iso；圖片宿主被搬進容器 → host；track 結束 → 照既有規則結束跟讀', async () => {
+  for (const moving of [false, true]) {
+    const env = limEnv();
+    const { wrap } = await limFollow(env);
+    const w = wiggle(env);
+    await pump(env, 5, { before: moving ? w : undefined });
+    wrap.remove();
+    await pump(env, 40, { before: moving ? w : undefined });
+    assert.deepEqual(limDrops(env).map((d) => d.why), ['gone'], `捲動中：${moving}`);
+  }
+  {
+    const env = limEnv();
+    const { wrap } = await limFollow(env);
+    let firstIso = null;
+    let dropAt = null;
+    const at = await pumpPings(env, 150, () => {
+      if (wrap.style.props.isolation) wrap.style.removeProperty('isolation');   // 網站一直洗掉
+      if (firstIso === null && env.by('img-page').some((d) => d.action === 'tab-lim-iso')) firstIso = env.t;
+      if (dropAt === null && limDrops(env).length) dropAt = env.t;
+    });
+    assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-lim-iso').map((d) => d.n), [1, 2, 3]);
+    assert.deepEqual(limDrops(env).map((d) => [d.why, d.limFails]), [['iso', 1]]);
+    assert.deepEqual(at.filter((x) => x.t > firstIso && x.t < dropAt - 17), [], '補寫之後那幾段沒有開新的一輪（沒有 ping）');
+  }
+  {
+    const env = limEnv();
+    const { wrap } = await limFollow(env);
+    wrap.appendChild(host(env));
+    await pump(env, 40);
+    assert.deepEqual(limDrops(env).map((d) => d.why), ['host']);
+  }
+  {
+    const env = limEnv();
+    const { wrap } = await limFollow(env);
+    env.endTrack();
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'stream' }]);
+    assert.deepEqual(isoOf(wrap), [undefined, undefined]);
+    assert.equal(pingEl(env), null);
+    assert.equal(nullTo(env), 0, '串流停了不用解除');
+  }
+});
+
+test('只拍閱讀器容器 [32]／[37]：看得到夠多的頁不在容器裡 → outside（ban 容器），同一張照舊路擷取成功；只露出一點點（< TAB_PART_MIN）的不算', async () => {
+  {
+    const env = limEnv();
+    const { wrap, cvs } = await limFollow(env, { lefts: [52, 600] });
+    const other = env.dom.document.createElement('div');
+    other.rect = rectAt(600, 0, 600, 800);
+    env.dom.body.appendChild(other);
+    arrow(env);
+    other.appendChild(cvs[1]);   // 第二張被搬到別的容器、換了頁
+    cvs[1].content = 'p600-next';
+    await pump(env, 120);
+    assert.deepEqual(limDrops(env).map((d) => d.why), ['outside']);
+    // 第一張藏著、舊路取樣時替身把畫面上任何一個自己的狀態框都當成整格（+self），會被當成換頁再翻一次（替身的簡化，不檢查）
+    const bodies = await autoDone(env, 80);
+    assert.equal(jpegOf(bodies[0].imageBase64), 'JPEG:tab:p600-next:0.92', '照舊路擷取成功');
+    assert.equal(env.crops.filter((c) => c.label === 'p600-next' && c.lim).length, 0, '新頁不是從限制後的影格裁的');
+    assert.equal(env.tracks[0].stops, 0);
+    assert.equal(tabActs(env).includes('tab-wrong'), false);
+    assert.equal(env.lims.from.filter((x) => x === wrap).length, 1, 'ban 了：不再選這個容器');
+  }
+  for (const [vis, out] of [[0.5, true], [0.3, false]]) {
+    const env = limEnv();
+    const { cvs } = await limFollow(env, { lefts: [52, 600] });
+    const other = env.dom.document.createElement('div');
+    other.rect = rectAt(-548, 0, 1200, 800);
+    env.dom.body.appendChild(other);
+    other.appendChild(cvs[1]);
+    cvs[1].rect = rectAt(-548 * (1 - vis), 0, 548, 800);   // 只露出左緣這一截
+    await pump(env, 40);
+    assert.deepEqual(limDrops(env).map((d) => d.why), out ? ['outside'] : [], `露出 ${vis}`);
+  }
+});
+
+test('只拍閱讀器容器 [33]：擷取（tabGrabLim）等影格時取樣端退回 gone → 沒有 tab-wrong、串流沒停、同一次擷取等解除後改走舊路成功', async () => {
+  const env = limEnv();
+  const { wrap, cvs } = await limFollow(env);
+  arrow(env);
+  cvs[0].content = 'p52-next';
+  await pump(env, 70);
+  assert.deepEqual(env.by('img-clear').map((x) => x.why), ['swapped']);
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  env.scr.missPing = 1000;   // 擷取等不到影格
+  wrap.visible = false;      // 容器被藏起來（頁還看得到）
+  await settle(env);
+  await pump(env, 80);
+  assert.deepEqual(limDrops(env).map((d) => d.why), ['gone']);
+  assert.ok(grabsOf(env).some((d) => d.stage === 'lim' && d.ok === false), '限制路的那次擷取被收掉');
+  assert.equal(jpegOf(last(env, SUBMIT).body.imageBase64), 'JPEG:tab:p52-next:0.92', '同一次擷取改走舊路成功');
+  assert.equal(tabActs(env).includes('tab-wrong'), false);
+  assert.equal(env.tracks[0].stops, 0);
+});
+
+test('只拍閱讀器容器 [34]：擷取（裝上前再驗）期間版面一直在動、總共等超過 FOLLOW_HOLD_MS → 這次回 imgTabPartly；不退回、不計次、限制還在', async () => {
+  const env = limEnv();
+  giga(env, { lefts: [52] });
+  hideBall(env);
+  await tabGo(env);
+  assert.equal(grabsOf(env)[0].lim, 'ok');
+  reply(last(env, SUBMIT), 200, { status: 'done', result: RESULT }, 'X-Cache: MISS');
+  await settle(env);
+  let partly = false;
+  await pump(env, 220, { before: (i) => { wiggle(env)(i); if (tips(env).includes(M.imgTabPartly)) partly = true; } });
+  assert.ok(partly, '提示 imgTabPartly');
+  assert.ok(grabsOf(env).some((d) => d.stage === 'lim' && d.issue === 'imgTabPartly'));
+  assert.deepEqual(limDrops(env), []);
+  assert.equal(nullTo(env), 0, '限制還在');
+});
+
+test('只拍閱讀器容器 [35]：跟讀中版面一直在動——期間每 PAGE_SIG_MS 仍跑一次不取鍵的跟讀取樣（中途進全螢幕 → 跟讀結束）；一直動超過 TAB_MOVE_MAX → moving 退回、計次，之後照舊路、分享不停', async () => {
+  {
+    const env = limEnv();
+    await limFollow(env);
+    await pump(env, 60, { before: wiggle(env) });
+    env.dom.document.fullscreenElement = env.dom.body;   // 沒有 fullscreenchange 事件：只有跟讀取樣看得到
+    await pump(env, 40, { before: wiggle(env) });
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'off' }]);
+    assert.deepEqual(limDrops(env).map((d) => d.why), ['follow']);
+  }
+  {
+    const env = limEnv();
+    await limFollow(env);
+    const t0 = env.t;
+    let dropT = null;
+    await pump(env, 600, { before: (i) => { wiggle(env)(i); if (dropT === null && limDrops(env).length) dropT = env.t; } });
+    assert.deepEqual(limDrops(env).map((d) => [d.why, d.limFails]), [['moving', 1]]);
+    assert.ok(dropT - t0 >= us.TAB_MOVE_MAX && dropT - t0 <= us.TAB_MOVE_MAX + 100, String(dropT - t0));
+    assert.deepEqual(unlims(env).map((d) => d.ok), [true]);
+    assert.equal(env.tracks[0].stops, 0);
+  }
+});
+
+test('只拍閱讀器容器 [36]：限制中視窗改大（隱藏分享列；或寬高都改大、被串流大小上限截住）後退回 → 解除時四角標記讀得到、串流沒停、沒有 tab-stop；之後舊路擷取照常、標記拿掉', async () => {
+  for (const big of [false, true]) {
+    const env = limEnv({ scale: 2 });
+    const { cvs } = await limFollow(env);
+    if (big) { env.win.innerWidth = 1600; env.win.innerHeight = 1000; env.scr.cap = { w: 2000, h: 1300 }; } else env.win.innerHeight = 850;
+    env.scr.silent = true;   // 看門狗退回
+    await pump(env, 120);
+    assert.deepEqual(limDrops(env).map((d) => d.why), ['silent'], String(big));
+    assert.deepEqual(unlims(env).map((d) => d.ok), [true], String(big));
+    assert.equal(tabActs(env).includes('tab-stop'), false, String(big));
+    env.scr.silent = false;
+    arrow(env);
+    cvs[0].content = 'p52-next';
+    await pump(env, 100);
+    const bodies = await autoDone(env, 150);
+    assert.deepEqual(bodies.map((b) => jpegOf(b.imageBase64)), ['JPEG:tab:p52-next:0.92'], String(big));
+    assert.deepEqual(marksOf(env), [], String(big));
+    assert.equal(env.tracks[0].stops, 0, String(big));
+  }
+});
+
+// 每頁一個外包層、翻頁時整條軌道平移的閱讀器（軌道與外層都比視窗寬）；go(dx)＝整條平移
+function trackReader(env) {
+  const mk = (rect, parent) => { const d = env.dom.document.createElement('div'); d.rect = rect; parent.appendChild(d); return d; };
+  const nav = mk(rectAt(0, 0, 1200, 800), env.dom.body);
+  const reader = mk(rectAt(-1200, 0, 3600, 800), env.dom.body);
+  reader.css = { pointerEvents: 'none' };
+  const track = mk(rectAt(-1200, 0, 3600, 800), reader);
+  const pages = [0, 1, 2].map((i) => {
+    const w = mk(rectAt((i - 1) * 1200, 0, 1200, 800), track);
+    const cv = addCanvas(env, { rect: rectAt((i - 1) * 1200 + 52, 0, 548, 800), w: 822, h: 1200, content: `pg${i}`, tainted: true, css: { pointerEvents: 'none' }, parent: w });
+    return { w, cv };
+  });
+  env.at = () => [nav, env.dom.body, env.dom.html];
+  const go = (dx) => { for (const e of [reader, track, ...pages.flatMap((p) => [p.w, p.cv])]) e.rect = rectAt(e.rect.left + dx, 0, e.rect.width, 800); };
+  return { nav, reader, track, pages, go };
+}
+
+test('只拍閱讀器容器 [37]／[38]：容器選到每頁的外包層、翻頁讓它整個移出畫面（V 空）→ outside（不是暫停停住）、ban；照舊路翻出新頁，下一次擷取選到沒被 ban 的外包層、建立成功；翻回被 ban 的那頁 → 它不再被選（notarget）', async () => {
+  const env = limEnv();
+  const r = trackReader(env);
+  hideBall(env);
+  await tabGo(env);
+  await tabDoneAll(env);
+  frame(env);
+  assert.deepEqual(env.lims.from, [r.pages[1].w], '外層都比視窗寬：選到這一頁的外包層');
+  r.go(-1200);   // 翻到下一頁（瞬間換頁）
+  await pump(env, 120);
+  assert.deepEqual(limDrops(env).map((d) => d.why), ['outside']);
+  const b1 = await autoDone(env, 80);
+  assert.deepEqual(b1.map((b) => jpegOf(b.imageBase64)), ['JPEG:tab:pg2:0.92'], '新頁照常翻');
+  assert.deepEqual(env.lims.from, [r.pages[1].w, r.pages[2].w], '下一次擷取選到沒被 ban 的外包層');
+  assert.equal(grabsOf(env).filter((d) => d.lim === 'ok').length, 2);
+  r.pages[1].cv.content = 'pg1-next';
+  r.go(1200);   // 翻回去（那一頁也換了內容）
+  await pump(env, 150);
+  await autoDone(env, 120);
+  assert.deepEqual(limDrops(env).map((d) => d.why), ['outside', 'outside']);
+  assert.equal(env.lims.from.filter((x) => x === r.pages[1].w).length, 1, '被 ban 的不再選');
+  assert.ok(grabsOf(env).some((d) => d.lim === 'notarget'));
+  assert.equal(jpegOf(last(env, SUBMIT) ? last(env, SUBMIT).body.imageBase64 : env.requests.filter((x) => x.path === SUBMIT).slice(-1)[0].body.imageBase64), 'JPEG:tab:pg1-next:0.92');
+});
+
+test('只拍閱讀器容器 [38]：gone、silent 退回（不 ban）→ 下一次擷取在同一個容器上重建、lim ok', async () => {
+  for (const why of ['silent', 'gone']) {
+    const env = limEnv();
+    const { wrap, cvs } = await limFollow(env);
+    if (why === 'silent') env.scr.silent = true; else wrap.visible = false;
+    await pump(env, 100);
+    assert.deepEqual(limDrops(env).map((d) => d.why), [why]);
+    env.scr.silent = false;
+    wrap.visible = true;
+    arrow(env);
+    cvs[0].content = 'p52-next';
+    await pump(env, 120);
+    await autoDone(env, 80);
+    assert.deepEqual(env.lims.from, [wrap, wrap], why);
+    assert.deepEqual(grabsOf(env).filter((d) => d.lim).map((d) => d.lim), ['ok', 'ok'], why);
+  }
+});
+
+// 兩頁都翻到下一頁（使用者按鍵 → 藏起來；畫面換了 → 收掉、自動翻）
+async function turnBoth(env, cvs, k, n = 120) {
+  arrow(env);
+  for (const c of cvs) c.content = `${c.content.split('-')[0]}-n${k}`;
+  await pump(env, n);
+  return autoDone(env, 120);
+}
+
+test('只拍閱讀器容器 [39]：計次——計次的理由累積到 5 次後這條串流不再試；診斷帶 limFails', async () => {
+  const env = limEnv();
+  env.scr.limMode = 'reject';
+  const { cvs } = await limFollow(env, { lefts: [52, 600] });
+  await turnBoth(env, cvs, 1);
+  await turnBoth(env, cvs, 2);
+  assert.equal(env.by('img-capture').filter((d) => d.ok).length, 6, '六次擷取都成功');
+  assert.deepEqual(grabsOf(env).filter((d) => d.lim).map((d) => [d.lim, d.limFails]), [1, 2, 3, 4, 5].map((n) => ['reject', n]));
+  assert.equal(env.lims.from.length, 5, '第六次不再試');
+  assert.equal(env.tracks[0].stops, 0);
+});
+
+test('只拍閱讀器容器 [40]：跨路——第一張舊路擷取（建立被拒）、第二張建立成功：裝上前再驗跨路沒換 → 裝；使用者動了之後，跨路的「沒換」只有一輪不算數（繼續藏），緊鄰兩輪才換基準、顯示回來；跨路換了 → swapped', async () => {
+  const setup = async (change) => {
+    const env = limEnv();
+    env.scr.limMode = 'reject';
+    const { cvs } = giga(env);
+    hideBall(env);
+    pageKey(env);
+    await env.grant();
+    for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+    await settle(env);
+    await pump(env, 80, { before: () => { if (grabsOf(env).length >= 1) env.scr.limMode = 'ok'; } });
+    assert.deepEqual(env.by('img-capture').map((d) => d.via), ['full', 'lim']);
+    if (change) cvs[0].content = 'p52-next';
+    await tabDoneAll(env);
+    frame(env);
+    return { env, cvs };
+  };
+  {
+    const { env } = await setup(false);
+    assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-recheck').map((d) => d.same), [true, true], '裝上前再驗（第一張跨路）沒換 → 裝');
+    const ovs = part(env, 'ov');
+    const [o1, o2] = [52, 600].map((l) => ovs.find((o) => o.style.props.left === `${l}px`));
+    assert.ok(shown(o1) && shown(o2));
+    arrow(env);
+    await pump(env, 190, { before: wiggle(env) });   // 超過 3 秒、一直在動：沒有取樣
+    assert.ok(!shown(o1) && !shown(o2));
+    const n = limCrops(env).length;
+    let s1 = null;
+    let s2 = null;
+    await pump(env, 80, { before: () => {
+      const c = limCrops(env).length - n;
+      if (s1 === null && c >= 2) s1 = [shown(o1), shown(o2)];
+      if (s2 === null && c >= 3) s2 = [shown(o1), shown(o2)];   // 第二輪只剩藏著的第一張要看
+    } });
+    assert.deepEqual(s1, [false, true], '第一輪：同一路的顯示回來，跨路的還不算數');
+    assert.deepEqual(s2, [true, true], '緊鄰第二輪：換基準、顯示回來');
+    assert.deepEqual(env.by('img-clear'), []);
+  }
+  {
+    const { env } = await setup(true);
+    assert.deepEqual(env.by('img-page').filter((d) => d.action === 'tab-recheck').map((d) => d.same), [false, true], '裝上前再驗（跨路）換了 → 不裝');
+    assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped']);
+  }
+  {
+    const { env, cvs } = await setup(false);
+    arrow(env);
+    cvs[0].content = 'p52-next';
+    await pump(env, 80);
+    assert.deepEqual(env.by('img-clear').map((d) => d.why), ['swapped'], '跨路換了');
+  }
+});
+
+test('只拍閱讀器容器 [40]：跨路——退回後藏著的限制路紀錄在舊路取樣：緊鄰兩輪沒換才換基準，之後照舊路規則滿 3 秒顯示回來、沒有請求', async () => {
+  const env = limEnv();
+  await limFollow(env);
+  const ov = ovOf(env);
+  env.scr.silent = true;
+  let dropT = null;
+  let backT = null;
+  const n = env.requests.length;
+  await pump(env, 330, { before: () => {
+    if (dropT === null && limDrops(env).length) dropT = env.t;
+    if (dropT !== null && backT === null && shown(ov)) backT = env.t;
+  } });
+  assert.ok(dropT !== null && backT !== null);
+  assert.ok(backT - dropT >= us.FOLLOW_HOLD_MS && backT - dropT <= us.FOLLOW_HOLD_MS + 600, String(backT - dropT));
+  assert.deepEqual(env.by('img-clear'), []);
+  assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, env.requests.slice(0, n).filter((r) => r.path === SUBMIT).length, '沒有請求');
+});
+
+test('只拍閱讀器容器 [41]：靜止的頁（沒有任何操作）→ 限制後 20 秒內每一輪都拿得到取樣時刻、不誤退回', async () => {
+  const env = limEnv();
+  await limFollow(env);
+  const at = await pumpPings(env, 1180);
+  assert.deepEqual(limDrops(env), []);
+  assert.ok(at.length >= 35, String(at.length));
+  assert.equal(nullTo(env), 0);
+});
+
+test('只拍閱讀器容器 [42]：跟讀由取樣帶動——新頁照常要緊鄰兩輪穩定才翻；容器整個捲出畫面（暫停）期間每 PAGE_SIG_MS 仍跑一次不取鍵的跟讀取樣（閱讀器容器藏起來 → 跟讀結束）；換網址後兩輪的複查照常；讀得到的候選照常翻', async () => {
+  {
+    const env = limEnv();
+    const { cvs } = await limFollow(env);
+    arrow(env);
+    await pump(env, 5);
+    cvs[0].content = 'p52-next';
+    const n0 = env.crops.length;
+    let at = null;
+    const s0 = starts(env);
+    await pump(env, 80, { before: () => { if (at === null && starts(env) > s0) at = env.crops.slice(n0).filter((c) => c.lim && c.label === 'p52-next').length; } });
+    assert.equal(at, 2, '看到新頁的第二輪才開始翻');
+  }
+  {
+    // 容器（最外層）裡還有一層 wrap：閱讀器容器（followRootOf）是 wrap，限制的容器是外層
+    const env = limEnv();
+    const outer = env.dom.document.createElement('div');
+    outer.rect = rectAt(0, 0, 1200, 800);
+    env.dom.body.appendChild(outer);
+    const r = giga(env);
+    outer.appendChild(r.wrap);
+    hideBall(env);
+    await tabGo(env);
+    await tabDoneAll(env);
+    frame(env);
+    assert.deepEqual(env.lims.from, [outer]);
+    env.shift(900);   // 整個捲出畫面
+    await pump(env, 40);
+    assert.deepEqual(limDrops(env), [], '暫停，不退回');
+    r.wrap.visible = false;
+    await pump(env, 40);
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'gone' }], '暫停中照樣發現閱讀器不見了');
+    assert.deepEqual(limDrops(env).map((d) => d.why), ['follow']);
+  }
+  {
+    const env = limEnv();
+    const { cvs } = await limFollow(env);
+    navTo(env, '/gallery/2');
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: true }]);
+    cvs[0].visible = false;   // 換網址之後網站才把閱讀器拿掉
+    await pump(env, 80);
+    assert.deepEqual(env.by('img-follow').slice(-1), [{ on: false, why: 'nav' }]);
+  }
+  {
+    const env = limEnv();
+    const { wrap, cvs } = await limFollow(env);
+    cvs[0].remove();
+    addCanvas(env, { rect: rectAt(52, 0, 548, 800), w: 822, h: 1200, content: 'r1', css: { pointerEvents: 'none' }, parent: wrap });
+    const s0 = starts(env);
+    await pump(env, 80);
+    assert.equal(starts(env), s0 + 1, '讀得到的新頁照常自動開始');
+    const sub = await autoGo(env);
+    assert.equal(jpegOf(sub.body.imageBase64), 'JPEG:r1:0.92');
+  }
+});
+
+test('只拍閱讀器容器 [43]：提示框蓋在被取樣的那張上（新頁翻完沒有字）→ 限制生效時照常從限制後的影格取樣（提示框不在影格裡），同一頁不重送', async () => {
+  const env = limEnv();
+  const { cvs } = await limFollow(env);
+  arrow(env);
+  cvs[0].content = 'p52-next';
+  await pump(env, 80);
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  await settle(env);
+  await pump(env, 40);
+  reply(last(env, SUBMIT), 200, { status: 'done', result: { ...RESULT, blocks: [] } }, 'X-Cache: MISS');
+  await settle(env);
+  const n = env.crops.length;
+  let during = 0;
+  await pump(env, 60, { before: () => { if (tips(env).includes(M.imgNoText)) during = env.crops.slice(n).filter((c) => c.lim && c.label === 'p52-next').length; } });
+  assert.ok(during >= 1, '提示期間照常取樣');
+  assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, 2, '同一頁不重送');
+});
+
+test('只拍閱讀器容器 [44]：退回而且次數用完之後照舊路——之後按鍵 → 藏 3 秒、2／5／10 秒補看，和不給 RestrictionTarget 時同一段操作的序列（請求、img-clear、疊層藏顯）相同', async () => {
+  const run = async (restrict) => {
+    const env = restrict ? limEnv() : tabEnv({ lazy: true });
+    if (restrict) env.scr.limMode = 'reject';
+    const { cvs } = await limFollow(env, { lefts: [52, 600] });
+    await turnBoth(env, cvs, 1);
+    await turnBoth(env, cvs, 2);
+    await pump(env, 120);
+    const n = env.requests.length;
+    const c = env.by('img-clear').length;
+    const ovs = part(env, 'ov');
+    const seq = [];
+    let prev = '';
+    arrow(env);
+    await pump(env, 1100, { before: () => {
+      const s = ovs.map((o) => (shown(o) ? 1 : 0)).join('');
+      if (s !== prev) seq.push(s);
+      prev = s;
+    } });
+    return { env, seq, req: env.requests.slice(n).map((r) => r.path), clear: env.by('img-clear').slice(c) };
+  };
+  const a = await run(true);
+  const b = await run(false);
+  assert.equal(a.env.lims.from.length, 5, '次數用完');
+  assert.deepEqual(a.seq, b.seq);
+  assert.deepEqual(a.seq, ['00', '11', '00', '11', '00', '11', '00', '11'], '藏 → 3 秒後顯示 → 2／5／10 秒補看');
+  assert.deepEqual(a.req, b.req);
+  assert.deepEqual(a.clear, b.clear);
+});
+
+// [22] 等同性：既有的分頁畫面與跟讀 tab 測試（tabTest 登記的）在有 RestrictionTarget 的環境下用參數再跑一輪——
+// reject（建立一律被拒：每次都解除後照舊路，直到計次用完）、notarget（沒有合格的容器）、nofollow（限制 API 一切正常，只比全程沒開過跟讀的
+// 那些：不給 RestrictionTarget 跑一輪時任何一個環境開過跟讀就略過）。
+// 測試本身的斷言照舊要過；另外逐個環境比對軌跡（請求、拿掉時間與限制相關行與欄位的診斷、疊層、串流停了幾次）要和不給 RestrictionTarget 時相同
+for (const variant of ['reject', 'notarget', 'nofollow']) {
+  for (const { name, fn } of TAB_TESTS) {
+    test(`只拍閱讀器容器 [22] 等同性（${variant}）：${name}`, async (t) => {
+      TAB_TRACE.length = 0;
+      await fn();
+      const base = TAB_TRACE.splice(0);
+      if (variant === 'nofollow' && base.some((env) => env.by('img-follow').some((d) => d.on === true))) { t.skip('開過跟讀'); return; }
+      TAB_VARIANT = variant;
+      try { await fn(); } finally { TAB_VARIANT = null; }
+      const got = TAB_TRACE.splice(0);
+      assert.equal(got.length, base.length);
+      got.forEach((env, i) => {
+        assert.deepEqual(traceOf(env), traceOf(base[i]), `第 ${i + 1} 個環境`);
+        if (variant !== 'reject') assert.equal(env.lims.to.length, 0, '沒有呼叫 restrictTo');
+        if (variant === 'nofollow') assert.equal(env.lims.from.length, 0);
+      });
+    });
+  }
+}
