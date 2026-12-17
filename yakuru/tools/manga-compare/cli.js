@@ -19,9 +19,9 @@ const USAGE = `用法：node tools/manga-compare/cli.js <指令> --set <樣本�
   list                                       清點與檢查 pages.json、原圖、參考答案
   detect-current [--only <set>] [--run <名稱>] [--python <python.exe>]
                                              跑現行找字（render/manga_detect.py），寫 runs/<名稱>/<id>.json（預設名稱 current-detect）
-  score --runs a[,b…] [--step detect|ocr] [--only <set>] [--out <名稱>]
+  score --runs a[,b…] [--step auto|detect|ocr] [--only <set>] [--out <名稱>]
                                              算分、印彙總表；--out 時寫 out/<名稱>/score.json
-  page  --runs a[,b…] --out <名稱> [--only <set>] [--step detect|ocr]
+  page  --runs a[,b…] --out <名稱> [--only <set>] [--step auto|detect|ocr]
                                              產生並排頁 out/<名稱>/index.html（和 score.json）
   mark  --from <run 名稱|ref|ref-draft/<名稱>> --out <名稱> [--only <set>] [--python <python.exe>]
                                              把框畫上編號，輸出 marked/<名稱>/<id>.jpg
@@ -35,10 +35,12 @@ const DEFAULT_DETECT_RUN = 'current-detect';
 
 // run／輸出資料夾名稱：只收這些字元（會拿來組路徑）
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-// 頁 id 會當檔名用：不收路徑分隔與 Windows 檔名的保留字元
-const ID_BAD_RE = /[\\/:*?"<>|\x00-\x1f]|^\.{1,2}$/;
+// detect-current 寫的 run.json 的 msNote
+const DETECT_MS_NOTE = '每頁一個 Python 行程，含行程啟動';
 
 class UsageError extends Error {}
+// 檢查出問題、要以結束碼 1 結束（不印用法）
+class CheckError extends Error {}
 
 // ---------------------------------------------------------------------------
 // 參數與檔案
@@ -90,8 +92,16 @@ function loadPages(root) {
   return data.pages;
 }
 
+// pages.json 的基本檢查（id 格式與重複、file 是安全的相對路徑）；有問題就印出、以結束碼 1 結束
+function loadPagesChecked(root) {
+  const pages = loadPages(root);
+  const problems = S.checkPagesBasic(pages);
+  if (problems.length) throw new CheckError(`pages.json 有問題 ${problems.length} 處（先修好再算分）：\n${problems.map((p) => `  ${p}`).join('\n')}`);
+  return pages;
+}
+
 function filterPages(pages, only) {
-  const ok = pages.filter((p) => p && typeof p.id === 'string' && !ID_BAD_RE.test(p.id) && p.id !== '');
+  const ok = pages.filter((p) => p && S.isGoodPageId(p.id));
   return only ? ok.filter((p) => p.set === only) : ok;
 }
 
@@ -122,6 +132,16 @@ function loadRun(root, name, id) {
   if (!v.ok) return { error: v.errors.join('；') };
   const imageExists = typeof doc.image === 'string' && fs.existsSync(path.join(dir, ...doc.image.split('/')));
   return { doc, imageExists };
+}
+
+// 讀 run 說明檔 runs/<run>/run.json（選填）：沒有 → { info:null }；壞了 → { info:null, error }
+function loadRunInfo(root, name) {
+  const file = path.join(root, 'runs', name, 'run.json');
+  if (!fs.existsSync(file)) return { info: null };
+  let doc;
+  try { doc = readJson(file); } catch (e) { return { info: null, error: `讀不了：${e.message}` }; }
+  const v = S.validateRunInfo(doc);
+  return v.ok ? { info: doc } : { info: null, error: v.errors.join('；') };
 }
 
 // ---------------------------------------------------------------------------
@@ -174,11 +194,12 @@ function cmdList(root) {
     const issues = [];
     if (!p || typeof p !== 'object') { problems.push(`pages[${i}] 不是物件`); return; }
     const id = typeof p.id === 'string' ? p.id : `(pages[${i}])`;
-    if (typeof p.id !== 'string' || p.id === '' || ID_BAD_RE.test(p.id)) issues.push('id 不合格（要是可當檔名的字串）');
+    if (!S.isGoodPageId(p.id)) issues.push('id 不合格（要是可當檔名的字串，不能叫 run）');
     else if (seen.has(p.id)) issues.push('id 重複');
     seen.add(p.id);
     if (!(Number.isInteger(p.w) && Number.isInteger(p.h) && p.w > 0 && p.h > 0)) issues.push('w／h 要是正整數');
-    if (typeof p.file !== 'string' || p.file === '') issues.push('沒有 file');
+    const fileIssue = S.checkPagesBasic([{ id: 'x', file: p.file }]).map((s) => s.replace(/^x：/, ''));
+    if (fileIssue.length) issues.push(...fileIssue);
     else {
       const f = pagePath(root, p);
       if (!fs.existsSync(f)) issues.push(`檔案不存在：${p.file}`);
@@ -193,7 +214,7 @@ function cmdList(root) {
       }
     }
     let refMark = '—';
-    if (typeof p.id === 'string' && !ID_BAD_RE.test(p.id)) {
+    if (S.isGoodPageId(p.id)) {
       const r = loadRef(root, p.id);
       if (r && r.error) { refMark = '壞'; issues.push(`參考答案有問題：${r.error}`); }
       else if (r) { refMark = '有'; withRef++; }
@@ -248,13 +269,17 @@ async function cmdDetectCurrent(root, opts) {
   const runName = needName(opts.run || DEFAULT_DETECT_RUN, '--run');
   const python = opts.python || defaultPython();
   if (!python || !fs.existsSync(python)) throw new UsageError(`找不到 Python：${python || '（沒有 LOCALAPPDATA）'}；用 --python 指定`);
-  const pages = filterPages(loadPages(root), opts.only);
+  const pages = filterPages(loadPagesChecked(root), opts.only);
   if (!pages.length) throw new UsageError('沒有要跑的頁（檢查 --only）');
   const outDir = path.join(root, 'runs', runName);
   let bad = 0;
+  const skipped = [];
+  const versions = new Set();
   const rows = [['id', '框數', 'ms', '備註']];
   for (const p of pages) {
-    const buf = fs.readFileSync(pagePath(root, p));
+    const src = pagePath(root, p);
+    if (!fs.existsSync(src)) { bad++; skipped.push(`${p.id}（${p.file}）`); rows.push([p.id, '—', '—', `原圖不存在：${p.file}，略過`]); continue; }
+    const buf = fs.readFileSync(src);
     const dim = S.parseImageSize(buf);
     if (!dim) { bad++; rows.push([p.id, '—', '—', '不是認得的 PNG／JPEG，略過']); continue; }
     const input = `${JSON.stringify({ imageBase64: buf.toString('base64'), mediaType: mediaTypeOf(dim.type), width: dim.width, height: dim.height })}\n`;
@@ -275,9 +300,18 @@ async function cmdDetectCurrent(root, opts) {
     const v = S.validateRun(doc, { pageId: p.id });
     if (!v.ok) { bad++; rows.push([p.id, '—', num(ms), `偵測輸出不合格式：${v.errors.join('；')}`]); continue; }
     writeJson(path.join(outDir, `${p.id}.json`), doc);
+    versions.add(doc.model);
     rows.push([p.id, String(doc.blocks.length), num(ms), doc.note || '']);
   }
   console.log(table(rows, new Set([1, 2])));
+  if (versions.size) {
+    // run 說明檔：ms 的量法寫清楚（和別的 run 比耗時要先看這個）
+    writeJson(path.join(outDir, 'run.json'), {
+      model: `render/manga_detect.py ${[...versions].join(',')}`, device: 'cpu', loadMs: null,
+      msNote: DETECT_MS_NOTE, note: 'detect-current 自動寫（規則式偵測，沒有模型載入）',
+    });
+  }
+  if (skipped.length) console.log(`\n原圖不存在、略過 ${skipped.length} 頁：${skipped.join('、')}`);
   console.log(`\n寫到 ${outDir}（${pages.length - bad}/${pages.length} 頁）`);
   return bad ? 1 : 0;
 }
@@ -288,9 +322,9 @@ async function cmdDetectCurrent(root, opts) {
 
 function buildScoreFor(root, opts) {
   const runNames = runList(opts.runs);
-  const step = opts.step || 'detect';
-  if (step !== 'detect' && step !== 'ocr') throw new UsageError('--step 只能是 detect 或 ocr');
-  const pages = filterPages(loadPages(root), opts.only);
+  const step = opts.step || 'auto';
+  if (!['auto', 'detect', 'ocr'].includes(step)) throw new UsageError('--step 只能是 auto、detect 或 ocr');
+  const pages = filterPages(loadPagesChecked(root), opts.only);
   if (!pages.length) throw new UsageError('沒有頁（檢查 --only）');
   const warnings = [];
   const refs = {};
@@ -300,34 +334,61 @@ function buildScoreFor(root, opts) {
     refs[p.id] = r && r.doc ? r.doc : null;
   }
   const runs = {};
+  const runInfo = {};
   for (const n of runNames) {
     if (!fs.existsSync(path.join(root, 'runs', n))) warnings.push(`runs/${n} 不存在`);
+    const ri = loadRunInfo(root, n);
+    if (ri.error) warnings.push(`runs/${n}/run.json：${ri.error}（當成沒有說明檔）`);
+    runInfo[n] = ri.info;
     runs[n] = {};
     for (const p of pages) {
       const r = loadRun(root, n, p.id);
-      if (r && r.error) warnings.push(`runs/${n}/${p.id}.json：${r.error}`);
+      if (r && r.error) warnings.push(`runs/${n}/${p.id}.json：${r.error}（當成缺頁）`);
       runs[n][p.id] = r;
     }
   }
-  const score = S.buildScore({ pages, refs, runs, runNames, meta: { generatedAt: new Date().toISOString(), root, only: opts.only || null, step } });
-  return { score, warnings, step };
+  const score = S.buildScore({ pages, refs, runs, runNames, step, runInfo, meta: { generatedAt: new Date().toISOString(), root, only: opts.only || null } });
+  return { score, warnings };
 }
 
-function printScore(score, step) {
+// 會讓比較結論不可信、要以結束碼 1 結束的情況：缺頁、兩個 run 計分的頁不一致。回要印的「注意」行。
+function scoreProblems(score) {
+  const out = [];
+  for (const n of score.runs) {
+    const s = score.summary[n];
+    if (s.absent > 0) {
+      const ids = score.pages.filter((pp) => !pp.runs[n].present).map((pp) => pp.id);
+      out.push(`${n} 缺 ${s.absent} 頁（其中 ${s.absentScored} 頁有參考答案，已當全漏計入分母）：${ids.slice(0, 20).join('、')}${ids.length > 20 ? ' …' : ''}`);
+    }
+  }
+  const c = score.compare;
+  if (c && c.verdict === 'mismatch') {
+    out.push(`${c.label}（不下「較好／差不多」判定）：${c.diffPages.map((d) => `${d.page}（${c.a} ${d.charsA ?? '不計'} 字／${c.b} ${d.charsB ?? '不計'} 字）`).join('、')}`);
+  }
+  return out;
+}
+
+const msNoteOf = (score, n) => (score.runInfo && score.runInfo[n] && score.runInfo[n].msNote) || '未說明';
+
+function printScore(score) {
   const names = score.runs;
-  const detHead = ['run', '頁', '缺頁', '有參考', '應找', '找到', 'recall', '漏', '多框', '中性', 'split', 'merged', 'ms中位', 'ms p90'];
-  const detRow = (label, s) => [label, s.pages, s.absent, s.scored, s.refN, s.found, pct(s.recall), s.missed, s.extra, s.neutral, s.split, s.merged, num(s.ms.median), num(s.ms.p90)].map(String);
-  const ocrHead = ['run', 'CER', 'CER扣漏', '漏塊', '塊數', '全對率', '字數', '錯字'];
-  const ocrRow = (label, s) => (s.ocr ? [label, pct(s.ocr.cer), pct(s.ocr.cerFound), s.ocr.missingBlocks, s.ocr.n, pct(s.ocr.exactRate), s.ocr.chars, s.ocr.errors] : [label, '—', '—', '—', '—', '—', '—', '—']).map(String);
+  const anyOcr = names.some((n) => score.ocrRuns[n]);
+  const detHead = ['run', '頁', '缺頁', '有參考', '應找', '找到', '部分', '嚴recall', '寬recall', '漏', '多框', '中性', 'split', 'merged', 'ms中位', 'ms p90'];
+  const detRow = (label, s) => [label, s.pages, s.absent, s.scored, s.refN, s.found, s.partial, pct(s.recall), pct(s.recallLoose), s.missed, s.extra, s.neutral, s.split, s.merged, num(s.ms.median), num(s.ms.p90)].map(String);
+  const ocrHead = ['run', '頁數', '群組', '參考塊', '字數', '錯字', 'CER', 'CER扣漏', '漏塊', '全對率', '不計群組'];
+  const ocrRow = (label, s) => (s.ocr ? [label, s.ocr.pages, s.ocr.n, s.ocr.refBlocks, s.ocr.chars, s.ocr.errors, pct(s.ocr.cer), pct(s.ocr.cerFound), s.ocr.missingBlocks, pct(s.ocr.exactRate), s.ocr.skipped]
+    : [label, '—', '—', '—', '—', '—', '—', '—', '—', '—', '—']).map(String);
   const R = (n) => new Set(Array.from({ length: n - 1 }, (_, i) => i + 1));
-  console.log('== 找字（只算有參考答案的頁）==');
+  console.log('== 找字（只算有參考答案的頁；缺頁的參考塊當全漏）==');
   console.log(table([detHead, ...names.map((n) => detRow(n, score.summary[n]))], R(detHead.length)));
-  if (step === 'ocr') {
-    console.log('\n== 讀字 ==');
+  console.log('嚴recall＝找到／應找；寬recall＝（找到＋部分）／應找。recall 要和多框、merged 一起看（整頁一個大框也會得到高 recall）。');
+  for (const n of names) console.log(`ms 的量法［${n}］：${msNoteOf(score, n)}`);
+  if (anyOcr) {
+    console.log('\n== 讀字（以群組為單位；缺頁、沒有 text 的框都照算）==');
     console.log(table([ocrHead, ...names.map((n) => ocrRow(n, score.summary[n]))], R(ocrHead.length)));
     if (score.compare) {
       const c = score.compare;
-      console.log(c.verdict === 'n/a' ? `\n比較：${c.label}`
+      console.log(c.verdict === 'n/a' || c.verdict === 'mismatch' ? `\n比較：${c.label}`
         : `\n比較：${c.b} 的 CER − ${c.a} 的 CER ＝ ${c.diffPp.toFixed(2)} 個百分點 → ${c.label}（差 ≤ ${S.CLOSE_PP} 算差不多）`);
     }
   }
@@ -337,7 +398,7 @@ function printScore(score, step) {
     for (const k of Object.keys(g)) for (const n of names) rows.push([k, ...detRow(n, g[k].runs[n])]);
     console.log(`\n== 依 ${field} 分組（找字）==`);
     console.log(table(rows, new Set([...R(detHead.length)].map((i) => i + 1))));
-    if (step === 'ocr') {
+    if (anyOcr) {
       const o = [[field, ...ocrHead]];
       for (const k of Object.keys(g)) for (const n of names) o.push([k, ...ocrRow(n, g[k].runs[n])]);
       console.log(`\n== 依 ${field} 分組（讀字）==`);
@@ -348,36 +409,48 @@ function printScore(score, step) {
   const idW = Math.max(...score.pages.map((pp) => strWidth(pp.id)));
   for (const pp of score.pages) for (const n of names) {
     const r = pp.runs[n];
-    let line;
-    if (!r.present) line = r.error ? `結果檔有問題：${r.error}` : '沒有結果檔';
-    else if (r.det.noRef) line = `${r.det.detN} 框（沒有參考答案）`;
-    else {
-      const d = r.det;
-      line = `${d.found}/${d.refN} ${pct(d.recall)}`;
+    const d = r.det;
+    let line = '';
+    if (!r.present) line = (r.error ? `結果檔有問題：${r.error}` : '沒有結果檔') + (d && !d.noRef ? '（缺頁，當全漏）' : '');
+    else if (d.noRef) line = `${d.detN} 框（沒有參考答案）`;
+    if (d && !d.noRef) {
+      line += `${line ? '  ' : ''}${d.found}/${d.refN} ${pct(d.recall)}`;
+      if (d.partial.length) line += `  部分 ${idList(d.partial)}`;
       if (d.missed.length) line += `  漏 ${idList(d.missed)}`;
       if (d.extra.length) line += `  多框 ${idList(d.extra)}`;
       if (d.neutral.length) line += `  中性 ${idList(d.neutral)}`;
       if (d.split.length) line += `  split ${idList(d.split)}`;
       if (d.merged.length) line += `  merged ${d.merged.map(([di, rs]) => `#${di}→${idList(rs)}`).join('，')}`;
-      if (step === 'ocr' && r.ocr && !r.ocr.noRef) line += `  CER ${pct(r.ocr.cer)} 漏塊 ${r.ocr.missingBlocks}`;
+    }
+    if (r.ocr && !r.ocr.noRef) {
+      line += `  CER ${pct(r.ocr.cer)} 漏塊 ${r.ocr.missingBlocks}`;
+      if (r.ocr.skipped) line += ` 不計 ${r.ocr.groups.filter((g) => g.skipped).map((g) => idList(g.refIds)).join('，')}`;
     }
     if (r.present && r.note) line += `  （${r.note}）`;
     console.log(`${pp.id}${' '.repeat(idW - strWidth(pp.id))}  [${n}]  ${line}`);
   }
 }
 
+function printProblems(lines) {
+  if (!lines.length) return;
+  console.log('');
+  for (const l of lines) console.log(`！！注意：${l}`);
+}
+
 function cmdScore(root, opts) {
   const outName = opts.out === undefined ? null : needName(opts.out, '--out');
-  const { score, warnings, step } = buildScoreFor(root, opts);
+  const { score, warnings } = buildScoreFor(root, opts);
   for (const w of warnings) console.log(`注意：${w}`);
   if (warnings.length) console.log('');
-  printScore(score, step);
+  printScore(score);
+  const problems = scoreProblems(score);
+  printProblems(problems);
   if (outName) {
     const f = path.join(root, 'out', outName, 'score.json');
     writeJson(f, score);
     console.log(`\n寫到 ${f}`);
   }
-  return warnings.length ? 1 : 0;
+  return warnings.length || problems.length ? 1 : 0;
 }
 
 function cmdPage(root, opts) {
@@ -388,7 +461,9 @@ function cmdPage(root, opts) {
   writeJson(path.join(dir, 'score.json'), score);
   fs.writeFileSync(path.join(dir, 'index.html'), buildPage(score), 'utf8');
   console.log(`寫到 ${path.join(dir, 'index.html')}（${score.pages.length} 頁、${score.runs.length} 個 run）`);
-  return warnings.length ? 1 : 0;
+  const problems = scoreProblems(score);
+  printProblems(problems);
+  return warnings.length || problems.length ? 1 : 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -408,9 +483,9 @@ function cmdMark(root, opts) {
   const src = sourceOf(root, opts.from);
   const python = opts.python || defaultPython();
   if (!python || !fs.existsSync(python)) throw new UsageError(`找不到 Python：${python || '（沒有 LOCALAPPDATA）'}；用 --python 指定`);
-  const pages = filterPages(loadPages(root), opts.only);
+  const pages = filterPages(loadPagesChecked(root), opts.only);
+  if (!fs.existsSync(src.dir)) { console.log(`來源資料夾不存在：${src.dir}`); return 1; }
   const outDir = path.join(root, 'marked', outName);
-  fs.mkdirSync(outDir, { recursive: true });
   const jobs = [];
   let bad = 0;
   for (const p of pages) {
@@ -420,10 +495,13 @@ function cmdMark(root, opts) {
     try { doc = readJson(f); } catch (e) { bad++; console.log(`${p.id}：讀不了 ${f}（${e.message}）`); continue; }
     const v = src.isRef ? S.validateRef(doc, { pageId: p.id, draft: src.draft }) : S.validateRun(doc, { pageId: p.id });
     if (!v.ok) { bad++; console.log(`${p.id}：${v.errors.join('；')}`); continue; }
+    const img = pagePath(root, p);
+    if (!fs.existsSync(img)) { bad++; console.log(`${p.id}：原圖不存在 ${p.file}`); continue; }
     const blocks = src.isRef ? doc.blocks : S.runBlocks(doc);
-    jobs.push({ src: pagePath(root, p), dst: path.join(outDir, `${p.id}.jpg`), boxes: blocks.map((b) => ({ id: b.id, box: b.box, neutral: src.isRef && b.translate === false })) });
+    jobs.push({ src: img, dst: path.join(outDir, `${p.id}.jpg`), boxes: blocks.map((b) => ({ id: b.id, box: b.box, neutral: src.isRef && b.translate === false })) });
   }
-  if (!jobs.length) { console.log(`${src.dir} 裡沒有這些頁的檔`); return 1; }
+  if (!jobs.length) { console.log(`${src.dir} 裡沒有這些頁的檔（沒有產生標號圖）`); return 1; }
+  fs.mkdirSync(outDir, { recursive: true });
   const jobFile = path.join(os.tmpdir(), `manga-compare-mark-${process.pid}-${Date.now()}.json`);
   fs.writeFileSync(jobFile, JSON.stringify({ jobs }), 'utf8');
   return new Promise((resolve) => {
@@ -431,12 +509,18 @@ function cmdMark(root, opts) {
     let out = ''; let err = '';
     child.stdout.on('data', (c) => { out += c; });
     child.stderr.on('data', (c) => { err += c; });
+    let finished = false;
     const done = (code) => {
+      if (finished) return;
+      finished = true;
       try { fs.unlinkSync(jobFile); } catch { /* 暫存檔刪不掉不影響結果 */ }
       process.stdout.write(out);
       if (code !== 0 && err.trim()) console.log(err.trim().split(/\r?\n/).slice(-3).join('\n'));
-      console.log(`標號圖 ${jobs.length} 張 → ${outDir}`);
-      resolve(code === 0 && !bad ? 0 : 1);
+      // 只算 mark.py 回報「ok」的張數（失敗的頁不算）
+      const ok = out.split(/\r?\n/).filter((l) => l.startsWith('ok ')).length;
+      const failed = jobs.length - ok;
+      console.log(`標號圖 ${ok} 張 → ${outDir}${failed ? `（失敗 ${failed} 張）` : ''}`);
+      resolve(code === 0 && !bad && !failed ? 0 : 1);
     };
     child.on('error', (e) => { console.log(`啟動 Python 失敗：${e.message}`); done(1); });
     child.on('close', (code) => done(code));
@@ -447,10 +531,13 @@ function cmdUnion(root, opts) {
   const runNames = runList(opts.runs);
   if (runNames.length < 2) throw new UsageError('union 要給至少 2 個 run');
   const outName = needName(opts.out, '--out');
-  const pages = filterPages(loadPages(root), opts.only);
+  const pages = filterPages(loadPagesChecked(root), opts.only);
   const outDir = path.join(root, 'ref-draft', outName);
   const rows = [['id', ...runNames.map((n) => `${n} 框數`), '合成後']];
   let bad = 0;
+  for (const n of runNames) {
+    if (!fs.existsSync(path.join(root, 'runs', n))) { bad++; console.log(`注意：runs/${n} 不存在`); }
+  }
   for (const p of pages) {
     const got = [];
     const counts = [];
@@ -465,8 +552,12 @@ function cmdUnion(root, opts) {
     writeJson(path.join(outDir, `${p.id}.json`), draft);
     rows.push([p.id, ...counts, String(draft.blocks.length)]);
   }
+  if (rows.length === 1) {
+    console.log(`這些 run 在這些頁都沒有可用的結果檔，沒有寫任何檔（${runNames.join('、')}）`);
+    return 1;
+  }
   console.log(table(rows, new Set(rows[0].map((_, i) => i).slice(1))));
-  console.log(`\n寫到 ${outDir}`);
+  console.log(`\n寫到 ${outDir}（${rows.length - 1} 頁）`);
   return bad ? 1 : 0;
 }
 
@@ -493,8 +584,9 @@ async function main(argv) {
 if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => {
     if (e instanceof UsageError) { console.error(`${e.message}\n\n${USAGE}`); process.exitCode = 2; }
+    else if (e instanceof CheckError) { console.log(e.message); process.exitCode = 1; }
     else { console.error(e && e.stack ? e.stack : String(e)); process.exitCode = 1; }
   });
 }
 
-module.exports = { parseArgs, strWidth, table, UsageError };
+module.exports = { parseArgs, strWidth, table, UsageError, CheckError };
