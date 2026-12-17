@@ -139,6 +139,7 @@ test('normalizeText：NFKC、去空白換行與零寬字元、點點與省略號
   assert.equal(n('ｶﾞｯ'), 'ガッ', '半形片假名 → 全形（NFKC）');
   assert.equal(n(' あ い\nう\r\n\tえ　お '), 'あいうえお');
   assert.equal(n('あ\u200Bい\u200Cう\u200Dえ\uFEFFお'), 'あいうえお', '零寬字元去掉');
+  assert.equal(n('あ\u00ADい\u2060う'), 'あいう', '軟連字號 U+00AD、字連接符 U+2060 去掉');
   assert.equal(n('そんな…'), 'そんな…');
   assert.equal(n('そんな……'), 'そんな…', '兩個省略號（NFKC 拆成 6 個點）合成一個');
   assert.equal(n('そんな‥'), 'そんな…');
@@ -149,7 +150,7 @@ test('normalizeText：NFKC、去空白換行與零寬字元、點點與省略號
   assert.equal(n('3.14'), '3.14', '單一個點不動');
   assert.equal(n('えー〜'), 'えー〜');
   assert.equal(n('えー～'), 'えー〜');
-  for (const dash of ['―', '—', '－', '-', '–', '─']) assert.equal(n(`え${dash}`), 'えー', `${dash} → ー`);
+  for (const dash of ['―', '—', '－', '-', '–', '─', '\u2212', '\u2010', '\u2011']) assert.equal(n(`え${dash}`), 'えー', `${dash} → ー`);
   assert.notEqual(n('え〜'), n('えー'), 'ー 和 〜 不合併');
   assert.equal(n('一'), '一', '漢字「一」不能變長音');
   assert.equal(n('一一ー'), '一一ー');
@@ -419,8 +420,8 @@ test('A 重現：B 和 A 只差最難的一頁（缺結果檔／框都不帶 tex
   assert.equal(sc.compare, null);
 });
 
-test('兩個 run 比較：CER 差 ≤ 2 個百分點（含剛好 2）＝差不多；超過才分高下；有一邊沒讀字分數＝無法比較；計分的頁不一致＝不下判定', () => {
-  const s = (cer, perPage = { p: 10 }) => ({ ocr: { cer, perPage } });
+test('兩個 run 比較：CER 差 ≤ 2 個百分點（含剛好 2）＝差不多；超過才分高下；有一邊沒讀字分數＝無法比較；計分的頁／參考塊不一致＝不下判定', () => {
+  const s = (cer, scoredRefs = { p: ['1'] }) => ({ ocr: { cer, scoredRefs } });
   assert.equal(S.CLOSE_PP, 2);
   assert.equal(S.compareOcr('a', s(0.10), 'b', s(0.12)).verdict, 'close');
   assert.equal(S.compareOcr('a', s(0.12), 'b', s(0.10)).verdict, 'close');
@@ -431,11 +432,11 @@ test('兩個 run 比較：CER 差 ≤ 2 個百分點（含剛好 2）＝差不�
   assert.equal(c.label, 'a 較好');
   assert.equal(S.compareOcr('a', s(0.2), 'b', s(0.05)).verdict, 'b-better');
   assert.equal(S.compareOcr('a', s(0.2), 'b', { ocr: null }).verdict, 'n/a');
-  const m = S.compareOcr('a', s(0.2, { p: 10, q: 5 }), 'b', s(0.05, { p: 10, q: 4, r: 3 }));
+  const m = S.compareOcr('a', s(0.2, { p: ['1', '2'], q: ['1', '3'] }), 'b', s(0.05, { p: ['2', '1'], q: ['1'], r: ['5'] }));
   assert.equal(m.verdict, 'mismatch');
-  assert.equal(m.label, '無法比較：計分的頁不一致');
-  assert.deepEqual(m.diffPages, [{ page: 'q', charsA: 5, charsB: 4 }, { page: 'r', charsA: null, charsB: 3 }]);
-  // 從 buildScore 走：B 的一個框把 text:null 的塊和有字的塊連成一群 → 那群不計分 → 參考字數不同 → mismatch
+  assert.equal(m.label, '無法比較：計分的頁／參考塊不一致');
+  assert.deepEqual(m.diffPages, [{ page: 'q', onlyA: ['3'], onlyB: [] }, { page: 'r', onlyA: [], onlyB: ['5'] }], 'p 的集合相同（順序不同）不算差異');
+  // 從 buildScore 走：B 的一個框把 text:null 的塊和有字的塊連成一群 → 那群不計分 → 計分的參考塊不同 → mismatch
   const pages = [{ id: 'p', file: 'pages/p.png', w: 100, h: 100 }];
   const refs = { p: { page: 'p', blocks: [T(1, [0, 0, 10, 10], { text: 'あいう' }), T(2, [20, 0, 30, 10], { text: null })] } };
   const runs = {
@@ -444,7 +445,75 @@ test('兩個 run 比較：CER 差 ≤ 2 個百分點（含剛好 2）＝差不�
   };
   const sc = S.buildScore({ pages, refs, runs, runNames: ['A', 'B'], step: 'ocr' });
   assert.equal(sc.compare.verdict, 'mismatch');
-  assert.deepEqual(sc.compare.diffPages, [{ page: 'p', charsA: 3, charsB: null }]);
+  assert.deepEqual(sc.compare.diffPages, [{ page: 'p', onlyA: ['1'], onlyB: [] }]);
+  assert.deepEqual(sc.ocrScope.mismatches, [{ run: 'B', pages: [{ page: 'p', onlyBase: ['1'], onlyRun: [] }] }]);
+});
+
+// 三個 run 的重現資料：e 是簡單頁（20 字），h 有一個難塊（10 字）和一個 text:null 的塊。
+// A、C 把難塊全讀錯（CER 10/30）；B 用一個框把難塊和 null 塊框在一起 → 整群不計 → B 只算 20 字、CER 0。
+function threeRunFixture() {
+  const pages = ['e', 'h'].map((id) => ({ id, file: `pages/${id}.png`, w: 100, h: 100, set: 's' }));
+  const refs = {
+    e: { page: 'e', blocks: [T(1, [0, 0, 10, 10], { text: 'あいうえおかきくけこさしすせそたちつてと' })] },
+    h: { page: 'h', blocks: [T(1, [0, 0, 10, 10], { text: 'なにぬねのはひふへほ' }), T(2, [20, 0, 30, 10], { text: null })] },
+  };
+  const e = { doc: { page: 'e', blocks: [{ box: [0, 0, 10, 10], text: 'あいうえおかきくけこさしすせそたちつてと' }] } };
+  const hWrong = { doc: { page: 'h', blocks: [{ box: [0, 0, 10, 10], text: 'XXXXXXXXXX' }] } };
+  const hMerged = { doc: { page: 'h', blocks: [{ box: [0, 0, 30, 10], text: 'XXXXXXXXXX' }] } };
+  return { pages, refs, runs: { A: { e, h: hWrong }, B: { e, h: hMerged }, C: { e, h: hWrong } } };
+}
+
+test('重現 1：三個 run 也核對計分範圍——B 把難塊和 text:null 塊框成一個框（整群不計、CER 0）→ 報 B 的 h 頁 #1 不一致；不下判定', () => {
+  const { pages, refs, runs } = threeRunFixture();
+  const sc = S.buildScore({ pages, refs, runs, runNames: ['A', 'B', 'C'] });
+  assert.equal(sc.summary.A.ocr.chars, 30); assert.ok(Math.abs(sc.summary.A.ocr.cer - 1 / 3) < 1e-12);
+  assert.equal(sc.summary.B.ocr.chars, 20); assert.equal(sc.summary.B.ocr.cer, 0);
+  assert.equal(sc.compare, null, '三個以上 run 不下「較好／差不多」判定');
+  assert.equal(sc.ocrScope.base, 'A');
+  assert.deepEqual(sc.ocrScope.runs, ['A', 'B', 'C']);
+  assert.deepEqual(sc.ocrScope.mismatches, [{ run: 'B', pages: [{ page: 'h', onlyBase: ['1'], onlyRun: [] }] }]);
+  const lines = S.scopeLines(sc.ocrScope);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^計分的頁／參考塊不一致（B 對 A；.*）：h（只有 A 計分 #1）$/);
+  // 並排頁同樣顯示警告
+  const html = buildPage(sc);
+  assert.match(html, /<div class="warn">注意：計分的頁／參考塊不一致（B 對 A；[^<]*）：h（只有 A 計分 #1）<\/div>/);
+  // 只有一個 run 算讀字 → 不核對
+  assert.equal(S.buildScore({ pages, refs, runs, runNames: ['A', 'B'], step: 'detect' }).ocrScope, null);
+  assert.equal(S.buildScore({ pages, refs, runs: { A: runs.A }, runNames: ['A'] }).ocrScope, null);
+  // A、C 範圍一致 → 沒有不一致
+  assert.deepEqual(S.buildScore({ pages, refs, runs, runNames: ['A', 'C'] }).ocrScope.mismatches, []);
+});
+
+test('重現 2：核對比的是計分的參考塊 id，不是字數——「そうか…」「…わかった」被一個框讀成一串（參考字數 9 對 8）→ 照常比較、差不多', () => {
+  const pages = [{ id: 'p', file: 'pages/p.png', w: 200, h: 100 }];
+  const refs = { p: { page: 'p', blocks: [T(1, [100, 0, 120, 100], { text: 'そうか…' }), T(2, [60, 0, 80, 100], { text: '…わかった' })] } };
+  const runs = {
+    A: { p: { doc: { page: 'p', blocks: [{ box: [100, 0, 120, 100], text: 'そうか…' }, { box: [60, 0, 80, 100], text: '…わかった' }] } } },
+    B: { p: { doc: { page: 'p', blocks: [{ box: [55, 0, 125, 100], text: 'そうか……わかった' }] } } },
+  };
+  const sc = S.buildScore({ pages, refs, runs, runNames: ['A', 'B'] });
+  assert.equal(sc.summary.A.ocr.chars, 9);
+  assert.equal(sc.summary.B.ocr.chars, 8, '交界的刪節號併成一個');
+  assert.equal(sc.summary.A.ocr.cer, 0); assert.equal(sc.summary.B.ocr.cer, 0);
+  assert.deepEqual(sc.summary.A.ocr.scoredRefs, { p: ['1', '2'] });
+  assert.deepEqual(sc.summary.B.ocr.scoredRefs, { p: ['1', '2'] });
+  assert.equal(sc.compare.verdict, 'close');
+  assert.deepEqual(sc.compare.diffPages, []);
+  assert.deepEqual(sc.ocrScope.mismatches, []);
+  assert.ok(!buildPage(sc).includes('class="warn"'), '沒有警告');
+});
+
+test('重現 3：split 的主要歸屬用交集面積——小鄰塊的覆蓋比例高也搶不走大塊的框', () => {
+  const r = ref([T('A', [100, 100, 300, 500]), T('B', [40, 330, 100, 400])]);
+  const d = run([{ id: 1, box: [100, 100, 300, 280] }, { id: 2, box: [60, 320, 300, 500] }]);
+  // 框 2 蓋住 A 45%（交集 36000）、蓋住 B 67%（交集 2800）→ 主要歸屬 A
+  const s = S.scoreDetect(r, d);
+  assert.deepEqual(s.split, ['A']);
+  // 交集面積並列最大 → 兩塊都算（同一框可以同時是兩塊的主要框）
+  const r2 = ref([T(1, [0, 0, 10, 10]), T(2, [10, 0, 20, 10])]);
+  const s2 = S.scoreDetect(r2, run([{ id: 'a', box: [5, 0, 15, 10] }, { id: 'b', box: [0, 0, 4, 10] }, { id: 'c', box: [16, 0, 20, 10] }]));
+  assert.deepEqual(s2.split, [1, 2]);
 });
 
 test('validateRun：只有 page 與 blocks[].box 必填；id 不能部分給部分省略；壞資料給明確訊息', () => {
@@ -586,6 +655,97 @@ test('並排頁：樣本文字全部跳脫、數值轉成數字、圖片用相�
   assert.equal(S.pageHasProblem(score.pages[0]), true, 'partial 也算有問題');
 });
 
+// 並排頁裡某張表的列（從 marker 之後的第一張 <table> 取，回每列的 HTML）
+function tableRows(html, marker) {
+  const at = html.indexOf(marker);
+  assert.ok(at >= 0, `找不到 ${marker}`);
+  const t = html.slice(html.indexOf('<table>', at), html.indexOf('</table>', at));
+  return t.split('<tr>').slice(1);
+}
+const cellsOf = (row) => row.split(/<t[dh][^>]*>/).slice(1).map((c) => c.replace(/<\/t[dh]>(<\/tr>)?$/, ''));
+
+// 一頁三塊：#1、#2 被一個框讀成一串（g1，全對），#3 讀錯一字（g2，距離 1、字數 2）
+function ocrPageScore() {
+  const pages = [{ id: 'p', file: 'pages/p.png', w: 200, h: 100, set: 's', genre: null, tags: [] }];
+  const refs = { p: { page: 'p', source: 'human', blocks: [T(1, [100, 0, 120, 100], { text: 'あい' }), T(2, [60, 0, 80, 100], { text: 'うえ' }), T(3, [0, 0, 20, 100], { text: 'かき' })] } };
+  const runs = { A: { p: { doc: { page: 'p', blocks: [{ id: 7, box: [55, 0, 125, 100], text: 'あいうえ' }, { id: 8, box: [0, 0, 20, 100], text: 'かく' }] } } } };
+  return S.buildScore({ pages, refs, runs, runNames: ['A'] });
+}
+
+test('並排頁讀字逐群表：參考塊欄列出群內每一塊、錯字標紅、距離／字數不對調；逐塊表的讀字群組編號對得上', () => {
+  const html = buildPage(ocrPageScore());
+  const rows = tableRows(html, '讀字逐群比對：A').map(cellsOf);
+  assert.deepEqual(rows[0], ['群', '參考塊', '框', '參考原文（正規化後）', '讀到（紅底＝錯或多）', '距離／字數']);
+  assert.deepEqual(rows[1], ['g1', '#1 #2', '#7', 'あいうえ', 'あいうえ', '0/4']);
+  assert.deepEqual(rows[2], ['g2', '#3', '#8', 'かき', 'か<span class="bad">く</span>', '1/2']);
+  const brows = tableRows(html, '逐塊比對（找字）').map(cellsOf);
+  const gOf = (id) => /讀字 g(\d+)/.exec(brows.find((c) => c[0] === String(id))[4])[1];
+  assert.deepEqual([gOf(1), gOf(2), gOf(3)], ['1', '1', '2']);
+});
+
+test('並排頁版面：每張表都包在橫向捲動容器裡、儲存格預設不折行（只有長文字欄可折）；表頭不換行；欄名「CER（只算有讀到的）」與說明', () => {
+  const html = buildPage(ocrPageScore());
+  const nTables = (html.match(/<table/g) || []).length;
+  assert.ok(nTables >= 4, '頂部彙總、分組、逐塊、逐群');
+  assert.equal((html.match(/<div class="tw"><table>/g) || []).length, nTables, '每張 <table> 都在 .tw 裡');
+  assert.match(html, /\.tw\{overflow-x:auto/);
+  assert.match(html, /th,td\{[^}]*white-space:nowrap/);
+  assert.match(html, /td\.wr,th\.wr\{white-space:normal;[^}]*min-width:/);
+  assert.ok(!/<th[^>]*>[^<]*<br>/.test(html), '表頭不用 <br> 拆行');
+  assert.ok(html.includes('<th>CER（只算有讀到的）</th>') && !html.includes('扣漏'));
+  assert.ok(html.includes('判定只看 CER'));
+  // 長文字欄有 wr
+  const g = tableRows(html, '讀字逐群比對：A')[2];
+  assert.equal((g.match(/<td class="wr">/g) || []).length, 2, '參考原文、讀到');
+  // 只有找字的 run → 不放讀字欄
+  const det = buildPage(S.buildScore({ pages: [{ id: 'p', file: 'pages/p.png', w: 10, h: 10 }], refs: { p: null }, runs: { A: { p: { doc: { page: 'p', blocks: [] } } } }, runNames: ['A'] }));
+  assert.ok(!det.includes('CER（只算有讀到的）') && !det.includes('判定只看 CER'));
+});
+
+test('彙總：寬 recall 把 partial 加進分子；嚴 recall 不加', () => {
+  const r = ref([T(1, [0, 0, 100, 100]), T(2, [200, 0, 300, 100]), T(3, [400, 0, 500, 100]), T(4, [600, 0, 700, 100])]);
+  const d = S.scoreDetect(r, run([{ box: [10, 10, 60, 90] }, { box: [200, 0, 300, 100] }]));   // #1 partial、#2 found、#3 #4 漏
+  assert.deepEqual([d.found, d.partial, d.missed], [1, [1], [3, 4]]);
+  const s = S.summarize([{ present: true, det: d, ocr: null, ms: 1 }]);
+  assert.equal(s.partial, 1);
+  assert.equal(s.recall, 1 / 4);
+  assert.equal(s.recallLoose, 2 / 4);
+});
+
+// 用假的 DOM 跑並排頁自己的篩選 JS；回每張卡片是否顯示
+function runFilterJs(html, { prob }) {
+  const vm = require('node:vm');
+  const unesc = (s) => s.replace(/&(quot|#39|lt|gt|amp);/g, (_, k) => ({ quot: '"', '#39': "'", lt: '<', gt: '>', amp: '&' }[k]));
+  const js = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</script>'));
+  const cards = [...html.matchAll(/<section class="card"([^>]*)>/g)].map((m) => {
+    const attrs = {};
+    for (const a of m[1].matchAll(/([\w-]+)="([^"]*)"/g)) attrs[a[1]] = unesc(a[2]);
+    const cls = new Set(['card']);
+    return { attrs, getAttribute: (k) => attrs[k] ?? null, classList: { toggle: (c, on) => (on ? cls.add(c) : cls.delete(c)) }, shown: () => !cls.has('hide') };
+  });
+  const el = (extra = {}) => ({ value: '', checked: false, textContent: '', addEventListener() {}, ...extra });
+  const els = { 'f-set': el(), 'f-genre': el(), 'f-tag': el(), 'f-prob': el({ checked: prob }), 'f-box': el({ checked: true }), 'f-count': el() };
+  vm.runInNewContext(js, { document: { querySelectorAll: () => cards, getElementById: (id) => els[id], body: { classList: { toggle() {} } } } });
+  return { cards, shown: cards.map((c) => c.shown()), count: els['f-count'].textContent };
+}
+
+test('並排頁「只看有問題的頁」：只有 partial 的頁也算有問題（卡片 data-problem＝1）；勾選後只留有問題的頁', () => {
+  const pages = ['ok', 'par'].map((id) => ({ id, file: `pages/${id}.png`, w: 100, h: 100, set: 's', genre: null, tags: [] }));
+  const refs = { ok: { page: 'ok', blocks: [T(1, [0, 0, 100, 100])] }, par: { page: 'par', blocks: [T(1, [0, 0, 100, 100])] } };
+  const runs = { A: { ok: { doc: { page: 'ok', blocks: [{ box: [0, 0, 100, 100] }] } }, par: { doc: { page: 'par', blocks: [{ box: [10, 10, 60, 90] }] } } } };
+  const sc = S.buildScore({ pages, refs, runs, runNames: ['A'] });
+  assert.deepEqual(sc.pages[1].runs.A.det.partial, [1], 'par 只有 partial（沒有漏、多框、split、merged）');
+  assert.deepEqual([S.pageHasProblem(sc.pages[0]), S.pageHasProblem(sc.pages[1])], [false, true]);
+  const html = buildPage(sc);
+  const all = runFilterJs(html, { prob: false });
+  assert.deepEqual(all.cards.map((c) => c.attrs['data-problem']), ['0', '1']);
+  assert.deepEqual(all.shown, [true, true]);
+  assert.equal(all.count, '2 / 2 頁');
+  const probOnly = runFilterJs(html, { prob: true });
+  assert.deepEqual(probOnly.shown, [false, true]);
+  assert.equal(probOnly.count, '1 / 2 頁');
+});
+
 test('CLI：參數解析與中文字寬', () => {
   assert.deepEqual(parseArgs(['score', '--set', 'x', '--runs', 'a,b']), { cmd: 'score', opts: { set: 'x', runs: 'a,b' } });
   assert.throws(() => parseArgs(['score', '--bogus', '1']), /不認得的參數/);
@@ -690,6 +850,44 @@ test('CLI 整合：list／score（缺頁 → 結束碼 1、--step ocr 沒有 tex
     assert.deepEqual(fs.readdirSync(cwd), []);
     const written = listAll(root).map((p) => path.relative(root, p).split(path.sep).join('/'));
     assert.ok(written.every((p) => /^(pages|ref|runs|out|ref-draft)(\/|$)|^pages\.json$/.test(p)), written.join('\n'));
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('CLI 整合：計分的參考塊不一致（兩個或三個 run）→ 印注意、結束碼 1、並排頁有警告；一致 → 結束碼 0', () => {
+  const { base, root, cwd } = makeSampleSet();
+  try {
+    const w = (rel, obj) => {
+      const f = path.join(root, ...rel.split('/'));
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, JSON.stringify(obj));
+    };
+    w('ref/c.json', { page: 'c', source: 'human', blocks: [T(1, [0, 0, 20, 40], { text: 'たちつ' }), T(2, [30, 0, 40, 40], { text: null })] });
+    const a = { page: 'a', blocks: [{ box: [0, 0, 20, 40], text: 'あいう' }, { box: [50, 0, 70, 40], text: 'かき' }] };
+    const b = { page: 'b', blocks: [{ box: [0, 0, 20, 40], text: 'さし' }] };
+    for (const n of ['x', 'y', 'z']) {
+      w(`runs/${n}/a.json`, a); w(`runs/${n}/b.json`, b);
+      // y 把 #1 和 text:null 的 #2 框成一個框 → 那群不計分
+      w(`runs/${n}/c.json`, { page: 'c', blocks: [{ box: n === 'y' ? [0, 0, 40, 40] : [0, 0, 20, 40], text: 'たちX' }] });
+    }
+    let r = runCli(cwd, ['score', '--set', root, '--runs', 'x,y,z']);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /！！注意：計分的頁／參考塊不一致（y 對 x；[^）]*）：c（只有 x 計分 #1）/);
+    assert.ok(!/z 對 x/.test(r.stdout), 'z 和 x 一致，不報');
+    r = runCli(cwd, ['score', '--set', root, '--runs', 'x,y']);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /比較：無法比較：計分的頁／參考塊不一致/);
+    assert.match(r.stdout, /！！注意：計分的頁／參考塊不一致（y 對 x；/);
+    r = runCli(cwd, ['page', '--set', root, '--runs', 'x,y,z', '--out', 'xyz']);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(fs.readFileSync(path.join(root, 'out', 'xyz', 'index.html'), 'utf8'), /<div class="warn">注意：計分的頁／參考塊不一致（y 對 x；/);
+    // 一致：結束碼 0、判差不多、沒有注意
+    r = runCli(cwd, ['score', '--set', root, '--runs', 'x,z']);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /比較：.*→ 差不多/);
+    assert.ok(!/注意/.test(r.stdout), r.stdout);
+    assert.match(r.stdout, /判定只看 CER/);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }

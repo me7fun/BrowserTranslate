@@ -23,11 +23,12 @@ body{margin:0;padding:12px 16px 40px;background:var(--bg);color:var(--fg);font:1
 h1{font-size:19px;margin:0 0 4px}
 h2{font-size:16px;margin:0}
 .meta{color:var(--mut);font-size:13px;margin:0 0 10px}
-.tw{overflow-x:auto;max-width:100%}
+.tw{overflow-x:auto;max-width:100%;margin:4px 0}
 table{border-collapse:collapse;font-size:13.5px}
-th,td{border:1px solid var(--line);padding:3px 7px;text-align:left;vertical-align:top}
+th,td{border:1px solid var(--line);padding:3px 7px;text-align:left;vertical-align:top;white-space:nowrap;overflow-wrap:normal}
 th{background:var(--th);font-weight:600}
-td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+td.n{text-align:right;font-variant-numeric:tabular-nums}
+td.wr,th.wr{white-space:normal;overflow-wrap:anywhere;min-width:14em;max-width:32em}
 details{margin:8px 0}
 summary{cursor:pointer}
 .bar{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:8px 0;margin:10px 0;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}
@@ -107,12 +108,21 @@ function figure(src, w, h, boxes, alt) {
 
 const msNoteOf = (score, n) => (score.runInfo && score.runInfo[n] && score.runInfo[n].msNote) || '未說明';
 
+// 有沒有任何 run 算讀字（沒有就不放讀字欄，表比較窄）
+const anyOcrRun = (score) => score.runs.some((n) => score.ocrRuns && score.ocrRuns[n]);
+
+// 欄名的說明（放在頂部彙總表下面；分組表沿用同樣的欄名）
+const SUMMARY_NOTE = '嚴 recall＝找到／應找；寬 recall＝（找到＋部分）／應找。recall 要和多框、merged 一起看：整頁一個大框也會得到高 recall。'
+  + '寬 recall 加上「部分」（參考框比字寬鬆時，緊貼著字的框會落在這裡）。';
+const OCR_NOTE = '判定只看 CER；「CER（只算有讀到的）」只算有讀到的群組，缺頁或漏塊多的 run 這欄會偏低（看起來反而好），不能拿來比。';
+
 // 彙總表：每個 run 一列。withInfo：多一欄「ms 的量法」（全體彙總才放）
 function summaryTable(runNames, sums, score, withInfo = false) {
-  const head = '<tr><th>run</th><th>頁</th><th>缺頁</th><th>有參考</th><th>找字嚴 recall<br><span class="info">找到／應找</span></th><th>找字寬 recall<br><span class="info">（找到＋部分）／應找</span></th>'
-    + '<th>找到／部分／應找</th><th>漏</th><th>多框</th><th>中性</th><th>分塊 split</th><th>合併 merged</th>'
-    + '<th>讀字 CER</th><th>CER（扣漏塊）</th><th>讀字頁數</th><th>群組</th><th>參考塊</th><th>漏塊</th><th>全對率</th><th>不計群組</th>'
-    + `<th>耗時中位 ms</th><th>耗時 p90 ms</th>${withInfo ? '<th>ms 的量法</th>' : ''}</tr>`;
+  const ocrCols = anyOcrRun(score);
+  const head = '<tr><th>run</th><th>頁</th><th>缺頁</th><th>有參考</th><th>嚴 recall</th><th>寬 recall</th>'
+    + '<th>找到／部分／應找</th><th>漏</th><th>多框</th><th>中性</th><th>split</th><th>merged</th>'
+    + (ocrCols ? '<th>CER</th><th>CER（只算有讀到的）</th><th>讀字頁數</th><th>群組</th><th>參考塊</th><th>漏塊</th><th>全對率</th><th>不計群組</th>' : '')
+    + `<th>ms 中位</th><th>ms p90</th>${withInfo ? '<th class="wr">ms 的量法</th>' : ''}</tr>`;
   const rows = runNames.map((n) => {
     const s = sums[n];
     const o = s.ocr;
@@ -120,8 +130,8 @@ function summaryTable(runNames, sums, score, withInfo = false) {
     return `<tr><td>${esc(n)}</td><td class="n">${s.pages}</td><td class="n">${s.absent ? `<b class="st-missed">${s.absent}</b>` : 0}</td><td class="n">${s.scored}</td>`
       + `<td class="n">${pct(s.recall)}</td><td class="n">${pct(s.recallLoose)}</td>`
       + `<td class="n">${s.found}/${s.partial}/${s.refN}</td><td class="n">${s.missed}</td><td class="n">${s.extra}</td><td class="n">${s.neutral}</td><td class="n">${s.split}</td><td class="n">${s.merged}</td>`
-      + `${oc(o && pct(o.cer))}${oc(o && pct(o.cerFound))}${oc(o && o.pages)}${oc(o && o.n)}${oc(o && o.refBlocks)}${oc(o && o.missingBlocks)}${oc(o && pct(o.exactRate))}${oc(o && o.skipped)}`
-      + `<td class="n">${num(s.ms.median)}</td><td class="n">${num(s.ms.p90)}</td>${withInfo ? `<td>${esc(msNoteOf(score, n))}</td>` : ''}</tr>`;
+      + (ocrCols ? `${oc(o && pct(o.cer))}${oc(o && pct(o.cerFound))}${oc(o && o.pages)}${oc(o && o.n)}${oc(o && o.refBlocks)}${oc(o && o.missingBlocks)}${oc(o && pct(o.exactRate))}${oc(o && o.skipped)}` : '')
+      + `<td class="n">${num(s.ms.median)}</td><td class="n">${num(s.ms.p90)}</td>${withInfo ? `<td class="wr">${esc(msNoteOf(score, n))}</td>` : ''}</tr>`;
   });
   return `<div class="tw"><table>${head}${rows.join('')}</table></div>`;
 }
@@ -155,7 +165,7 @@ function runLine(name, r) {
     if (d.split.length) bits.push(`split ${ids(d.split)}`);
     if (d.merged.length) bits.push(`merged ${d.merged.map(([di, rs]) => `#${esc(di)}→${ids(rs)}`).join('，')}`);
   }
-  if (r.ocr && !r.ocr.noRef) bits.push(`CER ${pct(r.ocr.cer)}（扣漏 ${pct(r.ocr.cerFound)}，漏塊 ${r.ocr.missingBlocks}，全對 ${r.ocr.exact}/${r.ocr.n} 群${r.ocr.skipped ? `，不計 ${r.ocr.skipped} 群` : ''}）`);
+  if (r.ocr && !r.ocr.noRef) bits.push(`CER ${pct(r.ocr.cer)}（只算有讀到的 ${pct(r.ocr.cerFound)}，漏塊 ${r.ocr.missingBlocks}，全對 ${r.ocr.exact}/${r.ocr.n} 群${r.ocr.skipped ? `，不計 ${r.ocr.skipped} 群` : ''}）`);
   if (r.present && r.ms !== null) bits.push(`${num(r.ms)} ms`);
   if (r.present && r.model) bits.push(`model ${esc(r.model)}`);
   if (r.present && r.note) bits.push(`<span class="info">${esc(r.note)}</span>`);
@@ -177,7 +187,7 @@ function groupIndex(ocr) {
 function blockTable(pp, runNames) {
   if (!pp.ref) return '';
   const gidx = Object.fromEntries(runNames.map((n) => [n, groupIndex(pp.runs[n].ocr)]));
-  const head = `<tr><th>#</th><th>kind</th><th>該翻</th><th>參考原文</th>${runNames.map((n) => `<th>${esc(n)}</th>`).join('')}</tr>`;
+  const head = `<tr><th>#</th><th>kind</th><th>該翻</th><th class="wr">參考原文</th>${runNames.map((n) => `<th>${esc(n)}</th>`).join('')}</tr>`;
   const rows = pp.ref.blocks.map((b) => {
     const cells = runNames.map((n) => {
       const r = pp.runs[n];
@@ -197,7 +207,7 @@ function blockTable(pp, runNames) {
       return `<td>${parts.join(' ')}</td>`;
     });
     const note = b.note ? `<div class="info">${esc(b.note)}</div>` : '';
-    return `<tr><td>${esc(b.id)}</td><td>${esc(b.kind)}</td><td>${b.translate === true ? '是' : '否'}</td><td>${b.text === null ? '<span class="info">（不明）</span>' : esc(b.text)}${note}</td>${cells.join('')}</tr>`;
+    return `<tr><td>${esc(b.id)}</td><td>${esc(b.kind)}</td><td>${b.translate === true ? '是' : '否'}</td><td class="wr">${b.text === null ? '<span class="info">（不明）</span>' : esc(b.text)}${note}</td>${cells.join('')}</tr>`;
   });
   return `<details><summary>逐塊比對（找字）</summary><div class="tw"><table>${head}${rows.join('')}</table></div></details>`;
 }
@@ -214,11 +224,11 @@ function ocrGroupTables(pp, runNames) {
       else if (g.skipped) got = `${esc(g.got)} <span class="info">（參考原文不明，不計分）</span>`;
       else got = markedText(g.ref, g.got);
       return `<tr><td>g${i + 1}</td><td>${ids(g.refIds)}</td><td>${g.detIds.length ? ids(g.detIds) : '—'}</td>`
-        + `<td>${g.ref === null ? '<span class="info">（不明）</span>' : esc(g.ref)}</td><td>${got}</td>`
+        + `<td class="wr">${g.ref === null ? '<span class="info">（不明）</span>' : esc(g.ref)}</td><td class="wr">${got}</td>`
         + `<td class="n">${g.skipped ? '—' : `${g.dist}/${g.len}`}</td></tr>`;
     });
     out.push(`<details><summary>讀字逐群比對：${esc(n)}（CER ${pct(o.cer)}）</summary><div class="tw"><table>`
-      + `<tr><th>群</th><th>參考塊</th><th>框</th><th>參考原文（正規化後）</th><th>讀到（紅底＝錯或多）</th><th>距離／字數</th></tr>${rows.join('')}</table></div></details>`);
+      + `<tr><th>群</th><th>參考塊</th><th>框</th><th class="wr">參考原文（正規化後）</th><th class="wr">讀到（紅底＝錯或多）</th><th>距離／字數</th></tr>${rows.join('')}</table></div></details>`);
   }
   return out.join('');
 }
@@ -273,17 +283,14 @@ function options(values) {
   return `<option value="">全部</option>${values.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join('')}`;
 }
 
-// 頁首的警告：缺頁、兩個 run 計分的頁不一致
+// 頁首的警告：缺頁、算讀字的 run（兩個以上）計分的頁／參考塊不一致
 function warnings(score) {
   const out = [];
   for (const n of score.runs) {
     const s = score.summary[n];
     if (s.absent > 0) out.push(`${esc(n)} 缺 ${s.absent} 頁（其中 ${s.absentScored} 頁有參考答案，已當全漏計入分母）`);
   }
-  const c = score.compare;
-  if (c && c.verdict === 'mismatch') {
-    out.push(`${esc(c.label)}（不下判定）：${c.diffPages.map((d) => `${esc(d.page)}（${esc(c.a)} ${d.charsA ?? '不計'} 字／${esc(c.b)} ${d.charsB ?? '不計'} 字）`).join('、')}`);
-  }
+  out.push(...S.scopeLines(score.ocrScope).map(esc));
   return out.map((t) => `<div class="warn">注意：${t}</div>`).join('');
 }
 
@@ -321,7 +328,7 @@ function buildPage(score) {
 <p class="meta">產生時間 ${esc(score.generatedAt || '')}　樣本根目錄 ${esc(score.root || '')}${score.only ? `　只看 set＝${esc(score.only)}` : ''}　讀字：${esc(score.step || 'auto')}　門檻：找到 ≥ ${S.FOUND_COVER}、部分 ≥ ${S.PARTIAL_COVER}（且有框自身 ≥ ${S.OWN_COVER} 在塊內）、多框 &lt; ${S.EXTRA_COVER}、split ≥ ${S.SPLIT_COVER}、merged ≥ ${S.MERGE_COVER}、讀字配對 ≥ ${S.MATCH_COVER}</p>
 ${warnings(score)}
 ${summaryTable(runNames, score.summary, score, true)}
-<p class="info">recall 要和多框、merged 一起看：整頁一個大框也會得到高 recall。嚴 recall 只算「找到」；寬 recall 加上「部分」（參考框比字寬鬆時，緊貼著字的框會落在這裡）。</p>
+<p class="info">${esc(SUMMARY_NOTE)}${anyOcrRun(score) ? `<br>${esc(OCR_NOTE)}` : ''}</p>
 ${cmp}
 <details><summary>依 set／genre／tag 分組</summary>${groupTables(score)}</details>
 <div class="bar">

@@ -351,7 +351,7 @@ function buildScoreFor(root, opts) {
   return { score, warnings };
 }
 
-// 會讓比較結論不可信、要以結束碼 1 結束的情況：缺頁、兩個 run 計分的頁不一致。回要印的「注意」行。
+// 會讓比較結論不可信、要以結束碼 1 結束的情況：缺頁、算讀字的 run（兩個以上）計分的頁／參考塊不一致。回要印的「注意」行。
 function scoreProblems(score) {
   const out = [];
   for (const n of score.runs) {
@@ -361,21 +361,19 @@ function scoreProblems(score) {
       out.push(`${n} 缺 ${s.absent} 頁（其中 ${s.absentScored} 頁有參考答案，已當全漏計入分母）：${ids.slice(0, 20).join('、')}${ids.length > 20 ? ' …' : ''}`);
     }
   }
-  const c = score.compare;
-  if (c && c.verdict === 'mismatch') {
-    out.push(`${c.label}（不下「較好／差不多」判定）：${c.diffPages.map((d) => `${d.page}（${c.a} ${d.charsA ?? '不計'} 字／${c.b} ${d.charsB ?? '不計'} 字）`).join('、')}`);
-  }
+  out.push(...S.scopeLines(score.ocrScope));
   return out;
 }
 
 const msNoteOf = (score, n) => (score.runInfo && score.runInfo[n] && score.runInfo[n].msNote) || '未說明';
+const OCR_NOTE = '判定只看 CER；「CER只算讀到的」只算有讀到的群組，缺頁或漏塊多的 run 這欄會偏低（看起來反而好），不能拿來比。';
 
 function printScore(score) {
   const names = score.runs;
   const anyOcr = names.some((n) => score.ocrRuns[n]);
   const detHead = ['run', '頁', '缺頁', '有參考', '應找', '找到', '部分', '嚴recall', '寬recall', '漏', '多框', '中性', 'split', 'merged', 'ms中位', 'ms p90'];
   const detRow = (label, s) => [label, s.pages, s.absent, s.scored, s.refN, s.found, s.partial, pct(s.recall), pct(s.recallLoose), s.missed, s.extra, s.neutral, s.split, s.merged, num(s.ms.median), num(s.ms.p90)].map(String);
-  const ocrHead = ['run', '頁數', '群組', '參考塊', '字數', '錯字', 'CER', 'CER扣漏', '漏塊', '全對率', '不計群組'];
+  const ocrHead = ['run', '頁數', '群組', '參考塊', '字數', '錯字', 'CER', 'CER只算讀到的', '漏塊', '全對率', '不計群組'];
   const ocrRow = (label, s) => (s.ocr ? [label, s.ocr.pages, s.ocr.n, s.ocr.refBlocks, s.ocr.chars, s.ocr.errors, pct(s.ocr.cer), pct(s.ocr.cerFound), s.ocr.missingBlocks, pct(s.ocr.exactRate), s.ocr.skipped]
     : [label, '—', '—', '—', '—', '—', '—', '—', '—', '—', '—']).map(String);
   const R = (n) => new Set(Array.from({ length: n - 1 }, (_, i) => i + 1));
@@ -386,6 +384,7 @@ function printScore(score) {
   if (anyOcr) {
     console.log('\n== 讀字（以群組為單位；缺頁、沒有 text 的框都照算）==');
     console.log(table([ocrHead, ...names.map((n) => ocrRow(n, score.summary[n]))], R(ocrHead.length)));
+    console.log(OCR_NOTE);
     if (score.compare) {
       const c = score.compare;
       console.log(c.verdict === 'n/a' || c.verdict === 'mismatch' ? `\n比較：${c.label}`

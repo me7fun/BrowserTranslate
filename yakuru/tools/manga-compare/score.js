@@ -15,7 +15,7 @@ const FOUND_COVER = 0.5;
 const PARTIAL_COVER = 0.2;
 // 「框自己的面積有多少落在某塊裡」的門檻（partial、讀字配對、框主要落在中性塊上，都用這個）
 const OWN_COVER = 0.5;
-// 分塊問題 split：主要歸屬一個參考塊的框有 ≥2 個、且各自蓋住它 ≥ 這個比例
+// 分塊問題 split：主要歸屬一個參考塊（和它的交集面積最大）的框有 ≥2 個、且各自蓋住它 ≥ 這個比例
 const SPLIT_COVER = 0.2;
 // 分塊問題 merged：一個框同時蓋住 ≥2 個該翻的參考塊、每塊各 ≥ 這個比例
 const MERGE_COVER = 0.5;
@@ -277,8 +277,10 @@ function scoreDetect(ref, run) {
   const refs = ref.blocks;
   const want = refs.filter((r) => r.translate === true);
   const out = { refN: want.length, found: 0, partial: [], missed: [], split: [], merged: [], extra: [], neutral: [], hit: [], recall: null, recallLoose: null, detN: dets.length, covers: {} };
-  // 每個框對各該翻塊的覆蓋率最高值（split 只算「主要歸屬這塊」的框）
-  const best = dets.map((d) => Math.max(0, ...want.map((r) => cover(r.box, d.box))));
+  // 每個框和各該翻塊的交集面積最大值（split 只算「主要歸屬這塊」＝和這塊交集面積最大的框；並列最大就都算）。
+  // 不用覆蓋比例比：小鄰塊被框沾到一點，比例就很高，會把大塊的框搶走。
+  const interArea = (a, b) => { const i = interBox(a, b); return i ? area(i) : 0; };
+  const best = dets.map((d) => Math.max(0, ...want.map((r) => interArea(r.box, d.box))));
   for (const r of want) {
     const touching = dets.filter((d) => interBox(r.box, d.box));
     const c = coverByUnion(r.box, touching.map((d) => d.box));
@@ -286,7 +288,10 @@ function scoreDetect(ref, run) {
     if (c + EPS >= FOUND_COVER) out.found++;
     else if (c + EPS >= PARTIAL_COVER && touching.some((d) => cover(d.box, r.box) + EPS >= OWN_COVER)) out.partial.push(r.id);
     else out.missed.push(r.id);
-    const mine = dets.filter((d, j) => { const c1 = cover(r.box, d.box); return c1 + EPS >= SPLIT_COVER && c1 + EPS >= best[j]; });
+    const mine = dets.filter((d, j) => {
+      const ia = interArea(r.box, d.box);
+      return ia > 0 && cover(r.box, d.box) + EPS >= SPLIT_COVER && ia >= best[j] * (1 - EPS);
+    });
     if (mine.length >= 2) out.split.push(r.id);
   }
   const allBoxes = refs.map((r) => r.box);
@@ -308,16 +313,17 @@ function scoreDetect(ref, run) {
 // ---------------------------------------------------------------------------
 
 // 比字前的正規化（README「讀字的正規化」逐條列）：
-// NFKC → 去掉所有空白與換行、零寬字元 → 連續 2 個以上的「.／・」（含 NFKC 從 … ‥ 拆出來的點）合成一個「…」
-// → 波浪號（〜、～、NFKC 後的 ~）統一成「〜」→ 長音與橫線（ー ― — – ─ －，以及 NFKC 後的 -）統一成「ー」。
+// NFKC → 去掉所有空白與換行、零寬字元與軟連字號（U+200B–U+200D、U+2060、U+FEFF、U+00AD）
+// → 連續 2 個以上的「.／・」（含 NFKC 從 … ‥ 拆出來的點）合成一個「…」
+// → 波浪號（〜、～、NFKC 後的 ~）統一成「〜」→ 長音與橫線（ー ― — – ─ － ‐ −，以及 NFKC 後的 -）統一成「ー」。
 // 其餘不動：平假名片假名不互轉、不去標點、漢字「一」不動、ー 和 〜 不合併。
 function normalizeText(s) {
   if (typeof s !== 'string') return '';
   return s.normalize('NFKC')
-    .replace(/[\s\u200B-\u200D\uFEFF]+/gu, '')
+    .replace(/[\s\u200B-\u200D\u2060\uFEFF\u00AD]+/gu, '')
     .replace(/[.・]{2,}/gu, '…')
     .replace(/[〜~]/gu, '〜')
-    .replace(/[―—–─\-]/gu, 'ー');
+    .replace(/[―—–─\u2010\u2212\-]/gu, 'ー');
 }
 
 // Levenshtein 編輯距離（以 Unicode 字元為單位：代理對算一個字）
@@ -458,10 +464,12 @@ function summarize(entries) {
       s.neutral += d.neutral.length; s.split += d.split.length; s.merged += d.merged.length;
     }
     if (e.ocr && !e.ocr.noRef) {
-      if (!o) o = { pages: 0, n: 0, refBlocks: 0, chars: 0, errors: 0, foundChars: 0, foundErrors: 0, missingBlocks: 0, exact: 0, skipped: 0, perPage: {} };
+      if (!o) o = { pages: 0, n: 0, refBlocks: 0, chars: 0, errors: 0, foundChars: 0, foundErrors: 0, missingBlocks: 0, exact: 0, skipped: 0, perPage: {}, scoredRefs: {} };
       o.skipped += e.ocr.skipped;
       if (e.ocr.n > 0) {
-        o.pages++; o.perPage[e.id ?? String(idx)] = e.ocr.chars;
+        const key = e.id ?? String(idx);
+        o.pages++; o.perPage[key] = e.ocr.chars;
+        o.scoredRefs[key] = sortIds(e.ocr.groups.filter((g) => !g.skipped).flatMap((g) => g.refIds));
       }
       o.n += e.ocr.n; o.refBlocks += e.ocr.refBlocks; o.chars += e.ocr.chars; o.errors += e.ocr.errors;
       o.missingBlocks += e.ocr.missingBlocks; o.exact += e.ocr.exact;
@@ -476,7 +484,7 @@ function summarize(entries) {
       cer: o.chars ? o.errors / o.chars : null,
       cerFound: o.foundChars ? o.foundErrors / o.foundChars : null,
       exactRate: o.n ? o.exact / o.n : null,
-      perPage: o.perPage,
+      perPage: o.perPage, scoredRefs: o.scoredRefs,
     };
   }
   s.ms = { n: ms.length, median: median(ms), p90: percentile(ms, 90) };
@@ -494,19 +502,66 @@ function groupKeys(page, field) {
   return [typeof v === 'string' && v !== '' ? v : NONE_KEY];
 }
 
+// id 排序（數字照數值、字串照自然順序；比較與訊息用，一律轉成字串）
+const sortIds = (a) => [...new Set(a.map(String))].sort((p, q) => p.localeCompare(q, 'en', { numeric: true }));
+
+// 兩個 run 的計分範圍差異：逐頁比「計分的參考塊 id 集合」（summarize 的 scoredRefs）。
+// 不比參考字數：群組的參考文字是先接起來才正規化，交界的刪節號會併成一個，同一批參考塊的字數會隨分組差一兩個字。
+// 回 [{ page, onlyA:[參考塊 id], onlyB:[…] }]（只列有差的頁；一邊整頁不計分＝另一邊計分的塊全列在 only 那邊）。
+function scopeDiff(sumA, sumB) {
+  const ra = (sumA && sumA.ocr && sumA.ocr.scoredRefs) || {};
+  const rb = (sumB && sumB.ocr && sumB.ocr.scoredRefs) || {};
+  const out = [];
+  for (const k of sortIds([...Object.keys(ra), ...Object.keys(rb)])) {
+    const a = new Set(ra[k] || []); const b = new Set(rb[k] || []);
+    const onlyA = [...a].filter((x) => !b.has(x)); const onlyB = [...b].filter((x) => !a.has(x));
+    if (onlyA.length || onlyB.length) out.push({ page: k, onlyA, onlyB });
+  }
+  return out;
+}
+
+const SCOPE_LABEL = '計分的頁／參考塊不一致';
+
+// 算讀字的 run 有兩個以上時，每個 run 都和第一個核對計分範圍（scopeDiff）。
+// 回 null（不到兩個）或 { base, runs:[核對的 run], mismatches:[{ run, pages:[{ page, onlyBase, onlyRun }] }] }。
+function checkOcrScope(names, sums) {
+  const list = names.filter((n) => sums[n] && sums[n].ocr);
+  if (list.length < 2) return null;
+  const [base, ...rest] = list;
+  const mismatches = [];
+  for (const n of rest) {
+    const d = scopeDiff(sums[base], sums[n]);
+    if (d.length) mismatches.push({ run: n, pages: d.map((x) => ({ page: x.page, onlyBase: x.onlyA, onlyRun: x.onlyB })) });
+  }
+  return { base, runs: list, mismatches };
+}
+
+// 計分範圍不一致的說明文字（純文字，一個不一致的 run 一行；cli 直接印、page 跳脫後顯示）
+function scopeLines(scope, maxPages = 20) {
+  if (!scope || !scope.mismatches.length) return [];
+  const idl = (a) => a.map((x) => `#${x}`).join(' ');
+  return scope.mismatches.map((m) => {
+    const ps = m.pages.slice(0, maxPages).map((p) => {
+      const bits = [];
+      if (p.onlyBase.length) bits.push(`只有 ${scope.base} 計分 ${idl(p.onlyBase)}`);
+      if (p.onlyRun.length) bits.push(`只有 ${m.run} 計分 ${idl(p.onlyRun)}`);
+      return `${p.page}（${bits.join('；')}）`;
+    });
+    return `${SCOPE_LABEL}（${m.run} 對 ${scope.base}；不下「較好／差不多」判定）：${ps.join('、')}${m.pages.length > maxPages ? ` …共 ${m.pages.length} 頁` : ''}`;
+  });
+}
+
 // 兩個 run 的讀字比較：diffPp＝(B 的 CER − A 的 CER)×100；|diffPp| ≤ CLOSE_PP → close（差不多）。
-// 兩邊計分的頁集合或每頁參考字數不同 → verdict 'mismatch'（不下判定），diffPages 列出差異頁。
+// 兩邊計分的參考塊（逐頁）不同 → verdict 'mismatch'（不下判定），diffPages 列出差異頁與參考塊 id。
 function compareOcr(nameA, sumA, nameB, sumB) {
   const ca = sumA && sumA.ocr ? sumA.ocr.cer : null;
   const cb = sumB && sumB.ocr ? sumB.ocr.cer : null;
   const base = { a: nameA, b: nameB, cerA: ca, cerB: cb, diffPp: null, diffPages: [] };
   const na = { ...base, verdict: 'n/a', label: '無法比較（有一邊沒有讀字分數）' };
   if (!(sumA && sumA.ocr) || !(sumB && sumB.ocr)) return na;
-  // 先比計分的頁與字數（一邊整個被跳過、CER 是 null 也算不一致）
-  const pa = sumA.ocr.perPage || {}; const pb = sumB.ocr.perPage || {};
-  const diffPages = [...new Set([...Object.keys(pa), ...Object.keys(pb)])].sort()
-    .filter((k) => pa[k] !== pb[k]).map((k) => ({ page: k, charsA: pa[k] ?? null, charsB: pb[k] ?? null }));
-  if (diffPages.length) return { ...base, diffPages, verdict: 'mismatch', label: '無法比較：計分的頁不一致' };
+  // 先核對計分範圍（一邊整個被跳過、CER 是 null 也算不一致）
+  const diffPages = scopeDiff(sumA, sumB);
+  if (diffPages.length) return { ...base, diffPages, verdict: 'mismatch', label: `無法比較：${SCOPE_LABEL}` };
   if (!isNum(ca) || !isNum(cb)) return na;
   const diffPp = Math.round((cb - ca) * 100 * 1e6) / 1e6;
   let verdict; let label;
@@ -572,11 +627,13 @@ function buildScore({ pages, refs, runs, runNames, step = 'auto', runInfo = {}, 
   }
   const compare = runNames.length === 2 && ocrOn[runNames[0]] && ocrOn[runNames[1]]
     ? compareOcr(runNames[0], summary[runNames[0]], runNames[1], summary[runNames[1]]) : null;
+  // 算讀字的 run 有兩個以上就核對計分範圍（三個以上不下判定，但不一致照樣要報）
+  const ocrScope = checkOcrScope(runNames.filter((n) => ocrOn[n]), summary);
   const info = Object.fromEntries(runNames.map((n) => [n, runInfo[n] || null]));
   return {
-    version: 2, ...meta, step, runs: runNames, ocrRuns: ocrOn, runInfo: info,
+    version: 3, ...meta, step, runs: runNames, ocrRuns: ocrOn, runInfo: info,
     thresholds: { FOUND_COVER, PARTIAL_COVER, OWN_COVER, SPLIT_COVER, MERGE_COVER, EXTRA_COVER, MATCH_COVER, CLOSE_PP },
-    summary, groups, compare, pages: outPages,
+    summary, groups, compare, ocrScope, pages: outPages,
   };
 }
 
@@ -651,6 +708,6 @@ module.exports = {
   area, interBox, cover, iou, unionArea, coverByUnion, median, percentile, readingOrder, groupOrder,
   isSafeRelPath, isGoodPageId, checkPagesBasic, validateRun, validateRef, validateRunInfo, runBlocks,
   scoreDetect, normalizeText, editDistance, diffMarks, scoreOcr, hasText,
-  summarize, groupKeys, compareOcr, buildScore, pageHasProblem,
+  summarize, groupKeys, scopeDiff, checkOcrScope, compareOcr, SCOPE_LABEL, buildScore, pageHasProblem, scopeLines,
   unionBlocks, parseImageSize,
 };
