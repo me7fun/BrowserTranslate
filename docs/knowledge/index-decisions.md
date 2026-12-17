@@ -9,6 +9,7 @@
 - [long-paragraph-sentence-split](/decisions/long-paragraph-sentence-split.md) — 長段落在句尾（。！？；：）切小段、只在節點邊界切，比逐節點翻慢約 3 倍但譯文通順，真 PLaMo 27 段有 16 段不用退回逐節點；提高併句上限與跳過舊格式都試過不採用。
 - [managed-components-install](/decisions/managed-components-install.md) — 元件一律用官方免安裝壓縮包安裝到自己的資料夾（不寫登錄、不加 PATH），pip 要加 --no-cache-dir，暫存與備份用專用名稱，暖機放在提交之後，非官方來源要先問使用者並標明。
 - [manga-local-inpaint](/decisions/manga-local-inpaint.md) — 漫畫本機擦字比過現行 OpenCV 補、LaMa、LaMa 的 512 ONNX 版、manga-image-translator 的漫畫版權重，用漫畫版權重（模型卡 MIT）載進 Apache 的 LaMa 網路（結構相同、輸出逐像素一致），不用 GPL 程式；補邊到 8 的倍數不拉伸、遮罩只蓋筆畫、單色底與對話框裡的字直接填色；附比對組前處理、量法的坑與驗收停損。
+- [manga-local-ocr-model](/decisions/manga-local-ocr-model.md) — 漫畫本機讀字比過四個模型，PaddleOCR-VL 1.5 與 manga-ocr 差不多準（排版字 2.6% 對 3.2%），RapidOCR、mit48px 約 7% 不用、不混用、讀字前先對套疊的找字框去重；暫定 PaddleOCR-VL 為主、沒顯示卡改用 manga-ocr（待使用者確認）；附切欄、成批送、前處理要在找字框上調、信心分數擋不了非字框等通則。
 - [manga-local-text-detector](/decisions/manga-local-text-detector.md) — 漫畫本機找字比過兩個模型（找到率都 96.3%），選授權寬鬆、會分框內外、較快的 ogkalu/comic-text-and-bubble-detector，框收緊到墨跡，再切 2×2 塊補框外小字（框外 45 → 53／55，每頁時間約 2–3 倍、多出的框要靠後面擋）；GPL 的 comic-text-detector、降門檻、RapidOCR 補一輪沒採用。
 - [manga-two-stage](/decisions/manga-two-stage.md) — 漫畫頁直接請 Claude 一次給框、讀字、翻譯，框位置偏 40–140 px，約 44 塊裡 19 塊落空；改成本機先找對話框、Claude 只讀字與翻譯、再用本機的框畫回去。本機模型讀字（Qwen3-VL）試過未採用。
 - [plamo-finetune-deferred](/decisions/plamo-finetune-deferred.md) — 訓練（微調）本機翻譯模型 PLaMo 先不做：它出廠就是翻譯專用、再教進步有限，標記放錯位置改從送法下手；附授權、模型、工具、顯示卡、教材來源（不用 Claude 譯文）與現成替代，下次先做「訓幾步、合併、轉 GGUF、載得起來」小實驗。

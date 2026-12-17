@@ -1,5 +1,6 @@
 # 坑与排错 — 子索引
 
+- [background-python-stdin-repl](/pitfalls/background-python-stdin-repl.md) — 背景或自動執行的指令不要用 heredoc 把程式餵給 python：Git Bash 下寫壞會進互動模式，沒有主控台時無限報 WinError 123、輸出檔每小時長約 5 GB；程式先寫成檔再執行，派工指令明寫，只停自己啟動的背景工作
 - [capture-stream-cross-origin-video](/pitfalls/capture-stream-cross-origin-video.md) — 跨網域的 video 呼叫 captureStream() 會丟 SecurityError；把 crossOrigin 設成 anonymous 再重載在有簽名的 CDN 上一律失敗，網站收到錯誤還會清掉影片；可行做法是 fetch 整段下載成 blob 再換掉 src。
 - [cjk-font-fallback-japanese](/pitfalls/cjk-font-fallback-japanese.md) — 顯示日文的區塊要標 lang="ja" 並把日文字體排在中文字體前，否則漢字會用中文字形顯示
 - [dont-rewrite-llm-free-text-by-position](/pitfalls/dont-rewrite-llm-free-text-by-position.md) — 不要用程式按位置或形狀改寫模型回傳的自由文字：會把對的改壞還存進快取；要保證的內容讓模型放獨立欄位
