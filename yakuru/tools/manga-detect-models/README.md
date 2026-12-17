@@ -1,0 +1,313 @@
+# manga-detect-models：本機找字模型的試驗腳本
+
+漫畫翻譯是五步管線（找字 → 讀字 → 翻譯 → 擦字 → 貼譯文）。現行找字（`render/manga_detect.py`）是規則式，
+彩色頁、框外字找不到，所以試幾個本機找字模型。這個資料夾放「跑模型 → 寫原始偵測檔 → 轉成結果檔」的腳本，
+算分與並排頁用 `../manga-compare/`。
+
+**只給開發用**：伺服器不載入、打包（`tools/make-release.js`）不收、不進產品路徑。
+樣本、模型檔、Python 環境都放在 repo 外。
+
+| 檔 | 做什麼 |
+|---|---|
+| `run_ogkalu.py` | 首選模型 ogkalu/comic-text-and-bubble-detector（RT-DETR v2）：寫 `raw/<名稱>/` |
+| `make_run.py` | 純轉檔（不跑模型，各模型共用）：`raw/<名稱>/` → manga-compare 的 `runs/<run>/` |
+| `run_ctd.py` | 次選模型（另寫，見該小節） |
+| `refkit.py` | 做參考答案的輔助工具（另寫，見該小節） |
+
+## 環境
+
+路徑都以樣本集旁邊的資料夾為準（`C:\Work\SideProject\yakuru-image-samples\`）：
+
+```
+yakuru-image-samples\
+  manga-local\                     樣本集（pages.json、pages\、ref\、runs\、raw\…）
+  manga-local-venv\                試驗用 Python 3.13 venv（不是 %LOCALAPPDATA%\Yakuru 底下的那些）
+  manga-local-models\ogkalu-ctbd\  ogkalu 模型檔（約 395 MB）
+```
+
+重建 venv（**不要**裝進系統 Python 或 `%LOCALAPPDATA%\Yakuru\` 底下的環境）：
+
+```
+py -3.13 -m venv C:\Work\SideProject\yakuru-image-samples\manga-local-venv
+set PY=C:\Work\SideProject\yakuru-image-samples\manga-local-venv\Scripts\python.exe
+%PY% -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+%PY% -m pip install transformers pillow opencv-python-headless numpy onnxruntime huggingface_hub shapely pyclipper
+```
+
+下載 ogkalu 模型（只有這一步連網；之後腳本一律 `HF_HUB_OFFLINE=1` 從本機資料夾載入）：
+
+```
+%PY% -c "from huggingface_hub import snapshot_download as s; s(repo_id='ogkalu/comic-text-and-bubble-detector', local_dir=r'C:\Work\SideProject\yakuru-image-samples\manga-local-models\ogkalu-ctbd')"
+```
+
+## 共通格式
+
+### 座標
+
+一律是**原圖像素**，`[x0, y0, x1, y1]`，左上含、右下不含（和 manga-compare 相同），夾在圖內。
+原圖一律轉 RGB；有透明的先鋪白底（和 `render/manga_detect.py` 一樣）；灰階、調色盤圖照轉。
+
+### 原始偵測檔（`<樣本根>\raw\<名稱>\<id>.json`）
+
+每個模型的腳本寫這個；保留門檻以上的**全部**偵測（全部類別），之後用 `make_run.py` 挑類別與門檻，不必重跑模型。
+
+```json
+{ "page": "<id>", "w": 548, "h": 799, "ms": 123.4,
+  "dets": [ { "box": [x0, y0, x1, y1], "cls": "text_bubble", "score": 0.93, "dir": "v" } ] }
+```
+
+- `box` 小數兩位；`cls` 任意字串（模型自己的類別名）；`score` 0–1；`dir`（`v`／`h`）選填，有就原樣帶進結果檔。
+- `w`、`h` 是實際解碼後的圖尺寸（和 `pages.json` 不同時腳本會印注意）。
+- `ms` 是這頁的處理時間，量法見 `_info.json` 的 `msNote`。
+
+### `_info.json`（`<樣本根>\raw\<名稱>\_info.json`）
+
+`make_run.py` 會讀的欄位：`model`（字串，寫進結果檔與 run.json）、`device`（`cpu`／`cuda`）、`loadMs`、`msNote`。
+其餘欄位自由（各腳本記版本、記憶體等）。
+
+### 結果檔
+
+就是 manga-compare 的格式（見 `../manga-compare/README.md`「結果檔格式」）。`make_run.py` 寫：
+`{page, run, step:"detect", model, ms, blocks:[{id(1 起，依 score 由高到低), box(整數), kind:<cls>, score, dir?}]}`，
+以及 `run.json`（`model`、`device`、`loadMs`、`msNote`、`note`＝raw 名稱、類別、門檻、NMS）。
+
+## 共通：ms 怎麼量
+
+- 模型在行程內只載入一次（`loadMs` 只算建立模型、載入權重、搬到裝置，不含匯入套件；匯入另記 `importMs`）；先用第一頁暖機一次（`firstMs`，不計入每頁）。
+- 每頁 `ms`＝讀圖解碼＋前處理＋推論＋後處理；用顯示卡時計時前後同步（`torch.cuda.synchronize()`）。
+- `--repeat N`：每頁跑 N 次取中位數。
+- 不含行程啟動與模型載入。和 `current-detect`（每頁一個 Python 行程、含啟動）量法不同，比耗時前先看 `msNote`。
+- 別的程式同時在用顯示卡時量到的不準；正式量速度要單獨跑。
+
+## run_ogkalu.py（ogkalu/comic-text-and-bubble-detector）
+
+- 模型：`RTDetrV2ForObjectDetection`（約 43M 參數），授權 Apache-2.0。model card 沒有官方程式與建議門檻。
+- 類別（`id2label`）：`bubble`（對話框）、`text_bubble`（框內字）、`text_free`（框外字）。三類都寫進 raw。
+- 前處理（`preprocessor_config.json`）：RGB → 雙線性縮放成 640×640（不保持比例、不補邊）→ ÷255，不做 normalize。
+
+```
+%PY% run_ogkalu.py --set <樣本根> --raw <名稱> --device cuda|cpu
+                   [--backend torch|onnx] [--onnx-file detector.onnx] [--processor pil|tv] [--model-dir <路徑>]
+                   [--only <set>] [--min-score 0.05] [--repeat 1]
+```
+
+| 參數 | 說明 |
+|---|---|
+| `--backend torch` | transformers（模型 `model.safetensors`、`post_process_object_detection`） |
+| `--processor` | 只影響 torch 路徑的前處理。`pil`（預設）：PIL 縮放，transformers 5 叫 `RTDetrImageProcessorPil`（＝transformers 4.x 的 `RTDetrImageProcessor`，模型 config 存檔時的版本），和 onnx 路徑**逐像素相同**。`tv`：transformers 5 的 `RTDetrImageProcessor`（已改成 torchvision 縮放），和 PIL 每像素最多差 1/255；舊 10 頁實測框的 IoU ≥ 0.98、score 差 ≤ 0.006；56 頁 score 最大差 0.054（0.4 以上的框仍全部配得上） |
+| `--backend onnx` | onnxruntime 跑 `--onnx-file`；前處理自己做、和 torch 路徑等價。`--device cuda` 要 `onnxruntime-gpu`，沒有 CUDAExecutionProvider 就報錯停下（不退回 CPU） |
+| `--model-dir` | 預設 `<樣本根的上一層>\manga-local-models\ogkalu-ctbd` |
+| `--min-score` | raw 只留 score ≥ 這個值的偵測（預設 0.05） |
+
+`_info.json` 另記：模型檔名、backend、device、各套件版本、`importMs`（匯入 torch／transformers 或 onnxruntime 的時間）、`loadMs`（只算建立模型、載入權重、搬到裝置）、`firstMs`、每頁 ms 中位數與 p90、
+`gpuBefore`（跑之前 `nvidia-smi` 查到整張卡已用／總共 MiB）、`torchMaxMemoryAllocatedMiB`（torch＋cuda 時）、ONNX 的輸入輸出。
+
+結束碼：0 正常；1 有頁原圖不存在或單頁失敗（其餘照跑）、模型或 ONNX 格式不對；2 參數錯。
+
+### ONNX 檔
+
+模型資料夾有三個 ONNX：`detector.onnx`（fp32，168 MB）、`detector_int8.onnx`（44 MB）、`detector-v4-s_int8.onnx`（11 MB）。
+三個的輸入輸出名稱與意義相同（RT-DETR 官方 deploy 匯出格式，後處理已在圖裡）；腳本載入時核對名稱，不對就報錯停下：
+
+| 名稱 | 型別與形狀 | 內容 |
+|---|---|---|
+| 輸入 `images` | float32 `[N,3,H,W]`（餵 640×640） | 前處理後的圖（0–1） |
+| 輸入 `orig_target_sizes` | int64 `[N,2]` | **`(w, h)`，寬在前** |
+| 輸出 `labels` | int64 `[N,300]` | 類別 id（0/1/2，同 config） |
+| 輸出 `boxes` | float32 `[N,300,4]` | 已乘上 `orig_target_sizes` 的原圖像素 xyxy |
+| 輸出 `scores` | float32 `[N,300]` | 已 sigmoid（300 個 query×3 類攤平取前 300） |
+
+- `detector.onnx`、`detector_int8.onnx`：形狀是動態的（`N`、`H`、`W`）。
+- `detector-v4-s_int8.onnx`：形狀固定 `[1,3,640,640]`、輸出 `[1,300]`；檔名的「v4-s」暗示是另一個（較小的）模型，不只是量化版。
+
+### 已知狀況
+
+- **`detector.onnx` 和 `model.safetensors` 不是逐位相同的模型**：同樣的前處理（逐像素相同）下，old10 在 score ≥ 0.4 的框一一配得上，
+  框的 IoU 最低 0.82（窄框邊差 1–2 px），但個別框 score 差到 0.55（例：0.78 → 0.23）。torch 在 cuda 和 cpu 之間只差 IoU ≥ 0.998、score ≤ 0.003，
+  所以差異來自 ONNX 檔本身，不是裝置。要比門檻時兩個 backend 要分開調。
+- int8 兩個檔（只在 3 頁試載入）：框數與 torch 差 0–2 個，`sjp-A-yoroshiku` 有 3–4 個 torch 框（score ≥ 0.4）配不到。品質看起來比 fp32 差，正式用前要另外量。
+- `--device cuda --backend onnx` 需要 `onnxruntime-gpu`；目前 venv 裝的是 CPU 版（只有 `CPUExecutionProvider`、`AzureExecutionProvider`），會直接報錯。
+- post-process 是「300 個 query×3 類攤平取前 300」，**同一個 query 可能以兩個類別各出一次、框完全相同**
+  （old10 在 0.4 只見到 1 次：卡片字同時是 `text_bubble` 0.59 與 `text_free` 0.75）。要去掉就在 `make_run.py` 加 `--nms-iou 0.5`。
+- `text_bubble` 的框通常含泡泡內的留白、比字鬆；參考框貼字很緊的短句（例「こんな…」）可能被算分工具判成 extra（參考塊佔框 < 20%），要看圖。
+- transformers 5 載入時會印權重載入進度條（stderr）；不影響結果。
+
+## make_run.py（raw → 結果檔）
+
+```
+%PY% make_run.py --set <樣本根> --raw <名稱> --run <run 名稱> --classes text_bubble,text_free --thr 0.4
+                 [--only <set>] [--nms-iou 0] [--ms-from <另一個 raw 名稱>]
+```
+
+| 參數 | 說明 |
+|---|---|
+| `--classes` | 要留的 `cls`，逗號分隔。raw 裡一個都沒有的類別會報錯、不寫檔、結束碼 1（拼錯？） |
+| `--thr` | score ≥ 這個值才留 |
+| `--nms-iou` | > 0 時做**不分類別**的貪婪 NMS（同一段字被兩個類別各框一次時留分數高的；IoU > 這個值就丟）；預設 0＝不做 |
+| `--ms-from` | 每頁 `ms` 與 run.json 的 `msNote`／`device`／`loadMs` 改從另一個 raw 取（例如專門量速度的那次）；那個 raw 沒有的頁 `ms` 寫 null |
+
+- 框四捨五入成整數、夾在圖內，退化時補 1 px，保證 `x1>x0`、`y1>y0`。
+- 沒有 raw 檔的頁不寫（讓 `score` 報缺頁）；這次要處理（`--only` 篩完）的頁若 `runs/<run>/` 裡有那頁的舊結果檔，會刪掉並印「刪掉舊結果檔：<id>（沒有 raw）」，免得留下和 `run.json` 門檻不符的舊檔；不在這次清單裡的頁不動。
+- `--classes` 有任何類別在這次讀到的所有 raw 裡一次都沒出現（多半拼錯）：印出是哪個與 raw 裡實際有的類別，不寫任何檔，結束碼 1。
+- 只用 Python 標準庫，任何 Python 3 都能跑。
+
+接著照 manga-compare 算分（在 worktree 根目錄或 `yakuru` 資料夾）：
+
+```
+node yakuru/tools/manga-compare/cli.js score --set <樣本根> --runs current-detect,<run> --only old10
+node yakuru/tools/manga-compare/cli.js mark  --set <樣本根> --from <run> --out <名稱> --only old10 --python %PY%
+```
+
+## run_ctd.py（次選：comic-text-detector）
+
+- 模型：dmMaze/comic-text-detector（YOLOv5s 找文字塊＋UNet 文字 mask＋DBNet 找文字行，再把行分組成塊）。
+- 只有「文字塊」一類：YOLO 的 2 個類別是**語言**（`eng`／`ja`，寫進 raw 的 `lang`），**分不出框內字／框外字**，也不找對話框。
+- **授權 GPL-3.0，只當比對組**：`run_ctd.py` 不含它的任何程式碼，執行時從 repo 外的 clone（`--repo`）匯入；clone 與模型檔都放 repo 外、不進 git。
+
+### 下載（repo 外）
+
+```
+cd C:\Work\SideProject\yakuru-image-samples\manga-local-models\comic-text-detector
+git clone --depth 1 --branch master https://github.com/dmMaze/comic-text-detector repo
+curl -L -o comictextdetector.pt      https://github.com/zyddnys/manga-image-translator/releases/download/beta-0.2.1/comictextdetector.pt
+curl -L -o comictextdetector.pt.onnx https://github.com/zyddnys/manga-image-translator/releases/download/beta-0.2.1/comictextdetector.pt.onnx
+```
+
+| 東西 | 核對值 |
+|---|---|
+| clone | commit `440b978563c71b758e31aaa315d100faba1efa2f`（2023-08-13） |
+| `comictextdetector.pt` | 79,948,869 B，sha256 `1f90fa60aeeb1eb82e2ac1167a66bf139a8a61b8780acd351ead55268540cccb` |
+| `comictextdetector.pt.onnx` | 94,669,756 B，sha256 `1a86ace74961413cbd650002e7bb4dcec4980ffa21b2f19b86933372071d718f` |
+
+venv 用上面「環境」那個（要有 torch、torchvision、opencv、shapely、pyclipper）；不必另裝 wandb、torchsummary、requests 等訓練／網路套件。
+
+### 用法
+
+```
+%PY% -I run_ctd.py --set <樣本根> --raw <名稱> --device cuda|cpu --repo <clone 路徑> --model <.pt 或 .onnx>
+                   [--only <set>[,<set>…]] [--repeat 1] [--save-mask] [--input-order rgb|repo]
+                   [--conf-thresh 0.4] [--nms-thresh 0.35]
+```
+
+| 參數 | 說明 |
+|---|---|
+| `--model *.pt` | torch 路徑，`--device cuda` 或 `cpu` |
+| `--model *.onnx` | clone 走 `cv2.dnn`，**只有 CPU**（配 `--device cuda` 直接報錯） |
+| `--save-mask` | 另存 `mask_refined`（clone 預設的 `REFINEMASK_INPAINT`）到 `raw/<名稱>/mask/<id>.png`，給之後的擦字試驗 |
+| `--input-order` | `rgb`（預設）：讓網路收到 RGB（訓練資料是 RGB）。`repo`：照 clone 的 `inference.py` 直接餵 cv2 讀到的 BGR——`.pt` 路徑網路會收到 BGR、`.onnx` 路徑收到 RGB（clone 兩條路徑不一致）。灰階頁兩者結果一樣；彩色頁不同 |
+
+- 參數預設用 clone 的：輸入 1024、`conf_thresh` 0.4、`nms_thresh` 0.35、fp32；`--conf-thresh`、`--nms-thresh` 可調（寫進 `_info.json` 的 `params`），其餘固定。
+- `_info.json` 的 `importMs`＝匯入 numpy／cv2／torch／clone 模組的時間，`loadMs`＝建立 `TextDetector`（含載入權重）的時間，兩者分開記。
+- raw：`cls` 一律 `"text"`、`score` 一律 `1`（clone 的 TextBlock 不帶分數）；`dir` 依 `TextBlock.vertical`；另帶 `lines`（行數）、`fontSize`、`lang`；框是整數像素（clone 就是整數）。
+  每頁另有 `msNoRefine`＝`ms` 減掉 mask 精修（`refine_mask`）的耗時——clone 沒有「不精修」的開關，是包一層量出來的。
+- 轉結果檔：`make_run.py --raw <名稱> --run <run> --classes text --thr 0`。
+- `_info.json` 另記：模型 sha256、clone commit、backend、`networkReceives`（網路實際收到的色彩順序）、`firstMs`、`msNoRefineMedian`／`P90`、
+  cuda 時 `cudaMaxMemoryAllocatedMB` 與 `nvidiaSmiBefore`、`shims`（下面的繞法）。
+- 結束碼：0 正常；1 有頁失敗（其餘照跑）；2 參數錯、找不到檔、`pages.json` 不合格。
+
+### 在 Python 3.13／numpy 2／torch 2.x 跑的繞法（都在腳本裡做，不改 clone）
+
+- `torch.load` 包一層：強制 `weights_only=True`（`.pt` 只有 dict＋tensor，不必放行任何類別）；clone 的 `parse_model` 會對 checkpoint 裡 yolov5 cfg 的字串做 `eval`，所以先檢查 cfg 裡的字串只能是已知的名稱，不是就不載入。
+- `np.bool8`、`np.float_`（numpy 2 移除，`utils/io_utils.py` 匯入時就用到）補成 `np.bool_`、`np.float64`。
+- `wandb`、`torchsummary`、`requests` 只在匯入時被引用、推論用不到：沒裝就塞空模組。
+- 量 mask 精修耗時：把 `inference.refine_mask` 換成計時包裝（行為不變）。
+
+### 已知狀況（old10 試跑）
+
+- 框是「文字塊」層級：一個對話框通常一個框，多行（2–4 行）不會被拆；振假名常被排除在框外（參考框有含時會比較寬）。
+- 會併：技能卡上下兩塊字（「能力」＋「勇者無双剣」連振假名）被併成一個橫書框（manga-compare 報 merged）。
+- 沒找到：擬聲（ペコッ、ウウウ、キュピ）、制服上的 POLICE、手寫旁註；`bw1-spread` 小格裡的「め…」。
+- 有找到：框外旁白、黑底白字、網點上的字、大字（屈辱）、標題字、頁底橫書公告。
+- cuda、cpu（.pt）、cpu（.onnx）三種的框幾乎一樣：每頁配對 IoU 最差：舊 10 頁 0.993（只有一個框差幾 px）；56 頁 0.906。
+- 顯示卡同時被別人用時，單頁 ms 會偶發跳到數秒（同一頁 `--repeat 5` 中位數正常）；正式量速度要單獨跑。
+
+## 做參考答案：refkit.py
+
+替新頁做 `ref\<id>.json`（每頁哪裡有字、寫什麼、該不該翻）的三個輔助指令。流程：
+
+1. 用找字 run 合成候選框：`node yakuru/tools/manga-compare/cli.js union --set <樣本根> --runs a,b --out <批次> --only new`
+   → `ref-draft\<批次>\<id>.json`（`union` 要至少 2 個 run）。
+2. `sheets` 出每頁的整頁標號圖與候選放大圖，看圖讀每個候選的字與類別。
+3. 候選沒框到的字：`grid` 先出整頁格線圖粗估位置，再對小區域出細格線圖讀外框座標。
+4. 寫標註檔 `<標註資料夾>\<id>.json`（框用候選編號指定，不手抄座標），`build` 轉成 `ref\<id>.json`。
+5. `build --preview` 出成品圖看一次（綠框該翻、灰框中性、編號＝ref 的 id）；`node yakuru/tools/manga-compare/cli.js list --set <樣本根>` 驗格式。
+
+座標一律是**原圖像素** `[x0, y0, x1, y1]`（左上含、右下不含）。只要 Pillow（`build` 不需要，`--preview` 才要）。
+測試：`%PY% -I -B test_refkit.py`（自造小圖與小 JSON；有 node 時順便用 `score.js` 的 `validateRef` 驗輸出）。
+
+### sheets：候選放大圖
+
+```
+%PY% -I -B refkit.py sheets --set <樣本根> --draft <ref-draft 名稱> --out <輸出資料夾> [--only <set>] [--pages id1,id2]
+```
+
+每頁輸出 `<out>\<id>\`：
+
+| 檔 | 內容 |
+|---|---|
+| `page.jpg` | 整頁標號圖：紅框＋白底編號（框外左上）。長邊縮到最多 1600 px——只縮顯示，編號與座標仍是原圖像素 |
+| `crops-1.jpg`、`crops-2.jpg`… | 每個候選一格：四周多留框寬高的 25%（至少 12 px，看得到框外有沒有被切掉的字），原框位置用細紅線標出；短邊放大到約 220 px、單格長邊不超過 700 px（LANCZOS）；格子上方標頭是編號與 box。每張拼圖不超過 1500×1500，滿了換下一張 |
+| `info.txt` | 頁 id、原圖寬高、每個候選的編號、box、寬高、來自哪些 run |
+
+候選多的頁（60 個以上）照出，只是拼圖張數多。沒有候選檔的頁略過並列出（結束碼 1）。
+
+### grid：座標格線圖
+
+```
+%PY% -I -B refkit.py grid --set <樣本根> --page <id> [--box x0,y0,x1,y1] --out <檔.jpg> [--step N] [--draft <ref-draft 名稱>]
+```
+
+- 不給 `--box` 是整頁。區域放大（或縮小）到長邊約 1400 px，畫半透明藍格線（每 5 條一條深的），四邊標**原圖像素**刻度。
+- `--step` 不給時自動挑（5／10／20／50／100／200／500 裡讓格線 10～20 條的最大那個）：整頁 1826 px → 100、200×400 的區域 → 20、120 px → 10。
+- 給 `--draft` 時把候選框（細紅線＋編號）也畫上，看得出哪些字沒人框。
+- 用法：整頁格線圖粗估 → 對字周圍 100～200 px 的小區域出一張（每格 10 px、放大約 10 倍），讀外框座標（誤差約 ±3 px）。
+
+### build：標註檔 → 參考答案
+
+```
+%PY% -I -B refkit.py build --set <樣本根> --draft <ref-draft 名稱> --labels <標註資料夾>
+                     [--out <ref 資料夾，預設 <樣本根>\ref>] [--pages id1,id2] [--source claude|human|old-trial] [--force] [--preview <資料夾>]
+```
+
+標註檔 `<標註資料夾>\<id>.json`（不給 `--pages` 時處理資料夾裡全部 `<id>.json`，`_` 開頭的檔不算）：
+
+```json
+{ "page": "<id>",
+  "blocks": [
+    { "from": [3, 4], "kind": "say", "translate": true, "text": "原文", "dir": "v", "note": "" },
+    { "box": [120, 80, 180, 240], "kind": "narr", "translate": true, "text": "…", "dir": "v" },
+    { "from": [7], "trim": [0, 0, 0, -30], "kind": "sfx", "translate": false, "text": null }
+  ],
+  "drop": [5, 9],
+  "unsure": [ { "ids": [3], "question": "要拆成兩塊嗎" } ],
+  "notes": "" }
+```
+
+| 欄位 | 規則 |
+|---|---|
+| `from` | 候選編號陣列；框＝這些候選框的聯集外框 |
+| `box` | 直接給原圖像素座標（候選沒框到的字）。`from`、`box` **二擇一** |
+| `trim` | 選填、只配 `from`：`[dx0, dy0, dx1, dy1]` 加到聯集外框的 x0、y0、x1、y1 上（例：`[0, 0, 0, -30]` 下緣往上收 30 px） |
+| `kind` | `say`（台詞）／`narr`（旁白）／`card`（字卡）／`sfx`（擬聲）／`hand`（手寫旁註）／`title`／`sign`（招牌）／`note` |
+| `translate` | 一定要 `true`／`false`（該翻＝該被找到、讀、翻；`false`＝中性塊） |
+| `text` | 字串或 `null`（不知道）；**不含振假名**；空白與換行自動去掉並提示 |
+| `dir`、`note` | 選填：`v`／`h`；自由備註 |
+| `drop` | 不是字的候選（誤框） |
+| `unsure` | 拿不準的地方：`ids`（候選編號）＋`question`。所有頁彙整到 `<標註資料夾>\_unsure.json`：`[{page, ids, refIds, question}]`，`refIds` 是轉換後的 ref id（那頁有錯沒寫檔時是 `null`；`drop` 掉的候選不對應任何 id） |
+
+檢查（任何一條「錯」那頁就不寫檔，其他頁照寫）：
+
+- 錯：**每個候選編號恰好出現一次**（在某塊的 `from` 或 `drop`）；漏列、重複、不存在的編號都列出。
+- 錯：框超出圖、右下不大於左上（座標四捨五入成整數後判斷）。
+- 錯：兩個 `translate: true` 的塊重疊（交集面積／較小那塊 > 15%）；`translate: false` 的塊不查。
+- 錯：`kind`、`translate`、`dir` 不合格；`page` 和檔名不同；`unsure` 的編號不存在或沒寫問題。
+- 錯：目標 `ref\<id>.json` 已存在（不覆蓋），除非加 `--force`。
+- 警告（照寫）：`translate: true` 但 `text` 是 null 或空字串（讀字時那一群不計分）；不認得的欄位（打錯字？）。
+
+輸出 `{page, source, blocks:[{id, box(整數), kind, translate, text, dir, note}], notes}`，過 `score.js` 的 `validateRef`。
+`id` 依大致的閱讀順序重編：垂直範圍有重疊的塊併成一段、段由上到下，段內右到左（同一欄上到下）。
+限制：id 順序只是編號，不影響算分；跨兩段的高框會把兩段併在一起，跨頁圖（左右兩頁）會兩頁交錯。
+
+`--preview <資料夾>`：另存 `<資料夾>\<id>.jpg`（綠框該翻、灰框中性、編號＝ref 的 id），給人最後看一次。
+
+結束碼：0 全部成功；1 有任何一頁出錯（沒錯的頁照寫）；2 參數錯。
