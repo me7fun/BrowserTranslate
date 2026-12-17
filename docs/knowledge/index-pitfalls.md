@@ -14,6 +14,8 @@
 - [llm-short-strings-latitude-needs-meaning-guard](/pitfalls/llm-short-strings-latitude-needs-meaning-guard.md) — 讓模型對短字串「不要照字面」時要同時寫明意思不變、數字符號每個都留、半句話只翻那幾個字，並用真實失敗的字串實測
 - [overlay-on-third-party-images](/pitfalls/overlay-on-third-party-images.md) — 疊譯圖時要用伺服器量到的實際寬高定位、照背景圖的 cover 幾何算位置、CSP 擋 blob 與 data 時改用 createImageBitmap 加 canvas、canvas 被污染時改請瀏覽器分享這個分頁，捲動時疊層比頁面慢一拍是已知限制。
 - [page-element-replaced-while-awaiting](/pitfalls/page-element-replaced-while-awaiting.md) — 等非同步結果時記住的網頁元素可能被網站換成一樣的新元素：元素離開頁面才找接手的，條件要嚴，找不到就放棄
+- [page-to-local-tool-transfer](/pitfalls/page-to-local-tool-transfer.md) — 在第三方網頁裡用 fetch 連 http://127.0.0.1 的本機小伺服器會一直等不到回應、也沒有錯誤；改用表單送出（整頁跳過去）、伺服器存完回 303 轉到下一頁；接收端要能同時處理多條連線，大檔不經對話回傳
+- [scoring-tool-denominator-and-self-check](/pitfalls/scoring-tool-denominator-and-self-check.md) — 拿參考答案比幾個模型的算分工具：缺輸出的項目要進分母算全錯、計分範圍不同就不下結論、要有「參考答案當結果＝滿分」的測試、參考框鬆緊不一時另列「部分對上」
 - [tampermonkey-sandbox-not-isolated](/pitfalls/tampermonkey-sandbox-not-isolated.md) — Tampermonkey 的 @sandbox 設定不保證把腳本和網頁隔開：在 Edge 上實測沒隔開，設計時當成同一個環境，並用三個指標實測
 - [tests-that-always-skip-a-step-never-run-it](/pitfalls/tests-that-always-skip-a-step-never-run-it.md) — 所有測試都帶同一個跳過參數（不啟動、不連網、不寫系統設定）時，被跳過的那段程式從沒執行過：拆成判斷與動作，動作換成替身實際跑一次，替身要和真的對象一樣會拒絕
 - [userscript-gm-storage-lags-across-frames](/pitfalls/userscript-gm-storage-lags-across-frames.md) — 油猴腳本剛寫的儲存值，別的框架馬上去讀可能還讀不到：寫完就發訊息叫對方讀是賽跑；讀的一方要能重試，或寫的一方隔一下重送
