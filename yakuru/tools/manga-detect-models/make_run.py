@@ -49,6 +49,32 @@ def int_box(box, w, h):
     return [x0, y0, x1, y1]
 
 
+def parse_class_thr(spec, classes):
+    """'text_free=0.2,text_bubble=0.4' → {cls: thr}。類別要在 --classes 裡、門檻 0–1、不重複；錯就結束碼 2。"""
+    out = {}
+    if not spec:
+        return out
+    for part in spec.split(','):
+        part = part.strip()
+        if not part:
+            continue
+        if part.count('=') != 1:
+            die(f'--class-thr 的「{part}」要寫成 類別=門檻', 2)
+        c, t = (s.strip() for s in part.split('='))
+        if c not in classes:
+            die(f'--class-thr 的類別 {c} 不在 --classes 裡', 2)
+        if c in out:
+            die(f'--class-thr 的類別 {c} 重複', 2)
+        try:
+            v = float(t)
+        except ValueError:
+            die(f'--class-thr 的門檻「{t}」不是數字', 2)
+        if not 0 <= v <= 1:
+            die(f'--class-thr 的門檻 {v} 要在 0–1', 2)
+        out[c] = v
+    return out
+
+
 def load_json(p):
     return json.loads(Path(p).read_text(encoding='utf-8'))
 
@@ -60,6 +86,8 @@ def main():
     ap.add_argument('--run', required=True)
     ap.add_argument('--classes', required=True, help='逗號分隔，例 text_bubble,text_free')
     ap.add_argument('--thr', type=float, required=True, help='score 門檻（≥ 才留）')
+    ap.add_argument('--class-thr', default=None,
+                    help='個別類別改用別的門檻，例 text_free=0.2[,text_bubble=0.4]；沒列的類別用 --thr')
     ap.add_argument('--only', default=None)
     ap.add_argument('--nms-iou', type=float, default=0.0, help='> 0 時做不分類別的 NMS；0＝不做')
     ap.add_argument('--ms-from', default=None, help='每頁 ms 改從另一個 raw 取（例如專門量速度的那次）')
@@ -71,6 +99,7 @@ def main():
     classes = [c.strip() for c in a.classes.split(',') if c.strip()]
     if not classes:
         die('--classes 不能是空的', 2)
+    class_thr = parse_class_thr(a.class_thr, classes)
     root = Path(a.set)
     raw_dir = root / 'raw' / a.raw
     if not raw_dir.is_dir():
@@ -120,7 +149,7 @@ def main():
         if r is None:
             continue
         w, h = int(r['w']), int(r['h'])
-        dets = [d for d in r['dets'] if d['cls'] in classes and float(d['score']) >= a.thr]
+        dets = [d for d in r['dets'] if d['cls'] in classes and float(d['score']) >= class_thr.get(d['cls'], a.thr)]
         if a.nms_iou > 0:
             dets = nms(dets, a.nms_iou)
         dets.sort(key=lambda d: -float(d['score']))
@@ -144,6 +173,8 @@ def main():
 
     src = ms_info or info
     note = f'raw={a.raw}；類別 {",".join(classes)}；score ≥ {a.thr}'
+    if class_thr:
+        note += '（' + '、'.join(f'{c} ≥ {t}' for c, t in class_thr.items()) + '）'
     note += f'；不分類別 NMS IoU>{a.nms_iou}' if a.nms_iou > 0 else '；不做 NMS'
     if ms_dir:
         note += f'；ms 取自 raw={a.ms_from}'

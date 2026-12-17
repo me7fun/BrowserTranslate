@@ -12,6 +12,9 @@
 | `run_ogkalu.py` | 首選模型 ogkalu/comic-text-and-bubble-detector（RT-DETR v2）：寫 `raw/<名稱>/` |
 | `make_run.py` | 純轉檔（不跑模型，各模型共用）：`raw/<名稱>/` → manga-compare 的 `runs/<run>/` |
 | `tighten.py` | 把一個 run 的框收緊到字的墨跡外框，寫成新的 run（見該小節） |
+| `run_ogkalu_tiles.py` | 首選模型整頁一次＋切塊各一次（寫 raw，見「框外字補救試驗」） |
+| `add_pass.py` | 第二輪補漏：在一個 run 上加進另一份 raw 裡沒和原本框重疊的框（同上） |
+| `run_rapid_det.py` | RapidOCR 只找字（不讀字），行合成塊（另一個 venv，同上） |
 | `run_ctd.py` | 次選模型（另寫，見該小節） |
 | `refkit.py` | 做參考答案的輔助工具（另寫，見該小節） |
 
@@ -146,6 +149,7 @@ set PY=C:\Work\SideProject\yakuru-image-samples\manga-local-venv\Scripts\python.
 | `--thr` | score ≥ 這個值才留 |
 | `--nms-iou` | > 0 時做**不分類別**的貪婪 NMS（同一段字被兩個類別各框一次時留分數高的；IoU > 這個值就丟）；預設 0＝不做 |
 | `--ms-from` | 每頁 `ms` 與 run.json 的 `msNote`／`device`／`loadMs` 改從另一個 raw 取（例如專門量速度的那次）；那個 raw 沒有的頁 `ms` 寫 null |
+| `--class-thr` | 個別類別改用別的門檻，例 `text_free=0.2`（可逗號列多個）；沒列的類別用 `--thr`。類別要在 `--classes` 裡、門檻 0–1，錯就結束碼 2 |
 
 - 框四捨五入成整數、夾在圖內，退化時補 1 px，保證 `x1>x0`、`y1>y0`。
 - 沒有 raw 檔的頁不寫（讓 `score` 報缺頁）；這次要處理（`--only` 篩完）的頁若 `runs/<run>/` 裡有那頁的舊結果檔，會刪掉並印「刪掉舊結果檔：<id>（沒有 raw）」，免得留下和 `run.json` 門檻不符的舊檔；不在這次清單裡的頁不動。
@@ -179,6 +183,83 @@ node yakuru/tools/manga-compare/cli.js mark  --set <樣本根> --from <run> --ou
 - 56 頁的結果（`ogkalu-t04` → `ogkalu-t04-tight`）：找到 422／438 不變；框面積／參考框面積的中位數 1.63 → 1.09（次選 1.05）；
   多框 10 → 1；474 個框裡 29 個因底色不均保留原框、27 個有幾邊不收；收緊每頁約 30 ms（CPU）。
 - 收不好的類型：字壓在畫或網點上（整個保留原框）；畫的線條穿過字或貼著字的那一側（不收）；模型自己的框就切到字時（例如很長的破折號），收緊救不回來。
+
+## 框外字補救試驗（首選模型漏掉的不在對話框裡的字）
+
+首選 0.4 對「不在對話框裡、該翻的字」（參考答案 `note` 以 `free` 開頭的該翻塊，55 塊）找到 45 塊。漏的 10 塊：
+手寫旁註 9（字寬多在 19–38 px，縮成 640×640 後只剩 13–31 px；另一塊是 112 px 的大號手寫喊叫）、話數標題 1；
+**每一塊在 raw 裡都有 `text_free` 的低分偵測（0.10–0.35）**，所以試「降門檻」「放大再找」「換一個找字補」三條路。只用授權寬鬆的東西。
+
+### 腳本
+
+```
+%PY% run_ogkalu_tiles.py --set <樣本根> --raw <名稱> --device cuda|cpu [--grid 2x2] [--overlap 0.12] [--edge 3]
+                         [--repeat 1] [--pages id1,id2] [--only <set>] [--min-score 0.05]
+%PY% add_pass.py --set <樣本根> --base <run> --raw <raw> --run <新 run> --classes <c1,c2> --thr <t> [--class-thr c=t]
+                 [--src tile] [--max-overlap 0.3] [--nms-iou 0.5] [--contain 0.7] [--min-side 0] [--ms-key ms] [--overwrite]
+%PY2% run_rapid_det.py --set <樣本根> --raw <名稱> [--det-model <onnx>] [--box-thresh 0.5] [--limit-side 736]
+                       [--gap 0.6] [--overlap 0.3] [--size-ratio 1.6] [--repeat 1]
+```
+
+- `run_ogkalu_tiles.py`：載入與前後處理沿用 `run_ogkalu.py` 的 torch 路徑。整頁跑一次（和 `run_ogkalu.py` 結果逐框相同，`src:"full"`），
+  再把頁切成 `--grid` 塊（相鄰塊重疊頁寬／頁高的 `--overlap`），一個 batch 跑完，框換回原圖座標（`src:"tile"`）；
+  碰到內側切線 `--edge` px 以內的塊框丟掉（可能被切到一半，隔壁塊裡有完整的）。每頁另記 `msFull`、`msTiles`。
+- `add_pass.py`：base run 的框全留；候選（raw 裡指定類別、門檻、`--src`）和 base 框交集 ≥ 候選面積 × `--max-overlap` 的丟（原本就框到了），
+  候選之間做 NMS、大小框套在一起只留分數高的；加進來的塊 `note:"add:<raw>"`。每頁 `ms`＝base 的 `ms`＋raw 的 `--ms-key`。
+  `--run` 已有檔案要 `--overwrite`、不能和 `--base` 同名。只用標準庫。
+- `run_rapid_det.py`：RapidOCR 3.10.1 關掉讀字與方向分類，只跑 DBNet 文字行偵測（`cls:"line"`），再把字寬相近、間隙小、互相對齊的行用
+  union-find 合成塊（`cls:"block"`，`dir` 取多數）。onnxruntime CPU。
+
+另一個 venv（rapidocr 要的套件不裝進共用 venv）：
+
+```
+python -m venv C:\Work\SideProject\yakuru-image-samples\manga-local-venv-p32      （系統 Python 3.13）
+set PY2=C:\Work\SideProject\yakuru-image-samples\manga-local-venv-p32\Scripts\python.exe
+%PY2% -m pip install rapidocr onnxruntime opencv-python-headless numpy pillow
+   → rapidocr 3.10.1、onnxruntime 1.32.0、opencv-python-headless 5.1.0.95、numpy 2.5.5、pillow 13.0.0
+copy <venv>\Lib\site-packages\rapidocr\models\PP-OCRv6_det_small.onnx  C:\Work\SideProject\yakuru-image-samples\manga-local-models\p32-rapidocr\
+   （套件內附的偵測模型，sha256 090f04ab…ff94f；不連網下載）
+```
+
+### 結果（56 頁；框外該翻字 55 塊、全部該翻 438 塊）
+
+用 manga-compare 對 56 頁重算。「多框」拆成「框太鬆」（框和某個參考塊交集 ≥ 那塊 30%，參考塊佔框不到 20%）與「沒對到任何參考塊」；
+「框到的中性塊」＝擬聲、招牌等不翻的參考塊被框到（覆蓋 ≥ 0.5）的塊數——不算多框，但之後要靠分類擋掉。A／B＝把有框外字的 21 頁交錯分兩半（37／18 塊）。
+
+| 做法 | 框外字 | A／B | 全部找到 | 多框（鬆／沒對到） | 框到的中性塊 | split | merged |
+|---|---|---|---|---|---|---|---|
+| 首選 0.4（`ogkalu-t04`） | 45（81.8%） | 30／15 | 422（96.3%） | 10（9／1） | 36 | 11 | 4 |
+| 首選 0.4 收緊（`ogkalu-t04-tight`） | 45 | 30／15 | 422 | 1（0／1） | 33 | 10 | 4 |
+| (a) text_free 0.30，其餘 0.4 | 47（85.5%） | 32／15 | 424（96.8%） | 14（10／4） | 48 | 12 | 5 |
+| (a) text_free 0.25 | 47 | 32／15 | 424 | 18（10／8） | 61 | 13 | 5 |
+| (a) text_free 0.20 | 50（90.9%） | 34／16 | 427（97.5%） | 33（10／23） | 71 | 15 | 6 |
+| (a) text_free 0.15 | 54（98.2%） | 36／18 | 432（98.6%） | 77（10／67） | 82 | 16 | 7 |
+| (a) text_free 0.10 | 55（100%） | 37／18 | 436（99.5%） | 214（11／203） | 90 | 23 | 7 |
+| (b) 切塊 2×2 補，塊門檻 0.40 | 47 | 31／16 | 427（97.5%） | 14（10／4） | 43 | 12 | 4 |
+| (b) 塊門檻 0.30 | 49（89.1%） | 32／17 | 430（98.2%） | 24（10／14） | 62 | 12 | 4 |
+| (b) 塊門檻 0.25 | 53（96.4%） | 35／18 | 434（99.1%） | 30（10／20） | 67 | 12 | 4 |
+| (b) 塊門檻 0.20 | 53 | 35／18 | 434 | 41（10／31） | 70 | 13 | 4 |
+| (c) RapidOCR 補，塊分數 0.5 | 52（94.5%） | 36／16 | 429（97.9%） | 30（9／21） | 78 | 12 | 4 |
+| (c) 塊分數 0.7 | 51（92.7%） | 35／16 | 428（97.7%） | 25（9／16） | 68 | 11 | 4 |
+| (a) 0.25＋(b) 0.25 | 53 | 35／18 | 434 | 34（11／23） | 75 | 13 | 5 |
+| (b) 0.25＋(c) 0.6 | 54（98.2%） | 36／18 | 435（99.3%） | 45（10／35） | 90 | 13 | 4 |
+| **(b) 0.25＋收緊（`p32-free-best`）** | **53（96.4%）** | 35／18 | **434（99.1%）** | **20（0／20）** | 62 | 10 | 4 |
+| (a) 0.20＋收緊（`p32-free-f020-tight`） | 50（90.9%） | 34／16 | 427（97.5%） | 24（1／23） | 67 | 13 | 6 |
+| 次選 ctd（`ctd`） | 42（76.4%） | 29／13 | 422（96.3%） | 1（0／1） | 26 | 2 | 5 |
+
+- 門檻是在同一批 55 塊上挑的，會偏樂觀。切塊只看 A 半挑門檻（0.25 是 A 半第一個到頂的，30 → 35／37）→ 拿去 B 半是 15 → 18／18，沒有只在挑的那半才好。
+  降門檻兩半的趨勢也一樣（0.20：A 30 → 34、B 15 → 16），但它的多框增加得快很多。
+- `p32-free-best` 補進來 69 個框：13 個框到該翻的字、37 個框到擬聲等中性塊、19 個沒對到參考塊。看圖：沒對到的約 5 個其實是參考答案沒標的小字（表格印刷字、手寫小字），
+  其餘是眼睛、網點、速度線、書背的塗鴉、頁緣／分格線、表情符號。
+- 還漏 2 塊：`cw-keroro-p12` 很小的手寫吐槽（字寬 19 px，整頁和切塊都只有 0.15–0.16）、`cw-hbr4-p07` 大號手寫喊叫「ユッキー」（字寬 112 px，像擬聲字的寫法，整頁和切塊都 ≤ 0.10；ctd 找得到）。
+  切塊之後再用 RapidOCR 補一輪能補回後者（大號喊叫），但沒對到參考塊的框多 15 個、每頁多 1 秒以上；前者仍漏。
+- 時間（2026-12-17，**機器很忙時量的**：顯示卡被別的工作佔約 6.6 GB、使用率 16–46%；CPU 被別的試驗佔滿）：
+  - cuda：同一次執行裡整頁 245 ms、切塊 2×2 308 ms（中位數，每頁 3 次）→ 切塊約是整頁的 1.26 倍。顯示卡空時整頁量過 79 ms，照比例估切塊多約 100 ms。
+  - cpu（torch，6 頁、各 1 次）：整頁 6.6 秒、切塊 8.8 秒 → 約 1.34 倍。機器空時整頁量過 0.85 秒，照比例估切塊多約 1.1 秒。
+  - RapidOCR（onnxruntime CPU，56 頁、每頁 3 次）：中位數 1.24 秒、p90 2.06 秒（同樣是忙的時候）。
+  - 收緊每頁約 30 ms（CPU）。降門檻不多花時間。
+- 結果：raw `p32-tiles2x2-cuda`、`p32-tiles2x2-cpu-sub`（只量時間）、`p32-rapid-v6s`；run `p32-a-f010…f030`、`p32-b-t020…t050`、`p32-b-free025`、`p32-c-r05…r07`、
+  `p32-ab-*`、`p32-bc-t025-r06`、`p32-free-best`、`p32-free-f020-tight`；算分 `out\p32-free-a|b|c|ab|final\score.json`；並排頁 `out\p32-freefix\index.html`（首選收緊後／補救後／ctd）。
 
 ## run_ctd.py（次選：comic-text-detector）
 
