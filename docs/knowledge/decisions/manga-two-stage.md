@@ -71,4 +71,5 @@ sources:
 ## 下次從哪接
 
 - 實作在分支 yakuru-manga-two-stage（計畫 plans/yakuru-manga-two-stage.md）；試驗程式 tools/twostage-trial 留在本機分支 yakuru-image-twostage，本機 VLM 試驗在 yakuru-image-vlm-trial（兩個都沒推上遠端）。
+- 本機管線的找字與擦字見 [manga-local-text-detector](manga-local-text-detector.md)、[manga-local-inpaint](manga-local-inpaint.md)。
 - 還沒在分享分頁擷取的頁面（少年ジャンプ＋）上實測漫畫路線；一段式在這類頁面的偏移問題要等兩段式上線才算處理。
