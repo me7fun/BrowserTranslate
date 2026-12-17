@@ -11,7 +11,9 @@
   ctd   ：runs/ctd 的框（kind 一律 text、沒有框內外之分；raw/ctd-cuda 的 dir、lines、fontSize 一併記）。
   target＝該來源裡「對上的參考塊 ∈ R」或「蓋住某個 R 塊 ≥ 50% 面積」的框（一個參考塊被拆成多個框時全部都算；
   一個框蓋住好幾塊時 refs 全列，蓋住 R 以外的塊 ≥ 50% 時標 mixed＝擦它也會擦到不該擦的）。
-  set：A＝參考塊 note 以 free 開頭；B＝R 裡 note 以 boxed 開頭（只因被 text_free 框對上才進 R）。
+  set：A＝參考塊 note 以 free 開頭；B＝R 裡其餘的（參考答案沒標框內外、或原圖是譯圖，但首選 text_free 框對上才進 R）；
+       C＝out/p34-boxed/<來源>/summary.json 裡 status == inpaint 的框內字（對話框裡、但底是彩色或漸層，填底色不行；
+       已在 A／B 的不重複）。C 不算進 R、missed。
   ogkalu 來源另標 detKind（text_free／text_bubble）。
   missed：R 裡被這個來源的 target 框聯集蓋住 < 50% 面積的塊（找字漏掉、擦不到）。
 
@@ -104,6 +106,9 @@ def region_features(img, m):
     edges = cv2.Canny(gray, 50, 150) > 0
     blur = cv2.GaussianBlur(gray.astype(np.float32), (0, 0), 2.0)
     hf = np.abs(gray.astype(np.float32) - blur)
+    # 白底比例：σ2 模糊後仍 ≥ 225 的像素比例。網點模糊後變灰（低），白紙上夾幾筆字或線仍高
+    sat_b = cv2.GaussianBlur(hsv[..., 1].astype(np.float32), (0, 0), 2.0)
+    white = (blur >= WHITE_GRAY) & (sat_b < 40)
     return {
         'ringPx': n,
         'nonInkPx': int(len(nonink)),
@@ -115,19 +120,28 @@ def region_features(img, m):
         'dark': C.r4(float((g < 60).mean())),
         'edge': C.r4(float(edges[m].mean())),
         'hf': C.r2(float(hf[m].mean())),
+        'white': C.r4(float(white[m].mean())),
     }
 
 
+WHITE_GRAY = 225
+COLOR_SAT = 45
+WHITE_FRAC = 0.6
+
+
 def bg_class(bg):
-    """粗分底的種類（只當篩選）。門檻看樣本數字定的，寫在 README。"""
+    """粗分底的種類（只當篩選）。門檻看樣本數字定的，寫在 README。
+    第二輪改：彩度高先判彩色（即使同時偏暗，例：深藍帶）；白紙上夾著字或線（模糊後仍白的比例 ≥ 0.6）判白底，不再被高頻量成網點。"""
     if not bg or not bg.get('ringPx'):
         return 'unknown'
     if bg['solid']:
         return 'solid'
+    if bg['sat'] >= COLOR_SAT:
+        return 'color'
     if bg['dark'] >= 0.5:
         return 'dark'
-    if bg['sat'] >= 45:
-        return 'color'
+    if (bg.get('white') or 0) >= WHITE_FRAC:
+        return 'white'
     if bg['hf'] >= 9 and bg['edge'] < 0.35:
         return 'tone'
     if bg['edge'] >= 0.12:
@@ -135,8 +149,8 @@ def bg_class(bg):
     return 'gradient'
 
 
-BG_LABEL = {'solid': '單色底', 'dark': '黑底／暗底', 'color': '彩色', 'tone': '網點', 'lines': '線條密',
-            'gradient': '漸層／淡', 'unknown': '不明'}
+BG_LABEL = {'solid': '單色底', 'color': '彩色', 'dark': '黑底／暗底', 'white': '白底（夾著字或線）', 'tone': '網點',
+            'lines': '線條密', 'gradient': '漸層／淡', 'unknown': '不明'}
 
 
 def ref_set_R(root, pid, rblocks):
@@ -181,9 +195,23 @@ def ref_info(rb):
             'dir': rb.get('dir'), 'box': rb.get('box'), 'translate': rb.get('translate')}
 
 
+def load_set_c(root, det):
+    """集合 C：out/p34-boxed/<來源>/summary.json 裡 status == 'inpaint' 的框內字塊（對話框裡、但底不是單色，
+    填底色不行、一樣要靠擦字模型）。回傳 {page: {框 id: 記錄}}；檔不在就回空 dict。"""
+    p = os.path.join(root, 'out', C.BOXED_OUT, det, 'summary.json')
+    out = {}
+    if not os.path.isfile(p):
+        return out
+    for b in C.read_json(p).get('blocks') or []:
+        if b.get('status') == 'inpaint':
+            out.setdefault(b['page'], {})[int(b['boxId'])] = b
+    return out
+
+
 def collect(root, det, only=None):
     pages = C.load_pages(root)
-    targets, missed, rsum = [], [], {'R': 0, 'pages': 0}
+    targets, missed, rsum = [], [], {'R': 0, 'pages': 0, 'C': 0, 'Cdup': []}
+    setc = load_set_c(root, det)
     for pid in sorted(pages):
         if only and pid not in only:
             continue
@@ -192,10 +220,11 @@ def collect(root, det, only=None):
             continue
         rblocks = C.read_json(fp).get('blocks') or []
         R = ref_set_R(root, pid, rblocks)
-        if not R:
+        cpage = setc.get(pid) or {}
+        if not R and not cpage:
             continue
         rsum['R'] += len(R)
-        rsum['pages'] += 1
+        rsum['pages'] += 1 if R else 0
         rmap = {rb['id']: rb for rb in rblocks}
         blocks = load_det_blocks(root, det, pid)
         page = pages[pid]
@@ -207,13 +236,26 @@ def collect(root, det, only=None):
             rb = match_ref(b['box'], rblocks)
             covers = [r for r in rblocks if C.box_inter(b['box'], r['box']) >= 0.5 * max(1, C.box_area(r['box']))]
             covR = [r for r in covers if r['id'] in R]
+            in_c = b['id'] in cpage
             if not ((rb is not None and rb['id'] in R) or covR):
-                continue
-            main = rb if (rb is not None and rb['id'] in R) else max(covR, key=lambda r: C.box_inter(b['box'], r['box']))
+                if not in_c:
+                    continue
+                # 集合 C：主要參考塊用填色試驗記的那塊（沒有就用對上的）
+                cref = rmap.get(cpage[b['id']].get('ref'))
+                main = cref or rb
+                if main is None:
+                    continue
+                covR = []
+                set_name = 'C'
+            else:
+                if in_c:
+                    rsum['Cdup'].append('%s#%d' % (pid, b['id']))   # 已在 A／B，不重複
+                main = rb if (rb is not None and rb['id'] in R) else max(covR, key=lambda r: C.box_inter(b['box'], r['box']))
+                set_name = 'A' if (main.get('note') or '').startswith('free') else 'B'
             refs = {main['id']: main}
             for r in covR:
                 refs[r['id']] = r
-            mixed = [r['id'] for r in covers if r['id'] not in R]
+            mixed = [r['id'] for r in covers if r['id'] not in R and r['id'] != main['id']] if set_name != 'C' else []
             box = C.int_box(b['box'], W, H)
             f = estimate_font(main, box)
             others = [ob for ob in all_boxes if ob is not b['box']]
@@ -221,7 +263,7 @@ def collect(root, det, only=None):
             t = {
                 'key': '%s#%d' % (pid, b['id']),
                 'page': pid, 'id': b['id'], 'det': det,
-                'set': 'A' if (main.get('note') or '').startswith('free') else 'B',
+                'set': set_name,
                 'box': box, 'detKind': b.get('kind'), 'score': b.get('score'), 'font': C.r2(f),
                 'ref': ref_info(main), 'refIds': sorted(refs),
                 'tags': page.get('tags') or [], 'colorPct': page.get('colorPct'), 'darkPct': page.get('darkPct'),
@@ -234,6 +276,10 @@ def collect(root, det, only=None):
                 t['mixed'] = mixed
             if b.get('ctdRaw'):
                 t['ctdRaw'] = b['ctdRaw']
+            if set_name == 'C':
+                cb = cpage[b['id']]
+                t['boxed'] = {k: cb.get(k) for k in ('status', 'spread', 'ringSrc', 'color', 'bInpaintPx', 'refNote')}
+                rsum['C'] += 1
             chosen.append(t)
         # 漏掉：R 塊被 target 框聯集蓋住 < 50%
         for rid in sorted(R):
@@ -272,23 +318,27 @@ def main():
         'rules': {
             'R': 'ref 的 translate==true 且（note 以 free 開頭，或被 runs/%s 的 text_free 框對上）' % C.OG_TEXT_FREE_RUN,
             'target': '來源框對上的參考塊 ∈ R，或蓋住某個 R 塊 ≥ 50% 面積',
-            'set': 'A＝主要參考塊 note 以 free 開頭；B＝note 以 boxed 開頭（只因被 text_free 框對上才進 R）',
+            'set': ('A＝主要參考塊 note 以 free 開頭；B＝R 裡其餘的（參考答案沒標框內外、或原圖是譯圖，但被首選 text_free 框對上才進 R；'
+                    '只有少數標 boxed）；C＝out/%s/<來源>/summary.json 裡 status==inpaint 的框內字（底不是單色、填色不行；已在 A／B 的不重複）'
+                    % C.BOXED_OUT),
             'missed': 'R 塊被 target 框聯集蓋住 < 50% 面積',
             'mixed': '框也蓋住 R 以外的參考塊 ≥ 50%（列 id）',
             'match': '交集面積最大、且交集 ≥ 兩者較小面積的 %d%%' % int(MATCH_MIN * 100),
             'font': 'sqrt(主要參考塊面積 / 字數) × 0.9，夾在 [8, 參考塊短邊]',
             'ring': '框外擴 max(2, round(0.3f)) 後再往外 max(3, round(0.5f)) 的一圈，扣掉同頁其他來源框（外擴 1px）',
             'solid': 'ring 內灰階 ≥ 140 的像素 ≥ 20 個且 RGB 通道標準差最大值 < 18（同 manga_render.SOLID_SPREAD）',
-            'bgClass': 'solid → dark(暗像素≥0.5) → color(彩度≥45) → tone(hf≥9 且 edge<0.35) → lines(edge≥0.12) → gradient',
+            'bgClass': 'solid → color(彩度≥45) → dark(暗像素≥0.5) → white(σ2 模糊後灰階≥225 且彩度<40 的比例≥0.6) → '
+                       'tone(hf≥9 且 edge<0.35) → lines(edge≥0.12) → gradient',
         },
         'R': rsum, 'targets': targets, 'missed': missed,
     })
     na = sum(1 for t in targets if t['set'] == 'A')
     nb = sum(1 for t in targets if t['set'] == 'B')
+    nc = sum(1 for t in targets if t['set'] == 'C')
     ns = sum(1 for t in targets if t['bg'].get('solid'))
-    print('[%s] R %d 塊（%d 頁）；target 框 A %d、B %d（單色底 %d），%d 頁；漏掉的 R 塊 %d；mixed %d'
-          % (a.det, rsum['R'], rsum['pages'], na, nb, ns, len(set(t['page'] for t in targets)), len(missed),
-             sum(1 for t in targets if t.get('mixed'))))
+    print('[%s] R %d 塊（%d 頁）；target 框 A %d、B %d、C %d（C 已在 A／B 不重複：%s）（單色底 %d），%d 頁；漏掉的 R 塊 %d；mixed %d'
+          % (a.det, rsum['R'], rsum['pages'], na, nb, nc, ','.join(rsum['Cdup']) or '無', ns,
+             len(set(t['page'] for t in targets)), len(missed), sum(1 for t in targets if t.get('mixed'))))
     for t in targets:
         bg = t['bg']
         print('%-2s %-12s %-20s #%-3d refs=%-10s f=%-6s %-8s std=%-6s hf=%-6s %s%s'

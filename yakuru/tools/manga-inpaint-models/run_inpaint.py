@@ -16,14 +16,20 @@
                輸出 ×255 轉 uint8（截斷不四捨五入）、INTER_LINEAR 縮回、以二值遮罩和原圖混合。
                crop 模式 inpainting_size＝1280（和共用 crop 規則一致）；整頁模式＝2048（它 config 的預設）。
                它 pipeline 在擦字之後另有 clean_balloon_residue（只處理對話框白底上 LaMa 的小殘渣，要 OCR 行資料），這裡沒跑。
+  mit-pad      漫畫版・補邊不拉伸：同一份權重與模型定義，前處理改成和 LaMa 一樣（crops.prepare：長邊 > 1280 才縮、
+               reflect 補到 8 的倍數、不重取樣，推論後裁回）。推論照它原程式的行為自己寫（輸入 0–1、洞內清 0、
+               cuda bf16 autocast、輸出 ×255 截斷），不呼叫它的 _infer。複核發現它原程式把 crop「拉伸」成 8 的倍數再縮回，
+               兩次重取樣把網點補糊，所以兩種前處理並列。
 
-所有方法共用 crops.py 的分群、crop、貼回（只貼遮罩內、羽化 2px、遮罩外一個像素不變——每頁都斷言）。
+所有方法共用 crops.py 的分群、crop、灰階後處理（遮罩外是灰階就把補出來的轉灰階）、貼回
+（只貼遮罩內、羽化 2px、遮罩外一個像素不變——每頁都斷言）。
 
 用法：
   python run_inpaint.py --set <樣本根> --det ogkalu --method lama --device cuda --save --synthetic --whole cw3-tone,cw-hbr4-p01,sjp-B-monologue
   python run_inpaint.py --set <樣本根> --det ogkalu --method lama --device cpu --whole cw3-tone,cw-hbr4-p01,sjp-B-monologue
 選項：
-  --masks box,boxpad,tight,ink,ctd  要跑的遮罩（預設全部；計時只用 ink）
+  --masks box,boxpad,tight,ink,ink2,ctd  要跑的遮罩（預設全部）
+  --time-mask ink2           計時用的遮罩（預設 ink2；第一輪是 ink）
   --save                     寫輸出圖 out/p34-inpaint/<來源>/pages/<method>/<mask>/<id>.png（不加只計時）
   --repeat 3                 計時每頁重複次數（取中位數）
   --synthetic                跑合成洞（synthetic.json；ink、box 兩種形狀），寫分數與局部圖
@@ -302,38 +308,85 @@ class MitLama(TorchBase):
         return self._infer(img, hole, 2048)
 
 
-METHOD_CLS = {'telea': Telea, 'lama': LamaJit, 'lama-onnx512': LamaOnnx, 'mit': MitLama}
+class MitPad(MitLama):
+    """漫畫版・補邊不拉伸：同一份 lama_large_512px.ckpt 與 clone 的模型定義（load_mit_module 匯入），
+    但前處理和 LaMa 一樣（crops.prepare：長邊 > 1280 才 INTER_AREA 縮小、往右下 reflect 補到 8 的倍數，不重取樣；
+    推論後裁回）。推論本身照它原程式的行為自己寫（不呼叫它的 _infer）：輸入 0–1 RGB（LamaFourier 用 /255）、
+    遮罩 1＝洞、洞內先清 0、cuda 用 torch.autocast(bf16)（它的預設 inpainting_precision）、CPU fp32；
+    模型輸出 ×255 轉 uint8（截斷，同它原程式）。"""
+    name = 'mit-pad'
+
+    def __init__(self, device, models_dir, threads, repo=None):
+        super().__init__(device, models_dir, threads, repo)
+        self.precision = ('bf16 autocast（它的預設）；補邊不拉伸' if device == 'cuda'
+                          else 'fp32（它在 CPU 不用 autocast）；補邊不拉伸')
+
+    def _run(self, x, m):
+        torch = self.torch
+        img = torch.from_numpy(np.ascontiguousarray(x)).permute(2, 0, 1)[None].float() / 255.0
+        mk = torch.from_numpy(m.astype(np.float32))[None, None]
+        if self.cuda:
+            img = img.to(self.device)
+            mk = mk.to(self.device)
+        with torch.no_grad():
+            img = img * (1 - mk)
+            if self.cuda:
+                with torch.autocast(device_type='cuda', dtype=torch.bfloat16):
+                    y = self.inp.model(img, mk)
+            else:
+                y = self.inp.model(img, mk)
+        y = y.to(torch.float32).cpu()[0].permute(1, 2, 0).numpy()
+        return np.ascontiguousarray((y * 255.0).astype(np.uint8))
+
+    def infer_crop(self, img, hole):
+        x, m, meta = K.prepare(img, hole)
+        return K.restore(self._run(x, m), meta)
+
+    def infer_whole(self, img, hole):
+        x, m, meta = K.prepare(img, hole, max_side=2048)
+        return K.restore(self._run(x, m), meta)
+
+
+METHOD_CLS = {'telea': Telea, 'lama': LamaJit, 'lama-onnx512': LamaOnnx, 'mit': MitLama, 'mit-pad': MitPad}
 
 
 # ---------------------------------------------------------------------------
 # 一頁
 # ---------------------------------------------------------------------------
 def inpaint_page(method, img, mask, crop_log=None):
-    """共用 crop 規則跑一頁；回傳輸出圖。crop_log：list，會 append 每個 crop 的 {crop, px, ms}。"""
+    """共用 crop 規則跑一頁；回傳輸出圖。crop_log：list，會 append 每個 crop 的 {crop, px, ms, gray}。
+    每個 crop 補完先做灰階後處理（crops.gray_fix：遮罩外是灰階就把補出來的轉灰階），再只貼回這一群的遮罩內。"""
     out = img.copy()
     for c in K.plan_crops(mask, img.shape):
         x0, y0, x1, y1 = c['crop']
         method.sync()
         t = time.perf_counter()
-        res = method.infer_crop(img[y0:y1, x0:x1], mask[y0:y1, x0:x1])
+        ci, ch = img[y0:y1, x0:x1], mask[y0:y1, x0:x1]
+        res = method.infer_crop(ci, ch)
         method.sync()
         ms = (time.perf_counter() - t) * 1000
         if res.shape != (y1 - y0, x1 - x0, 3):
             raise RuntimeError('%s 輸出尺寸 %s 和 crop %s 不同' % (method.name, res.shape, c['crop']))
+        res, g = K.gray_fix(ci, ch, res)
         K.paste(out, c['crop'], res, c['group'])
         if crop_log is not None:
-            crop_log.append({'crop': c['crop'], 'px': (x1 - x0) * (y1 - y0), 'ms': C.r2(ms)})
+            crop_log.append({'crop': c['crop'], 'px': (x1 - x0) * (y1 - y0), 'ms': C.r2(ms), 'gray': g})
     K.assert_outside_unchanged(img, out, mask)
     return out
 
 
-def ink_mask_page(img, page_targets):
-    """計時用：只做 ink 遮罩（和 masks.py 的 ink 完全同一條路）。"""
+def time_mask_page(img, page_targets, kind, det_boxes=None):
+    """計時用：只做 ink 或 ink2 遮罩（和 masks.py 同一條路；ink2 不擦進別塊找字框）。"""
     H, W = img.shape[:2]
     u = np.zeros((H, W), bool)
     for t in page_targets:
-        ink, _, _ = Mk.ink_mask(img, t['box'], float(t['font']))
-        u |= ink
+        if kind == 'ink':
+            m, _, _ = Mk.ink_mask(img, t['box'], float(t['font']))
+        else:
+            others = [b for i, b in (det_boxes or []) if i != t['id']]
+            forbid = Mk.other_boxes_mask(img.shape, others, t['box']) if others else None
+            m, _, _ = Mk.ink2_mask(img, t['box'], float(t['font']), forbid)
+        u |= m
     return u
 
 
@@ -352,6 +405,8 @@ def main():
     ap.add_argument('--models-dir', default=None)
     ap.add_argument('--mit-repo', default=None)
     ap.add_argument('--only-pages', default=None)
+    ap.add_argument('--time-mask', default='ink2', choices=['ink', 'ink2'],
+                    help='計時用哪種遮罩（預設 ink2；第一輪是 ink）')
     a = ap.parse_args()
     root = os.path.abspath(a.set)
     out = C.out_dir(root, a.det)
@@ -382,17 +437,20 @@ def main():
             return 2
 
     smi_before = C.nvidia_smi() if a.device == 'cuda' else None
-    kw = {'repo': a.mit_repo} if a.method == 'mit' else {}
+    kw = {'repo': a.mit_repo} if a.method in ('mit', 'mit-pad') else {}
     method = METHOD_CLS[a.method](a.device, models_dir, a.threads, **kw)
     smi_loaded = C.nvidia_smi() if a.device == 'cuda' else None
     tag = '%s-%s' % (a.method, a.device)
     print('%s：載入 %.0f ms（匯入 %.0f ms）' % (tag, method.load_ms, method.import_ms))
 
     imgs = {p: C.read_rgb(C.page_path(root, pages[p])) for p in pids}
-    # 暖機：第一頁 ink 跑一次（不計）
+    import targets as T
+    det_boxes = {p: [(b['id'], b['box']) for b in (T.load_det_blocks(root, a.det, p) or [])] for p in pids}
+    tk = a.time_mask
+    # 暖機：第一頁跑一次（不計）
     method.sync()
     t = time.perf_counter()
-    inpaint_page(method, imgs[pids[0]], ink_mask_page(imgs[pids[0]], by_page[pids[0]]))
+    inpaint_page(method, imgs[pids[0]], time_mask_page(imgs[pids[0]], by_page[pids[0]], tk, det_boxes[pids[0]]))
     method.sync()
     first_ms = (time.perf_counter() - t) * 1000
     print('暖機（%s）：%.0f ms' % (pids[0], first_ms))
@@ -401,13 +459,13 @@ def main():
     for pid in pids:
         img = imgs[pid]
         try:
-            # 計時：ink 遮罩製作＋分群＋推論＋貼回，重複 N 次取中位數
+            # 計時：遮罩（ink2 或 ink）製作＋分群＋推論＋貼回，重複 N 次取中位數
             times, last_log, last_out = [], None, None
             for _ in range(a.repeat):
                 log = []
                 method.sync()
                 t0 = time.perf_counter()
-                mk = ink_mask_page(img, by_page[pid])
+                mk = time_mask_page(img, by_page[pid], tk, det_boxes[pid])
                 t1 = time.perf_counter()
                 o = inpaint_page(method, img, mk, log)
                 method.sync()
@@ -417,14 +475,14 @@ def main():
             rec = {'ms': C.r2(statistics.median(x[0] for x in times)),
                    'msMask': C.r2(statistics.median(x[1] for x in times)),
                    'msAll': [C.r2(x[0]) for x in times], 'crops': last_log,
-                   'cropPx': sum(c['px'] for c in last_log)}
-            # 存圖：各遮罩（ink 用和計時同一份遮罩；應和 masks/ink/<id>.png 相同，順便核對）
+                   'cropPx': sum(c['px'] for c in last_log), 'grayCrops': sum(1 for c in last_log if c.get('gray'))}
+            # 存圖：各遮罩（計時那種用和計時同一份遮罩；應和 masks/<種類>/<id>.png 相同，順便核對）
             if a.save:
                 for k in kinds:
                     saved = C.read_mask_png(os.path.join(out, 'masks', k, pid + '.png'))
-                    if k == 'ink':
+                    if k == tk:
                         if not np.array_equal(saved, mk):
-                            raise RuntimeError('計時用的 ink 遮罩和 masks/ink/%s.png 不同' % pid)
+                            raise RuntimeError('計時用的 %s 遮罩和 masks/%s/%s.png 不同' % (tk, tk, pid))
                         o = last_out
                     else:
                         o = inpaint_page(method, img, saved)
@@ -449,6 +507,7 @@ def main():
                 method.sync()
                 t0 = time.perf_counter()
                 res = method.infer_whole(img, mk)
+                res, _ = K.gray_fix(img, mk, res)
                 o = img.copy()
                 K.paste(o, [0, 0, img.shape[1], img.shape[0]], res, mk)
                 method.sync()
@@ -517,17 +576,20 @@ def main():
                     'cv2': (__import__('cv2').getNumThreads())},
         'versions': {'python': platform.python_version(), 'torch': ver('torch'), 'onnxruntime': ver('onnxruntime'),
                      'opencv': ver('opencv-python-headless'), 'numpy': ver('numpy'), 'pillow': ver('pillow')},
-        'msNote': ('同一行程、模型已載入、已用第一頁暖機一次之後；每頁 ms＝ink 遮罩製作（該頁全部 target）＋分群＋每個 crop 的'
+        'timeMask': tk, 'masks': kinds, 'targetKeys': sorted(t['key'] for p in pids for t in by_page[p]),
+        'grayFix': '每個 crop 遮罩外各通道最大差 p90 ≤ %d 且 p99 ≤ %d 時把補出來的轉灰階' % (K.GRAY_P90, K.GRAY_P99),
+        'msNote': ('同一行程、模型已載入、已用第一頁暖機一次之後；每頁 ms＝' + tk + ' 遮罩製作（該頁全部 target）＋分群＋每個 crop 的'
                    '前處理／推論／後處理＋貼回（不含讀圖、存圖）；每頁重複 %d 次取中位數；msMask 是其中遮罩製作的中位數；'
                    'crops[].ms 是最後一次各 crop 的前處理＋推論＋後處理（不含貼回）%s。loadMs 不含匯入套件（importMs 另記）。'
                    % (a.repeat, '；cuda 計時前後 torch.cuda.synchronize()' if a.device == 'cuda' else '')),
-        'wholeNote': '整頁送進去：整頁（ink 遮罩聯集）一次推論＋貼回，重複 %d 次取中位數；lama 不縮（補到 8 的倍數）、'
-                     'mit 用它的 inpainting_size=2048、lama-onnx512 補成正方形縮到 512、telea 原尺寸' % a.repeat,
+        'wholeNote': '整頁送進去：整頁（ink 遮罩聯集）一次推論＋灰階後處理＋貼回，重複 %d 次取中位數；lama 不縮（補到 8 的倍數）、'
+                     'mit 用它的 inpainting_size=2048、mit-pad 長邊 > 2048 才縮並補到 8 的倍數、lama-onnx512 補成正方形縮到 512、'
+                     'telea 原尺寸' % a.repeat,
         'pages': per_page, 'whole': whole_rec, 'errors': errors,
         'msMedian': C.r2(statistics.median(v['ms'] for v in per_page.values())) if per_page else None,
         'msSum': C.r2(sum(v['ms'] for v in per_page.values())) if per_page else None,
     }
-    if a.method == 'mit':
+    if a.method in ('mit', 'mit-pad'):
         info['mitRepo'] = method.repo
         info['mitCommit'] = Q.git_commit(method.repo)
         info['shims'] = MIT_SHIMS

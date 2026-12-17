@@ -1,14 +1,16 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""masks.py：每個 target 做五種擦字遮罩（box／boxpad／tight／ink／ctd），同頁取聯集；另挑合成洞的位置。
+"""masks.py：每個 target 做六種擦字遮罩（box／boxpad／tight／ink／ink2／ctd），同頁取聯集；另挑合成洞的位置。
 
-遮罩一律是 bool、和原圖同尺寸（True＝要補）。五種（找字框＝--det 來源的框）：
+遮罩一律是 bool、和原圖同尺寸（True＝要補）。六種（找字框＝--det 來源的框）：
   box  ：找字框直接當長方形。
   boxpad：找字框固定外擴 max(4, round(0.15·f)) px（ctd 框貼字，box 可能蓋不住描邊與反鋸齒；首選來源用同值以便對照）。
   tight：ink_core（下面）的外接長方形，再外擴 max(4, round(0.15·f)) px，夾在框外擴 m 的範圍內；
          ink_core 是空的就退回 box。
   ink  ：像素級字遮罩＝ink_core 外擴 max(3, round(0.1·f))（上限 8）px，再視邊界顏色最多多擴 3×2px（見下），
          夾在框外擴 m 的範圍內。
+  ink2 ：第二輪加的「只蓋筆畫（含標音與白邊）」，見 ink2_core（視窗＝框外擴 max(m, round(0.5f))，
+         限在別塊找字框外）。第一輪 ink 會漏標音小字、刪節號（小元件離大字太遠被當網點丟掉）和白邊。
   ctd  ：raw/ctd-cuda/mask/<id>.png（comic-text-detector 的 mask_refined，GPL 來源只當比對）
          限制在框外擴 8 px 內，再外擴 3 px。
 f＝估計字級（targets.py），m＝max(4, round(0.25·f))。
@@ -29,8 +31,12 @@ ink_core（寬鬆授權下自己做的字遮罩，沒用任何模型）：
   外擴：ink_core 先外擴 r；若遮罩外 2px 那圈和 5～8px 那圈的顏色（模糊後 Lab 中位數）差 > max(12, 0.3·Otsu 門檻)
         （邊界還壓在描邊或光暈上），再外擴 2px，最多 3 次（growPx 記在 masks.json）。
 
+遮罩外剩下的字（stats 的 leftPx／leftComps，第二輪加）：參考塊外擴 8px 內 ctd 文字遮罩∩和框外一圈平均色
+  RGB 最大差 > 48∩亮度在字那一側（ink2 判的字比底暗或亮，白邊不算）的像素（textPx），
+  落在同頁遮罩聯集外、≥ 6px 的 8 連通元件（ctd 只當量測參考）。
+
 用法：
-  python masks.py --set <樣本根> --det ogkalu|ctd         寫 out/p34-inpaint/<來源>/masks/<種類>/<id>.png（含 core＝ink_core 聯集）、
+  python masks.py --set <樣本根> --det ogkalu|ctd         寫 out/p34-inpaint/<來源>/masks/<種類>/<id>.png（含 core＝ink_core 聯集、core2＝ink2 的字聯集）、
                                           masks.json、synthetic.json（合成洞位置）
 結束碼：0 正常；2 參數或環境錯誤。
 """
@@ -227,6 +233,248 @@ def ink_mask(img, box, f):
     return ink, core, info
 
 
+# ---------------------------------------------------------------------------
+# ink2：只蓋筆畫（含標音、刪節號、白邊）。第一輪 ink 的三個缺點：小元件要貼近大元件才收（一串點、離得稍遠的
+# 標音收不進來）、白邊字的白邊沒蓋、會吃到隔壁別塊的字。ink2 以 ink_core 為底，加三步：
+# ---------------------------------------------------------------------------
+INK2_CTX = 0.5          # ink2 的視窗：框外擴 max(m, round(0.5f))（白邊、框邊上的標音要放得下）
+INK2_SMALL_MAX = 1.0    # 小而完整的元件：外接框長邊 ≤ 1.0f（兩個標音假名黏在一起時約 0.8f）
+INK2_TOPHAT = 0.35      # 局部對比（top-hat）的核：max(5, 0.35f)
+INK2_TH_WEAK = 40       # top-hat ≥ 40 的像素連成元件
+INK2_TH_PEAK = 70       # 元件內 top-hat 最大值 ≥ max(70, 0.5×字筆畫 top-hat 的第 90 百分位) 才算墨跡
+INK2_TH_REL = 0.5
+INK2_HALO_REACH = 0.5   # 白邊最多從字往外 max(6, round(0.5f))
+INK2_HALO_FRAC = 0.5    # 離字 d px 那一圈「像白邊」的比例 < 0.5 的第一個 d＝白邊寬；到最遠都還 ≥ 0.5＝那是底不是白邊
+
+
+def other_boxes_mask(shape, boxes, own):
+    """同頁別塊的找字框（整數框）聯集，扣掉自己的框（自己的框內一律可以擦，兩框重疊的地方算自己的）。"""
+    H, W = shape[:2]
+    m = np.zeros((H, W), bool)
+    for b in boxes:
+        x0, y0, x1, y1 = C.int_box(b, W, H)
+        m[y0:y1, x0:x1] = True
+    m[own[1]:own[3], own[0]:own[2]] = False
+    return m
+
+
+def _drop_forbidden(kept, fb, frac=0.5):
+    """kept 裡一半以上落在別塊框內的元件整個丟掉（不切半個字）。回傳 (留下的, 丟掉的像素數)。"""
+    import cv2
+    if not kept.any() or not fb.any():
+        return kept, 0
+    n, lab = cv2.connectedComponents(kept.astype(np.uint8), connectivity=8)
+    area = np.bincount(lab.ravel(), minlength=n)
+    inf = np.bincount(lab[fb].ravel(), minlength=n)
+    bad = inf > frac * area
+    bad[0] = False
+    if not bad.any():
+        return kept, 0
+    drop = bad[lab]
+    return kept & ~drop, int(drop.sum())
+
+
+def _small_complete(gray, dark_text, inbox, fb, kept, f, boxrel):
+    """小而完整的墨跡元件（標音、濁點、刪節號的每一點、驚嘆號的點）。不看離大元件多遠。
+    對比用「局部」：σ1.0 模糊後的灰階做形態學 top-hat（黑字用 closing−影像、白字用影像−opening，核 max(5, 0.35f)），
+    小而比周圍暗（亮）的東西會亮起來；網點在模糊後大多抹平。弱門檻 ≥ 40 的 8 連通元件，元件內最大值 ≥ 70。
+    元件內最大值 ≥ max(70, 0.5×已選字筆畫上 top-hat 的第 90 百分位)（細的畫面線、網點比字淡，這條擋掉大部分）。
+    收：不碰視窗邊；≥ 60% 在框（外擴 2px）內；外接框長邊 ≤ 1.0f；細長（長邊 ≥ 0.5f 且 ≥ 4×短邊）的線不收；
+        一半以上在別塊框內的不收；和已選的字重疊的不另收（那是大元件的一部分）。
+    網點太亂時（框外那一圈也有很多同樣的小元件：每 (0.5f)² 超過 1 個）只收元件最大值高於框外小元件第 90 百分位 +20 的。
+    回傳 (bool 視窗座標, 收了幾個, 統計)。"""
+    import cv2
+    h, w = gray.shape
+    g = cv2.GaussianBlur(gray, (0, 0), 1.0)
+    k = max(5, int(round(INK2_TOPHAT * f)) | 1)
+    ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    if dark_text:
+        th = cv2.morphologyEx(g, cv2.MORPH_CLOSE, ker) - g
+    else:
+        th = g - cv2.morphologyEx(g, cv2.MORPH_OPEN, ker)
+    weak = th >= INK2_TH_WEAK
+    n, lab, st, _ = cv2.connectedComponentsWithStats(weak.astype(np.uint8), connectivity=8)
+    if n <= 1:
+        return np.zeros_like(weak), 0, {}
+    pk_lim = float(INK2_TH_PEAK)
+    if kept.any():
+        pk_lim = max(pk_lim, INK2_TH_REL * float(np.percentile(th[kept], 90)))
+    xs, ys, ws, hs, area = st[:, 0], st[:, 1], st[:, 2], st[:, 3], st[:, 4]
+    touch = (xs == 0) | (ys == 0) | (xs + ws >= w) | (ys + hs >= h)
+    peak = np.zeros(n, np.float32)
+    np.maximum.at(peak, lab.ravel(), th.ravel().astype(np.float32))
+    inb = np.bincount(lab[inbox].ravel(), minlength=n)
+    inf = np.bincount(lab[fb].ravel(), minlength=n) if fb.any() else np.zeros(n, np.int64)
+    ink = np.bincount(lab[kept].ravel(), minlength=n) if kept.any() else np.zeros(n, np.int64)
+    L = np.maximum(ws, hs)
+    S = np.minimum(ws, hs)
+    line = (L >= 0.5 * f) & (L >= 4 * S)
+    shape_ok = (~touch) & (L <= INK2_SMALL_MAX * f) & ~line & (area >= 3) & (peak >= pk_lim)
+    ok = shape_ok & (inb >= 0.6 * area) & (inf <= 0.5 * area) & (ink == 0)
+    ok[0] = False
+    # 框外一圈的同類小元件（網點、別的雜點）：太多就提高門檻
+    outside = shape_ok & (inb == 0) & (inf == 0)
+    outside[0] = False
+    ring_px = int((~inbox).sum())
+    dens = float(outside.sum()) / max(1.0, ring_px / max(1.0, (0.5 * f) ** 2))
+    stat = {'ringSmall': int(outside.sum()), 'ringDensity': round(dens, 2), 'peakMin': round(pk_lim, 1)}
+    if dens > 1.0 and outside.sum() >= 5:
+        lim = float(np.percentile(peak[outside], 90)) + 20.0
+        ok &= peak >= lim
+        stat['peakLimit'] = round(lim, 1)
+    return ok[lab], int(ok.sum()), stat
+
+
+def _geo_grow(seed, allowed, limit, steps):
+    """從 seed 往 allowed 像素一格一格長（8 連通），最多 steps 次、不出 limit。"""
+    import cv2
+    k = np.ones((3, 3), np.uint8)
+    g = seed.copy()
+    ok = allowed & limit
+    for _ in range(steps):
+        n = (cv2.dilate(g.astype(np.uint8), k) > 0) & ok
+        n |= g
+        if np.array_equal(n, g):
+            break
+        g = n
+    return g
+
+
+def ink2_core(img, box, f, forbid=None):
+    """ink2（只蓋筆畫，含標音、刪節號與白邊）：回傳 (core2 頁尺寸, 遮罩 頁尺寸, info)。
+    1. 底：ink_core 留下的字（第一輪 ink 的 core），一半以上落在別塊找字框內的元件整個丟掉。
+    2. 小而完整的元件全收（_small_complete；不靠是否貼近大元件）。
+    3. 外擴 r＝max(3, round(0.12f))；再把「緊鄰的白邊」併進來：字比底暗時，σ1.5 模糊後灰階比底亮
+       max(18, 0.35×(255−底)) 以上的像素算「像白邊」（白字則反過來：比底暗）。白邊寬用距離帶估：
+       離字 d px 那一圈像白邊的比例 ≥ 0.5 的起點要在 d ≤ r+2 內（白邊緊貼字），之後第一個比例 < 0.5 的 d＝白邊寬；
+       一直到 max(6, round(0.5f)) 都還像白邊＝字周圍本來就是那個顏色（白紙），不另外加（haloOpen）。
+       白邊寬內、和遮罩連著的白邊像素一格一格長進來。底已經很白（≥ 230）或很黑（≤ 25）時沒有白邊可找。
+    4. 補洞（不連到視窗邊、面積 < (0.6f)² 的洞：白邊裡的標音、字和白邊之間的縫），再外擴 1px（反鋸齒）；
+       邊界顏色檢查同 ink（外 2px 那圈和 5～8px 那圈差 > max(12, 0.3·t1) 再擴 2px，最多 2 次）。
+    5. 限制在框外擴 max(m, round(0.5f)) 內、別塊找字框外。"""
+    import cv2
+    H, W = img.shape[:2]
+    core, _, info0 = ink_core(img, box, f)
+    m0 = max(4, int(round(0.25 * f)))
+    e = max(m0, int(round(INK2_CTX * f)))
+    x0, y0, x1, y1 = box
+    X0, Y0, X1, Y1 = max(0, x0 - e), max(0, y0 - e), min(W, x1 + e), min(H, y1 + e)
+    sub = img[Y0:Y1, X0:X1]
+    h, w = sub.shape[:2]
+    fb = (forbid[Y0:Y1, X0:X1] if forbid is not None else np.zeros((h, w), bool))
+    info = {'window': [X0, Y0, X1, Y1], 'base': info0.get('chosen')}
+    core2 = np.zeros((H, W), bool)
+    out = np.zeros((H, W), bool)
+    if info0.get('fallback'):
+        info['fallback'] = 'box'
+        core2[y0:y1, x0:x1] = True
+        out[y0:y1, x0:x1] = True
+        if forbid is not None:
+            out &= ~forbid
+        return core2, out, info
+    kept = core[Y0:Y1, X0:X1].copy()
+    kept, dropped = _drop_forbidden(kept, fb)
+    info['droppedForbidPx'] = dropped
+    inbox = np.zeros((h, w), bool)
+    inbox[max(0, y0 - Y0 - 2):y1 - Y0 + 2, max(0, x0 - X0 - 2):x1 - X0 + 2] = True
+    # 底色：視窗最外 2px 一圈（同 ink_core 的做法，只是視窗大一點）
+    border = np.ones((h, w), bool)
+    if h > 4 and w > 4:
+        border[2:-2, 2:-2] = False
+    border &= ~fb
+    if border.sum() < 10:
+        border = np.ones((h, w), bool)
+        border[2:-2, 2:-2] = False
+    blur = cv2.GaussianBlur(sub, (0, 0), 1.2)
+    lab = cv2.cvtColor(blur, cv2.COLOR_RGB2LAB).astype(np.float32)
+    bgc = np.median(lab[border], axis=0)
+    dist = np.sqrt(((lab - bgc) ** 2).sum(axis=2))
+    t1 = max(30.0, otsu(np.clip(dist, 0, 255).astype(np.uint8)))
+    gray = cv2.cvtColor(sub, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    g15 = cv2.GaussianBlur(gray, (0, 0), 1.5)
+    bgG = float(np.median(g15[border]))
+    textG = float(np.median(gray[kept])) if kept.any() else 0.0
+    dark_text = textG < bgG
+    info['textDark'] = bool(dark_text)
+    info['bgGray'] = round(bgG, 1)
+    small, nsmall, sst = _small_complete(gray, dark_text, inbox, fb, kept, f, [x0 - X0, y0 - Y0, x1 - X0, y1 - Y0])
+    info['smallAdded'] = nsmall
+    info['smallPx'] = int((small & ~kept).sum())
+    info.update(sst)
+    K2 = kept | small
+    if not K2.any():
+        info['fallback'] = 'box'
+        core2[y0:y1, x0:x1] = True
+        out[y0:y1, x0:x1] = True
+        if forbid is not None:
+            out &= ~forbid
+        return core2, out, info
+    # 白邊：先外擴 r，再估白邊寬（離字 d px 那一圈「像白邊」的比例 < 0.5 的第一個 d），只把這個寬度內、
+    # 和遮罩連著的白邊像素併進來；一直到最遠都還像白邊＝字周圍本來就是那個顏色（白紙），不另外加
+    r = int(max(3, round(0.12 * f)))
+    D = dilate(K2, r)
+    reach = int(max(6, round(INK2_HALO_REACH * f)))
+    halo_px, halo_w = 0, 0
+    if dark_text and bgG < 230:
+        halo_like = g15 >= bgG + max(18.0, 0.35 * (255.0 - bgG))
+    elif (not dark_text) and bgG > 25:
+        halo_like = g15 <= bgG - max(18.0, 0.35 * bgG)
+    else:
+        halo_like = None
+    M = D
+    if halo_like is not None and halo_like.any():
+        dk = cv2.distanceTransform((~K2).astype(np.uint8), cv2.DIST_L2, 3)
+        valid = ~fb
+        start, halo_w = None, 0
+        for d in range(1, reach + 1):
+            band = (dk > d - 1) & (dk <= d) & valid
+            if band.sum() < 8:
+                continue
+            fr = float(halo_like[band].mean())
+            if start is None:
+                if fr >= INK2_HALO_FRAC and d <= r + 2:
+                    start = d          # 白邊要緊貼字（反鋸齒那 1～2px 之後就開始）
+                elif d > r + 2:
+                    break
+            elif fr < INK2_HALO_FRAC:
+                halo_w = d
+                break
+        else:
+            if start is not None:
+                halo_w = -1            # 一直到最遠都像白邊：那是底，不是白邊
+        if start is not None and halo_w > 0:
+            G = _geo_grow(D, halo_like, (dk <= halo_w + 1) & valid, halo_w + r + 2)
+            halo_px = int((G & ~D).sum())
+            M = G
+        info['haloOpen'] = bool(start is not None and halo_w < 0)
+    info['haloPx'] = halo_px
+    info['haloW'] = max(0, halo_w)
+    M = _fill_holes(M, f)
+    M = dilate(M, 1)
+    grow = 0
+    for _ in range(2):
+        ring = dilate(M, 2) & ~M
+        outer = dilate(M, 8) & ~dilate(M, 5)
+        if ring.sum() < 10 or outer.sum() < 10:
+            break
+        d = float(np.linalg.norm(np.median(lab[ring], axis=0) - np.median(lab[outer], axis=0)))
+        if d <= max(12.0, 0.3 * t1):
+            break
+        M = dilate(M, 2)
+        grow += 2
+    info['growPx'] = grow
+    M &= ~fb
+    core2[Y0:Y1, X0:X1] = K2
+    out[Y0:Y1, X0:X1] = M
+    return core2, out, info
+
+
+def ink2_mask(img, box, f, forbid=None):
+    """(ink2 遮罩, core2, info)；run_inpaint.py 計時也走這條。"""
+    core2, m, info = ink2_core(img, box, f, forbid)
+    return m, core2, info
+
+
 def boxpad_px(f):
     """boxpad：框固定外擴 max(4, round(0.15·f))；兩個找字來源同一個值（首選框本來就鬆，照樣外擴以便對照）。"""
     return int(max(4, round(0.15 * f)))
@@ -236,11 +484,12 @@ def tight_pad(f):
     return int(max(4, round(0.15 * f)))
 
 
-def target_masks(img, t, ctd_page=None):
-    """一個 target 的五種遮罩（bool 頁尺寸）與 ink_core、資訊。"""
+def target_masks(img, t, ctd_page=None, others=None):
+    """一個 target 的六種遮罩（bool 頁尺寸）與 ink_core、資訊。others＝同頁別塊找字框（ink2 不擦進去）。"""
     H, W = img.shape[:2]
     box = t['box']
     f = float(t['font'])
+    forbid = other_boxes_mask(img.shape, others, box) if others else None
     win, m = window_of(box, f, img.shape)
     X0, Y0, X1, Y1 = win
     winm = np.zeros((H, W), bool)
@@ -254,6 +503,10 @@ def target_masks(img, t, ctd_page=None):
     bpm[max(0, box[1] - bp):min(H, box[3] + bp), max(0, box[0] - bp):min(W, box[2] + bp)] = True
     out['boxpad'] = bpm
     out['ink'], core, info = ink_mask(img, box, f)
+    out['ink2'], core2, info2 = ink2_mask(img, box, f, forbid)
+    info = dict(info)
+    info['ink2'] = info2
+    info['_core2'] = core2
     if core.any() and not info.get('fallback'):
         ys, xs = np.nonzero(core)
         p = tight_pad(f)
@@ -288,21 +541,36 @@ def mask_stats(masks, ctd_ref):
     return st, n_ref
 
 
-def build_page(img, page_targets, ctd_page):
-    """一頁全部 target → (每種遮罩的聯集, 每塊資料, ink_core 聯集)。"""
+def build_page(img, page_targets, ctd_page, det_boxes=None):
+    """一頁全部 target → (每種遮罩的聯集, 每塊資料, ink_core 聯集, ink2 core 聯集)。
+    det_boxes＝[(框 id, 框)]（該來源同頁全部找字框；ink2 不擦進別塊的框）。"""
+    import metrics as Q
     H, W = img.shape[:2]
     union = {k: np.zeros((H, W), bool) for k in C.MASK_KINDS}
     core_u = np.zeros((H, W), bool)
+    core2_u = np.zeros((H, W), bool)
     per = {}
     for t in page_targets:
-        ms, core, ctd_ref, info = target_masks(img, t, ctd_page)
+        others = [b for i, b in (det_boxes or []) if i != t['id']]
+        ms, core, ctd_ref, info = target_masks(img, t, ctd_page, others)
+        core2 = info.pop('_core2')
         for k in C.MASK_KINDS:
             union[k] |= ms[k]
         core_u |= core
+        core2_u |= core2
         st, n_ref = mask_stats(ms, ctd_ref)
         per[t['key']] = {'stats': st, 'ctdRefPx': n_ref, 'ink': info, 'corePx': int(core.sum()),
-                         'masks': ms, 'core': core}
-    return union, per, core_u
+                         'core2Px': int(core2.sum()), 'masks': ms, 'core': core}
+    # 參考塊外擴 8px 內「屬於字的像素」（ctd 文字遮罩∩和底差很多；只當量測）有多少落在遮罩外、成幾個元件。
+    # 擦的是同頁聯集，所以和聯集比（同一個參考塊被拆成兩個框時，另一個框擦掉的不算留下）
+    if ctd_page is not None:
+        for t in page_targets:
+            tp = Q.text_pixels(img, ctd_page, Q.ref_region(t, W, H), t['bg'].get('mean'), Q.text_dark(per[t['key']]['ink']))
+            st = per[t['key']]['stats']
+            for k in C.MASK_KINDS:
+                st[k].update(Q.left_stats(tp & ~union[k]))
+            per[t['key']]['textPx'] = int(tp.sum())
+    return union, per, core_u, core2_u
 
 
 def load_ctd_mask(root, pid, shape):
@@ -398,7 +666,7 @@ def overlay(img, layers):
 
 
 MASK_COLOR = {'box': (255, 200, 0), 'boxpad': (255, 120, 0), 'tight': (0, 160, 255), 'ink': (255, 0, 80),
-              'ctd': (0, 200, 80)}
+              'ink2': (255, 0, 160), 'ctd': (0, 200, 80)}
 
 
 def main():
@@ -419,14 +687,17 @@ def main():
     for t in tj['targets']:
         by_page.setdefault(t['page'], []).append(t)
     rec_targets, rec_pages, synth = {}, {}, []
+    import targets as T
     for pid in sorted(by_page):
         img = C.read_rgb(C.page_path(root, pages[pid]))
         H, W = img.shape[:2]
         ctd_page = load_ctd_mask(root, pid, img.shape)
-        union, per, core_u = build_page(img, by_page[pid], ctd_page)
+        det_boxes = [(b['id'], b['box']) for b in (T.load_det_blocks(root, a.det, pid) or [])]
+        union, per, core_u, core2_u = build_page(img, by_page[pid], ctd_page, det_boxes)
         for k in C.MASK_KINDS:
             C.save_mask_png(os.path.join(out, 'masks', k, pid + '.png'), union[k])
         C.save_mask_png(os.path.join(out, 'masks', 'core', pid + '.png'), core_u)
+        C.save_mask_png(os.path.join(out, 'masks', 'core2', pid + '.png'), core2_u)
         rec_pages[pid] = {'w': W, 'h': H, 'ctd': ctd_page is not None,
                           'area': {k: int(union[k].sum()) for k in C.MASK_KINDS}}
         gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
@@ -441,14 +712,19 @@ def main():
             for j, (dx, dy, sd) in enumerate(place_synthetic(gray, fp, avoid)):
                 synth.append({'key': t['key'], 'page': pid, 'id': t['id'], 'n': j, 'dx': dx, 'dy': dy, 'std': sd,
                               'footprint': [fp[0] + dx, fp[1] + dy, fp[2] + dx, fp[3] + dy]})
-        print('%-20s %d 塊  面積 box=%d boxpad=%d tight=%d ink=%d ctd=%d' % (
-            pid, len(by_page[pid]), *[rec_pages[pid]['area'][k] for k in C.MASK_KINDS]))
+        print('%-20s %d 塊  面積 %s' % (pid, len(by_page[pid]),
+                                       ' '.join('%s=%d' % (k, rec_pages[pid]['area'][k]) for k in C.MASK_KINDS)))
     C.write_json(os.path.join(out, 'masks.json'), {
         'rules': {
             'box': '找字框長方形',
             'boxpad': '找字框固定外擴 max(4, round(0.15f))（兩個來源同值）',
             'tight': 'ink_core 外接長方形外擴 max(4, round(0.15f))，夾在框外擴 m＝max(4, round(0.25f)) 內；ink_core 空就退回 box',
             'ink': 'ink_core 外擴 min(8, max(3, round(0.1f)))，再視邊界顏色最多多擴 3×2px，夾在框外擴 m 內',
+            'ink2': ('ink_core（一半以上在別塊找字框內的元件丟掉）＋框內所有小而完整的元件（不看離大元件多遠）→ 外擴 max(3, round(0.12f)) '
+                     '→ 併入緊鄰的白邊（σ1.5 灰階比底亮 max(18, 0.35×(255−底)) 以上、離字 ≤ max(6, round(0.5f))；白字反過來）→ 補洞、'
+                     '外擴 1px、邊界顏色檢查最多 2×2px；限框外擴 max(m, round(0.5f)) 內、別塊找字框外'),
+            'leftPx/leftComps': ('參考塊外擴 8px 內「字的像素」（ctd 文字遮罩∩和底（框外一圈平均色）RGB 最大差 > 48∩亮度在字那一側，白邊不算）落在遮罩外的像素數'
+                                 '與 8 連通元件數（≥ 6px 才算）；只當量測'),
             'ctd': 'raw/%s/mask 限制在框外擴 %d px 內，再外擴 %d px' % (C.CTD_MASK_RAW, CTD_LIMIT, CTD_DILATE),
             'coverCtd': '遮罩 ∩ ctd 原始遮罩（框外擴 8px 內、不外擴）／ctd 原始遮罩',
             'extraVsCtd': '遮罩裡不在 ctd 遮罩（外擴 3px）裡的比例',

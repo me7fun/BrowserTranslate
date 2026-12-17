@@ -20,14 +20,20 @@ OG_TEXT_FREE_RUN = 'ogkalu-t04'   # 定義要擦的參考塊集合 R 用（被�
 CTD_MASK_RAW = 'ctd-cuda'         # ctd 文字遮罩：raw/ctd-cuda/mask/<id>.png；ctd 框的 dir/lines/fontSize 也在 raw/ctd-cuda
 OG_RAW = 'ogkalu-cuda'            # 合成洞避開的框：raw/ogkalu-cuda/<id>.json（全部類別）
 
-MASK_KINDS = ('box', 'boxpad', 'tight', 'ink', 'ctd')
-METHODS = ('telea', 'lama', 'lama-onnx512', 'mit')
+MASK_KINDS = ('box', 'boxpad', 'tight', 'ink', 'ink2', 'ctd')
+# 第一輪就有的遮罩與集合（第二輪沒重跑的做法——LaMa（ONNX 512）——只有這些的結果）
+MASK_KINDS_R1 = ('box', 'boxpad', 'tight', 'ink', 'ctd')
+SETS_R1 = ('A', 'B')
+# 欄序固定：現行做法 → LaMa → LaMa（ONNX 512）→ 漫畫版・照原程式 → 漫畫版・補邊不拉伸
+METHODS = ('telea', 'lama', 'lama-onnx512', 'mit', 'mit-pad')
 METHOD_LABEL = {
     'telea': '現行 TELEA',
     'lama': 'LaMa',
     'lama-onnx512': 'LaMa-ONNX512',
-    'mit': '漫畫版（MIT lama_large）',
+    'mit': '漫畫版（MIT lama_large，照它原程式拉伸）',
+    'mit-pad': '漫畫版（MIT lama_large，補邊不拉伸）',
 }
+BOXED_OUT = 'p34-boxed'           # 框內字填色試驗的結果（集合 C 從它的 summary.json 取「底不是單色→要 inpaint」的塊）
 
 
 def default_models_dir(root):

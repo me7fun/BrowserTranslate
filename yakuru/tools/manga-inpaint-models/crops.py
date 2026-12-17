@@ -7,6 +7,8 @@
   送模型：長邊 > 1280 才等比縮小（影像 INTER_AREA；遮罩 INTER_AREA 後 > 0 就算洞，寧可大不可小），
           再往右、往下 reflect 補到 8 的倍數；補完的輸出裁回、放大回原尺寸（INTER_CUBIC）。
   模型看到的洞：crop 裡「整頁遮罩聯集」的全部像素（別群的字也挖掉，避免模型照抄旁邊的字）。
+  灰階後處理（第二輪加，所有做法都套）：crop 的遮罩外像素是灰階（各通道最大差第 90 百分位 ≤ 4、第 99 百分位 ≤ 24）
+        時，模型補出來的 crop 先轉灰階再貼回；彩色 crop 不動。
   貼回：只貼「這一群」的遮罩像素；邊緣往內羽化 FEATHER（2px）：alpha＝min(1, 到遮罩外最近距離 / 2)，
         遮罩最外一圈 alpha 0.5、往內 1；遮罩外 alpha 0，一個像素都不改（paste 後有斷言）。
 """
@@ -115,6 +117,34 @@ def square_restore(y, meta):
     if y.shape[0] != S:
         y = cv2.resize(y, (S, S), interpolation=cv2.INTER_CUBIC)
     return np.ascontiguousarray(y[:h, :w])
+
+
+GRAY_P90 = 4     # 灰階 crop：遮罩外像素「各通道最大差」第 90 百分位 ≤ 4、
+GRAY_P99 = 24    #             第 99 百分位 ≤ 24（容許 JPEG 色雜訊與極少數彩色小點）
+
+
+def is_gray_crop(img, hole):
+    """crop 的遮罩外像素是不是灰階（各通道最大差很小）。遮罩外太少（< 50px）時回 False（不動）。"""
+    out = ~hole
+    if int(out.sum()) < 50:
+        return False
+    sp = (img.max(axis=2).astype(np.int16) - img.min(axis=2).astype(np.int16))[out]
+    return bool(np.percentile(sp, 90) <= GRAY_P90 and np.percentile(sp, 99) <= GRAY_P99)
+
+
+def to_gray3(res):
+    """補出來的 crop 轉灰階（ITU-R 601 亮度，同 cv2 RGB2GRAY），三通道相同。"""
+    import cv2
+    g = cv2.cvtColor(np.ascontiguousarray(res), cv2.COLOR_RGB2GRAY)
+    return np.ascontiguousarray(np.repeat(g[..., None], 3, axis=2))
+
+
+def gray_fix(img, hole, res):
+    """共通後處理（所有做法都套）：crop 的遮罩外是灰階時，補出來的像素轉灰階（LaMa 在純灰階頁會補出帶一點顏色的像素）。
+    彩色 crop 不動。回傳 (結果, 有沒有轉)。"""
+    if is_gray_crop(img, hole):
+        return to_gray3(res), True
+    return res, False
 
 
 def feather_alpha(m, feather=FEATHER):
