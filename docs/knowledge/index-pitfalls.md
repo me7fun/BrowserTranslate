@@ -12,7 +12,7 @@
 - [injected-text-style-and-hiding-original](/pitfalls/injected-text-style-and-hiding-original.md) — 往別人的網頁插文字：字級與字色從實際帶字的那一層量，字色依所在位置底色的對比決定；藏原文用「畫面上看不到」的寫法並避開帶圖示的元素
 - [llm-per-slot-output-must-allow-empty](/pitfalls/llm-per-slot-output-must-allow-empty.md) — 請模型把譯文填回原文的每個小格子時不能規定每格必填：會逼模型拆詞；哪些格子可以空由程式照結構判斷並交給模型與寫快取的那一層，提示詞明說可以留空
 - [llm-short-strings-latitude-needs-meaning-guard](/pitfalls/llm-short-strings-latitude-needs-meaning-guard.md) — 讓模型對短字串「不要照字面」時要同時寫明意思不變、數字符號每個都留、半句話只翻那幾個字，並用真實失敗的字串實測
-- [overlay-on-third-party-images](/pitfalls/overlay-on-third-party-images.md) — 疊譯圖時要用伺服器量到的實際寬高定位、照背景圖的 cover 幾何算位置、CSP 擋 blob 與 data 時改用 createImageBitmap 加 canvas、canvas 被污染時改請瀏覽器分享這個分頁。
+- [overlay-on-third-party-images](/pitfalls/overlay-on-third-party-images.md) — 疊譯圖時要用伺服器量到的實際寬高定位、照背景圖的 cover 幾何算位置、CSP 擋 blob 與 data 時改用 createImageBitmap 加 canvas、canvas 被污染時改請瀏覽器分享這個分頁，捲動時疊層比頁面慢一拍是已知限制。
 - [page-element-replaced-while-awaiting](/pitfalls/page-element-replaced-while-awaiting.md) — 等非同步結果時記住的網頁元素可能被網站換成一樣的新元素：元素離開頁面才找接手的，條件要嚴，找不到就放棄
 - [tampermonkey-sandbox-not-isolated](/pitfalls/tampermonkey-sandbox-not-isolated.md) — Tampermonkey 的 @sandbox 設定不保證把腳本和網頁隔開：在 Edge 上實測沒隔開，設計時當成同一個環境，並用三個指標實測
 - [tests-that-always-skip-a-step-never-run-it](/pitfalls/tests-that-always-skip-a-step-never-run-it.md) — 所有測試都帶同一個跳過參數（不啟動、不連網、不寫系統設定）時，被跳過的那段程式從沒執行過：拆成判斷與動作，動作換成替身實際跑一次，替身要和真的對象一樣會拒絕
