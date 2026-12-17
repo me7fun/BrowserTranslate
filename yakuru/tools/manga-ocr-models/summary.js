@@ -86,7 +86,11 @@ function main(argv) {
   const mdParts = [];
   const reffix = fs.existsSync(path.join(root, '_reffix.json')) ? readJson(path.join(root, '_reffix.json')) : null;
   const pageN = R.pages.length;
-  mdParts.push(`# P3-3 讀字模型總表\n\n樣本根 \`${root}\`（${pageN} 頁；參考原文修正檔：${reffix ? (reffix.fixFiles || []).join('、') || '無' : '（不是 p33-root）'}）。` +
+  const writtenBack = reffix && !(reffix.fixFiles || []).length && reffix.root && fs.existsSync(path.join(reffix.root, 'ref-before-p33-fix'));
+  const fixText = !reffix ? '（不是 p33-root）'
+    : writtenBack ? '無；P3-3 的修正（proof1＋proof2）與 6 個修大的框已寫回 `ref\\`，寫回前的備份在 `ref-before-p33-fix\\`'
+      : (reffix.fixFiles || []).join('、') || '無';
+  mdParts.push(`# P3-3 讀字模型總表\n\n樣本根 \`${root}\`（${pageN} 頁；參考原文修正檔：${fixText}）。` +
     `\n算法＝analyze.js（score.js 讀字群組；不計群組不算）。CER 格式「CER（編輯距離／參考字數）」；排版字＝不含手寫與 mixed 群組（主要判準）。` +
     `\n產生：\`node yakuru/tools/manga-ocr-models/summary.js --set ${root} --out ${o.out}${o.mix ? ` --mix ${o.mix}` : ''}\`（${out.generatedAt}）`);
 
@@ -269,23 +273,45 @@ const has0 = (res, n) => Object.prototype.hasOwnProperty.call(res, n);
 
 // 表 7：同一批讀字 run 在三種參考答案下的排版字 CER（原始 ref\／只套 sure 不是 false 的修正／全套＝--set），
 // 以及四個模型兩兩差「≤ 2 差不多」的判定在三種之下有沒有不同。讀字 run 不看參考答案，三種只差在參考原文。
-// 原始樣本根＝--orig，預設 --set 的 _reffix.json 的 root；只套確定的＝--sure，預設 <原始樣本根>\p33-root-sure（不存在就只比兩欄）。
+// 原始樣本根＝--orig；預設 <base>\p33-root-orig（修正寫回 ref\ 之後：reffix.py --ref-dir ref-before-p33-fix --no-fixes 建的，寫回前的參考答案），
+// 沒有就用 <base> 本身（寫回之前的做法）；<base>＝--set 的 _reffix.json 的 root。
+// 只套確定的＝--sure，預設 <base>\p33-root-sure（不存在就只比兩欄）。
 function refFixEffect(o, root, reffix, resAll, hasAll) {
-  const orig = o.orig ? path.resolve(o.orig) : reffix && reffix.root ? path.resolve(reffix.root) : null;
+  const base = reffix && reffix.root ? path.resolve(reffix.root) : null;
+  const orig = o.orig ? path.resolve(o.orig)
+    : base && fs.existsSync(path.join(base, 'p33-root-orig', 'pages.json')) ? path.join(base, 'p33-root-orig') : base;
   if (!orig || orig === root || !fs.existsSync(path.join(orig, 'pages.json'))) return null;
-  const sureDir = o.sure ? path.resolve(o.sure) : path.join(orig, 'p33-root-sure');
+  const sureDir = o.sure ? path.resolve(o.sure) : path.join(base || orig, 'p33-root-sure');
   const warnings = [];
   const inputs = ['best', 'ref'];
   const names = MODELS.flatMap((m) => inputs.map((i) => runName(m.key, i))).filter(hasAll);
   const info = (dir) => (fs.existsSync(path.join(dir, '_reffix.json')) ? readJson(path.join(dir, '_reffix.json')) : null);
-  const cols = [{ key: 'orig', dir: orig, label: '原始 `ref\\`（不套修正）', res: A.analyze(orig, names, null).res }];
+  const oi = info(orig);
+  const origRefDir = oi && oi.refDir ? oi.refDir : path.join(orig, 'ref');
+  const origLabel = oi && oi.refDir && path.basename(oi.refDir) !== 'ref' ? `原始（\`${path.basename(oi.refDir)}\\\`，不套修正）` : '原始 `ref\\`（不套修正）';
+  const cols = [{ key: 'orig', dir: orig, label: origLabel, res: A.analyze(orig, names, null).res }];
   if (fs.existsSync(path.join(sureDir, 'pages.json'))) {
     const si = info(sureDir);
     if (!si || si.onlySure !== true) warnings.push(`表 7：${sureDir} 不是 reffix.py build --only-sure 建的（_reffix.json 沒有 onlySure:true）`);
     cols.push({ key: 'sure', dir: sureDir, label: `只套確定的（sure 不是 false：${si ? si.applied.length : '?'} 條；不套 ${si && si.excluded ? si.excluded.length : '?'} 條）`,
       res: A.analyze(sureDir, names, null).res });
   } else warnings.push(`表 7：找不到只套確定修正的樣本根 ${sureDir}（reffix.py build --only-sure --out p33-root-sure 建），只比兩欄`);
-  cols.push({ key: 'all', dir: root, label: `全套（${reffix ? reffix.applied.length : '?'} 條；\`--set\`）`, res: resAll });
+  const allLabel = reffix && (reffix.fixFiles || []).length ? `全套（${reffix.applied.length} 條；\`--set\`）` : '全套（修正已寫回 `ref\\`；`--set`）';
+  cols.push({ key: 'all', dir: root, label: allLabel, res: resAll });
+  // 各欄參考答案的框和「全套」不同的塊（寫回時修大的框）：吃參考框的 ref 輸入不只差在原文
+  const boxDiff = [];
+  for (const c of cols.slice(0, -1)) {
+    for (const f of fs.readdirSync(path.join(root, 'ref')).filter((x) => x.endsWith('.json'))) {
+      const p = path.join(c.dir, 'ref', f);
+      if (!fs.existsSync(p)) continue;
+      const a = readJson(path.join(root, 'ref', f)); const b = readJson(p);
+      for (const x of a.blocks) {
+        const y = b.blocks.find((z) => z.id === x.id);
+        if (y && JSON.stringify(y.box) !== JSON.stringify(x.box)) boxDiff.push(`${c.key}:${a.page}#${x.id}`);
+      }
+    }
+  }
+  const boxBlocks = [...new Set(boxDiff.map((s) => s.slice(s.indexOf(':') + 1)))];
 
   const pct2 = (x) => (typeof x === 'number' && Number.isFinite(x) ? `${(x * 100).toFixed(2)}%` : '—');
   const json = { roots: cols.map((c) => ({ key: c.key, dir: c.dir, label: c.label })), cer: {}, pairs: {} };
@@ -319,11 +345,16 @@ function refFixEffect(o, root, reffix, resAll, hasAll) {
     });
   }
   json.flipped = flipped;
+  json.boxDiff = boxBlocks;
+  const boxText = boxBlocks.length
+    ? `\n\n另：「全套」欄的參考答案有 ${boxBlocks.length} 塊的框和前面的欄不同（${boxBlocks.join('、')}；修正寫回時把切到字的框放大），` +
+      '這幾塊所在的計分群組在各欄可能分組不同，所以各欄的差不只來自參考原文。'
+    : '';
   const flipText = flipped.length
     ? `判定會隨參考原文修正改變的：${flipped.map((x) => x.split('|').map((n) => `\`${n}\``).join(' 對 ')).join('、')}——這幾格落在 2 pp 門檻邊上，不能當成「明顯差」或「差不多」的結論。`
     : '三種參考答案下，四個模型兩兩「≤ 2 差不多」的判定都相同。';
   const md0 = `## 表 7　參考原文修正的影響（排版字 CER；best 與 ref）\n\n` +
-    `讀字 run 不看參考答案，三欄只差在參考原文：原始 \`${orig}\\ref\`、只套 sure 不是 false 的修正、全套（\`--set\`）。CER 格式「CER（編輯距離／參考字數）」。\n\n` +
+    `讀字 run 不看參考答案，三欄只差在參考答案：原始 \`${origRefDir}\`、只套 sure 不是 false 的修正、全套（\`--set\`）。CER 格式「CER（編輯距離／參考字數）」。${boxText}\n\n` +
     `${md(rowsA)}\n\n### 兩兩差（排版字）在三種參考答案下\n\n${md(rowsB)}\n\n${flipText}`;
   return { md: md0, json, flipped, warnings };
 }

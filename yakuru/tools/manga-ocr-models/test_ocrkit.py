@@ -405,6 +405,31 @@ class ReffixTest(unittest.TestCase):
         with self.assertRaises(reffix.FixError):
             reffix.build(self.root, 'root2')
 
+    def test_ref_dir_no_fixes_and_sub_fixes(self):
+        # 寫回後的配置：ref-old\＝寫回前的備份、修正檔搬到 p33-reffix\applied\、p33-reffix\ 底下沒有檔
+        shutil.copytree(self.root / 'ref', self.root / 'ref-old')
+        (self.root / 'ref-old' / 'README.txt').write_text('x', encoding='utf-8')   # 非 .json 不讀
+        d = self.root / 'p33-reffix' / 'applied'
+        d.mkdir(parents=True)
+        (d / 'a.json').write_text(json.dumps({'version': 1, 'blocks': [
+            {'page': 'A', 'id': 1, 'was': 'あ', 'text': 'あい', 'changed': True, 'sure': False}]}, ensure_ascii=False), encoding='utf-8')
+        self.assertEqual(reffix.main(['build', '--set', str(self.root), '--out', 'p33-root-orig', '--ref-dir', 'ref-old', '--no-fixes']), 0)
+        o = json.loads((self.root / 'p33-root-orig' / 'ref' / 'A.json').read_text(encoding='utf-8'))
+        self.assertEqual(o, self.ref)
+        s = json.loads((self.root / 'p33-root-orig' / '_reffix.json').read_text(encoding='utf-8'))
+        self.assertEqual(s['fixFiles'], [])
+        self.assertTrue(s['refDir'].endswith('ref-old'))
+        self.assertEqual(reffix.main(['build', '--set', str(self.root), '--out', 'p33-root', '--ref-dir', 'ref-old', '--fixes', str(Path('p33-reffix') / 'applied')]), 0)
+        self.assertEqual(self.ref_out()['blocks'][0]['text'], 'あい')
+        _, s2 = reffix.build(self.root, 'p33-root', fixes_name=str(Path('p33-reffix') / 'applied'), only_sure=True, ref_dir='ref-old')
+        self.assertEqual(self.ref_out()['blocks'][0]['text'], 'あ')
+        self.assertEqual(len(s2['excluded']), 1)
+        # 預設（ref、p33-reffix\*.json）：applied\ 子資料夾不讀
+        _, s3 = reffix.build(self.root, 'p33-root')
+        self.assertEqual(s3['fixFiles'], [])
+        for bad in (['--ref-dir', '..'], ['--ref-dir', 'p33-root'], ['--ref-dir', 'nope'], ['--fixes', '..\\x']):
+            self.assertEqual(reffix.main(['build', '--set', str(self.root), '--out', 'p33-root'] + bad), 1, bad)
+
 
 class AnalyzeSelftest(unittest.TestCase):
     def test_selftest_on_small_root(self):

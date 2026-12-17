@@ -6,14 +6,16 @@
 
 **只給開發用**：伺服器不載入、打包（`tools/make-release.js`）不收、不進產品路徑。樣本、模型檔、Python 環境都放 repo 外。
 
-**成績數字的正本是 `<ROOT>\out\p33-summary\summary.md`**（`summary.js` 從結果檔重算；參考原文套兩份修正 `proof1`＋`proof2`）。
-這份 README 裡的成績數字都是套兩份修正後的值；例外的地方（只套第一份修正時算的）會在該段開頭註明。兩邊不同時以 summary.md 為準。
+**成績數字的正本是 `<ROOT>\out\p33-summary\summary.md`**（`summary.js` 從結果檔重算；參考原文含兩份修正 `proof1`＋`proof2`）。
+兩份修正已於 2026-12-18 **寫回參考答案正本 `ROOT\ref\`**（同時修大 6 個切到字的參考框；寫回前備份在 `ROOT\ref-before-p33-fix\`，見「reffix.py」一節）。
+這份 README 裡的成績數字都是套兩份修正後的值（寫回前用 `p33-root` 套修正檔算的，寫回後重算數字相同）；例外的地方（只套第一份修正時算的）會在該段開頭註明。兩邊不同時以 summary.md 為準。
 
 | 檔 | 做什麼 |
 |---|---|
 | `ocrkit.py` | 讀字模型共用骨架：讀輸入框、裁圖、計時、寫結果檔與 `run.json`／`_info.json`。各模型只寫一個辨識器類別 |
 | `make_inputs.py` | 輸入框變體（`p33-in-ref`／`-tight`／`-merge`／`-merge-tight`），寫成找字結果檔 |
-| `reffix.py` | 參考原文修正檔 → 衍生樣本根（`<樣本根>\p33-root`，不改 `ref\`；`--only-sure` 只套確定的修正） |
+| `reffix.py` | 參考原文修正檔 → 衍生樣本根（`<樣本根>\p33-root`，不改 `ref\`；`--only-sure` 只套確定的修正；`--ref-dir` 換來源參考答案、`--no-fixes` 不套修正） |
+| `page_reffix.js`、`page_reffix_crops.py` | 參考答案修正前後對照頁（給使用者逐塊比修前／修後） |
 | `analyze.js` | 讀字分項分析（字體／位置／方向／set／genre／kind／參考字數）、兩兩比較、讀錯清單、全部群組（給 mix.py） |
 | `run_mangaocr.py` | manga-ocr（kha-white/manga-ocr-base） |
 | `run_rapidocr.py` | RapidOCR（PP-OCRv6 辨識模型，onnxruntime） |
@@ -30,9 +32,13 @@ mit48px 的執行腳本 `run_mit48px.py` **不在這個資料夾**：它和 GPL 
 ```
 C:\Work\SideProject\yakuru-image-samples\
   manga-local\                      樣本根 ROOT（pages.json、pages\、ref\、raw\、runs\、out\）
-    p33-reffix\*.json               參考原文修正檔（別的流程寫）
-    p33-root\                       reffix.py 建的衍生樣本根（ref\ 是修正後副本，其餘連結回 ROOT）
-    p33-root-sure\                  同上但只套確定的修正（--only-sure；summary.js 表 7 用）
+    ref\                            參考答案正本（P3-3 的兩份修正與 6 個修大的框已寫回）
+    ref-before-p33-fix\             寫回前的 ref\ 備份（56 檔＋README.txt 寫還原方法）
+    p33-reffix\*.json               還沒寫回的參考原文修正檔（目前沒有）
+    p33-reffix\applied\             已寫回 ref\ 的修正檔（proof1、proof2＋README.txt）
+    p33-root\                       reffix.py 建的衍生樣本根（ref\ 是 ROOT\ref\ 套 p33-reffix\*.json 後的副本，其餘連結回 ROOT；目前沒有待套的修正＝ref 原樣）
+    p33-root-orig\                  寫回前的參考答案（--ref-dir ref-before-p33-fix --no-fixes；summary.js 表 7 用）
+    p33-root-sure\                  寫回前＋只套確定的修正（--ref-dir ref-before-p33-fix --fixes p33-reffix\applied --only-sure；表 7 用）
     runs\p33-*\                     這裡的工具寫的 run（輸入變體與各模型結果）
     out\p33-*\                      算分輸出
   manga-local-venv\                 共用 venv（只拿來執行，不准改套件）
@@ -45,7 +51,7 @@ C:\Work\SideProject\yakuru-image-samples\
 ```
 
 **`--set` 給樣本根 ROOT 跑模型**（模型資料夾預設＝`<--set 的上一層>\manga-local-models\…`；給 `p33-root` 會找錯地方）；
-**算分（`cli.js score`、`analyze.js`、`mix.py`）一律給 `ROOT\p33-root`**（套了參考原文修正）。runs／out 是連結，兩邊看到同一份。
+**算分（`cli.js score`、`analyze.js`、`mix.py`）一律給 `ROOT\p33-root`**（修正已寫回後它和 ROOT 的參考答案相同；之後有新的修正檔放進 `p33-reffix\` 也會自動套上）。runs／out 是連結，兩邊看到同一份。
 
 ## 測試
 
@@ -171,9 +177,22 @@ if __name__ == '__main__':
 
 ```
 %PY% -I -B reffix.py build --set <樣本根> [--out p33-root] [--fixes p33-reffix]
-%PY% -I -B reffix.py build --set <樣本根> --out p33-root-sure --only-sure      ← 只套確定的（summary.js 表 7 用）
+%PY% -I -B reffix.py build --set <樣本根> --out p33-root-orig --ref-dir ref-before-p33-fix --no-fixes                                   ← 表 7「原始」
+%PY% -I -B reffix.py build --set <樣本根> --out p33-root-sure --ref-dir ref-before-p33-fix --fixes p33-reffix\applied --only-sure   ← 表 7「只套確定的」
 node yakuru\tools\manga-compare\cli.js list --set <樣本根>\p33-root      ← 先確認過得了
 ```
+
+**現況（2026-12-18 起）：P3-3 的兩份修正已寫回參考答案正本 `ROOT\ref\`。**
+
+- 寫回什麼：`proof1.json`、`proof2.json` 全部條目（含 `sure:false` 的），用本工具的 `apply_fixes()` 套（規則同下面），只改 `text`／`dir`／`note` 前綴，不寫 `reffix` 來源欄位；
+  另把 6 塊切到字的參考框放大（只改 `box`）：`cw-keroro-p12` #8、`cw-kaito-p03` #5 #6、`cw-kingyo-p26` #3、`cw-heian-p07` #3、`cw-heian-p09` #9。
+  JSON 排版照原檔（縮排 2、鍵的順序、結尾換行），diff 只有真的改動：19 個檔、60 塊（text 13、dir 46、note 46、box 6）。
+- 備份：`ROOT\ref-before-p33-fix\`＝寫回前的 `ref\` 完整副本（`README.txt` 有每檔 SHA-256）。
+- 還原：把 `ref-before-p33-fix\*.json` 複製回 `ref\`，再把 `p33-reffix\applied\*.json` 搬回 `p33-reffix\`、重跑第一行建 `p33-root`（回到「原檔＋修正檔」的狀態）。
+- 修正檔搬到 `p33-reffix\applied\`（不搬的話 `build` 會因 `was` 對不上而報錯）。之後新的修正照舊放 `p33-reffix\*.json`，`p33-root` 會套上。
+- 之後怎麼算：照舊 `--set ROOT\p33-root`（現在和 `--set ROOT` 的參考答案相同）。寫回前後重算：讀字總表（表 1–7 的數字）、所有 p33 讀字 run 的每個計分群組、
+  找字算分（`ogkalu-t04`、`p32-free-best`、`ctd`）全部相同——6 個修大的框沒有改變任何群組的分法。
+- 修正前後對照頁：見檔尾「修正前後對照頁」。
 
 修正檔 `<樣本根>\p33-reffix\*.json`（依檔名順序套用，後面的蓋前面的）：
 
@@ -188,7 +207,8 @@ node yakuru\tools\manga-compare\cli.js list --set <樣本根>\p33-root      ← 
 - `p33-root\`：`pages.json` 複製、`ref\` 修正後副本、`pages`／`runs`／`out`／`raw` 是目錄連結（`mklink /J`）指回 ROOT；`_reffix.json` 記套了哪些、跳過哪些；`.p33-derived-root` 是標記檔。
   之後算分用 `--set <樣本根>\p33-root`，run 與 out 仍落在 ROOT。
 - 重建安全：只刪自己建的連結本身（`os.rmdir`，不跟進連結）、`ref\` 副本的檔、`pages.json`、`_reffix.json`；沒有標記檔、該是連結的地方是一般資料夾、`ref\` 裡有子資料夾或連結 → 報錯停下、不刪。
-- 沒有任何修正檔也能建（ref 原樣）。
+- 沒有任何修正檔也能建（ref 原樣）；`--no-fixes` 明確不讀修正檔；`--fixes` 可給樣本根底下的子資料夾（`p33-reffix\applied`）。
+- `--ref-dir <名稱>`：從 `<樣本根>\<名稱>\` 讀參考答案（預設 `ref`；只能是樣本根底下一層的資料夾）。`_reffix.json` 記 `refDir`。
 - `--only-sure`：`sure` 是 `false` 的整條不套（記在 `_reffix.json` 的 `excluded`，不算跳過、不影響結束碼；`_reffix.json` 帶 `onlySure:true`）。
   後面的修正檔若有一條的 `was` 等於被排除那條的 `text`，它會因 `was` 對不上而列在「跳過」。
 
@@ -470,10 +490,14 @@ node yakuru\tools\manga-ocr-models\summary.js --set <ROOT>\p33-root --out p33-su
 表 6 套疊去重（有 `-dd*` run 才算；每一對的參考塊、看參考該拿掉哪個、規則對不對、相關群組的編輯距離）；
 表 7 參考原文修正的影響：四個模型在 `best`、`ref` 的排版字 CER，在「原始 `ref\`（不套修正）／只套確定的（`p33-root-sure`）／全套（`--set`）」三種參考下並列，
 以及四個模型兩兩「≤ 2 差不多」的判定在三種之下有沒有不同；判定不同的那一對在表 4 那格加註「在門檻邊上，見表 7」。
-原始樣本根預設讀 `--set` 的 `_reffix.json` 的 `root`（`--orig` 可另指），只套確定的預設 `<原始樣本根>\p33-root-sure`（`--sure`；不存在就只比兩欄、印注意）。
+原始樣本根預設是 `<base>\p33-root-orig`（寫回前的參考答案；沒有這個資料夾就用 `<base>` 本身，寫回之前的做法），`<base>`＝`--set` 的 `_reffix.json` 的 `root`（`--orig` 可另指）；
+只套確定的預設 `<base>\p33-root-sure`（`--sure`；不存在就只比兩欄、印注意）。修正寫回後三欄是：寫回前原樣／寫回前＋只套確定的／現在的 `ref\`（全套）。
+「全套」欄的框和前兩欄不同的塊（寫回時修大的 6 個框）列在表 7 的說明裡；寫回時量過，這 6 個框沒有改變任何群組，表 7 的數字和寫回前相同。
 run 不存在的格留空；同一張表各 run 的計分範圍不一致時列在表下、結束碼 1。
 
-參考原文修正檔（`p33-reffix\*.json`）更新後：`reffix.py build` 重建 `p33-root` 與 `p33-root-sure`（`--only-sure`）→ 跑 `summary.js`。讀字 run、混用 run、去重 run 都不看參考答案，不用重產；
+修正寫回 `ref\` 之後：`node summary.js --set ROOT\p33-root --out p33-summary`（不用給 `--orig`／`--sure`，預設就找到 `p33-root-orig`、`p33-root-sure`）。
+這兩個樣本根要重建時用「reffix.py」一節的第二、三行（來源都是 `ref-before-p33-fix\`）。
+之後有新的參考原文修正檔（`p33-reffix\*.json`）：`reffix.py build` 重建 `p33-root` → 跑 `summary.js`（表 7 的「全套」欄會含新的修正）。讀字 run、混用 run、去重 run 都不看參考答案，不用重產；
 要確認混用門檻與結論沒變，再跑一次 `analyze.js --out p33-an-mixvl-best`／`-ref` 與 `mix.py rules`（指令見上，`--rule-sets` 照 `out\p33-mix-vl-*\mix-rules.json` 的規則名）。
 
 ## PaddleOCR-VL（run_paddlevl.py）
@@ -576,6 +600,8 @@ node yakuru\tools\manga-ocr-models\page_p33.js --set <ROOT>\p33-root [--out p33-
 
 **算分**：直接呼叫 `analyze.js` 的 `analyze()`（同 `score.js` 的讀字群組與正規化），總表的數字和 `analyze.js` 相同。
 一列＝一個計分群組（＝一塊該翻的字；不計群組不列），各 run 以「頁＋群內參考塊 id」對上同一列（各 run 吃同一份找字框，群組相同；不同就標「分組不同」）。
+列編號（頁上的 #N）＝每頁照第一欄 run 的計分群組順序 1、2、3…（`numberRows()`）。**三頁用同一套列編號**：四個模型頁、兩模型頁（`--ab`）在 `build()` 裡用它，
+修正對照頁經匯出的 `rowIndex(算分樣本根, run)` 用它（預設 run＝`DEFAULT_COLS` 第一欄），同一塊字在三頁是同一個 #N。
 總表欄：全部、排版字、手寫（`font=hand`）、對話框裡／外（`where`）、直書／橫書（`dir`）；每欄最低的加粗。
 
 **逐字標色**：參考與讀到的字都先正規化（`normalizeText`），Levenshtein 對齊；距離相同的對齊有好幾種時選**相同字最多**的那種
@@ -612,5 +638,50 @@ node yakuru\tools\manga-ocr-models\page_p33.js --set <ROOT>\p33-root [--out p33-
 頁 id 照資料分兩種寫——有列出來的頁（圖上還留著幾塊日文，目前 `sjp-A-yoroshiku`、`sjp-B-monologue`）與整頁要翻的字都是中文、沒有列出來的頁（目前 `sjp-C-title`、`sjp-D-sfx`），
 不寫成「`sjp-` 開頭的都不在表裡」。
 
+頁首標題下一行是入口：「只想比 manga-ocr 和 PaddleOCR-VL：看這一頁」連到 `../p33-read-ab/index.html`、「修正對照頁」連到 `../p33-reffix/index.html`（相對路徑，資料夾名寫死在 `AB_OUT`／`REFFIX_OUT`）。
+
 已知狀況（56 頁、`p33-root`）：52 頁、410 塊（找字沒框到 3；框互相套疊 4 塊，在 `cw-cheat-p00`、`cw-heian-p09`（2 塊）、`cw-keroro-p08`）、裁圖 424 張；
 4 頁沒有計分群組不列（`sjp-C-title`、`sjp-D-sfx`、`cw-kaito-p13`、`gg-monalisa-p10`）；22 塊沒有參考原文可比、不列不算分（21 塊在譯圖 `sjp-*`、1 塊是 `cw-keroro-p12` 被格框切掉的笑聲）；輸出約 11 MB。
+
+### 兩模型對照頁（`--ab`）
+
+給要在兩個模型之間選一個的人：只列兩個模型讀到的字（正規化後）不一樣的塊，每列多一欄「誰對」。
+
+```
+node yakuru\tools\manga-ocr-models\page_p33.js --set <ROOT>\p33-root --ab "manga-ocr=p33-mangaocr-best,PaddleOCR-VL=p33-paddlevl-best" [--out p33-read-ab] [--img-from p33-read] [--only new] [--py <python.exe>] [--no-images]
+```
+
+- **先產四個模型那頁**（`--img-from`，預設 `p33-read`）：裁圖不另存，直接引用 `../p33-read/crops/*.jpg`。產生時拿那頁的 `_job.json` 逐張核對裁圖範圍、尺寸、藍框與這次算的相同、檔案都在，不同就報錯（先重產那頁）。`--ab` 不能和 `--cols` 一起用，`--out` 不能等於 `--img-from`。
+- 輸出 `ROOT\out\p33-read-ab\`：`index.html`、`pages\*.jpg`（只有列出塊的頁的縮圖，只畫列出的塊：綠＝有一個模型對、紅＝兩個都有錯、灰＝不算）、`_job.json`（只有縮圖）、`_manifest.json`、`.p33-read-page`。列編號和四個模型那頁、修正對照頁同一塊相同（會跳號；這句寫在頁首「怎麼看」，一開始就看得到）。
+- 每列欄序：圖上的字 → 參考原文 → 模型甲 → 模型乙 → 誰對。兩個模型的格子和四個模型那頁同一塊的格子 HTML 完全相同（標色、形近字小註、錯幾個字）。
+- 誰對（`abVerdict`）：對＝正規化後和參考原文完全相同。`甲 對`／`乙 對`（綠）、`兩個都有錯`（紅；下面寫各錯幾個字與誰錯得少或「錯得一樣多」）、`不算（找字的問題）`（灰；框互相套疊、找字沒框到、分組不同，套疊列上方照原頁加黃底說明）。
+- 頁首：白話說明、統計（不一樣幾塊：甲對乙錯／乙對甲錯／兩個都錯〔誰錯得少〕／不算；一模一樣幾塊：都對／錯得一樣；找字沒框到幾塊）、整體數字表（讀錯比例：全部／排版字／對話框外／橫書，由 `analyze()` 算；
+  速度、下載大小、會讀的語言是寫死在 `AB_FIXED` 的固定文字，依短名對，頁上註明「在這台電腦量的」）、看法說明、連回四個模型那頁與修正對照頁。
+- 篩選：全部／只看甲對的／只看乙對的／只看兩個都有錯的／只看不算的；類型同四個模型那頁。手機 ≤ 760 px 每列是卡片（「誰對」在卡片最下面），不橫捲。
+
+現況（`p33-root`、manga-ocr vs PaddleOCR-VL）：410 塊裡不一樣 74 塊（manga-ocr 對 20、PaddleOCR-VL 對 27、兩個都錯 23〔manga-ocr 錯得少 13、PaddleOCR-VL 錯得少 8、一樣多 2〕、不算 4〔都是框互相套疊〕）；
+一模一樣 333 塊（都對 323、錯得一樣 10）；找字沒框到 3 塊。列出 31 頁、縮圖 31 張，約 4.7 MB。
+
+## 修正前後對照頁（page_reffix.js、page_reffix_crops.py）
+
+給使用者（不是工程師、可能用手機）自己比 P3-3 對參考答案改了什麼的靜態網頁。不跑模型，只讀參考答案與修正檔。
+
+```
+node yakuru\tools\manga-ocr-models\page_reffix.js --set <ROOT> [--before ref-before-p33-fix] [--fixes p33-reffix\applied] [--rows-set <ROOT>\p33-root] [--rows-run p33-mangaocr-best] [--out p33-reffix] [--py <python.exe>] [--no-images]
+```
+
+- `--set` 給樣本根 ROOT（不是 `p33-root`）。修前讀 `ROOT\<--before>\`、修後讀 `ROOT\ref\`、類型與理由讀 `ROOT\<--fixes>\*.json`。
+- 列哪些塊：修正檔裡 `changed:true` 的，加上修前修後 `box` 不同的（修框，自動找出）。類型：拿不準（`sure:false` 且修後有字）、改不計分（修後 `text` 是 null）、修框、確定；頁面依這個順序分組。
+  頁尾「另外看過、不用改的」＝修正檔裡 `changed` 不是 true 的條數（其中只補 `dir`／`note` 分類標記的另計）。
+- **三頁用同一套列編號**：每格標題是「頁 id #N」，N 由 `page_p33.js` 的 `rowIndex()` 算（`--rows-set` 預設 `<ROOT>\p33-root`、`--rows-run` 預設 `DEFAULT_COLS` 第一欄，和四個模型頁、兩模型頁相同）；
+  參考檔的區塊 id 另用小字「參考檔區塊 N」（多塊併成一列時寫是哪幾塊合起來）。那兩頁不列的塊（改成不計分、不用翻的字）寫「對照頁不列這一塊：原因」。
+  算分樣本根的參考檔和 `ref\` 的那塊字或框不同時印注意（先重建 `p33-root`）。頁首連回四個模型頁、兩模型頁（相對路徑），並寫回覆方式（「P3 報告」A8 留言，或對話裡說「頁名 #編號 應該怎麼寫」）。
+- 每格：類型、頁 id #N、作品名（`pages.json` 的 `work`）、參考檔區塊編號；原圖裁圖（框四周多留 30%、至少 12 px，顯示時短邊約 300 px、長邊最多 620 px、最多放大 8 倍，存顯示的 2 倍）；
+  修前／修後文字（逐字對齊用 `page_p33.js` 的 `align()`：改掉／改成＝黃底粗底線、加上＝綠底實線框、拿掉＝紅底虛線框）、「改了什麼」一行、白話理由。
+  白話理由寫在產生器的 `PLAIN_WHY`（`頁#塊` → 句子）；沒寫的用修正檔的 `why` 並印注意。
+- 修框的格：裁圖畫修前（紅虛線）與修後（綠實線）兩個框；框邊移動 ≥ 4 px 的那幾邊另裁一張「修改處再放大」（往框內多留 36 px 看得到被切的字）。文字欄寫「文字沒改」。
+- 輸出 `ROOT\out\<--out>\`：`index.html`、`img\*.jpg`、`_job.json`（給 `page_reffix_crops.py`）、`_manifest.json`、`.p33-reffix-page`（標記；重跑只刪清單上的檔，資料夾有東西卻沒標記 → 報錯不寫）。原圖不複製。
+- 開來看：直接開 `ROOT\out\p33-reffix\index.html`（圖都是相對路徑、不連網）；深色淺色跟系統，390 px 寬改成上下排、不橫捲。
+- 結束碼：0；1 Python 失敗或有注意（修後的字和修正檔不同、缺理由、字改了但修正檔沒有…，頁照寫）；2 參數錯。
+
+現況（2026-12-18）：19 格（拿不準 3、改不計分 1、修框 6、確定 9）、另外看過不用改 55 塊（其中 41 塊只補分類標記）、裁圖 26 張、約 1.4 MB。

@@ -2,11 +2,19 @@
 """參考原文修正檔 → 衍生樣本根（P3-3）。不改 <樣本根>/ref/。
 
     python -I -B reffix.py build --set <樣本根> --out p33-root [--fixes p33-reffix]
-    python -I -B reffix.py build --set <樣本根> --out p33-root-sure --only-sure   ← 只套 sure 不是 false 的（比修正的影響用）
+    python -I -B reffix.py build --set <樣本根> --out p33-root-orig --ref-dir ref-before-p33-fix --no-fixes
+    python -I -B reffix.py build --set <樣本根> --out p33-root-sure --ref-dir ref-before-p33-fix --fixes p33-reffix/applied --only-sure
+
+P3-3 的兩份修正（proof1、proof2）已於 2026-12-18 寫回 <樣本根>/ref/，修正檔搬到 p33-reffix/applied/，寫回前的 ref 在
+ref-before-p33-fix/。所以現在 p33-root＝ref 原樣（沒有待套的修正檔）；後兩行是 summary.js 表 7 用的「寫回前」與「寫回前＋只套確定的」。
+
+  --ref-dir  從 <樣本根>/<這個資料夾> 讀參考答案（預設 ref；只能是樣本根底下一層的資料夾名）
+  --no-fixes 不讀任何修正檔（ref 原樣）
+  --only-sure 只套 sure 不是 false 的（比修正的影響用）
 
 建 <樣本根>/<out>/：
   pages.json        複製
-  ref/              <樣本根>/ref/ 套用修正後的副本
+  ref/              <樣本根>/<ref-dir>/ 套用修正後的副本
   pages runs out raw 目錄連結（Windows junction，mklink /J；其他系統用 symlink）指回 <樣本根> 的同名資料夾
   _reffix.json      這次套了哪些、跳過哪些（以及為什麼）
   .p33-derived-root 標記檔：重建時用來確認這個資料夾是這支工具建的
@@ -188,17 +196,28 @@ def apply_fixes(refs, fixes, only_sure=False):
     return res
 
 
-def build(root, out_name, fixes_name='p33-reffix', only_sure=False):
+REF_DIR_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
+
+
+def build(root, out_name, fixes_name='p33-reffix', only_sure=False, ref_dir='ref'):
+    """fixes_name=None：不讀修正檔（ref 原樣）。ref_dir：參考答案資料夾（樣本根底下一層）。"""
     root = Path(root).resolve()
     if not NAME_RE.match(out_name):
         raise FixError(f'--out 要以 p33- 開頭、只用英數字與 . _ -（拿到 {out_name!r}）')
+    if not REF_DIR_RE.match(ref_dir) or ref_dir == out_name:
+        raise FixError(f'--ref-dir 要是樣本根底下一層的資料夾名、不能等於 --out（拿到 {ref_dir!r}）')
     if not (root / 'pages.json').is_file():
         raise FixError(f'找不到 {root / "pages.json"}')
+    src_ref = root / ref_dir
+    if not src_ref.is_dir() or is_link(src_ref):
+        raise FixError(f'找不到參考答案資料夾 {src_ref}（或它是連結）')
     dest = root / out_name
-    fixes = load_fixes(root / fixes_name)          # 先讀修正檔：格式錯就不動任何東西
+    fixes = load_fixes(root / fixes_name) if fixes_name else []   # 先讀修正檔：格式錯就不動任何東西
     refs = {}
-    for f in sorted((root / 'ref').glob('*.json')):
+    for f in sorted(src_ref.glob('*.json')):
         refs[f.stem] = read_json(f)
+    if not refs:
+        raise FixError(f'{src_ref} 裡沒有 .json')
     res = apply_fixes(refs, fixes, only_sure=only_sure)
     clear_derived(dest)
     dest.mkdir()
@@ -212,8 +231,8 @@ def build(root, out_name, fixes_name='p33-reffix', only_sure=False):
         if not target.is_dir():
             target.mkdir()   # 例如沒有 raw/ 的樣本根：建空資料夾讓連結有目標
         make_link(dest / name, target)
-    summary = {'root': str(root), 'fixDir': str(root / fixes_name), 'fixFiles': [f for f, _ in fixes],
-               'onlySure': bool(only_sure), **res}
+    summary = {'root': str(root), 'refDir': str(src_ref), 'fixDir': str(root / fixes_name) if fixes_name else None,
+               'fixFiles': [f for f, _ in fixes], 'onlySure': bool(only_sure), **res}
     (dest / '_reffix.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
     return dest, summary
 
@@ -224,16 +243,21 @@ def main(argv=None):
     b = sub.add_parser('build')
     b.add_argument('--set', required=True)
     b.add_argument('--out', default='p33-root')
-    b.add_argument('--fixes', default='p33-reffix', help='修正檔資料夾名稱（在樣本根底下）')
+    b.add_argument('--fixes', default='p33-reffix', help='修正檔資料夾（相對於樣本根，例：p33-reffix/applied）')
+    b.add_argument('--no-fixes', action='store_true', help='不讀任何修正檔（ref 原樣）')
+    b.add_argument('--ref-dir', default='ref', help='參考答案資料夾名稱（樣本根底下一層，預設 ref；例：ref-before-p33-fix）')
     b.add_argument('--only-sure', action='store_true',
                    help='只套 sure 不是 false 的修正（sure:false 的不套；比「參考原文修正的影響」用，例：--out p33-root-sure）')
     a = ap.parse_args(argv)
     try:
-        dest, s = build(a.set, a.out, a.fixes, only_sure=a.only_sure)
+        fixes = None if a.no_fixes else a.fixes
+        if fixes and (Path(fixes).is_absolute() or '..' in Path(fixes).parts):
+            raise FixError(f'--fixes 要是樣本根底下的相對路徑（拿到 {fixes!r}）')
+        dest, s = build(a.set, a.out, fixes, only_sure=a.only_sure, ref_dir=a.ref_dir)
     except FixError as e:
         print(f'錯誤：{e}', file=sys.stderr)
         return 1
-    print(f'建好 {dest}（修正檔 {len(s["fixFiles"])} 個：{", ".join(s["fixFiles"]) or "無"}）')
+    print(f'建好 {dest}（參考答案 {s["refDir"]}；修正檔 {len(s["fixFiles"])} 個：{", ".join(s["fixFiles"]) or "無"}）')
     print(f'套了 {len(s["applied"])} 條、跳過 {len(s["skipped"])} 條'
           + (f'、sure:false 不套 {len(s["excluded"])} 條（--only-sure）' if a.only_sure else ''))
     for x in s['skipped']:
