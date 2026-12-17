@@ -3,6 +3,7 @@
 - [capture-stream-cross-origin-video](/pitfalls/capture-stream-cross-origin-video.md) — 跨網域的 video 呼叫 captureStream() 會丟 SecurityError；把 crossOrigin 設成 anonymous 再重載在有簽名的 CDN 上一律失敗，網站收到錯誤還會清掉影片；可行做法是 fetch 整段下載成 blob 再換掉 src。
 - [cjk-font-fallback-japanese](/pitfalls/cjk-font-fallback-japanese.md) — 顯示日文的區塊要標 lang="ja" 並把日文字體排在中文字體前，否則漢字會用中文字形顯示
 - [dont-rewrite-llm-free-text-by-position](/pitfalls/dont-rewrite-llm-free-text-by-position.md) — 不要用程式按位置或形狀改寫模型回傳的自由文字：會把對的改壞還存進快取；要保證的內容讓模型放獨立欄位
+- [element-capture-frames](/pitfalls/element-capture-frames.md) — 分享分頁只拍指定元素（Element Capture）：目標要自成堆疊環境、沒重畫就不出格要自己製造重畫、新不新鮮看 captureTime、解除要用影格內容和當下視窗確認、只露出一部分時先裁成 canvas 再比、兩條擷取路不互相比對
 - [gpu-binary-first-run-compile-cache](/pitfalls/gpu-binary-first-run-compile-cache.md) — 顯示卡版程式在一台電腦第一次載入與推論要等驅動編譯運算核心，慢幾十倍、平常的逾時會誤判成裝壞了：看 ComputeCache 有沒有在寫入確認；安裝後用寬鬆期限暖機一次再標可用，暖機失敗不算安裝失敗；同機快取建好後重現不了
 - [heuristic-rules-under-adversarial-review](/pitfalls/heuristic-rules-under-adversarial-review.md) — 用規則猜的功能（切句、認縮寫、語言偵測）直接送對抗式審查不會收斂：送審前先定安全方向與已知不處理清單，請審查者只報清單外的與比修改前更差的，驗收用新舊版本差異比對；猜持續狀態用週期檢查、事件只當提早檢查的觸發
 - [icon-font-ligature-text-is-not-content](/pitfalls/icon-font-ligature-text-is-not-content.md) — 連字圖示字型的「字」是圖示名稱：翻譯或改寫它圖示就壞了；先看 class 再量字族，只略過直接帶字的那個元素
