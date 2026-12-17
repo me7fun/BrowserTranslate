@@ -207,11 +207,14 @@ node yakuru/tools/manga-compare/cli.js mark  --set <樣本根> --from <run> --ou
   計時：同一頁輪流量「只找一次」（讀圖解碼＋整頁前處理＋推論＋後處理，`msFull`）與「整頁＋切塊」（前者全部＋切圖＋切塊 batch 的前處理＋推論＋後處理＋換座標＋合併，`msFullTiles`），
   每輪先後對調、各取 `--repeat` 次中位數；`msAdd`＝兩者相減，`ms`＝`msFullTiles`。`_info.json` 記跑前跑後的 `nvidia-smi`（顯存、使用率）。
 - `add_pass.py`：base run 的框全留；候選（raw 裡指定類別、門檻、`--src`）依序丟掉：和 base 框交集 ≥ 候選面積 × `--max-overlap` 的（原本就框到了）、
-  把某個 base 框 ≥ `--contain` 包在裡面的（多半是同一段字的鬆框，或連旁邊的畫一起框；base 不動）、候選之間 NMS、
+  把某個 base 框 ≥ `--contain` 包在裡面的（base 不動；見下面「注意」）、候選之間 NMS、
   候選之間大小框套在一起（任一方向 ≥ `--contain`）的**小框**——同一段字只留一個框，小框多半只框到一部分（「第1話」的「話」、「スタスタ」的半邊、書背兩行的一行），
   分數常比整段高，所以不看分數、留大的。加進來的塊 `note:"add:<raw>"`；各規則丟幾個寫在 run.json 的 `dropped`。
   每頁 `ms`＝base 的 `ms`＋raw 的 `--ms-key`；`--ms-mode raw` 時直接取 raw 的 `--ms-key`（用 `msFullTiles`，整頁與切塊同一時段量的）。
   `--run` 已有檔案要 `--overwrite`、不能和 `--base` 同名。只用標準庫。
+  **注意**：「候選把 base 框包在裡面就丟」這條在定案的 run（`p32-free-best`）一次都沒觸發，只在組合 run 出現 4 例，其中 2 例丟掉的反而是比較完整的框
+  （`cw-hon-p05` 整句「to drink wine」、`cw-hon-p06` 招牌「古本十月堂」，留下的 base 框只框到一部分）；和「候選之間留大的」方向相反。
+  **接進產品前要重新決定**（例如只在候選比 base 框大很多倍時才丟），不要照搬。
 - `run_rapid_det.py`：RapidOCR 3.10.1 關掉讀字與方向分類，只跑 DBNet 文字行偵測（`cls:"line"`），再把字寬相近、間隙小、互相對齊的行用
   union-find 合成塊（`cls:"block"`，`dir` 取多數）。onnxruntime CPU。
 
@@ -270,11 +273,13 @@ copy <venv>\Lib\site-packages\rapidocr\models\PP-OCRv6_det_small.onnx  C:\Work\S
 - 時間（2026-12-17 晚；**機器在忙時量的，空機沒量**）：`run_ogkalu_tiles.py` 同一頁輪流量「只找一次」與「整頁＋切塊」（兩者都含讀圖解碼、前處理、推論、後處理；後者另含切圖與合併），
   每輪先後對調、每頁 3 次取中位數。切塊是一批 4 張 640×640，計算量約是整頁的 4 倍；讀圖、縮圖在 CPU 上做，CPU 忙時拖得更多。
 
-  | 量法 | 只找一次 | 整頁＋切塊 2×2 | 倍數 | 當時負載 |
+  | 量法 | 只找一次 | 整頁＋切塊 2×2 | 倍數 | 當時 GPU |
   |---|---|---|---|---|
-  | cuda，56 頁（raw `p32-tiles2x2-cuda-v2`） | 0.27 秒（p90 0.41） | 0.62 秒（p90 0.84） | 2.28 | 顯存已用 5.2 → 6.8 GB／12 GB、使用率 16–44%；CPU 負載 99% |
-  | cpu（torch），13 頁（raw `p32-tiles2x2-cpu-v2`） | 1.37 秒（p90 1.83） | 4.51 秒（p90 5.77） | 3.28（逐頁比的中位數 3.18） | CPU 負載 97 → 72% |
-  | cuda，切 2×1，56 頁（raw `p32-tiles2x1-cuda`，另一個時段） | 0.16 秒 | 0.31 秒 | 1.95 | CPU 負載 96–99% |
+  | cuda，56 頁（raw `p32-tiles2x2-cuda-v2`） | 0.27 秒（p90 0.41） | 0.62 秒（p90 0.84） | 2.28 | 顯存已用 5.2 → 6.8 GB／12 GB、使用率 16–44% |
+  | cpu（torch），13 頁（raw `p32-tiles2x2-cpu-v2`） | 1.37 秒（p90 1.83） | 4.51 秒（p90 5.77） | 3.28（逐頁比的中位數 3.18） | — |
+  | cuda，切 2×1，56 頁（raw `p32-tiles2x1-cuda`，另一個時段） | 0.16 秒 | 0.31 秒 | 1.95 | — |
+
+  三列量的時候機器都同時在跑別的工作（CPU 接近滿載；數值是當時人工看的，沒存進 `_info.json`）。
 
   - cpu 的 13 頁照頁面大小挑（548×799 到 2550×1261 各段都有：`sjp-C-title`、`cw-lucky-p05`、`cw-keroro-p12`、`cw-cheat-p08`、`cw-deaimon-p24`、`cw-heian-p09`、
     `gg-monalisa-p03`、`cw-harebare-p08`、`cw-kingyo-p26`、`cw-hon-p05`、`cw-kaito-p08`、`cw-mushoku4-p08`、`bw1-spread`）。

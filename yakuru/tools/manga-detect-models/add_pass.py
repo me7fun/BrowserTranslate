@@ -56,8 +56,9 @@ def select(cands, base_boxes, max_overlap, nms_iou, contain, min_side, stats=Non
         if sum(inter(b, x) for x in base_boxes) >= max_overlap * ar:
             st['overlapBase'] = st.get('overlapBase', 0) + 1
             continue
-        # 候選把某個 base 框整個包住（base 框 ≥ contain 在候選裡）：base 是整頁那次較可信的框，候選多半是
-        # 同一段字的鬆框或把它和旁邊別的東西框在一起 → 丟候選、base 不動
+        # 候選把某個 base 框 ≥ contain 包在裡面 → 丟候選、base 不動。注意：定案 run（p32-free-best）一次都沒觸發；
+        # 組合 run 出現 4 例，其中 2 例丟掉的反而是較完整的框（cw-hon-p05 整句、cw-hon-p06 招牌，base 只框到一部分），
+        # 和「候選之間留大的」方向相反。接進產品前要重新決定（例如只在候選比 base 大很多倍時才丟），不要照搬。
         if contain < 1 and any(inter(b, x) >= contain * area(x) for x in base_boxes if area(x) > 0):
             st['containsBase'] = st.get('containsBase', 0) + 1
             continue
