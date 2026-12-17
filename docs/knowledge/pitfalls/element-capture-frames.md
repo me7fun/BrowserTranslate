@@ -17,7 +17,7 @@ sources:
 - **影格**：串流送出來的一張畫面。
 - **`requestVideoFrameCallback`（rVFC）**：`<video>` 每收到新的一格就呼叫一次的回呼；第二個參數 `metadata` 帶 `captureTime`（這一格拍下的時刻）。
 
-整頁分享本身的坑（使用者手勢、分享列讓版面位移、擷取時藏起自己的東西）見 [overlay-on-third-party-images](/pitfalls/overlay-on-third-party-images.md) 第 4 節。
+整頁分享本身的坑（使用者手勢、分享列讓版面位移、擷取時藏起自己的東西）見 [overlay-on-third-party-images](/pitfalls/overlay-on-third-party-images.md) 第 4 節。為什麼跟讀改用只拍閱讀器容器、試過哪些路線、上線的限制，見 [tab-follow-element-capture](/decisions/tab-follow-element-capture.md)。
 
 ## 1. 目標不是堆疊環境就靜默不出格
 
