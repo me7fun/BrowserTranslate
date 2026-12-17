@@ -485,6 +485,33 @@ def note_cat(r):
     return 'unmarked'
 
 
+CJK_FONT_PATH = r'C:\Windows\Fonts\msjh.ttc'
+_font_cache = {}
+
+
+def _label_font(size=14):
+    """標籤用的中文字型；找不到就回 None（退回 cv2.putText，中文會變問號，印一次警告）。"""
+    if size not in _font_cache:
+        try:
+            from PIL import ImageFont
+            _font_cache[size] = ImageFont.truetype(CJK_FONT_PATH, size)
+        except Exception as ex:
+            print('警告：找不到中文字型 %s（%s），圖內標籤退回 cv2.putText' % (CJK_FONT_PATH, ex), file=sys.stderr, flush=True)
+            _font_cache[size] = None
+    return _font_cache[size]
+
+
+def _draw_label(head, lab):
+    font = _label_font()
+    if font is None:
+        cv2.putText(head, lab, (4, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1, cv2.LINE_AA)
+        return head
+    from PIL import ImageDraw
+    pim = Image.fromarray(head)
+    ImageDraw.Draw(pim).text((4, 2), lab, font=font, fill=(0, 0, 0))
+    return np.asarray(pim).copy()
+
+
 def crop_panel(imgs, box, labels, pad=24, scale_to=260):
     H, W = imgs[0].shape[:2]
     x1, y1, x2, y2 = (int(round(v)) for v in box)
@@ -495,7 +522,7 @@ def crop_panel(imgs, box, labels, pad=24, scale_to=260):
         c = np.ascontiguousarray(im[Y1:Y2, X1:X2])
         c = cv2.resize(c, (int((X2 - X1) * k), int((Y2 - Y1) * k)), interpolation=cv2.INTER_NEAREST)
         head = np.full((22, c.shape[1], 3), 255, np.uint8)
-        cv2.putText(head, lab, (4, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1, cv2.LINE_AA)
+        head = _draw_label(head, lab)
         panels.append(np.vstack([head, c]))
     gap = np.full((panels[0].shape[0], 8, 3), 200, np.uint8)
     row = []
@@ -723,7 +750,7 @@ def run(args, det):
                 ob = img.copy()
                 x1, y1, x2, y2 = (int(v) for v in rec['box'])
                 cv2.rectangle(ob, (x1, y1), (x2 - 1, y2 - 1), (0, 200, 0), 1)
-                c = crop_panel([ob, out_a, vb], rec['box'], ['orig', '(a) box fill', '(b) tight fill'])
+                c = crop_panel([ob, out_a, vb], rec['box'], ['原圖（綠框＝找字框）', '整框直接填', '收緊到墨跡再填'])
                 Image.fromarray(c).save(os.path.join(out_dir, 'crops', '%s_%d.png' % (pid, rec['boxId'])))
         n_b = sum(1 for rec in blocks_out if rec['page'] == pid)
         page_rows.append({'page': pid, 'set': p['set'], 'color': bool(is_color), 'w': W, 'h': H, 'blocks': n_b,
@@ -805,16 +832,16 @@ def summarize(blocks, page_rows, unmatched_boxed, det, cfg, skipped_free):
 
 GROUP_COLS = [('n', '塊數'), ('fill', '單色→填色'), ('fillPct', '單色 %'), ('inpaint', '要 inpaint'),
               ('inpaintMiss', 'inpaint 遮罩蓋不到 85% 字'), ('noglyph', '分不出字'),
-              ('aArtBlocks', '(a) 框內有畫面墨水 ≥10px 的塊'), ('aArtPx', '(a) 框內畫面墨水 px'),
-              ('aDamageBlocks', '(a) 參考塊外線條被蓋的塊'), ('aOutsideRefPx', '(a) 參考塊外墨水 px'),
-              ('aOutsideRefLinePx', '(a) 參考塊外線條 px'), ('aResidBlocks', '(a) 殘字塊'), ('aResidualPct', '(a) 殘字 %'),
-              ('bMovedArtPx', '(b) 動到畫面 px（斷言 0）'), ('bDamageBlocks', '(b) 參考塊外線條被改的塊'),
-              ('bOutsideRefPx', '(b) 參考塊外墨水 px'), ('bOutsideRefLinePx', '(b) 參考塊外線條 px'),
-              ('bResidualBlocks', '(b) 殘字塊'), ('bResidualPct', '(b) 殘字 %'),
+              ('aArtBlocks', '整框直接填：框內有畫面墨水 ≥10px 的塊'), ('aArtPx', '整框直接填：框內畫面墨水 px'),
+              ('aDamageBlocks', '整框直接填：參考塊外線條被蓋的塊'), ('aOutsideRefPx', '整框直接填：參考塊外墨水 px'),
+              ('aOutsideRefLinePx', '整框直接填：參考塊外線條 px'), ('aResidBlocks', '整框直接填：殘字塊'), ('aResidualPct', '整框直接填：殘字 %'),
+              ('bMovedArtPx', '收緊到墨跡再填：動到畫面 px（斷言 0）'), ('bDamageBlocks', '收緊到墨跡再填：參考塊外線條被改的塊'),
+              ('bOutsideRefPx', '收緊到墨跡再填：參考塊外墨水 px'), ('bOutsideRefLinePx', '收緊到墨跡再填：參考塊外線條 px'),
+              ('bResidualBlocks', '收緊到墨跡再填：殘字塊'), ('bResidualPct', '收緊到墨跡再填：殘字 %'),
               ('bubbleTouchOrCross', '框碰到／跨出 bubble 框'), ('bubbleNone', '沒有 bubble 框'), ('dark', '字比底亮')]
 
 PROB_NAMES = {'noglyph': '分不出字', 'inpaint': '底不是單色→要 inpaint', 'inpaint-miss': 'inpaint 遮罩蓋不到字',
-              'residual': '(b) 殘字', 'b-art': '(b) 參考塊外線條被改'}
+              'residual': '收緊到墨跡再填：殘字', 'b-art': '收緊到墨跡再填：參考塊外線條被改'}
 
 CSS = ('<style>body{font-family:system-ui,"Microsoft JhengHei",sans-serif;margin:16px;background:#fafafa;color:#222}'
        '.sc{overflow-x:auto;max-width:100%}table{border-collapse:collapse;font-size:13px;margin:6px 0}'
@@ -836,9 +863,13 @@ def write_html(out_dir, s):
          '<meta name="viewport" content="width=device-width,initial-scale=1"><title>P3-4 框內填色 %s</title>' % e(s['det']),
          CSS, '</head><body>', '<p><a href="../index.html">← 兩個來源對照</a></p>',
          '<h1>P3-4 框內字填色試驗：%s</h1>' % e(s['label']),
+         '<p><b>這頁在看什麼：</b>對話框裡的字用「填底色」擦，擦得乾不乾淨。每一列是一頁，由左到右固定三欄：'
+         '「原圖（綠框＝找字框）」→「整框直接填」→「收緊到墨跡再填」。要看：①字有沒有擦乾淨；②對話框的框線有沒有缺口；'
+         '③旁邊的畫有沒有被塗掉。壓在圖上的字、擬聲詞、招牌等不在這頁處理，還留著是正常的。</p>',
+         ('<p><b>【對照用（找字已定案用首選 ogkalu）】</b></p>' if s['det'] == 'ctd' else ''),
          '<p>找墨水時框先外擴 %d px。原圖疊框：綠＝當框內字處理、青＝text_free（框外一圈單色才填）、灰／橘＝沒處理的框、'
-         '藍細框＝模型的 bubble 框（只有 ogkalu 有）。(a)＝整個框長方形填色；(b)＝收緊到墨跡的填色，'
-         '洋紅半透明＝底不是單色、要交給 inpaint 的遮罩（本腳本不補）。殘字、參考塊外線條都用「離底色 40 以上的像素」量'
+         '藍細框＝模型的 bubble 框（只有 ogkalu 有）。「整框直接填」＝整個框長方形填底色；「收緊到墨跡再填」＝只擦字附近的墨跡；'
+         '洋紅＝底不是單色、改交給擦字模型補的範圍（本腳本不補）。殘字、參考塊外線條都用「離底色 40 以上的像素」量'
          '（含反鋸齒與淡的灰線），參考塊外擴 2px 收反鋸齒，伸出參考塊外的元件算畫面不計。</p>' % s['grow'],
          '<h2>彙總（框內字）</h2><div class="sc"><table><tr><th>群組</th>']
     h += ['<th>%s</th>' % e(lbl) for _, lbl in GROUP_COLS]
@@ -847,7 +878,7 @@ def write_html(out_dir, s):
         h.append('<tr><td class="l">%s</td>' % e(g) + ''.join('<td>%s</td>' % _cell(st[k]) for k, _ in GROUP_COLS) + '</tr>')
     h.append('</table></div>')
     t = s['timing']
-    h.append('<p>(b) 每頁耗時（CPU 單執行緒，只算分墨水＋填色）：中位數 %s ms、最大 %s ms、%d 頁共 %s ms。</p>'
+    h.append('<p>收緊到墨跡再填：每頁耗時（CPU 單執行緒，只算分墨水＋填色）：中位數 %s ms、最大 %s ms、%d 頁共 %s ms。</p>'
              % (t['msBMedian'], t['msBMax'], t['pages'], t['msBTotal']))
     if s['det'] == 'ogkalu':
         h.append('<p>text_free 對上 translate 的 %d 塊：框外一圈非墨水像素單色 %d 塊；再加「外圈墨水 &lt; %s%%」'
@@ -857,8 +888,8 @@ def write_html(out_dir, s):
         h.append('<p>參考答案標 free（壓在圖上）而沒處理的塊：%d。</p>' % s['skippedFreeRefs'])
     h.append('<p>參考答案標 boxed、卻沒有任何框當框內字處理的塊：%d。</p>' % len(s['unmatchedBoxedRefs']))
     h.append('<h2>有問題的塊（%d）</h2><div class="sc"><table><tr><th>頁</th><th>框</th><th>種類</th><th>問題</th>'
-             '<th>字比底亮</th><th>spread</th><th>(b) 殘字 %%</th><th>inpaint 蓋到 %%</th><th>(b) 參考塊外線條 px</th>'
-             '<th>(a) 殘字 %%</th><th>(a) 參考塊外線條 px</th><th>原文</th></tr>' % len(s['problems']))
+             '<th>字比底亮</th><th>spread</th><th>收緊到墨跡再填：殘字 %%</th><th>inpaint 蓋到 %%</th><th>收緊到墨跡再填：參考塊外線條 px</th>'
+             '<th>整框直接填：殘字 %%</th><th>整框直接填：參考塊外線條 px</th><th>原文</th></tr>' % len(s['problems']))
     for r in s['problems']:
         h.append('<tr><td class="l"><a href="#%s">%s</a></td><td>%d</td><td>%s</td><td class="l">%s</td>' % (
             e(r['page']), e(r['page']), r['boxId'], e(r['kind']), e('、'.join(PROB_NAMES[x] for x in r['problems'])))
@@ -867,27 +898,27 @@ def write_html(out_dir, s):
                      r['bOutsideRefLinePx'], r.get('aResidualPct'), r.get('aOutsideRefLinePx')))
                  + '<td class="l">%s</td></tr>' % e(r['refText'][:40]))
     h.append('</table></div>')
-    h.append('<h2>問題塊放大（原圖｜(a)｜(b)）</h2>')
+    h.append('<h2>問題塊放大（由左到右：原圖｜整框直接填｜收緊到墨跡再填）</h2>')
     for r in s['problems']:
         h.append('<div class="crop"><p>%s #%d：%s</p><img loading="lazy" src="crops/%s_%d.png" alt=""></div>' % (
             e(r['page']), r['boxId'], e('、'.join(PROB_NAMES[x] for x in r['problems'])), e(r['page']), r['boxId']))
-    h.append('<h2>(a) 整框填色蓋到參考塊外線條最多的 %d 塊（共 %d 塊）</h2>'
+    h.append('<h2>整框直接填：蓋到參考塊外線條最多的 %d 塊（共 %d 塊）</h2>'
              % (len(s['aDamageTop']), sum(1 for r in s['blocks'] if r['aDamage'])))
     for r in s['aDamageTop']:
-        h.append('<div class="crop"><p>%s #%d：(a) 蓋掉參考塊外線條 %d px（墨水 %d px）</p>'
+        h.append('<div class="crop"><p>%s #%d：整框直接填蓋掉參考塊外線條 %d px（墨水 %d px）</p>'
                  '<img loading="lazy" src="crops/%s_%d.png" alt=""></div>' % (
                      e(r['page']), r['boxId'], r['aOutsideRefLinePx'], r['aOutsideRefInkPx'], e(r['page']), r['boxId']))
-    h.append('<h2>(a) 整框填色殘字最多的 %d 塊（共 %d 塊）</h2>'
+    h.append('<h2>整框直接填：殘字最多的 %d 塊（共 %d 塊）</h2>'
              % (len(s['aResidTop']), sum(1 for r in s['blocks'] if r['aResid'])))
     for r in s['aResidTop']:
-        h.append('<div class="crop"><p>%s #%d：(a) 殘字 %s%%</p><img loading="lazy" src="crops/%s_%d.png" alt=""></div>' % (
+        h.append('<div class="crop"><p>%s #%d：整框直接填殘字 %s%%</p><img loading="lazy" src="crops/%s_%d.png" alt=""></div>' % (
             e(r['page']), r['boxId'], r['aResidualPct'], e(r['page']), r['boxId']))
     h.append('<h2>每頁</h2>')
     for pr in s['pages']:
         pid = e(pr['page'])
-        h.append('<div class="p" id="%s"><b>%s</b>（%s、%s、%d 塊、(b) %s ms）<div class="row">' % (
+        h.append('<div class="p" id="%s"><b>%s</b>（%s、%s、%d 塊、收緊到墨跡再填 %s ms）<div class="row">' % (
             pid, pid, e(pr['set']), 'color' if pr['color'] else 'bw', pr['blocks'], pr['msB']))
-        for suf, cap in (('o.jpg', '原圖＋模型的框'), ('a.png', '(a) 框整個填色'), ('b.png', '(b) 收緊到墨跡')):
+        for suf, cap in (('o.jpg', '原圖（綠框＝找字框）'), ('a.png', '整框直接填'), ('b.png', '收緊到墨跡再填（洋紅＝底不是單色、改交給擦字模型補的範圍）')):
             src = 'pages/%s_%s' % (pid, suf)
             h.append('<figure><a href="%s" target="_blank"><img loading="lazy" src="%s" alt=""></a>'
                      '<figcaption>%s</figcaption></figure>' % (src, src, cap))
@@ -898,9 +929,9 @@ def write_html(out_dir, s):
 
 
 TOP_ROWS = [('n', '框內字塊數'), ('fillPct', '單色→填色 %'), ('inpaint', '要 inpaint'), ('inpaintMiss', 'inpaint 遮罩蓋不到字'),
-            ('noglyph', '分不出字'), ('aDamageBlocks', '(a) 參考塊外線條被蓋的塊'), ('aResidBlocks', '(a) 殘字塊'),
-            ('aResidualPct', '(a) 殘字 %'), ('bMovedArtPx', '(b) 動到畫面 px（斷言 0）'),
-            ('bDamageBlocks', '(b) 參考塊外線條被改的塊'), ('bResidualBlocks', '(b) 殘字塊'), ('bResidualPct', '(b) 殘字 %'),
+            ('noglyph', '分不出字'), ('aDamageBlocks', '整框直接填：參考塊外線條被蓋的塊'), ('aResidBlocks', '整框直接填：殘字塊'),
+            ('aResidualPct', '整框直接填：殘字 %'), ('bMovedArtPx', '收緊到墨跡再填：動到畫面 px（斷言 0）'),
+            ('bDamageBlocks', '收緊到墨跡再填：參考塊外線條被改的塊'), ('bResidualBlocks', '收緊到墨跡再填：殘字塊'), ('bResidualPct', '收緊到墨跡再填：殘字 %'),
             ('dark', '字比底亮')]
 
 
@@ -908,7 +939,11 @@ def write_top(out_root, sums):
     e = html.escape
     h = ['<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">',
          '<meta name="viewport" content="width=device-width,initial-scale=1"><title>P3-4 框內填色對照</title>', CSS,
-         '</head><body><h1>P3-4 框內字填色：兩個找字來源對照</h1><ul>']
+         '</head><body><h1>P3-4 框內字填色：兩個找字來源對照</h1>',
+         '<p>這頁在看對話框裡的字用「填底色」擦得乾不乾淨。進去每個來源的頁面，每列是一頁，由左到右固定三欄：'
+         '「原圖（綠框＝找字框）」→「整框直接填」→「收緊到墨跡再填」；要看字有沒有擦乾淨、對話框的框線有沒有缺口、旁邊的畫有沒有被塗掉。'
+         '壓在圖上的字、擬聲詞、招牌等不在這處理，還留著是正常的。表格的「整框直接填」「收緊到墨跡再填」就是這兩種做法的數字；'
+         'ctd 那份是對照用（找字已定案用首選 ogkalu）。</p><ul>']
     for s in sums:
         h.append('<li><a href="%s/index.html">%s</a>（框外擴 %d px 找墨水）</li>' % (e(s['det']), e(s['label']), s['grow']))
     h.append('</ul>')
@@ -920,7 +955,7 @@ def write_top(out_root, sums):
                 '<td>%s</td>' % _cell(s['groups'].get(g, {}).get(k)) for s in sums)))
         h.append('</table></div>')
     h.append('<div class="sc"><table><tr><th>項目</th>%s</tr>' % ''.join('<th>%s</th>' % e(s['det']) for s in sums))
-    h.append('<tr><td class="l">(b) 每頁中位數 ms</td>%s</tr>' % ''.join('<td>%s</td>' % s['timing']['msBMedian'] for s in sums))
+    h.append('<tr><td class="l">收緊到墨跡再填：每頁中位數 ms</td>%s</tr>' % ''.join('<td>%s</td>' % s['timing']['msBMedian'] for s in sums))
     h.append('<tr><td class="l">有問題的塊</td>%s</tr>' % ''.join('<td>%d</td>' % len(s['problems']) for s in sums))
     h.append('<tr><td class="l">boxed 參考塊沒被處理</td>%s</tr>' % ''.join(
         '<td>%d</td>' % len(s['unmatchedBoxedRefs']) for s in sums))
