@@ -8,7 +8,7 @@ sources:
   - plans/yakuru-tab-element-capture.md
   - plans/yakuru-page-follow.md
   - plans/done/yakuru-tab-capture.md
-  - plans/yakuru-follow-tab-quiet.md（學 DOM 變動那條路線的計畫與否決理由；沒進 git，只在本機 worktree manga-two-stage）
+  - plans/done/yakuru-follow-tab-quiet.md（學 DOM 變動那條路線的計畫與否決理由）
   - main 上這條路線的第一筆與最後一筆 commit：11e800c、f459eb3
   - 實機驗收：少年ジャンプ＋閱讀器，自己啟動的 Edge 159，腳本注入頁面主世界、假伺服器回假譯圖，Windows 視窗截圖逐張看
   - 使用者在自己的 Edge＋Tampermonkey 實際使用的回報
