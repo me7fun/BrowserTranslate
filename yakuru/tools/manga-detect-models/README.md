@@ -11,6 +11,7 @@
 |---|---|
 | `run_ogkalu.py` | 首選模型 ogkalu/comic-text-and-bubble-detector（RT-DETR v2）：寫 `raw/<名稱>/` |
 | `make_run.py` | 純轉檔（不跑模型，各模型共用）：`raw/<名稱>/` → manga-compare 的 `runs/<run>/` |
+| `tighten.py` | 把一個 run 的框收緊到字的墨跡外框，寫成新的 run（見該小節） |
 | `run_ctd.py` | 次選模型（另寫，見該小節） |
 | `refkit.py` | 做參考答案的輔助工具（另寫，見該小節） |
 
@@ -157,6 +158,27 @@ set PY=C:\Work\SideProject\yakuru-image-samples\manga-local-venv\Scripts\python.
 node yakuru/tools/manga-compare/cli.js score --set <樣本根> --runs current-detect,<run> --only old10
 node yakuru/tools/manga-compare/cli.js mark  --set <樣本根> --from <run> --out <名稱> --only old10 --python %PY%
 ```
+
+## tighten.py（把框收緊到墨跡）
+
+首選的框常連對話框留白一起框（面積中位數約參考框的 1.6 倍），和貼字的模型比「框得準不準」不公平；
+這支只看原圖，把每個框縮到框內字的筆畫外圍，新框一定在原框內、不跑模型。
+
+```
+%PY% tighten.py --set <樣本根> --src ogkalu-t04 --run ogkalu-t04-tight [--only <set>] [--overwrite]
+                [--margin 3] [--diff 80] [--bg-min 0.5] [--near-gap 0.5] [--big-char 2.0] …
+```
+
+- 做法寫在檔頭：框內取像素最多的那一階灰階當底色（黑底白字一樣處理）→ 和底色差 ≥ `--diff` 的是墨跡 → 8 連通找塊，
+  丟掉碰框邊的長細線（對話框外框）、碰框邊又比字大很多的塊、離字太遠或在字的範圍斜角外側的碰邊小塊（對話框四角的弧、黑底的角）、
+  把字圍在裡面的細圈 → 剩下的塊取外接矩形，四邊留 `--margin` px。振假名、標點是不碰框邊的小塊，會留著。
+- 收不出可靠結果就保留原框，`note` 寫 `kept:原因`：框太小、底色不均（`uneven-bg`：字壓在畫或網點上）、沒有墨跡、收完太小。
+  丟掉的線或大塊伸進字的範圍裡（畫的線條和字黏在一起）時，它碰到的那幾邊不收（`note` 的 `hold=LTRB`），寧可鬆也不切到字。
+- 輸出格式同來源 run，每塊多 `boxBefore`（原框）與 `note`；每頁多 `tightenMs`，`ms`＝來源 `ms`＋收緊耗時（不含讀圖，見 run.json 的 `msNote`）。
+- `--run` 已有檔案時不寫，要加 `--overwrite`（只蓋這次處理的頁與 run.json），避免蓋到別人在用的 run；`--run` 不能和 `--src` 一樣。
+- 56 頁的結果（`ogkalu-t04` → `ogkalu-t04-tight`）：找到 422／438 不變；框面積／參考框面積的中位數 1.63 → 1.09（次選 1.05）；
+  多框 10 → 1；474 個框裡 29 個因底色不均保留原框、27 個有幾邊不收；收緊每頁約 30 ms（CPU）。
+- 收不好的類型：字壓在畫或網點上（整個保留原框）；畫的線條穿過字或貼著字的那一側（不收）；模型自己的框就切到字時（例如很長的破折號），收緊救不回來。
 
 ## run_ctd.py（次選：comic-text-detector）
 
