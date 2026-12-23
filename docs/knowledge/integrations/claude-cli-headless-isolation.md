@@ -2,7 +2,7 @@
 type: Guide
 title: 由程式呼叫 claude -p 要帶整組隔離旗標並自檢
 description: 不隔離的話，使用者平常的 Claude Code 設定（略過權限確認、全部工具、外掛）會被帶進程式啟動的 claude；要整組旗標一起用，並在啟動時驗證工具清單是空的。
-tags: [claude-cli, headless, isolation, security, windows, thinking, json-schema, output-format, image-input, latency, prompt-cache]
+tags: [claude-cli, headless, isolation, security, windows, thinking, effort, haiku, json-schema, output-format, image-input, latency, prompt-cache]
 status: stable
 sources:
   - plans/done/imt-lite-m1.md
@@ -56,7 +56,8 @@ sources:
 `claude -p` 預設會開延伸思考：模型先想一段才輸出。做翻譯這類「照著轉換」的工作時，這段思考會讓同一批內容的耗時與用量多出好幾倍，而且每次長短不一。
 
 - 症狀容易誤判：看起來像「一批送太多所以逾時」，往縮小批次的方向查會查不出來。先看輸出用量是不是異常大、每次差很多。
-- 關法：啟動子行程時帶環境變數 `MAX_THINKING_TOKENS=0`。
+- 關法：啟動子行程時帶環境變數 `MAX_THINKING_TOKENS=0`。**Haiku 5.5 不理這個變數**，要改帶 `--effort low` 才關得掉；不會報錯，只會變慢（例：同一批網頁段落 6.7 秒，帶了 2.7 秒）。
+- 換型號或升級 CLI 後，看結果裡 `usage.output_tokens_details.thinking_tokens` 是不是 0，確認真的關掉了；不要只確認參數有帶。
 - 影響因模型而異，小模型差距大、大模型差距小（例：同一批網頁段落用 Haiku，開著 22–47 秒、關掉 6–7 秒；字幕用 Sonnet 只快約兩成）。新用途要自己量一次，不要直接套別的用途的結論。
 - 關掉對品質的影響要另外比，量速度時只能確認輸出完整，看不出好壞。量大、要快的用途預設關；重品質的用途先留著開，做成使用者能切的設定。
 - 開與關要用不同的快取鍵，否則切換後拿到的是另一種設定翻的舊結果。
