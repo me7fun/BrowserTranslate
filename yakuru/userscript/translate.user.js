@@ -12575,6 +12575,20 @@ function startImage(diag, loaderHost) {
     if (playerOpen) { clearAll('player'); followEnd('off'); }
   }
 
+  function onSaved() {
+    const next = { ...imageCacheView(readStored(SETTINGS_CACHE_KEY, '')), timeoutMs: view.timeoutMs };
+    if (toJson(next) === toJson(view)) return;
+    view = next;
+    const off = view.enabled === false || siteDisabled(location.hostname, view.disabledSites);
+    if (off || view.follow === false) followEnd('off');
+    for (const ent of [...ents.values()]) {
+      if (off && ent.phase === 'idle') {
+        if (hovered === ent.img) hovered = null;
+        drop(ent, 'setting');
+      } else label(ent);
+    }
+  }
+
   function scratch(w, h) {
     const c = doc.createElement('canvas');
     c.width = w;
@@ -14353,6 +14367,7 @@ function startImage(diag, loaderHost) {
   listen(win, 'popstate', navCheck);
   listen(doc, 'fullscreenchange', () => { if (doc.fullscreenElement) { clearAll('fullscreen'); tabStop('fullscreen'); followEnd('off'); } });
   listen(win, 'keydown', onPageKey, true);
+  watchSettings(g(onSaved, 'img-saved'));
 
   return {
     isDead: () => dead,
@@ -21273,6 +21288,16 @@ function startSelection(diag, loaderHost, web) {
     });
   }
 
+  function onSaved() {
+    const next = { ...selectionCacheView(readStored(SETTINGS_CACHE_KEY, '')), timeoutMs: cacheView.timeoutMs };
+    if (toJson(next) === toJson(cacheView)) return;
+    cacheView = next;
+    recheckDone = false;
+    if (cacheView.trigger !== 'hover') clearHover();
+    applyLang();
+    if (phase === 'icon' && selectionSiteReason(location.hostname, cacheView)) closeAll('setting');
+  }
+
   function activate(source) {
     if (!pending || !ensureHost()) return;
     homeFor(pending.anchor);
@@ -21597,6 +21622,7 @@ function startSelection(diag, loaderHost, web) {
     listen(win, 'hashchange', onNavEvent);
     listen(doc, 'selectionchange', onSelectionChange);
     listen(doc, 'fullscreenchange', onFullscreen);
+    watchSettings(g(onSaved, 'sel-saved'));
   }
 
   return {
