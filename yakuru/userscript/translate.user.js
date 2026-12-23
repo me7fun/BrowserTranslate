@@ -8291,6 +8291,8 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
   let view = null;
+  let nextView = null;
+  let ownMark = '';
   let renderEpoch = 0;
   let settingsIssue = null;
   let settingsRetryMode = null;
@@ -8518,6 +8520,10 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
 
   function newGeneration(reason) {
     const old = S;
+    if (nextView) {
+      view = { ...view, ...nextView };
+      nextView = null;
+    }
     if (abortGlossary(old)) diag('glossary-abort', { gen: old.gen, why: reason });
     abortFirstLines(old, reason);
     if (old.scheduler) old.scheduler.stop();
@@ -9160,6 +9166,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       return;
     }
     settingsInFlight = true;
+    const stamp = settingsStampNow();
     gmRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, 'settings', (r) => {
       settingsInFlight = false;
       const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
@@ -9168,8 +9175,28 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         return;
       }
       storeSettingsCache(r.json.settings);
+      ownMark = settingsMark(stamp, String(safeGet(SETTINGS_CACHE_KEY, '')));
       onSettingsView(settingsView(r.json.settings), r.status, why);
     });
+  }
+
+  const reloadSettings = createSettingsReload({
+    target: () => (view ? 'pv' : null),
+    get: (cb) => gmRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, 'settings', cb),
+    use: (settings) => {
+      const { targetLang, concurrency, skipIfTargetLang, uiLang: ui, displayMode, translationOrder, offsetMs, bottomPercent, translation, source } = settingsView(settings);
+      view = { ...view, uiLang: ui, displayMode, translationOrder, offsetMs, bottomPercent, translation, source };
+      nextView = { targetLang, concurrency, skipIfTargetLang };
+      renderEpoch++;
+      diag('settings-applied', { gen: S.gen });
+      refresh();
+    },
+  });
+
+  function onSaved(changed) {
+    if (changed && settingsMarkNow() === ownMark) return false;
+    if (!view && !settingsInFlight) { loadSettings('saved'); return false; }
+    return reloadSettings(changed);
   }
 
   function settingsFailed(out, status, failure, credHash, why) {
@@ -10187,6 +10214,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (document.readyState !== 'loading') scanDom();
     scheduleScan();
     loadSettings('start');
+    watchSettings(guard(onSaved, 'settings-saved'));
   }, 'init')();
 
   const started = (fetchHooked || hookError === 'fetch-missing') && !life.isDead();
@@ -10225,6 +10253,7 @@ function startLive(diag, loaderHost) {
   const stored = (k, d) => { try { return GM_getValue(k, d); } catch (_) { return d; } };
   const mk = (tag, cls, parent) => { const e = doc.createElement(tag); if (cls) e.className = cls; return parent ? parent.appendChild(e) : e; };
   let view = liveCacheView(stored(SETTINGS_CACHE_KEY, ''));
+  let ownMark = '';
   let dead = false;
   let on = false;
   let run = null;
@@ -10655,6 +10684,7 @@ function startLive(diag, loaderHost) {
       mode: 'live', vodOk: null, capturing: false, seg: 0, rollSeg: -1, view: 'roll', jumped: false, lastT: null, segT1: 0, segRate: 1,
       pend: [], log: noProto(), cutSeg: null, needStart: false, notice: null, behindSeg: -1, inAd: false, resetSeq: 0 };
     run = x;
+    const stamp = settingsStampNow();
     return req('/api/settings', null, (r) => {
       if (run !== x) return undefined;
       if (site.id(true) !== id) return off('nav');
@@ -10662,12 +10692,31 @@ function startLive(diag, loaderHost) {
       if (!out.ok) return off('settings', out.issue);
       view = liveSettingsView(r.json.settings);
       storeSettingsCache(r.json.settings);
+      ownMark = settingsMark(stamp, String(stored(SETTINGS_CACHE_KEY, '')));
+      x.loaded = true;
       if (!view.known) return off('settings', 'serverOutdated');
       if (!view.enabled || siteDisabled(location.hostname, view.disabledSites)) return off('settings', 'liveOff');
       if (sc && sc !== view.shortcut) return off('settings');
       x.wantInterim = liveWantsInterim(r.json.settings);
       return capture(x);
     });
+  }
+
+  const reloadSettings = createSettingsReload({
+    target: () => (run ? (run.loaded ? run : null) : undefined),
+    get: (cb) => req('/api/settings', null, cb),
+    use: (settings, x) => {
+      const { uiLang, displayMode, translation, source, displayLines } = liveSettingsView(settings);
+      view = { ...view, uiLang, displayMode, translation, source, displayLines };
+      x.lines = x.lines.slice(-displayLines);
+      diag('live-settings', { saved: true });
+      if (hostEl && x.video) render(x);
+    },
+  });
+
+  function onSaved(changed) {
+    if (changed && settingsMarkNow() === ownMark) return false;
+    return reloadSettings(changed);
   }
 
   function capture(x) {
@@ -11540,6 +11589,7 @@ function startLive(diag, loaderHost) {
     doc.addEventListener('playing', look, true);
     look();
   }
+  watchSettings(g(onSaved, 'live-saved'));
   // 名稱（D3 a；plans/yakuru-twitch-vod.md D1 a）：選單在 YouTube、Twitch 與其他網站都是「直播／影片語音字幕」；面板那一列照模式
   const rowKey = () => {
     if (tw) return (run && run.mode === 'vod') || site.vodPage() ? 'vodTitle' : 'liveTitle';

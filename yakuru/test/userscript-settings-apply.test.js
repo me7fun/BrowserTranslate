@@ -25,6 +25,7 @@ function store(env, settings, stamp = true) {
 const look = (env) => {
   const d = env.dom.document;
   if (d.fire) d.fire('visibilitychange');
+  else if (d.listeners) for (const fn of [...(d.listeners.visibilitychange || [])]) fn({ type: 'visibilitychange' });
   else for (const l of [...d.ls]) if (l.type === 'visibilitychange') l.fn({ type: 'visibilitychange' });
 };
 const turnVisible = (env) => { env.dom.document.visibilityState = 'visible'; look(env); };
@@ -664,4 +665,207 @@ test('網頁翻譯：跟隨的框架——最上層存檔改四項 → 框架與
     if (what === '目標語言') assert.equal(frame.syncs()[frame.syncs().length - 1].body.targetLang, 'ja');
     for (const e of [top, frame]) noErr(e);
   }
+});
+
+const PV = toolsOf('userscript-browser.test.js', ['makeEnv', 'reply', 'settle', 'SETTINGS', 'openPlaying', 'layerOf', 'SAMPLE', 'SAMPLE_B', 'trOf', 'okReply', 'urlOf', 'statusOf', 'MANY']);
+const PV_KEY = 'c'.repeat(64);
+const pvNew = (body = PV.SAMPLE, gm = {}) => PV.makeEnv({
+  href: 'https://www.primevideo.com/detail/xyz', gmStore: { serverOrigin: 'http://127.0.0.1:9123', token: PV_KEY, ...gm },
+  pageFetch: async (input) => new Response(PV.urlOf(input).includes('/b.ttml2') ? PV.SAMPLE_B : body, { status: 200 }),
+});
+const pvReads = (env) => env.requests.filter((r) => r.path === '/api/settings');
+const pvSent = (env) => env.requests.filter((r) => r.path !== '/api/settings').length + env.tickets.reqs.length;
+const pvLines = (env) => PV.layerOf(env).stack.querySelectorAll('div').filter((d) => d.className === 'line')
+  .map((l) => [l.textContent, l.style.fontSize, l.children[0].style.color, l.children[0].style.backgroundColor]);
+const pvSettings = (general, subtitles) => PV.SETTINGS(PV_KEY, { general, subtitles });
+const pvOn = async (body) => {
+  const env = pvNew(body);
+  const { video } = await PV.openPlaying(env, PV_KEY);
+  await (await env.win.fetch('https://h.example/a.ttml2')).text();
+  await PV.settle(env);
+  for (const r of PV.trOf(env)) PV.okReply(r);
+  video.currentTime = 3.5;
+  video.dispatch('timeupdate');
+  await PV.settle(env);
+  turnVisible(env);
+  return { env, video };
+};
+const BIG = { translation: { fontPercent: 150, color: '#ffff00', bgOpacity: 20 }, source: { fontPercent: 120, color: '#00ff00', bgOpacity: 0 } };
+
+test('Prime Video：存檔後字級、顏色、底色、位置、順序、雙語、時間差立刻換；0 翻譯請求；只有戳記變（快照裡沒有樣式）也套', async () => {
+  const { env } = await pvOn();
+  assert.equal(pvReads(env).length, 1, '自己寫的快照不觸發重讀');
+  const n = pvSent(env);
+  const before = pvLines(env);
+  assert.equal(before.length, 2);
+  const lay = () => env.by('layer').filter((d) => d.data.action === 'layout').pop().data;
+  const bottom = lay().bottomPx;
+  const step = async (s, stamp) => {
+    store(env, s.settings, stamp);
+    look(env);
+    const r = pvReads(env);
+    PV.reply(r[r.length - 1], 200, s);
+    await PV.settle(env);
+  };
+  await step(pvSettings({}, BIG));
+  assert.deepEqual(pvLines(env).map((l) => l[2]), ['#ffff00', '#00ff00']);
+  assert.ok(parseFloat(pvLines(env)[0][1]) > parseFloat(before[0][1]));
+  await step(pvSettings({ translationOrder: 'source-first' }, { ...BIG, bottomPercent: 25 }));
+  assert.deepEqual(pvLines(env).map((l) => l[2]), ['#00ff00', '#ffff00']);
+  assert.ok(lay().bottomPx > bottom);
+  await step(pvSettings({ displayMode: 'translation' }, BIG));
+  assert.equal(pvLines(env).length, 1);
+  await step(pvSettings({}, { offsetMs: 9000 }));
+  assert.equal(pvLines(env).length, 0, '時間差往後 9 秒：這個時間沒有字幕');
+  assert.equal(pvSent(env), n);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('Prime Video：目標語言、已是目標語言就不翻、同時送出數——存檔後這一份字幕照舊，換字幕軌才用新的', async () => {
+  const { env } = await pvOn();
+  const n = pvSent(env);
+  const before = pvLines(env);
+  const next = pvSettings({ targetLang: 'en' });
+  store(env, next.settings);
+  look(env);
+  PV.reply(pvReads(env)[1], 200, next);
+  await PV.settle(env);
+  assert.deepEqual(pvLines(env), before);
+  assert.equal(pvSent(env), n);
+  await (await env.win.fetch('https://h.example/b.ttml2')).text();
+  await PV.settle(env);
+  assert.equal(PV.trOf(env).pop().body.targetLang, 'en');
+  const skip = pvSettings({ targetLang: 'ja' });
+  store(env, skip.settings);
+  look(env);
+  PV.reply(pvReads(env)[2], 200, skip);
+  await PV.settle(env);
+  const m = pvSent(env);
+  await (await env.win.fetch('https://h.example/a.ttml2')).text();
+  await PV.settle(env);
+  assert.equal(env.by('session-new').pop().data.skipped, true, '日文字幕、目標改成日文：這一份不翻');
+  assert.equal(pvSent(env), m);
+  assert.deepEqual(env.by('error'), []);
+});
+
+test('Prime Video：讀失敗後會再試；途中又存檔 → 舊回應不套；設定還沒讀到時存檔 → 讀到最新的才用', async () => {
+  const { env } = await pvOn();
+  const good = pvSettings({}, BIG);
+  store(env, good.settings);
+  look(env);
+  PV.reply(pvReads(env)[1], 500, {});
+  await PV.settle(env);
+  assert.deepEqual(pvLines(env).map((l) => l[2]), ['#ffffff', '#d0d0d0']);
+  env.clock.runTimers(2000);
+  assert.equal(pvReads(env).length, 3, '2 秒後自己再試');
+  store(env, pvSettings({ displayMode: 'translation' }, BIG).settings);
+  look(env);
+  assert.equal(pvReads(env).length, 3, '同時最多一個');
+  PV.reply(pvReads(env)[2], 200, good);
+  await PV.settle(env);
+  assert.equal(pvLines(env)[0][2], '#ffffff', '舊回應不套');
+  PV.reply(pvReads(env)[3], 200, pvSettings({ displayMode: 'translation' }, BIG));
+  await PV.settle(env);
+  assert.deepEqual(pvLines(env).map((l) => l[2]), ['#ffff00']);
+
+  const early = pvNew();
+  turnVisible(early);
+  store(early, pvSettings({ targetLang: 'en' }, BIG).settings);
+  look(early);
+  assert.equal(pvReads(early).length, 1);
+  PV.reply(pvReads(early)[0], 200, pvSettings());
+  look(early);
+  assert.equal(pvReads(early).length, 2, '第一次的回應是存檔前的：再讀一次');
+  assert.deepEqual(early.by('error'), []);
+
+  const lost = pvNew();
+  turnVisible(lost);
+  PV.reply(pvReads(lost)[0], 500, {});
+  store(lost, pvSettings().settings);
+  look(lost);
+  PV.reply(pvReads(lost)[1], 200, pvSettings());
+  assert.deepEqual(lost.by('settings-loaded').map((d) => [d.data.ok, d.data.why]), [[false, 'start'], [true, 'saved']]);
+});
+
+const LIVE = toolsOf('userscript-live.test.js', ['makeEnv', 'reply', 'settle', 'paired', 'SETTINGS', 'turnOn', 'last', 'pollReply', 'cues', 'find', 'shadow', 'key', 'POLL', 'START', 'CHUNK', 'hostEl']);
+const lItem = (id, dst) => ({ id, src: `ことば${id}`, dst, lang: 'ja', skipped: false, error: null, audioMs: 800 });
+const lReads = (env) => env.requests.filter((r) => r.path === '/api/settings');
+const lSettings = (live, general, subtitles) => { const s = LIVE.SETTINGS(live, general); if (subtitles) s.settings.subtitles = subtitles; return s; };
+const liveOn = async () => {
+  const env = LIVE.makeEnv({ gmStore: LIVE.paired() });
+  turnVisible(env);
+  await LIVE.turnOn(env);
+  LIVE.reply(LIVE.last(env, LIVE.POLL), 200, LIVE.pollReply('ready', 3, [lItem(1, '甲甲'), lItem(2, '乙乙'), lItem(3, '丙丙')]));
+  await LIVE.settle(env);
+  look(env);
+  return env;
+};
+const lColors = (env) => LIVE.find(LIVE.shadow(env), 'cue').map((c) => c.children.map((l) => l.children[0].style.getPropertyValue('color')));
+
+test('語音字幕：開著時存檔 → 樣式、雙語、行數立刻重畫，不重開、不送翻譯；語言下次開啟才換；沒在跑就不讀', async () => {
+  const env = await liveOn();
+  assert.equal(lReads(env).length, 1, '自己寫的快照不觸發重讀');
+  assert.deepEqual(lColors(env), [['#d0d0d0', '#ffffff'], ['#d0d0d0', '#ffffff'], ['#d0d0d0', '#ffffff']]);
+  const others = () => env.requests.filter((r) => r.path !== '/api/settings').length;
+  const n = others();
+  const next = lSettings({ displayLines: 2 }, { displayMode: 'translation', targetLang: 'ko' }, BIG);
+  store(env, next.settings);
+  look(env);
+  LIVE.reply(lReads(env)[1], 200, next);
+  await LIVE.settle(env, 1);
+  assert.deepEqual(lColors(env), [['#ffff00'], ['#ffff00']]);
+  assert.deepEqual(LIVE.cues(env).map((c) => c[0]), [{ text: '乙乙', lang: 'zh-Hant-TW' }, { text: '丙丙', lang: 'zh-Hant-TW' }]);
+  assert.equal(env.requests.filter((r) => r.path === LIVE.START).length, 1);
+  assert.ok(others() - n <= 1, '只有照常的取件');
+  assert.equal(env.requests.filter((r) => r.path === LIVE.CHUNK).length, 0);
+  LIVE.key(env);
+  await LIVE.settle(env);
+  const m = lReads(env).length;
+  store(env, lSettings().settings);
+  look(env);
+  assert.equal(lReads(env).length, m);
+  const st = await LIVE.turnOn(env, { settings: next });
+  assert.equal(st.body.targetLang, 'ko');
+  assert.deepEqual(env.by('live-error'), []);
+});
+
+test('語音字幕：讀設定途中關掉再開 → 上一次的回應不套；開啟中（設定還沒讀到）存檔 → 開好後再讀一次；讀失敗會再試', async () => {
+  const env = await liveOn();
+  const next = lSettings({}, {}, BIG);
+  store(env, next.settings);
+  look(env);
+  const late = lReads(env)[1];
+  LIVE.key(env);
+  await LIVE.settle(env);
+  LIVE.key(env);
+  LIVE.reply(late, 200, lSettings({}, { displayMode: 'translation' }, BIG));
+  await LIVE.settle(env, 1);
+  assert.equal(env.by('live-settings').length, 0, '舊的那次不套');
+  store(env, next.settings);
+  look(env);
+  const start = LIVE.last(env, '/api/settings');
+  LIVE.reply(start, 200, lSettings());
+  await LIVE.settle(env, 1);
+  look(env);
+  const again = LIVE.last(env, '/api/settings');
+  assert.ok(again && again !== start);
+  LIVE.reply(again, 500, {});
+  look(env);
+  const retry = LIVE.last(env, '/api/settings');
+  assert.ok(retry && retry !== again, '失敗後再試');
+  LIVE.reply(retry, 200, next);
+  assert.equal(env.by('live-settings').length, 1);
+  assert.deepEqual(env.by('live-error'), []);
+});
+
+test('分頁計時器：可見的分頁所有功能共用一個 2 秒計時器，隱藏就沒有；反覆比對不排出第二個、不發請求', () => {
+  const env = webEnv();
+  const every2s = () => [...env.clock.timers.values()].filter((t) => t.ms === 2000).length;
+  assert.equal(every2s(), 1);
+  for (let i = 0; i < 10; i++) env.clock.runTimers(2000);
+  assert.equal(every2s(), 1);
+  env.dom.document.visibilityState = 'hidden';
+  look(env);
+  assert.equal(env.clock.timers.size, 0);
+  assert.equal(env.requests.length, 0);
 });
