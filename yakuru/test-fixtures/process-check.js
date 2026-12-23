@@ -1,5 +1,5 @@
 'use strict';
-// 測試用的收行程與殘留檢查；認行程一律用編號加建立時間（plans/yakuru-flaky-tests.md）
+// 測試用的收行程與殘留檢查；認行程一律用編號加建立時間（plans/done/yakuru-flaky-tests.md）
 const fs = require('node:fs');
 const claude = require('../claude');
 
@@ -79,7 +79,7 @@ function createPidWatch({
     const row = byPid.get(pid);
     return Boolean(row) && Number.isFinite(row.createdAt) && row.createdAt > aliveAtOf(pid) + CLOCK_SLACK_MS;
   }
-  // 行程活著之後才開始列的完整清單裡沒有它＝已結束；編號可能還查得到（plans/yakuru-flaky-tests.md）
+  // 行程活著之後才開始列的完整清單裡沒有它＝已結束；編號可能還查得到（plans/done/yakuru-flaky-tests.md）
   const isMissing = (pid, snap) => !snap.byPid.has(pid) && snap.startedAt >= aliveAtOf(pid);
   const isGone = (pid, snap) => !snap.error && (isMissing(pid, snap) || isReused(pid, snap));
   function describe(pid, { byPid, error }) {
