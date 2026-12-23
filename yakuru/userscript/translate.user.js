@@ -3094,7 +3094,7 @@ function planWebBatches(items, opts) {
     const n = Number.isInteger(it.n) && it.n > 1 ? it.n : 1;
     const units = Number.isInteger(it.units) && it.units > 0 ? it.units : 0;
     const marks = units || (Number.isInteger(it.marks) && it.marks > 0 ? it.marks : 0);
-    (it.urgent === true ? urgentList : normalList).push({ id: it.id, chars, n, marks, fmt: units ? 'u' : marks ? 'm' : '' });
+    (it.urgent === true ? urgentList : normalList).push({ id: it.id, chars, n, marks, fmt: units ? 'u' : marks ? 'm' : '', alone: it.alone === true });
   }
   const batches = [];
   for (const [list, urgent] of [[urgentList, true], [normalList, false]]) {
@@ -3110,7 +3110,7 @@ function planWebBatches(items, opts) {
       fmt = '';
     };
     for (const x of list) {
-      if (x.chars > maxChars || x.n > maxItems || x.marks > maxMarks) {
+      if (x.alone || x.chars > maxChars || x.n > maxItems || x.marks > maxMarks) {
         close();
         batches.push({ ids: [x.id], chars: x.chars, urgent });
         continue;
@@ -3138,6 +3138,7 @@ function matchWebItems(sent, res) {
     if (!isObj(r) || !isObj(s) || String(r.id) !== String(s.id) || typeof r.text !== 'string') return null;
     const o = r.fallback === true ? { id: s.id, text: r.text, fallback: true } : { id: s.id, text: r.text };
     if (r.inline === true && r.fallback !== true) o.inline = true;
+    if (r.fallback === true && r.slow === true) o.slow = true;
     out.push(o);
   }
   return out;
@@ -3179,6 +3180,8 @@ function isSameWebTranslation(src, tr) {
 const WEB_MARK_MAX = 60;
 // 行內單位裡又夾格式、整個當一個可翻單位時（plans/yakuru-inline-nested-unit.md），PLaMo 的單位文字最多幾個字：
 const WEB_PLAMO_UNIT_MAX = 200;
+// PLaMo 逾時後分句送，每筆的目標字數＝伺服器 plamo-translate.js 的 CALLER_LIMITS.webpage.maxChunkChars（plans/yakuru-web-backlog4.md 批 1）
+const WEB_PLAMO_CHUNK_MAX = 400;
 const WEB_MARK_TOKEN_RE = /⟦(\/?)(\d{1,3})⟧/g;
 const WEB_MARK_CHAR_RE = /[⟦⟧]/;
 const WEB_MARK_ESC_RE = /[〚〛]/;
@@ -3357,6 +3360,7 @@ const WEB_SENT_ABBR = new Set(['dr', 'mr', 'mrs', 'ms', 'prof', 'st', 'no', 'vs'
   'sog', 'vgl', 'inkl', 'zzgl', 'evtl', 'ggf', 'bzgl', 'engl', 'lat', 'geb', 'gest',
   'им', 'ул', 'пл', 'проф', 'акад', 'св', 'см', 'др', 'тыс']);
 const WEB_SENT_END_RE = /([.!?。！？]+)(["'”’)\]」』）]*)$/;
+const WEB_SENT_STOP_RE = new RegExp(WEB_SENT_END_RE.source.replace(/\$$/, '(\\s*)'), 'g');
 
 function webSentAbbr(word) {
   const len = Array.from(word).length;
@@ -3375,6 +3379,39 @@ function webSentEnd(text, next, gap) {
   if (/^\p{N}{1,2}$/u.test(w)) return false;
   if (w.indexOf('.') !== -1 && w.length <= 6) return false;
   return !webSentAbbr(w.split('.').pop());
+}
+
+function webSentChunks(text, max) {
+  const s = String(text);
+  const parts = [];
+  const tmpl = [];
+  let cur = '';
+  let gapBefore = '';
+  let gap = '';
+  let from = 0;
+  const close = () => {
+    if (gapBefore && parts.length) tmpl.push(' ');
+    tmpl.push(parts.length);
+    parts.push(cur);
+  };
+  const add = (sentence, gapAfter) => {
+    if (cur && cur.length + gap.length + sentence.length <= max) cur += gap + sentence;
+    else {
+      if (cur) { close(); gapBefore = gap; }
+      cur = sentence;
+    }
+    gap = gapAfter;
+  };
+  for (const m of s.matchAll(WEB_SENT_STOP_RE)) {
+    const end = m.index + m[1].length + m[2].length;
+    const next = end + m[3].length;
+    if (next >= s.length || !webSentEnd(s.slice(from, end), s.slice(next, next + 8), m[3])) continue;
+    add(s.slice(from, end), m[3]);
+    from = next;
+  }
+  if (from < s.length) add(s.slice(from), '');
+  if (cur) close();
+  return parts.length >= 2 ? { parts, tmpl } : null;
 }
 
 // （plans/yakuru-web-sentence-split.md「使用者意見後的調整」）。stat（可省略）填 { soft, gap }：用到逗號類、空白切點的次數
@@ -6049,6 +6086,7 @@ const pure = {
   isSameWebTranslation,
   WEB_MARK_MAX,
   WEB_PLAMO_UNIT_MAX,
+  WEB_PLAMO_CHUNK_MAX,
   webMarkEncode,
   webMarkDecode,
   webMarkJoin,
@@ -6058,6 +6096,7 @@ const pure = {
   WEB_FORMULA_WORDS,
   WEB_SENT_ABBR,
   webSentencePieces,
+  webSentChunks,
   webSigCode,
   webInlineEncode,
   webInlineSplit,
@@ -14898,6 +14937,9 @@ function startWebpage(diag, loaderHost, live) {
   const madeText = new WeakSet();
   // 句段（plans/yakuru-web-sentence-split.md）：段落元素 → { kids（切的時候的直屬子節點，依先後）, ps（句段）}。只在僅譯文模式有；
   const pieceGroups = new Map();
+  // PLaMo 逾時後改送法（plans/yakuru-web-backlog4.md 批 1）：要切句的元素；元素 → 原文 → 每種送法用過沒（綁原文，網站重建節點不會從頭再來）
+  const cutEls = new WeakSet();
+  const easeLog = new WeakMap();
   const inlineFights = new WeakMap();
   let inlineOff = '';
   // 主文件以外的文字（plans/imt-lite-web-embedded.md）
@@ -16404,8 +16446,16 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   // ---- 句段（plans/yakuru-web-sentence-split.md）：僅譯文模式下文字節點超過 WEB_MARK_MAX、送出去會落到逐節點的區塊段落，
+  function pieceHost(P) {
+    return inPlace() && !P.frag && !P.prefix && !P.ph && !P.opt;
+  }
+
+  function cutMarked(P) {
+    return cutEls.has(P.el) && webEngine() === 'plamo';
+  }
+
   function pieceable(P) {
-    return inPlace() && !P.frag && !P.prefix && !P.ph && !P.opt && P.tn.length > WEB_MARK_MAX;
+    return pieceHost(P) && (P.tn.length > WEB_MARK_MAX || cutMarked(P));
   }
 
   function pieceInfo(P) {
@@ -16432,13 +16482,68 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function pieceCuts(P, stat) {
-    if (!pieceable(P)) return null;
+    return pieceable(P) ? sentenceCuts(P, stat) : null;
+  }
+
+  function sentenceCuts(P, stat) {
     const pi = pieceInfo(P);
     return pi ? webSentencePieces(P.tn.map((t) => t.text), P.tmpl, pi.info, stat) : null;
   }
 
   function pieceWanted(P) {
-    return pieceable(P) && !P.skip && byId.get(P.id) === P && formOf(P).kind === 'nodes';
+    return pieceable(P) && !P.skip && byId.get(P.id) === P && (cutMarked(P) || formOf(P).kind === 'nodes');
+  }
+
+  function easeOf(P) {
+    if (webEngine() !== 'plamo') return null;
+    const byText = easeLog.get(P.el);
+    const z = byText ? byText.get(P.text) : null;
+    if (z && z.gen !== gen) { z.gen = gen; z.alone = false; z.nodes = false; z.again = false; }
+    return z || null;
+  }
+
+  function easeMark(P, step) {
+    let z = easeOf(P);
+    if (!z) {
+      z = { gen, alone: false, cut: false, sents: false, nodes: false, again: false };
+      let byText = easeLog.get(P.el);
+      if (!byText) { byText = new Map(); easeLog.set(P.el, byText); }
+      byText.set(P.text, z);
+    }
+    z[step] = true;
+  }
+
+  function easeUsed(P, step) {
+    const z = easeOf(P);
+    return !!z && z[step];
+  }
+
+  function easeStep(P) {
+    if (webEngine() !== 'plamo') return '';
+    if (!(P.provisional && P.provisional.keep)) {
+      const kind = formOf(P).kind;
+      if (kind === 'plain') {
+        if (!P.piece && !P.ph && !P.opt && !easeUsed(P, 'sents') && webSentChunks(P.text, WEB_PLAMO_CHUNK_MAX)) return 'sents';
+      } else if (kind !== 'sents') {
+        if (pieceHost(P) && !easeUsed(P, 'cut') && sentenceCuts(P)) return 'cut';
+        if (kind !== 'nodes') return 'nodes';
+      }
+    }
+    return easeUsed(P, 'again') ? '' : 'again';
+  }
+
+  function easePara(P, urgent) {
+    P.state = 'idle';
+    for (;;) {
+      const step = easeStep(P);
+      diag('web-ease', { step: step || 'stop' });
+      if (!step) return false;
+      easeMark(P, step);
+      if (step !== 'cut') { enqueue(P, urgent); return true; }
+      cutEls.add(P.el);
+      if (splitPara(P, urgent)) return true;
+      cutEls.delete(P.el);
+    }
   }
 
   function splitPara(P, urgent) {
@@ -16584,9 +16689,13 @@ function startWebpage(diag, loaderHost, live) {
   function formOf(P, marksOnly) {
     const pk = kindOf(P);
     const item = (it) => { if (pk) it.kind = pk; return it; };
-    if (!inPlace() || P.tn.length <= 1) return { kind: 'plain', items: [item({ id: P.id, text: P.text })] };
+    if (!inPlace() || P.tn.length <= 1) {
+      const c = easeUsed(P, 'sents') ? webSentChunks(P.text, WEB_PLAMO_CHUNK_MAX) : null;
+      if (c) return { kind: 'sents', tmpl: c.tmpl, items: c.parts.map((text, k) => item({ id: `${P.id}.${k}`, text })) };
+      return { kind: 'plain', items: [item({ id: P.id, text: P.text })] };
+    }
     let noInl = 'mode';
-    if (!P.split) {
+    if (!P.split && !easeUsed(P, 'nodes')) {
       if (!marksOnly) {
         const q = inlineEligible(P);
         noInl = q.ok ? '' : q.why;
@@ -16623,9 +16732,11 @@ function startWebpage(diag, loaderHost, live) {
     return { kind: 'nodes', idx, noInl, items };
   }
 
+  function manyItems(f) { return f.kind === 'nodes' || f.kind === 'sents'; }
+
   function memoOf(f) {
     const title = webTitleNow();
-    if (f.kind === 'nodes') {
+    if (manyItems(f)) {
       const out = [];
       for (const it of f.items) {
         const k = memoKey(it.text, 0, it.kind, undefined, it.frag, undefined, title);
@@ -16641,6 +16752,7 @@ function startWebpage(diag, loaderHost, live) {
 
   function resultOf(P, f, out) {
     if (f.kind === 'plain') return String(out);
+    if (f.kind === 'sents') return webMarkJoin(f.tmpl, out.map((s) => String(s).trim()));
     if (f.kind === 'inline') {
       const d = webInlineDecode(out, f.items[0].text, f.esc, f.keep);
       return d ? { flow: d.flow, units: d.units, text: d.text, inl: f.inl } : null;
@@ -17034,7 +17146,7 @@ function startWebpage(diag, loaderHost, live) {
       if (applyMemo(P)) continue;
       const f = formOf(P);
       items.push({ id: P.id, chars: f.items.reduce((n, it) => n + it.text.length, 0), n: f.items.length,
-        marks: f.items.reduce((n, it) => n + (it.marks || 0), 0), units: f.items.reduce((n, it) => n + (it.units || 0), 0), urgent: P.urgent });
+        marks: f.items.reduce((n, it) => n + (it.marks || 0), 0), units: f.items.reduce((n, it) => n + (it.units || 0), 0), urgent: P.urgent, alone: easeUsed(P, 'alone') });
     }
     if (items.length) {
       const plan = planWebBatches(items);
@@ -17143,7 +17255,7 @@ function startWebpage(diag, loaderHost, live) {
     const texts = new Map(p.items.map((it) => [it.id, it.text]));
     for (const s of rec.sent) {
       const P = s.P;
-      if (s.f.kind === 'nodes' || s.f.kind === 'inline' || P.ph) continue;
+      if (manyItems(s.f) || s.f.kind === 'inline' || P.ph) continue;
       if (P.provisional && P.provisional.keep) continue;
       const prov = P.provisional && P.provisional.rec === rec ? P.provisional : null;
       if ((prov && prov.attempt === p.attempt) || byId.get(P.id) !== P || P.batch !== rec || P.state !== 'sending') continue;
@@ -17235,6 +17347,7 @@ function startWebpage(diag, loaderHost, live) {
       const x = xOf(P);
       if (x.text !== s.text || !sameNodes(x.tnodes, s.nodes)) { stale++; P.state = 'idle'; retranslate(P); continue; }
       P.tctx = s.titled ? rec.pageTitle : null;
+      if (webEngine() === 'plamo' && outs.some((o) => o.slow)) { if (!easePara(P, P.urgent)) P.state = 'failed'; continue; }
       if (s.f.kind === 'inline') {
         const tr = outs[0].fallback || outs[0].inline !== true ? null : resultOf(P, s.f, outs[0].text);
         if (!tr) { inlineFail++; if (!inlineOff) P.noInline = true; P.state = 'idle'; enqueue(P, P.urgent); continue; }
@@ -17248,7 +17361,7 @@ function startWebpage(diag, loaderHost, live) {
         continue;
       }
       if (outs.some((o) => o.fallback)) { if (s.f.kind === 'nodes') nodesFail++; P.state = 'failed'; continue; }
-      const tr = resultOf(P, s.f, s.f.kind === 'nodes' ? outs.map((o) => o.text) : outs[0].text);
+      const tr = resultOf(P, s.f, manyItems(s.f) ? outs.map((o) => o.text) : outs[0].text);
       if (applyTranslation(P, tr)) written++;
     }
     for (const s of rec.sent) if (s.P.provisional && s.P.provisional.keep && s.P.provisional.rec === rec) keepBack(s.P);
@@ -17292,7 +17405,11 @@ function startWebpage(diag, loaderHost, live) {
       return;
     }
     let delay = null;
-    if (cls === 'retry' && rec.attempt < WEB_RETRY_MAX) delay = RETRY_DELAY_MS;
+    const easing = cls === 'retry' && rec.engine === 'plamo' && webEngine() === 'plamo';
+    const goAlone = (P) => rec.sent.length > 1 && !easeUsed(P, 'alone');
+    if (easing) {
+      if (rec.ps.some((P) => P.batch === rec && (goAlone(P) || easeStep(P)))) delay = RETRY_DELAY_MS;
+    } else if (cls === 'retry' && rec.attempt < WEB_RETRY_MAX) delay = RETRY_DELAY_MS;
     else if (cls === 'backoff') delay = backoffDelay(rec.attempt + 1, Math.random);
     if (delay !== null) {
       carryBatch(rec);
@@ -17309,7 +17426,8 @@ function startWebpage(diag, loaderHost, live) {
           ps.push(P);
         }
         for (const P of ps) { P.state = 'queued'; P.batch = null; }
-        if (ps.length) {
+        if (easing && webEngine() === 'plamo') easeBatch(ps, rec, goAlone);
+        else if (ps.length) {
           const chars = ps.reduce((n, P) => n + P.text.length, 0);
           batchQueue.unshift({ ids: ps.map((P) => P.id), chars, urgent: rec.urgent, attempt: rec.attempt + 1 });
         }
@@ -17345,6 +17463,22 @@ function startWebpage(diag, loaderHost, live) {
     diag('web-batch', { ok: false, items: rec.items.length, kind: parts.kind, status: parts.status, code: parts.code, action: 'skip' });
     failBatch(rec, 'error', true);
     pump();
+  }
+
+  function easeBatch(ps, rec, goAlone) {
+    const singles = [];
+    for (const P of ps) {
+      if (xOf(P).text !== P.text) { P.state = 'idle'; retranslate(P); continue; }
+      if (goAlone(P)) {
+        easeMark(P, 'alone');
+        if (applyMemo(P)) continue;
+        singles.push({ ids: [P.id], chars: P.text.length, urgent: rec.urgent, attempt: 0 });
+      } else if (!easePara(P, rec.urgent)) {
+        P.state = 'failed';
+        dropProvisional(P);
+      }
+    }
+    batchQueue.unshift(...singles);
   }
 
   function halt(reason, parts) {
@@ -17534,6 +17668,7 @@ function startWebpage(diag, loaderHost, live) {
     classify(P);
     if (P.text !== old) {
       P.split = false;
+      if (!P.piece) cutEls.delete(P.el);
       if (P.noInline !== 'fight') P.noInline = false;
     }
     if (P.skip) {

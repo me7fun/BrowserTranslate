@@ -550,11 +550,11 @@ function dedupeItems(items) {
   return { uids, entries };
 }
 
-function assembleItems(items, translations, failed) {
+function assembleItems(items, translations, failed, slow) {
   return items.map((it) => {
     if (isBlank(it.text)) return { id: it.id, text: it.text };
     const uid = uidOf(it);
-    if (failed && failed.has(uid)) return { id: it.id, text: it.text, fallback: true };
+    if (failed && failed.has(uid)) return slow && slow.has(uid) ? { id: it.id, text: it.text, fallback: true, slow: true } : { id: it.id, text: it.text, fallback: true };
     return it.units ? { id: it.id, text: translations.get(uid), inline: true } : { id: it.id, text: translations.get(uid) };
   });
 }
@@ -996,6 +996,7 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
     let inlineSent = 0;
     let inlineFail = 0;
     const fallbackTexts = new Set();
+    const slowTexts = new Set();
     try {
       const translations = new Map();
       const userGlossary = plamoGlossaryOf(settings);
@@ -1039,6 +1040,7 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
               if (units && e && e.code === 'PLAMO_TAGS') inlineFail += 1;
               log.warn(`[yakuru] ${ts()} 警告：網頁翻譯 model=${model} 一段翻不出來，退回原文、不寫快取（${e && e.code}）`);
               fallbackTexts.add(u);
+              if (e && e.code === 'PLAMO_TIMEOUT') slowTexts.add(u);
               continue;
             }
             retried = retried || r.retried;
@@ -1071,7 +1073,7 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
       const cached = missTexts.length === 0;
       log.info(`[yakuru] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${missTexts.length} fallback=${fallback} durationMs=${durationMs} result=ok cached=${cached}${inlineSent ? ` inline=${inlineSent}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}`);
       history.add({ task: TASK, model, count, durationMs, cached, retried, ok: true });
-      return { items: assembleItems(req.items, translations, fallbackTexts), cached, retried, durationMs };
+      return { items: assembleItems(req.items, translations, fallbackTexts, slowTexts), cached, retried, durationMs };
     } catch (err) {
       finished = true;
       const pub = publicError(err, log);
