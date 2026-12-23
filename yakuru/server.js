@@ -16,6 +16,7 @@ const security = require('./security');
 const { HttpError } = security;
 const { createGoogleTranslator } = require('./google-translate');
 const { createCache } = require('./cache');
+const { createWorkTerms } = require('./work-terms');
 const { TaskQueue, DEFAULT_MAX_PENDING } = require('./queue');
 const { TranslationHistory } = require('./history');
 const claude = require('./claude');
@@ -678,7 +679,9 @@ async function createServer(options = {}) {
   }
 
   // warmPool 只有網頁翻譯會用；google：網頁、反白、影片字幕選 Google 時用
-  const subtitleDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, plamo: plamoTranslator, warmPool, google: googleTranslator };
+  // workTerms：網頁、影片字幕、反白用 Claude 翻時先查作品的譯名（plans/yakuru-work-terms.md）
+  const workTerms = createWorkTerms({ store, cache, log, ensureIsolation: gatedIsolation(true), claudeOptions });
+  const subtitleDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, plamo: plamoTranslator, warmPool, google: googleTranslator, workTerms };
   // 輸入框翻譯刻意不給 cache、history：使用者打的字不落地、不進翻譯紀錄（選 Google 時也一樣）
   const inputDeps = { store, queue, log, ensureIsolation, claudeOptions, plamo: plamoTranslator, google: googleTranslator };
   // 寫作輔助同理：草稿與參考內容不落地、不進翻譯紀錄（選 Google 時只有「翻譯」能用，見 write.js）

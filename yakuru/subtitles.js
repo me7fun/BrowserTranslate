@@ -143,6 +143,7 @@ function cacheInput(req, thinking = true) {
     targetLang: req.targetLang,
     context: req.context && req.context.length ? req.context : undefined,
     glossary: req.glossary && req.glossary.length ? req.glossary : undefined,
+    terms: req.terms,
     thinking: thinking === false ? false : undefined,
   };
 }
@@ -170,7 +171,7 @@ function contextBlock(context) {
   return ['<context>', safeJson(context.map((c) => c.text)), '</context>'];
 }
 
-function buildPrompt({ cues, title, targetLang, context, glossary }) {
+function buildPrompt({ cues, title, targetLang, context, glossary, termsLines = [] }) {
   const input = { targetLang, title, cues: cues.map((c) => ({ id: String(c.id), text: c.text })) };
   const hasContext = Array.isArray(context) && context.length > 0;
   const hasGlossary = Array.isArray(glossary) && glossary.length > 0;
@@ -185,7 +186,7 @@ function buildPrompt({ cues, title, targetLang, context, glossary }) {
     lines.push('<glossary> 是這部影片的人名譯名對照表：source 出現在括號標記或台詞裡時，一律用對應的 target；不要輸出這個區塊。');
     lines.push('<glossary>', safeJson(glossary.map((g) => ({ source: g.source, target: g.target }))), '</glossary>');
   }
-  lines.push('<input>', safeJson(input), '</input>');
+  lines.push(...termsLines, '<input>', safeJson(input), '</input>');
   return lines.join('\n');
 }
 
@@ -321,8 +322,16 @@ async function runSharedJob(entry, ctx) {
   }
 }
 
+// 說話者表和查到的譯名表同一個原文時以查到的為準；提示與快取鍵用同一份（plans/yakuru-work-terms.md）
+function withTerms(req, found, workTerms) {
+  const terms = found.length ? workTerms.matchTerms([...req.context, ...req.cues].map((c) => c.text).join('\n'), found) : undefined;
+  if (!terms) return req;
+  const sources = new Set(terms.map((t) => t.source));
+  return { ...req, glossary: req.glossary.filter((g) => !sources.has(g.source)), terms, termsLines: workTerms.termsBlock(terms) };
+}
+
 function translateSubtitles(body, deps, opts = {}) {
-  const req = validateRequest(body);
+  const validated = validateRequest(body);
   const { store, cache, queue, history, ensureIsolation, claudeOptions = {} } = deps;
   const runClaude = deps.runClaude || runClaudeJson;
   const log = deps.log || { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
@@ -332,18 +341,17 @@ function translateSubtitles(body, deps, opts = {}) {
   const model = deps.engine || settings.models.subtitles;
   const timeoutMs = settings.timeouts.subtitles * 1000;
   // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列；思考開關不適用（plans/imt-lite-plamo-all.md）。
-  if (model === 'plamo' && req.cues.length) return translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent: opts.urgent === true });
+  if (model === 'plamo' && validated.cues.length) return translateSubtitlesPlamo(validated, deps, { settings, timeoutMs, log, urgent: opts.urgent === true });
   // Google 翻譯（plans/yakuru-google-all-tasks.md 3.4）：同樣不經 Claude 隔離自檢與佇列；前文、人名對照表、思考都不用
-  if (model === 'google' && req.cues.length) return translateSubtitlesGoogle(req, deps, { timeoutMs, log });
+  if (model === 'google' && validated.cues.length) return translateSubtitlesGoogle(validated, deps, { timeoutMs, log });
   const thinking = !(settings.subtitles && settings.subtitles.thinking === false);
   const promptVersion = PROMPT_VERSION;
-  const count = req.cues.length;
+  const count = validated.cues.length;
 
   if (count === 0) {
     return { promise: Promise.resolve({ cues: [], cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
   }
 
-  const key = makeKey({ task: TASK, model, promptVersion, input: cacheInput(req, thinking) });
   const inflight = getInflightMap(queue);
 
   let cancelled = false;
@@ -351,12 +359,19 @@ function translateSubtitles(body, deps, opts = {}) {
   let waiter = null;
   let urgent = opts.urgent === true;
   const cancelledError = () => Object.assign(new Error('排隊中的翻譯已取消（用戶端已中斷連線）'), { code: 'CANCELLED' });
+  let stopWaiting = null;
+  const cancelledWhileWaiting = new Promise((resolve) => { stopWaiting = resolve; });
 
   const promise = (async () => {
     const t0 = Date.now();
     try {
+      const lookup = deps.workTerms && validated.title ? deps.workTerms.forTitle({ title: validated.title, targetLang: validated.targetLang }) : null;
       if (ensureIsolation) await ensureIsolation();
       if (cancelled) throw cancelledError();
+      const found = lookup ? await Promise.race([lookup, cancelledWhileWaiting]) : [];
+      if (cancelled) throw cancelledError();
+      const req = withTerms(validated, found, deps.workTerms);
+      const key = makeKey({ task: TASK, model, promptVersion, input: cacheInput(req, thinking) });
 
       const waited = new Promise((resolve, reject) => { waiter = { resolve, reject }; });
       const existing = inflight.get(key);
@@ -398,7 +413,7 @@ function translateSubtitles(body, deps, opts = {}) {
 
   const cancel = () => {
     if (cancelled) return false;
-    if (!entry) { cancelled = true; return true; }
+    if (!entry) { cancelled = true; stopWaiting(); return true; }
     if (entry.settled || entry.started) return false;
     if (!entry.waiters.has(waiter)) return false;
     const last = entry.waiters.size === 1;

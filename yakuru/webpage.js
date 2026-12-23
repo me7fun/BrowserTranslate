@@ -366,9 +366,9 @@ function validateWebpageRequest(body) {
 
 const isBlank = (text) => text.trim() === '';
 
-function paragraphKey({ model, targetLang, text, thinking = false, plamoGlossary, marks, kind, keep, frag, units, pageTitle }) {
+function paragraphKey({ model, targetLang, text, thinking = false, plamoGlossary, marks, kind, keep, frag, units, pageTitle, terms }) {
   const titled = model !== PLAMO_MODEL && model !== GOOGLE_MODEL && typeof pageTitle === 'string' && pageTitle !== '' && titleApplies({ text, marks, kind, frag, units });
-  const input = { inline: units ? INLINE_VERSION : undefined, targetLang, text, thinking: thinking === true ? true : undefined, plamoGlossary, markup: marks ? MARKUP_VERSION : undefined, kind: kind || undefined, keep: marks && Array.isArray(keep) ? keep : undefined, frag: !marks && frag === true ? FRAG_VERSION : undefined, pageTitleHash: titled ? titleHashOf(pageTitle) : undefined };
+  const input = { inline: units ? INLINE_VERSION : undefined, targetLang, text, thinking: thinking === true ? true : undefined, plamoGlossary, markup: marks ? MARKUP_VERSION : undefined, kind: kind || undefined, keep: marks && Array.isArray(keep) ? keep : undefined, frag: !marks && frag === true ? FRAG_VERSION : undefined, pageTitleHash: titled ? titleHashOf(pageTitle) : undefined, terms };
   return makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input });
 }
 
@@ -431,11 +431,11 @@ function promptItemOf(it) {
   return o;
 }
 
-function buildWebpagePrompt({ targetLang, items, pageTitle }) {
+function buildWebpagePrompt({ targetLang, items, pageTitle, termsLines = [] }) {
   const head = `請把 <input> 中的網頁段落翻譯成「${LANG_NAMES[targetLang] || targetLang}」（targetLang = ${targetLang}），依照系統指示只輸出 JSON。`;
   const promptItems = items.map(promptItemOf);
-  if (typeof pageTitle !== 'string' || pageTitle === '') return [head, '<input>', safeJson({ targetLang, items: promptItems }), '</input>'].join('\n');
-  return [head, PAGE_TITLE_NOTE, '<input>', safeJson({ targetLang, context: { pageTitle }, items: promptItems }), '</input>'].join('\n');
+  if (typeof pageTitle !== 'string' || pageTitle === '') return [head, ...termsLines, '<input>', safeJson({ targetLang, items: promptItems }), '</input>'].join('\n');
+  return [head, PAGE_TITLE_NOTE, ...termsLines, '<input>', safeJson({ targetLang, context: { pageTitle }, items: promptItems }), '</input>'].join('\n');
 }
 
 function makeWebpageValidator(items, onFail) {
@@ -601,9 +601,15 @@ function partialOk(e, text) {
 }
 
 async function runSharedJob(entry, ctx) {
-  const { missUids, entries, keys, targetLang, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, warmPool, inflight, pageTitle } = ctx;
+  const { missUids, entries, keys, targetLang, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, warmPool, inflight, pageTitle, terms } = ctx;
   const titledOf = (list) => (pageTitle ? list.filter((u) => titleApplies(entries.get(u))).length : 0);
   const titledLog = (n) => (n ? ` titled=${n}` : '');
+  const termsOf = (list) => {
+    const bySource = new Map();
+    for (const u of list) for (const t of terms.byUid.get(u) || []) bySource.set(t.source, t);
+    return [...bySource.keys()].sort().map((source) => bySource.get(source));
+  };
+  const termsLinesOf = (list) => { const hit = termsOf(list); return hit.length ? terms.block(hit) : []; };
   const t0 = Date.now();
   const count = missUids.length;
   let recorded = false;
@@ -648,7 +654,7 @@ async function runSharedJob(entry, ctx) {
         const baseSystemPrompt = inlined ? inlineSystemPrompt() : marked ? `${loadSystemPrompt()}\n${loadMarkupPrompt()}` : loadSystemPrompt();
         const runOpts = {
           ...claudeOptions,
-          prompt: buildWebpagePrompt({ targetLang, items: promptItems, pageTitle: titled ? pageTitle : undefined }),
+          prompt: buildWebpagePrompt({ targetLang, items: promptItems, pageTitle: titled ? pageTitle : undefined, termsLines: termsLinesOf(todo) }),
           model,
           timeoutMs,
           config: store.get(),
@@ -700,7 +706,7 @@ async function runSharedJob(entry, ctx) {
               const titledAgain = titledOf(bad);
               const res2 = await runClaude({
                 ...sharedRunOpts,
-                prompt: buildWebpagePrompt({ targetLang, items: again, pageTitle: titledAgain ? pageTitle : undefined }),
+                prompt: buildWebpagePrompt({ targetLang, items: again, pageTitle: titledAgain ? pageTitle : undefined, termsLines: termsLinesOf(bad) }),
                 timeoutMs: left,
                 validate: makeWebpageValidator(again, (why) => { schemaWhy.push(why); }),
                 systemPrompt: inlined ? inlineSystemPrompt() : `${loadSystemPrompt()}\n${loadMarkupPrompt()}`,
@@ -807,7 +813,6 @@ function routeWebpage(reqIn, deps, opts, { settings, log }) {
     return { promise: Promise.resolve({ items, cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
   }
 
-  const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang, text: entries.get(u).text, thinking, marks: entries.get(u).marks, kind: entries.get(u).kind, keep: entries.get(u).keep, frag: entries.get(u).frag, units: entries.get(u).units, pageTitle })]));
   const inflight = getInflightMap(queue);
 
   let cancelled = false;
@@ -825,14 +830,22 @@ function routeWebpage(reqIn, deps, opts, { settings, log }) {
     }
   };
   const cancelledError = () => publicError({ code: 'CANCELLED' });
+  let stopWaiting = null;
+  const cancelledWhileWaiting = new Promise((resolve) => { stopWaiting = resolve; });
   const summary = (t0, result) => `task=${TASK} model=${model} items=${count} hits=${hits} misses=${misses} durationMs=${Date.now() - t0} result=${result}`;
 
   const promise = (async () => {
     const t0 = Date.now();
     try {
+      const lookup = deps.workTerms && pageTitle ? deps.workTerms.forTitle({ title: pageTitle, targetLang }) : null;
       if (ensureIsolation) await ensureIsolation();
       if (cancelled) throw cancelledError();
+      const found = lookup ? await Promise.race([lookup, cancelledWhileWaiting]) : [];
+      if (cancelled) throw cancelledError();
 
+      const terms = { byUid: new Map(), block: (list) => deps.workTerms.termsBlock(list) };
+      if (found.length) for (const u of texts) terms.byUid.set(u, deps.workTerms.matchTerms(entries.get(u).text, found));
+      const keys = new Map(texts.map((u) => [u, paragraphKey({ model, targetLang, text: entries.get(u).text, thinking, marks: entries.get(u).marks, kind: entries.get(u).kind, keep: entries.get(u).keep, frag: entries.get(u).frag, units: entries.get(u).units, pageTitle, terms: terms.byUid.get(u) })]));
       const translations = new Map();
       const failed = new Set();
       const reads = await Promise.all(texts.map((u) => readCachedText(cache, keys.get(u), log, entries.get(u))));
@@ -868,7 +881,7 @@ function routeWebpage(reqIn, deps, opts, { settings, log }) {
           inflight.set(jobKey, entry);
           runSharedJob(entry, {
             missUids: missTexts, entries, keys, targetLang, model, thinking, timeoutMs, store, cache, queue, history, log,
-            ensureIsolation, runClaude, claudeOptions, warmPool: deps.warmPool, inflight, pageTitle,
+            ensureIsolation, runClaude, claudeOptions, warmPool: deps.warmPool, inflight, pageTitle, terms,
           }).catch(() => log.warn(`[yakuru] ${ts()} 警告：網頁翻譯共用工作意外錯誤`));
         }
         entry.subs.add(notifyProgress);
@@ -903,7 +916,7 @@ function routeWebpage(reqIn, deps, opts, { settings, log }) {
 
   const cancel = () => {
     if (cancelled || finished) return false;
-    if (!entry) { cancelled = true; return true; }
+    if (!entry) { cancelled = true; stopWaiting(); return true; }
     if (entry.settled || entry.started) return false;
     if (!entry.waiters.has(waiter)) return false;
     const last = entry.waiters.size === 1;

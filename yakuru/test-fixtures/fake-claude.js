@@ -105,6 +105,40 @@ function isGlossaryRequest(prompt) {
   return Array.isArray(input.speakers) && !('cues' in input);
 }
 
+function isWorkTitleRequest(prompt) {
+  const input = parseInput(prompt);
+  return typeof input.title === 'string' && !('cues' in input) && !('speakers' in input) && !('items' in input) && !('text' in input);
+}
+
+// 查作品譯名的兩種請求（plans/yakuru-work-terms.md）：不看 FAKE_CLAUDE_MODE，預設回「不是作品」
+async function workTitleMain(prompt) {
+  logLaunch({ kind: 'work-title', prompt, thinkingTokens: env.MAX_THINKING_TOKENS === undefined ? null : env.MAX_THINKING_TOKENS });
+  if (notLoggedIn()) { process.stdout.write(notLoggedInEnvelope()); process.exitCode = 1; return; }
+  if (env.FAKE_CLAUDE_TITLE_HOLD_FILE) await waitForFile(env.FAKE_CLAUDE_TITLE_HOLD_FILE);
+  process.stdout.write(envelope({ result: JSON.stringify({ work: env.FAKE_CLAUDE_WORK || null }) }));
+}
+
+async function searchMain() {
+  const prompt = await readStdin();
+  logLaunch({ kind: 'work-terms', prompt, thinkingTokens: env.MAX_THINKING_TOKENS === undefined ? null : env.MAX_THINKING_TOKENS });
+  const out = (o) => process.stdout.write(`${typeof o === 'string' ? o : JSON.stringify(o)}\n`);
+  const init = {
+    type: 'system', subtype: 'init', cwd: process.cwd(), session_id: 'fake-session',
+    tools: ['WebSearch'], mcp_servers: [], model: argValue('--model'), permissionMode: 'dontAsk',
+  };
+  const spec = env.FAKE_CLAUDE_SEARCH_INIT || '{}';
+  if (spec !== 'none') out({ ...init, ...JSON.parse(spec) });
+  if (notLoggedIn()) { out(notLoggedInAssistant()); out(notLoggedInEnvelope()); process.exitCode = 1; return; }
+  if (env.FAKE_CLAUDE_SEARCH_HOLD_FILE) await waitForFile(env.FAKE_CLAUDE_SEARCH_HOLD_FILE);
+  const uses = Number(env.FAKE_CLAUDE_SEARCH_USES || 1);
+  for (let i = 1; i <= uses; i++) {
+    out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: `toolu_${i}`, name: 'WebSearch', input: { query: 'q' } }] } });
+  }
+  if (env.FAKE_CLAUDE_SEARCH_HANG === '1') { hangForever(); return; }
+  const bad = env.FAKE_CLAUDE_SEARCH_BAD_ONCE === '1' && !prompt.includes(RETRY_MARKER);
+  out(envelope({ total_cost_usd: 0.02, result: bad ? '不是 JSON' : (env.FAKE_CLAUDE_SEARCH_RESULT || '{"entries":[["MJ","MJ"],["Happy","哈皮"]]}') }));
+}
+
 function glossaryMode() {
   if (env.FAKE_CLAUDE_GLOSSARY_MODE_FILE && fs.existsSync(env.FAKE_CLAUDE_GLOSSARY_MODE_FILE)) {
     return fs.readFileSync(env.FAKE_CLAUDE_GLOSSARY_MODE_FILE, 'utf8').trim();
@@ -179,6 +213,8 @@ async function main() {
   const format = argValue('--output-format');
   const streaming = format === 'stream-json' && argv.includes('--include-partial-messages');
 
+  if (argValue('--tools') === 'WebSearch') { await searchMain(); return; }
+
   if (format === 'stream-json' && !streaming) {
     logLaunch({ kind: 'stream-json' });
     const spec = env.FAKE_CLAUDE_INIT || '{}';
@@ -210,6 +246,7 @@ async function main() {
     hangForever();
     return;
   }
+  if (isWorkTitleRequest(prompt)) { await workTitleMain(prompt); return; }
   const glossaryReq = isGlossaryRequest(prompt);
   const mode = glossaryReq ? glossaryMode() : (env.FAKE_CLAUDE_MODE || 'ok');
   const webpageReq = !glossaryReq && isWebpageRequest(prompt);

@@ -17,6 +17,19 @@ const ISOLATION_FLAGS = Object.freeze([
   '--no-session-persistence',
 ]);
 
+// 只給「上網查作品譯名」那一次用：比 ISOLATION_FLAGS 只多 WebSearch 一個工具（plans/yakuru-work-terms.md）
+const SEARCH_FLAGS = Object.freeze([
+  '--setting-sources', '',
+  '--safe-mode',
+  '--strict-mcp-config',
+  '--tools', 'WebSearch',
+  '--allowedTools', 'WebSearch',
+  '--permission-mode', 'dontAsk',
+  '--no-session-persistence',
+  '--effort', 'low',
+]);
+const MAX_SEARCH_USES = 2;
+
 const RETRY_MARKER = '【上一次的回覆無法使用】';
 const MIN_RETRY_MS = 1000;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -827,6 +840,74 @@ async function runClaudeImageJson(opts) {
   });
 }
 
+function buildSearchArgs({ model, systemPrompt }) {
+  if (!ALLOWED_MODELS.includes(model)) throw new ClaudeError('SPAWN_ERROR', `不允許的模型：${model}`);
+  if (typeof systemPrompt !== 'string' || systemPrompt === '') throw new ClaudeError('SPAWN_ERROR', '缺少系統提示');
+  return ['-p', '--output-format', 'stream-json', '--verbose', '--model', model, ...SEARCH_FLAGS, '--system-prompt', systemPrompt];
+}
+
+function searchInitProblem(msg) {
+  if (!Array.isArray(msg.tools)) return '初始化訊息沒有工具清單';
+  if (msg.tools.length !== 1 || msg.tools[0] !== 'WebSearch') return `子程序的工具不是恰好一個 WebSearch（共 ${msg.tools.length} 個）`;
+  if (!Array.isArray(msg.mcp_servers)) return '初始化訊息沒有 MCP 伺服器清單';
+  if (msg.mcp_servers.length > 0) return `子程序連上 ${msg.mcp_servers.length} 個 MCP 伺服器（應為 0）`;
+  if (msg.permissionMode !== 'dontAsk') return '權限模式不是 dontAsk';
+  return null;
+}
+
+// 唯一帶工具的呼叫：每次都驗 init、限制搜尋次數（plans/yakuru-work-terms.md）
+async function runClaudeSearchJson(opts) {
+  const { model, systemPrompt, validate } = opts;
+  return runAttempts(opts, {
+    makeArgs: () => buildSearchArgs({ model, systemPrompt }),
+    newAttempt: () => {
+      let initOk = false;
+      let problem = null;
+      let uses = 0;
+      let resultLine = null;
+      const badInit = (why) => { initOk = false; problem = why; return { isolation: why }; };
+      return {
+        onLine: (line) => {
+          if (resultLine) return undefined;
+          let msg;
+          try { msg = JSON.parse(line); } catch { return undefined; }
+          if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return undefined;
+          if (msg.type === 'system' && msg.subtype === 'init') {
+            const p = searchInitProblem(msg);
+            if (p) return badInit(p);
+            initOk = true;
+            return undefined;
+          }
+          if (msg.type === 'assistant' && msg.message && Array.isArray(msg.message.content)) {
+            const n = msg.message.content.filter((c) => c && c.type === 'tool_use').length;
+            if (n > 0 && !initOk) return badInit('沒有讀到合格的初始化訊息就使用工具');
+            uses += n;
+            if (uses > MAX_SEARCH_USES) return { tooManySearches: uses };
+            return undefined;
+          }
+          if (msg.type === 'result') {
+            if (!initOk) return badInit('沒有讀到合格的初始化訊息就出現結果');
+            resultLine = msg;
+            return SETTLE_NOW;
+          }
+          return undefined;
+        },
+        interpret: (r) => {
+          const isolationFailed = (why) => ({ ok: false, retryable: false, code: 'ISOLATION_CHECK_FAILED',
+            message: `上網查詢的隔離檢查不通過，已結束 claude 子程序：${why}` });
+          if (r.kind === 'stopped') {
+            return problem ? isolationFailed(problem)
+              : { ok: false, retryable: false, code: 'CLAUDE_EXIT_ERROR', message: `搜尋超過 ${MAX_SEARCH_USES} 次，已結束 claude 子程序` };
+          }
+          if (r.kind === 'settled') return interpretEnvelope(resultLine, validate);
+          if (r.code === 0 && !initOk) return isolationFailed('沒有讀到合格的初始化訊息');
+          return interpretStreamExit(r, resultLine, validate);
+        },
+      };
+    },
+  });
+}
+
 async function runAttempts({
   prompt, timeoutMs, config,
   resolveCommand = resolveClaudeCommand,
@@ -1010,6 +1091,7 @@ async function checkLogin({
 
 module.exports = {
   ISOLATION_FLAGS,
+  SEARCH_FLAGS,
   RETRY_MARKER,
   MIN_RETRY_MS,
   MAX_OUTPUT_BYTES,
@@ -1033,6 +1115,7 @@ module.exports = {
   MAX_LINGERING,
   lingeringCount: () => lingering.size,
   runClaudeImageJson,
+  runClaudeSearchJson,
   IMAGE_MEDIA_TYPES,
   getClaudeVersion,
   ISOLATION_REASON_CODES,

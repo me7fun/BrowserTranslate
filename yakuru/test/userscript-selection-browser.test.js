@@ -2786,3 +2786,16 @@ test('0.15.77 [24] 宿主在 <html> 底下（不在對話框裡）：document �
   assert.deepEqual(got, ['click']);
   assert.equal(settingsReqs(env).length, 1);
 });
+
+test('反白送 pageTitle（plans/yakuru-work-terms.md）：頁面標題整理後（去未讀數、最長 200 字）一起送；沒有標題就不帶這個鍵；標題不進 log', async () => {
+  const env = makeEnv({ gmStore: paired() });
+  env.dom.document.title = ' (3)  QZTITLE\n No Way Home ';
+  assert.equal((await sendBank(env)).body.pageTitle, 'QZTITLE No Way Home');
+  noLeak(env, 'QZTITLE');
+  const long = makeEnv({ gmStore: paired() });
+  long.dom.document.title = 'あ'.repeat(900);
+  assert.equal((await sendBank(long)).body.pageTitle.length, 200);
+  const none = makeEnv({ gmStore: paired() });
+  none.dom.document.title = '   ';
+  assert.ok(!('pageTitle' in (await sendBank(none)).body));
+});
