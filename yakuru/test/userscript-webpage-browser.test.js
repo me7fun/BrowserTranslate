@@ -8886,8 +8886,9 @@ const twoServer = (swapWhich) => inlineServer((it) => {
 });
 const idsIn = (el) => el.childNodes.filter((c) => c.nodeType === 1 && c.id).map((c) => c.id);
 
-test('0.15.67 同一段的句段：第一個句段搬了元素、後面的句段不用搬 → 後面的照樣用新格式寫（只改字）；兩個都要搬 → 後面的改舊格式；還原後子節點順序與字都和觸發前相同', async () => {
-  for (const [label, swaps, bMarks] of [['只有 A 搬', ['Alpha'], false], ['A、B 都搬', ['Alpha', 'Beta'], true]]) {
+test('0.15.67 同一段的句段：第一個句段搬了元素、後面的句段不用搬 → 後面的照樣用新格式寫（只改字）；兩個都要搬 → 各搬各的、都只送一次；還原後子節點順序與字都和觸發前相同', async () => {
+  // 改預期：以前同一個元素只認一個段落的搬動紀錄，第二個要搬的句段被迫改舊格式、譯文破碎；現在一段範圍一個持有者（plans/yakuru-web-backlog4.md 批 2）
+  for (const [label, swaps, bMoves] of [['只有 A 搬', ['Alpha'], false], ['A、B 都搬', ['Alpha', 'Beta'], true]]) {
     const env = makeEnv({ gmStore: paired(), page: twoInlinePage });
     const p = byId(env, 'ti');
     assert.equal(textsUnder(p).length, 63, '前提');
@@ -8900,11 +8901,9 @@ test('0.15.67 同一段的句段：第一個句段搬了元素、後面的句段
     assert.deepEqual(idsIn(p).slice(0, 2), ['a2', 'a1'], `${label}：A 的連結照譯文對調`);
     assert.deepEqual([byId(env, 'b1').childNodes[0].nodeValue, byId(env, 'b2').childNodes[0].nodeValue], ['譯:uno', '譯:dos'], `${label}：B 寫回`);
     const bItems = env.syncs().flatMap((r) => r.body.items).filter((it) => /uno/.test(it.text));
-    if (bMarks) {
-      assert.deepEqual(bItems.map((it) => [it.marks, it.units]), [[undefined, 7], [20, undefined]], `${label}：B 遇到別人的搬動紀錄 → 改舊格式重送`);
-      assert.deepEqual(idsIn(p).slice(2, 4), ['b1', 'b2'], `${label}：B 沒搬`);
-    } else {
-      assert.deepEqual(bItems.map((it) => [it.marks, it.units]), [[undefined, 7]], `${label}：B 只送一次新格式`);
+    assert.deepEqual(bItems.map((it) => [it.marks, it.units]), [[undefined, 7]], `${label}：B 只送一次新格式`);
+    assert.deepEqual(idsIn(p).slice(2, 4), bMoves ? ['b2', 'b1'] : ['b1', 'b2'], `${label}：B 照自己的譯文`);
+    if (!bMoves) {
       assert.deepEqual(inlineDiag(env, 'use').filter((d) => d.shared).length, 2, `${label}：B、C 是別人持有紀錄時照樣寫的（PLaMo 下 C 也是新格式；0.15.68）`);
     }
     assert.equal(byId(env, 'c1').childNodes[0].nodeValue, '譯:three', `${label}：C 寫回`);
