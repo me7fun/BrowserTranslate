@@ -27,4 +27,4 @@
 - [verify-on-real-sites-not-own-fixtures](/pitfalls/verify-on-real-sites-not-own-fixtures.md) — 會改別人網頁的功能，自製測試頁全過不能當驗收通過：驗收拿真實網站、含語序不同的語言組合，自製頁只做重現與回歸；怪譯文先讀網站原文；bug 按問題類型歸類、改完每類看一頁代表頁
 - [windows-child-process-output-codepage](/pitfalls/windows-child-process-output-codepage.md) — Windows 接回 PowerShell／cmd 的輸出，中文隨主控台字碼頁變亂碼：輸出端固定 UTF-8，改不了就用 GetOEMCP() 解碼，測試只印 True／False，驗收切 950／932／437
 - [windows-git-crlf-breaks-byte-checks](/pitfalls/windows-git-crlf-breaks-byte-checks.md) — autocrlf 讓主資料夾與 worktree 把腳本和設定頁取出成 CRLF，「腳本不含 CR」與設定頁測試整批失敗，檔案還多出約 10 KB 吃掉大小預算；用 .gitattributes 固定 eol=lf，改完要重新取出並前後量 CR 數量。
-- [windows-taskkill-tree](/pitfalls/windows-taskkill-tree.md) — Windows 上不要用 taskkill /T 結束行程樹：行程編號重用會波及無關行程
+- [windows-taskkill-tree](/pitfalls/windows-taskkill-tree.md) — Windows 上不要用 taskkill /T 結束行程樹：行程編號重用會波及無關行程；測試判斷行程結束了沒也不能只看編號
