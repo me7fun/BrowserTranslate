@@ -22,7 +22,7 @@
 //   files 是 zip 裡除了 release.json 自己以外的每個檔（/ 分隔的相對路徑＋位元組數），安裝與更新解壓後用它核對完整。
 //   程式目錄裡有 release.json 就是公開版（data-dir.js 與 ImtTray.cs 的資料位置規則看它）。
 // - 打包前檢查：工作區沒有未提交的修改（--allow-dirty 跳過）、程式版本（package.json）與腳本版本的格式、白名單上的檔都在。
-//   打包後檢查：把 zip 解到暫存資料夾，檔案清單與大小要和 release.json＋白名單完全一致、沒有任何 config.json、claude-credit.json、
+//   打包後檢查：把 zip 解到暫存資料夾，檔案清單與大小要和 release.json＋白名單完全一致、沒有任何 config.json、claude-credit.json、ai-data、
 //   沒有 C:\Users\… 之類的私人路徑字串。zip 與 SHA256SUMS.txt 先寫成同資料夾的暫時檔（.yakuru-<版本>.zip.tmp），
 //   全部檢查通過才改名成正式檔名；任何失敗（tar、驗證用的解壓、檢查不過）都刪掉暫時檔，原本的同名舊檔維持原狀。
 // - 壓縮與解壓都用 Windows 內建的 tar.exe（System32 那一個；Git 附的 GNU tar 不會做 zip）。
@@ -296,6 +296,7 @@ function buildRelease({ repoRoot = path.resolve(__dirname, '..', '..'), outDir, 
     for (const f of actual) {
       if (path.posix.basename(f.path).toLowerCase() === 'config.json') post.push(`zip 裡不可以有 config.json：${f.path}`);
       if (/^claude-credit\.json(?:$|\.)/i.test(path.posix.basename(f.path))) post.push(`zip 裡不可以有 claude-credit.json：${f.path}`);
+      if (/(?:^|\/)ai-data(?:\/|$)/i.test(f.path)) post.push(`zip 裡不可以有 ai-data（GPT／Gemini 的工作資料夾）：${f.path}`);
       const hits = checkPrivateStrings(fs.readFileSync(toFs(extract, f.path), 'utf8'));
       if (hits.length) post.push(`有私人路徑字串：${f.path}（${hits.join('、')}）`);
     }

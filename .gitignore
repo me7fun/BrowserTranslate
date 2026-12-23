@@ -13,6 +13,8 @@ yakuru/config.json.*.tmp
 # Yakuru：API 額度的金鑰密文與用量（plans/yakuru-api-credit.md）
 yakuru/claude-credit.json
 yakuru/claude-credit.json.*.tmp
+# Yakuru：GPT／Gemini 的工作資料夾（plans/yakuru-other-ai.md）
+yakuru/ai-data/
 yakuru/cache/
 
 # 真的字幕檔不進 git；只允許自己寫的測試樣本
