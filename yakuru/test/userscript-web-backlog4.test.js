@@ -496,3 +496,279 @@ test('第二個句段搬到一半丟例外、退也退不回去 → 只放棄它
   assert.ok(!/[譯前中後尾]/.test(p.textContent));
   assert.equal(p.childNodes.length, kids.length);
 });
+
+// ---- 批 3：連結之間的落單字併進前後（plans/yakuru-web-backlog4.md 批 3）----
+const jaPage = (...build) => (h, dom) => { page(...build)(h, dom); dom.html.setAttribute('lang', 'ja'); };
+const link = (h, id, text) => h('a', { href: `/${id}`, id }, text);
+const boxList = (h) => h('div', {}, h('ul', {}, h('li', {}, '出典がまったく示されていません')));
+const notice = (h) => h('div', { id: 'box' }, 'この記事には', h('b', {}, '複数の問題があります'), '。',
+  h('span', { id: 'hc', class: 'hide-when-compact' }, ' ', link(h, 'l1', '改善'), 'や', link(h, 'l2', 'ノートページ'), 'での議論にご協力ください。', boxList(h)));
+const JOINED = '⟦1⟧改善⟦/1⟧や⟦2⟧ノートページ⟦/2⟧での議論にご協力ください。';
+const flip = (it) => {
+  const u = [...it.text.matchAll(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g)].map((m) => m[2]);
+  return `前段${M(2, `譯:${u[1]}`)}以及${M(1, `譯:${u[0]}`)}${u.slice(2).map((x, i) => `、${M(i + 3, `譯:${x}`)}`).join('')}後段`;
+};
+const jaGood = (it) => (it.units ? { id: it.id, text: flip(it), inline: true } : markEcho({ body: { items: [it] } }).items[0]);
+const answerJa = (env, fn = jaGood) => rounds(env, (r) => reply(r, 200, { items: r.body.items.map(fn) }));
+const joinEnv = async (build, { model = 'plamo', dual = false, fn } = {}) => {
+  const env = makeEnv({ gmStore: paired(), page: jaPage(build) });
+  const el = byId(env, 'hc');
+  const o = { env, p: el, before: pageSnap(env), kids: [...el.childNodes] };
+  await trigger(env, MODEL(model, dual));
+  await answerJa(env, fn);
+  return o;
+};
+const allSent = (env) => sentItems(env).map((it) => it.text);
+const lines = (el) => el.childNodes.filter((c) => !(c.nodeType === 1 && ['DIV', 'NAV'].includes(c.tagName))).map((c) => c.textContent).join('');
+
+for (const model of ['plamo', 'google', 'haiku']) {
+  test(`看板提示框（僅譯文，${model}）：兩個連結、中間 1 個字、後面的句子 → 一段；照譯文語序搬、連結還在也點得到；還原逐節點相同、再翻不重送`, async () => {
+    const o = await joinEnv(notice, { model });
+    const { env, p, kids } = o;
+    const mine = sentItems(env).filter((it) => /改善|ノート|議論|^や$/.test(it.text));
+    assert.deepEqual(mine.map((it) => [it.text, it.units]), [[JOINED, 2]]);
+    assert.equal(lines(p), ' 前段譯:ノートページ以及譯:改善後段');
+    assert.deepEqual(p.childNodes.filter((c) => c.tagName === 'A').map((c) => c.id), ['l2', 'l1']);
+    for (const id of ['l1', 'l2']) {
+      const a = byId(env, id);
+      let hits = 0;
+      a.addEventListener('click', () => { hits++; });
+      a.fire('click', { isTrusted: true });
+      assert.deepEqual([kids.includes(a), a.getAttribute('href'), hits], [true, `/${id}`, 1]);
+    }
+    assert.ok(textsUnder(byId(env, 'box')).some((s) => s.startsWith('譯:出典')), '清單照樣翻');
+    await restored(o);
+    const n = env.syncs().length;
+    click(env);
+    await settle(env);
+    assert.equal(lines(p), ' 前段譯:ノートページ以及譯:改善後段');
+    assert.equal(env.syncs().length, n);
+    await restored(o);
+  });
+}
+
+test('看板提示框（雙語）→ 一段送純文字，譯文接在句子後面、清單前面；原文節點沒動；還原相同', async () => {
+  const o = await joinEnv(notice, { dual: true });
+  const { env, p, kids } = o;
+  assert.deepEqual(allSent(env).filter((s) => /改善|ノート/.test(s)), ['改善やノートページでの議論にご協力ください。']);
+  const trs = p.childNodes.filter((c) => c.nodeType === 1 && c.getAttribute('data-imt-tr') === '1');
+  assert.deepEqual(trs.map((c) => c.textContent), ['譯:改善やノートページでの議論にご協力ください。']);
+  assert.equal(trs[0].nextSibling, kids[kids.length - 1]);
+  assert.deepEqual(p.childNodes.filter((c) => c !== trs[0]), kids);
+  await restored(o);
+});
+
+test('併成一段但標記對不上 → 舊格式 → 逐塊，中間那個字也有翻；連結還在；還原相同', async () => {
+  const o = await joinEnv(notice, { fn: (it) => (it.units || it.marks ? { id: it.id, text: it.text, fallback: true } : jaGood(it)) });
+  const { env, p } = o;
+  const mine = sentItems(env).filter((it) => /改善|ノート|議論|^や$/.test(it.text));
+  assert.deepEqual(mine.map((it) => (it.units ? 'u' : it.marks ? 'm' : it.text)), ['u', 'm', '改善', 'や', 'ノートページ', 'での議論にご協力ください。']);
+  assert.equal(lines(p), ' 譯:改善譯:や譯:ノートページ譯:での議論にご協力ください。');
+  await restored(o);
+});
+
+const twoJoins = (h) => h('div', { id: 'hc' }, link(h, 'a1', '改善'), 'や', link(h, 'a2', 'ノートページ'), 'での議論。', boxList(h),
+  link(h, 'n1', '最初の項目'), ' | ', link(h, 'n2', '次の項目'), h('nav', {}, link(h, 'x', '目次')), h('div', {}, '区切りの段落です'),
+  link(h, 'b1', '出典'), 'と', link(h, 'b2', '脚注'), 'を追加。');
+const JOIN_A = '前段譯:ノートページ以及譯:改善後段';
+const JOIN_B = '前段譯:脚注以及譯:出典後段';
+const MID = '譯:最初の項目 | 譯:次の項目';
+
+test('同一個元素裡兩段併起來的、和各自成段的連結列並存 → 兩段都搬、連結列照舊；改其中一段的字只重送那一段；還原相同', async () => {
+  const o = await joinEnv(twoJoins);
+  const { env, p, kids } = o;
+  assert.equal(lines(p), JOIN_A + MID + JOIN_B);
+  assert.deepEqual(allSent(env).filter((s) => /項目/.test(s)), ['最初の項目', '次の項目']);
+  assert.equal(busy(env), 0);
+  const n = sentItems(env).length;
+  byId(env, 'a1').childNodes[0].nodeValue = '改良';
+  await settle(env);
+  assert.equal(lines(p), `改良やノートページでの議論。${MID}${JOIN_B}`, '在路上：這一段是原文原順序，另一段照樣是搬過的譯文');
+  await answerJa(env);
+  assert.equal(lines(p), JOIN_A.replace('改善', '改良') + MID + JOIN_B);
+  assert.equal(sentItems(env).length, n + 1);
+  click(env);
+  await settle(env);
+  assert.deepEqual([...p.childNodes], kids);
+  assert.ok(!/[譯前]/.test(p.textContent));
+  assert.deepEqual(env.by('web-error'), []);
+});
+
+test('搬完、中間和結尾的字被譯文清空之後，網站改了同一個元素裡別的字 → 認得是同一段：不重送、不重搬', async () => {
+  const edge = (h) => h('div', { id: 'hc' }, 'と', link(h, 'a1', '改善'), 'や', link(h, 'a2', 'ノートページ'), 'での議論。', boxList(h), '備考の文字です');
+  const o = await joinEnv(edge, { fn: (it) => (it.units ? { id: it.id, text: `請看${M(2, '討論頁')}${M(1, '改進')}`, inline: true } : jaGood(it)) });
+  const { env, p, kids } = o;
+  const shown = lines(p);
+  assert.equal(shown, '請看討論頁改進譯:備考の文字です');
+  const sent = sentItems(env).length;
+  const used = env.by('web-inline').length;
+  const spots = [...p.childNodes];
+  kids[kids.length - 1].nodeValue = '別の備考です';
+  await settle(env);
+  env.ioFire();
+  await answerJa(env);
+  assert.equal(lines(p), shown.replace('備考の文字', '別の備考'));
+  assert.deepEqual([...p.childNodes], spots);
+  assert.deepEqual(allSent(env).slice(sent), ['別の備考です']);
+  assert.equal(env.by('web-inline').length, used, '沒有退回、沒有重搬');
+  click(env);
+  await settle(env);
+  assert.deepEqual([...p.childNodes], kids);
+  assert.ok(!/[請討進譯]/.test(p.textContent));
+});
+
+test('網站把中間的字改長 → 拆回各自成段；改回 1 個字 → 又併成一段；沒有殘留、還原相同', async () => {
+  const o = await joinEnv(notice);
+  const { env, p, kids } = o;
+  kids[2].nodeValue = 'および';
+  await settle(env);
+  env.ioFire();
+  await answerJa(env);
+  assert.equal(lines(p), ' 譯:改善譯:および譯:ノートページ譯:での議論にご協力ください。');
+  kids[2].nodeValue = 'や';
+  await settle(env);
+  env.ioFire();
+  await answerJa(env);
+  assert.equal(lines(p), ' 前段譯:ノートページ以及譯:改善後段');
+  assert.deepEqual(env.by('web-own'), []);
+  await restored(o);
+});
+
+const JOIN_SITE = {
+  刪掉第一個連結: (env, p, kids) => { p.removeChild(kids[1]); return { gone: kids[1] }; },
+  把第一個連結換成新的: (env, p, kids) => { const x = link(env.h, 'new', '新しい項目'); p.replaceChild(x, kids[1]); return { gone: kids[1], added: x }; },
+  在中間插入一個連結: (env, p, kids) => { const x = link(env.h, 'new', '新しい項目'); p.insertBefore(x, kids[2]); return { added: x }; },
+  在最前面插入一個連結: (env, p, kids) => { const x = link(env.h, 'new', '新しい項目'); p.insertBefore(x, p.childNodes[0]); return { added: x }; },
+  把順序排回原樣: (env, p, kids) => { for (const c of [...p.childNodes]) if (!kids.includes(c)) p.removeChild(c); for (const c of kids) p.appendChild(c); return {}; },
+};
+for (const [what, act] of Object.entries(JOIN_SITE)) {
+  test(`併成一段搬完之後網站${what} → 重新翻好、沒有留原文；還原後原本的節點照原順序、沒有新建的字`, async () => {
+    const { env, p, kids } = await joinEnv(notice);
+    const n = sentItems(env).length;
+    const { gone, added } = act(env, p, kids);
+    await settle(env);
+    env.ioFire();
+    await answerJa(env);
+    for (const t of textsUnder(p)) assert.ok(!/[ぁ-ん]/.test(t) || t.includes('譯:') || t === '', `留著原文：${t}`);
+    assert.deepEqual(env.by('web-own'), []);
+    const again = sentItems(env).slice(n).filter((it) => it.units || it.marks).map((it) => stripMarks(it.text).replace('新しい項目', '').trim());
+    assert.deepEqual(again, gone || added ? [`${gone ? '' : '改善'}やノートページでの議論にご協力ください。`] : [], '重送的字照原文順序、只送一次');
+    click(env);
+    assert.equal(env.clock.timers.size, 0);
+    await settle(env);
+    const now = [...p.childNodes];
+    assert.deepEqual(now.filter((c) => c !== added), kids.filter((c) => c !== gone));
+    if (added) assert.ok(now.includes(added));
+    assert.ok(!/[譯前後段以]/.test(p.textContent));
+    assert.deepEqual(env.by('web-error'), []);
+  });
+}
+
+test('網站清空第一個連結、又把中間的字改長 → 舊的那一段丟掉，各自成段翻好；還原後沒有殘留', async () => {
+  const { env, p, kids } = await joinEnv(notice);
+  kids[1].childNodes[0].nodeValue = '';
+  kids[2].nodeValue = 'および';
+  await settle(env);
+  env.ioFire();
+  await answerJa(env);
+  assert.equal(lines(p), ' 譯:および譯:ノートページ譯:での議論にご協力ください。');
+  assert.deepEqual(env.by('web-own'), []);
+  click(env);
+  await settle(env);
+  assert.deepEqual([...p.childNodes], kids);
+  assert.equal(lines(p), ' およびノートページでの議論にご協力ください。');
+});
+
+test('舊的文字片段橫跨到新併起來的那一段（網站把它的頭搬走、剩 1 個字）→ 舊片段丟掉，新的一段照樣搬好', async () => {
+  const { env, p, kids } = await joinEnv((h) => h('div', { id: 'hc' }, link(h, 'a1', '改善'), 'また', h('b', {}, '続き'), 'や', link(h, 'a2', 'ノートページ'), 'での議論。', boxList(h), '備考の文字'));
+  p.appendChild(kids[1]);
+  p.removeChild(kids[2]);
+  await settle(env);
+  env.ioFire();
+  await answerJa(env);
+  assert.deepEqual(env.by('web-own'), []);
+  assert.equal(lines(p), `${JOIN_A}譯:備考の文字譯:また`);
+  click(env);
+  await settle(env);
+  assert.deepEqual([...p.childNodes], [...kids.filter((c) => c !== kids[1] && c !== kids[2]), kids[1]]);
+  assert.ok(!/[譯前]/.test(p.textContent));
+});
+
+test('併起來的一段：網站把尾巴的字搬到別處、又改了剩下的字 → 剩下的還是同一段、搬走的另外一段，都有翻', async () => {
+  const { env, p, kids } = await joinEnv((h) => h('div', { id: 'hc' }, 'と', link(h, 'a1', '改善の案'), 'や', link(h, 'a2', 'ノートページ'), 'での議論。', boxList(h)));
+  p.appendChild(kids[4]);
+  kids[0].nodeValue = 'も';
+  await settle(env);
+  env.ioFire();
+  await answerJa(env);
+  assert.equal(lines(p), '前段譯:ノートページ以及譯:改善の案後段譯:での議論。');
+  click(env);
+  await settle(env);
+  assert.deepEqual([...p.childNodes], [...kids.slice(0, 4), kids[5], kids[4]]);
+  assert.equal(lines(p), 'も改善の案やノートページでの議論。');
+});
+
+test('併起來的一段搬完之後，網站重排同一個元素裡別的區塊 → 不把網站的順序改回去；重新搬好、不重送；還原後只有自己那一段照原順序', async () => {
+  const { env, p, kids } = await joinEnv((h) => h('div', { id: 'hc' }, h('div', {}, '一つ目の段落です'), h('div', {}, '二つ目の段落です'),
+    link(h, 'a1', '改善'), 'や', link(h, 'a2', 'ノートページ'), 'での議論。', h('div', {}, '三つ目の段落です')));
+  const n = env.syncs().length;
+  const [x, y, a1, ya, a2, end, z] = kids;
+  p.insertBefore(z, x);
+  p.appendChild(y);
+  await settle(env);
+  env.ioFire();
+  await answerJa(env);
+  assert.equal(lines(p), JOIN_A);
+  assert.deepEqual(p.childNodes.filter((c) => c.tagName === 'DIV'), [z, x, y]);
+  assert.equal(env.syncs().length, n);
+  click(env);
+  await settle(env);
+  assert.deepEqual([...p.childNodes], [z, x, a1, ya, a2, end, y]);
+});
+
+test('一段還在路上時網站弄亂另一段的順序，譯文馬上回來 → 兩段都重新搬好；還原後節點照原順序', async () => {
+  const { env, p, kids } = await joinEnv(twoJoins);
+  byId(env, 'a1').childNodes[0].nodeValue = '改良';
+  await settle(env);
+  const r = env.live()[0];
+  p.appendChild(byId(env, 'b1'));
+  reply(r, 200, { items: r.body.items.map(jaGood) });
+  await settle(env);
+  env.ioFire();
+  await answerJa(env);
+  assert.equal(lines(p), JOIN_A.replace('改善', '改良') + MID + JOIN_B);
+  click(env);
+  await settle(env);
+  assert.deepEqual([...p.childNodes], kids);
+});
+
+const many = Array.from({ length: 35 }, (_, i) => `項目の名前${i + 1}`);
+const SAME = {
+  導覽列: [(h) => [h('span', {}, link(h, 'a', 'ホーム'), link(h, 'b', 'ニュース'), link(h, 'c', 'お知らせ'))], ['ホーム', 'ニュース', 'お知らせ']],
+  頁尾連結列用符號分隔: [(h) => [link(h, 'a', '会社の概要'), ' | ', link(h, 'b', '採用の情報'), ' · ', link(h, 'c', 'お問い合わせ'), ' / ', link(h, 'd', 'サイトの地図'), '・', link(h, 'e', '利用の規約')],
+    ['会社の概要', '採用の情報', 'お問い合わせ', 'サイトの地図', '利用の規約']],
+  兩個字以上的連接詞: [(h) => [link(h, 'a', '改善の提案'), 'および', link(h, 'b', '会話の頁'), 'での議論です'], ['改善の提案', 'および', '会話の頁', 'での議論です']],
+  落單字本來就是譯文語言: [(h) => [link(h, 'a', 'Improve this'), '和', link(h, 'b', 'Talk page'), '都可以'], ['Improve this', 'Talk page'], 'zh'],
+  落單字和連結中間隔著換行: [(h) => ['や', h('br', {}), link(h, 'a', 'ホームへ'), h('br', {}), link(h, 'b', 'ニュースへ')], ['ホームへ', 'ニュースへ']],
+  落單字和連結中間隔著圖: [(h) => ['や', h('svg', {}), link(h, 'a', 'ホームへ'), h('svg', {}), link(h, 'b', 'ニュースへ')], ['ホームへ', 'ニュースへ']],
+  按鈕不併: [(h) => [h('button', {}, '編集する'), 'と', h('button', {}, '保存する')], ['編集する', '保存する']],
+  包著好幾個連結的選單不併: [(h) => [h('span', {}, link(h, 'a', 'ホームへ'), link(h, 'b', 'ニュースへ')), 'と', h('span', {}, link(h, 'c', '会社の概要'), link(h, 'd', '採用の情報'))], ['ホームへ', 'ニュースへ', '会社の概要', '採用の情報']],
+  字在別的元素裡: [(h) => [link(h, 'a', '改善の提案'), h('sup', {}, 'と'), link(h, 'b', '会話の頁')], ['改善の提案', '会話の頁']],
+  併起來超過標記上限: [(h) => many.flatMap((s, i) => [link(h, `a${i}`, s), i === 3 ? 'と' : '、']), many],
+};
+for (const [what, [kids, want, lang]] of Object.entries(SAME)) {
+  test(`維持各自成段：${what}（僅譯文、雙語送出的段落都和改之前相同）`, async () => {
+    for (const dual of [false, true]) {
+      const env = makeEnv({ gmStore: paired(), page: (h, dom) => { jaPage((k) => k('div', { id: 'hc' }, ...kids(k), boxList(k)))(h, dom); if (lang) dom.html.setAttribute('lang', lang); } });
+      const before = pageSnap(env);
+      await trigger(env, MODEL('plamo', dual));
+      env.ioFire();
+      await settle(env);
+      await answerJa(env);
+      assert.deepEqual(allSent(env).filter((s) => !s.startsWith('出典')).sort(), [...want].sort(), dual ? '雙語' : '僅譯文');
+      click(env);
+      await settle(env);
+      assert.equal(pageSnap(env), before);
+    }
+  });
+}

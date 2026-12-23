@@ -15653,14 +15653,49 @@ function startWebpage(diag, loaderHost, live) {
       return {
         el, tag, inSec, i: 0, order: order++, hard, soft, isBlock: parent ? hard || soft : (ctx.self || hard), ctl, inCtl,
         items: disp === 'contents' ? !!(parent && parent.items) : /flex|grid/.test(disp),
-        text: false, blockText: false, lead: false, ownText: false, ctrls: [], seq: [], cur: null,
+        text: false, blockText: false, lead: false, ownText: false, ctrls: [], seq: [], cur: null, gap: false,
       };
     };
     const emit = (el, prefix, ord, inSec) => out.push({ el, prefix, order: ord, scope: ctx.scope, inSec });
     const addRun = (f, m) => {
       if (!f.cur) { f.cur = { kind: 'run', nodes: [], text: false }; f.seq.push(f.cur); }
+      m.gap = f.gap;
+      f.gap = false;
       f.cur.nodes.push(m);
       if (m.hasText) f.cur.text = true;
+    };
+    // 連結之間落單的 1 個字（plans/yakuru-web-backlog4.md 批 3）。安全方向：有疑義就維持各自成段。不處理：2 個字以上的連接詞、包在元素裡的 1 個字；拿字母當分隔的連結列（A x B、ㅣ、ー）會併
+    const joinSpans = (f, ms) => {
+      const w = view().webpage;
+      if (ms.length < 2 || w.minChars < 2 || !ms.some((m) => m.el && m.hasText && (m.ctl || m.ctrls.length))) return [];
+      const alone = (m) => !!m.el && m.hasText && (m.ctl || (!m.ownText && m.ctrls.length > 0));
+      const wall = (m) => !!m.el && (!m.hasText || (alone(m) && (m.ctl ? tagOf(m.el) === 'BUTTON' : m.ctrls.length > 1 || tagOf(m.ctrls[0].el) === 'BUTTON')));
+      const open = (from, to) => { for (let k = from + 1; k <= to; k++) if (ms[k].gap || wall(ms[k - 1]) || wall(ms[k])) return false; return true; };
+      const why = (text, minChars) => webTextSkipReason(text, { minChars, targetLang: view().targetLang, langHint: langOf(f.el) });
+      const cells = [];
+      let text = null;
+      ms.forEach((m, i) => {
+        if (alone(m)) { cells.push({ a: i, b: i, s: null }); text = null; return; }
+        if (!m.hasText) return;
+        if (!text) { text = { a: i, b: i, s: '' }; cells.push(text); }
+        text.b = i;
+        text.s = m.el || text.s === null ? null : text.s + srcOf(m.node);
+      });
+      const spans = [];
+      cells.forEach((c, i) => {
+        if (c.s === null || Array.from(normalizeWebText(c.s)).length !== 1 || why(c.s, 1)) return;
+        if (spans.length && c.b <= spans[spans.length - 1].b) return;
+        let x = i;
+        let y = i;
+        while (x > 0 && open(cells[x - 1].a, cells[x].a)) x--;
+        while (y < cells.length - 1 && open(cells[y].b, cells[y + 1].b)) y++;
+        if (x === y) return;
+        const nodes = ms.slice(cells[x].a, cells[y].b + 1).map((m) => m.node);
+        const t = extractPara(f.el, false, { scope: ctx.scope, inSec: f.inSec }, nodes);
+        if (t.codeOnly || t.iconOnly || t.tnodes.length > WEB_MARK_MAX || t.text.length > WEB_ITEM_MAX_CHARS || why(t.text, w.minChars)) return;
+        spans.push({ a: cells[x].a, b: cells[y].b, nodes });
+      });
+      return spans;
     };
     const emitRun = (f, run) => {
       let group = [];
@@ -15677,7 +15712,16 @@ function startWebpage(diag, loaderHost, live) {
         const nodes = g0.slice(a, b + 1).map((m) => m.node);
         out.push({ el: f.el, prefix: false, order: real[0].order, scope: ctx.scope, inSec: f.inSec, frag: true, key: nodes[0], nodes });
       };
-      for (const m of run.nodes) {
+      const spans = joinSpans(f, run.nodes);
+      for (let i = 0; i < run.nodes.length; i++) {
+        const m = run.nodes[i];
+        if (spans.length && spans[0].a === i) {
+          const { b, nodes } = spans.shift();
+          flush();
+          out.push({ el: f.el, prefix: false, order: m.order, scope: ctx.scope, inSec: f.inSec, frag: true, join: true, key: nodes[0], nodes });
+          i = b;
+          continue;
+        }
         if (m.el && m.ctl && m.hasText) { flush(); emit(m.el, false, m.order, m.inSec); continue; }
         if (m.el && m.hasText && !m.ownText && m.ctrls.length) { flush(); for (const c of m.ctrls) emit(c.el, false, c.order, c.inSec); continue; }
         group.push(m);
@@ -15705,7 +15749,7 @@ function startWebpage(diag, loaderHost, live) {
         const n = kids[f.i++];
         if (n.nodeType === 3) {
           if (madeText.has(n)) continue;
-          const has = /\S/.test(n.nodeValue || '');
+          const has = /\S/.test(srcOf(n));
           if (has) {
             f.text = true;
             f.ownText = true;
@@ -15717,7 +15761,12 @@ function startWebpage(diag, loaderHost, live) {
         if (n.nodeType !== 1) continue;
         const tag = tagOf(n);
         if (fields && WEB_FIELD_TAGS.has(tag) && phWanted(n) && !phSkip(n)) out.push({ el: n, ph: true, prefix: false, order: order++, scope: ctx.scope, inSec: f.inSec });
-        if (tag === 'RT' || tag === 'RP' || skipNote(n) || landmark(n, tag, f.inSec, ctx.scope)) continue;
+        if (tag === 'RT' || tag === 'RP') continue;
+        const why = skipNote(n);
+        if (why || landmark(n, tag, f.inSec, ctx.scope)) {
+          if (f.cur && why !== 'own' && !WEB_NO_RENDER.has(tag) && !hiddenReason(n)) f.gap = true;
+          continue;
+        }
         stack.push(frame(n, tag, f.inSec || WEB_SECTIONING.has(tag), f));
         continue;
       }
@@ -15912,9 +15961,11 @@ function startWebpage(diag, loaderHost, live) {
     return Array.from(now).filter((k) => !(k.nodeType === 3 && madeText.has(k)));
   }
 
+  function sharesBox(P) { return P.piece || P.join; }
+
   function inlineEligible(P) {
     const no = (why) => ({ ok: false, why });
-    if (!inPlace() || P.ph || P.opt || (P.frag && !P.piece) || P.prefix) return no('mode');
+    if (!inPlace() || P.ph || P.opt || (P.frag && !sharesBox(P)) || P.prefix) return no('mode');
     if (view().webpage.inlineReorder === false) return no('setting');
     if (inlineOff) return no('off');
     if (P.noInline) return no('para');
@@ -16287,16 +16338,16 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function writeInline(P, r) {
-    if (P.piece) flushMo();
+    if (sharesBox(P)) flushMo();
     restoreBox(P);
-    if (P.piece && orderLoose(P.el)) evictOrder(P.el, P);
+    if (sharesBox(P) && orderLoose(P.el)) evictOrder(P.el, P);
     const q = inlineEligible(P);
     const inl = r.inl;
     const shared = q.ok ? ordered.get(q.box) : null;
     const held = !!shared;
     let why = '';
     if (!q.ok) why = q.why;
-    else if (held && !P.piece) why = 'busy';
+    else if (held && !sharesBox(P)) why = 'busy';
     else if (!isObj(inl) || !sameList(q.els, inl.els) || !sameList(q.unitOf, inl.unitOf) || !sameList(q.tn, inl.tn)) why = 'changed';
     let plan = why ? null : planInline(P, q, r);
     const still = !!plan && !plan.make.length && sameList(plan.nodes, q.kids.slice(plan.from, plan.to));
@@ -16414,6 +16465,18 @@ function startWebpage(diag, loaderHost, live) {
     return ok;
   }
 
+  function backInOrder(now, own) {
+    const mine = new Set(own);
+    const have = new Set(now);
+    const lead = new Map();
+    let group = [];
+    for (const n of now) {
+      if (!mine.has(n)) { group.push(n); continue; }
+      if (group.length) { lead.set(n, group); group = []; }
+    }
+    return own.filter((n) => have.has(n)).flatMap((n) => [...(lead.get(n) || []), n]).concat(group);
+  }
+
   function restoreOrder(el) {
     const rec = ordered.get(el);
     if (!rec) return true;
@@ -16422,23 +16485,18 @@ function startWebpage(diag, loaderHost, live) {
     let ok = true;
     try {
       const made = new Set([...rec.parts.values()].flatMap((x) => x.made));
-      const orig = new Set(rec.orig);
-      const lead = new Map();
-      let group = [];
-      for (const n of Array.from(el.childNodes || [])) {
-        if (made.has(n)) continue;
-        if (!orig.has(n)) { group.push(n); continue; }
-        if (group.length) { lead.set(n, group); group = []; }
-      }
+      let target = Array.from(el.childNodes || []).filter((n) => !made.has(n));
       for (const n of made) if (n.parentNode) n.parentNode.removeChild(n);
-      const target = [];
-      for (const n of rec.orig) {
-        if (n.parentNode !== el) continue;
-        const g = lead.get(n);
-        if (g) for (const x of g) target.push(x);
-        target.push(n);
-      }
-      for (const x of group) target.push(x);
+      if ([...rec.parts.keys()].every((P) => P.join)) {
+        for (const x of rec.parts.values()) {
+          const own = rec.orig.slice(x.from, x.to);
+          const at = own.map((n) => target.indexOf(n)).filter((k) => k !== -1);
+          if (!at.length) continue;
+          const from = Math.min(...at);
+          const to = Math.max(...at) + 1;
+          target = [...target.slice(0, from), ...backInOrder(target.slice(from, to), own), ...target.slice(to)];
+        }
+      } else target = backInOrder(target, rec.orig);
       arrange(el, target);
     } catch (_) {
       ok = false;
@@ -16673,7 +16731,7 @@ function startWebpage(diag, loaderHost, live) {
     const P = {
       id: `p${++seq}`, el, key: frag ? c.key : el, frag, nodes: frag ? c.nodes.slice() : null, prefix, ctx, text: '', tn: [], tmpl: [],
       skip: null, state: 'idle', urgent: false, trEl: null, wrote: [], ver: 0, split: false, noInline: false, res: null, batch: null,
-      ph, opt: ph ? null : optionUp(el), tctx: null, piece: frag && !!c.piece, boxes: [],
+      ph, opt: ph ? null : optionUp(el), tctx: null, piece: frag && !!c.piece, join: frag && !!c.join, boxes: [],
     };
     paras.set(P.key, P);
     byId.set(P.id, P);
@@ -16721,11 +16779,14 @@ function startWebpage(diag, loaderHost, live) {
 
   function dropInnerButtons(outer) {
     if (outer.frag || outer.ph || !ctlParas.size) return;
-    const stack = [...kidsOf(outer.el)];
+    dropUnder([...kidsOf(outer.el)], outer);
+  }
+
+  function dropUnder(stack, keep) {
     while (stack.length) {
       const n = stack.pop();
       const B = paras.get(n);
-      if (B && B !== outer && ctlParas.has(B)) dropPara(B);
+      if (B && B !== keep && ctlParas.has(B)) dropPara(B);
       if (n.nodeType === 1 && tagOf(n) !== 'IFRAME') { const kids = kidsOf(n); for (let i = 0; i < kids.length; i++) stack.push(kids[i]); }
     }
   }
@@ -17606,8 +17667,24 @@ function startWebpage(diag, loaderHost, live) {
     if (frameSweepTimer !== null) { clearTimeout(frameSweepTimer); frameSweepTimer = null; }
   }
 
+  function dropOverlap(c, frags) {
+    const old = c.join ? paras.get(c.key) : null;
+    const keep = old && old.join && old.el === c.el ? old : null;
+    if (frags.size) {
+      for (const t of c.nodes || [c.el]) {
+        for (let n = t; n; n = upOf(n)) {
+          const F = frags.get(n);
+          if (F && F !== keep && (c.join || F.join) && F.nodes.includes(n) && byId.get(F.id) === F) dropPara(F);
+        }
+      }
+    }
+    if (c.join) dropUnder(c.nodes.slice(), keep);
+  }
+
   function adopt(found, initial) {
     const w = view().webpage;
+    const frags = new Map();
+    if (found.some((c) => c.join) || [...ctlParas].some((P) => P.join)) for (const P of ctlParas) if (P.frag) for (const n of P.nodes) frags.set(n, P);
     let acc = 0;
     const counts = { found: found.length, queued: 0, observed: 0, skipped: 0, memo: 0, opt: 0, ph: 0 };
     for (const c of found) {
@@ -17618,6 +17695,7 @@ function startWebpage(diag, loaderHost, live) {
         }
         unpiece(c.el);
       }
+      if (!c.ph) dropOverlap(c, frags);
       const old = paras.get(c.frag ? c.key : c.el);
       if (old && old.frag === !!c.frag && old.el === c.el && old.ph === !!c.ph) {
         if (old.frag) old.nodes = c.nodes.slice();
@@ -18027,6 +18105,8 @@ function startWebpage(diag, loaderHost, live) {
       const P = paraOf(node);
       if (P && !seen.has(P)) { seen.add(P); onParaChanged(P); }
     }
+    const touched = new Set(changed);
+    for (const P of [...ctlParas]) if (P.join && touched.has(P.el) && !seen.has(P)) { seen.add(P); onParaChanged(P); }
     const root = scopeRoot();
     let added = 0;
     if (root) {
