@@ -6514,6 +6514,149 @@ function isWriteHost(n) {
 }
 const IMAGE_HOST_ID = 'yakuru-image';
 
+function elementOf(node) {
+  if (!node) return null;
+  return node.nodeType === 1 ? node : node.parentNode;
+}
+
+// 網站小視窗裡的宿主：搬進使用者剛操作的元素、放最上層，關掉就搬回 <html>（plans/yakuru-sel-dialog.md A–E、plans/yakuru-hosts-in-dialogs.md）
+function createDialogHome({ doc, computed, host: hostOf, diag, name }) {
+  let hostHome = null;
+  let homeFresh = false;
+  const homeBan = new WeakSet();
+
+  function dialogKind(n) {
+    const tag = tagOf(n);
+    if (tag === 'HTML' || tag === 'BODY') return '';
+    if (tag === 'DIALOG' && attrOfEl(n, 'open') !== null) return 'dialog';
+    if (attrOfEl(n, 'popover') !== null) {
+      let open = false;
+      try { open = typeof n.matches === 'function' && n.matches(':popover-open') === true; } catch (_) { open = false; }
+      if (open) return 'popover';
+    }
+    const role = String(attrOfEl(n, 'role') || '').toLowerCase();
+    if (role === 'dialog' || role === 'alertdialog') return 'role';
+    if (attrOfEl(n, 'aria-modal') === 'true') return 'modal';
+    return '';
+  }
+
+  function actsOnClick(n) {
+    const tag = tagOf(n);
+    if (tag === 'A' && attrOfEl(n, 'href') !== null) return true;
+    if (SEL_ACTION_TAGS.has(tag)) return true;
+    if (SEL_ACTION_ROLES.has(String(attrOfEl(n, 'role') || '').toLowerCase())) return true;
+    if (attrOfEl(n, 'onclick') !== null) return true;
+    const cs = computed(n);
+    return !!cs && cs.cursor === 'pointer';
+  }
+
+  function dialogHomeOf(node) {
+    let found = null;
+    let act = null;
+    const start = elementOf(node);
+    let n = start;
+    for (let depth = 0; n; depth++) {
+      if (depth >= 256) return null;
+      if (n.nodeType === 11) {
+        if (n.mode === 'closed') return null;
+        n = n.host || null;
+        continue;
+      }
+      if (n.nodeType !== 1) break;
+      if (!found) {
+        const kind = dialogKind(n);
+        if (kind) found = { parent: act ? act.parentNode : start, kind };
+        else if (actsOnClick(n)) act = n;
+      }
+      n = n.parentNode;
+    }
+    return found && found.parent ? found : null;
+  }
+
+  function popoverOpen() {
+    const host = hostOf();
+    try { return typeof host.matches === 'function' && host.matches(':popover-open') === true; } catch (_) { return false; }
+  }
+
+  function homeReset() {
+    const host = hostOf();
+    try { if (typeof host.hidePopover === 'function') host.hidePopover(); } catch (_) { }
+    host.removeAttribute('popover');
+    if (host.parentNode !== doc.documentElement && doc.documentElement) doc.documentElement.appendChild(host);
+    hostHome = null;
+    homeFresh = false;
+  }
+
+  function homeEvicted() {
+    const host = hostOf();
+    if (!host || hostHome === null || host.isConnected !== false) return false;
+    const banned = hostHome.isConnected !== false;
+    if (banned) homeBan.add(hostHome);
+    homeReset();
+    diag(`${name}-host`, { action: 'evicted', banned });
+    return true;
+  }
+
+  function homeBack() {
+    const host = hostOf();
+    if (!host || homeEvicted()) return;
+    if (hostHome === null && attrOfEl(host, 'popover') === null) return;
+    homeReset();
+    diag(`${name}-host`, { action: 'back' });
+  }
+
+  function homeHost(home) {
+    const host = hostOf();
+    const p = home ? home.parent : null;
+    if (!p || homeBan.has(p) || typeof host.showPopover !== 'function') { homeBack(); return; }
+    if (hostHome === p && host.isConnected !== false && host.parentNode === p && popoverOpen()) return;
+    hostHome = p;
+    let ok = false;
+    try {
+      p.appendChild(host);
+      host.setAttribute('popover', 'manual');
+      host.showPopover();
+      ok = popoverOpen();
+    } catch (_) { ok = false; }
+    if (ok) {
+      homeFresh = true;
+      diag(`${name}-host`, { action: 'into', kind: home.kind });
+      return;
+    }
+    homeBan.add(p);
+    homeReset();
+    diag(`${name}-host`, { action: 'refused' });
+  }
+
+  function homeFor(anchor) {
+    const host = hostOf();
+    homeEvicted();
+    homeHost(dialogHomeOf(anchor));
+    if (!homeFresh) return;
+    homeFresh = false;
+    let boxes = 1;
+    try { boxes = typeof host.getClientRects === 'function' ? host.getClientRects().length : 1; } catch (_) { boxes = 1; }
+    if (boxes === 0) {
+      homeBan.add(hostHome);
+      homeBack();
+    }
+  }
+
+  function keepClickInside(e) {
+    if (hostHome !== null && e && typeof e.stopPropagation === 'function') e.stopPropagation();
+  }
+
+  function focused() {
+    const host = hostOf();
+    if (!host) return false;
+    let r = doc;
+    try { if (typeof host.getRootNode === 'function') r = host.getRootNode() || doc; } catch (_) { r = doc; }
+    return r.activeElement === host;
+  }
+
+  return { homeFor, back: homeBack, evicted: homeEvicted, inside: () => hostHome !== null, focused, keepClickInside };
+}
+
 // 框架裡（plans/imt-lite-web-embedded.md 第 4 項）：平常只向最上層打一聲招呼、聽它的回覆，其他什麼都不做
 //
 function frameBootMain(host, proto) {
@@ -20539,10 +20682,7 @@ function startSelection(diag, loaderHost, web) {
   let noteEl = null;
   let copyEl = null;
   let hostReadds = 0;
-  // 對話框類容器（plans/yakuru-sel-dialog.md）：選取在「點外面就關」的小視窗裡時，宿主搬進那個容器（top layer），關掉就搬回 <html>
-  let hostHome = null;
-  let homeFresh = false;
-  const homeBan = new WeakSet();
+  const home = createDialogHome({ doc, computed, host: () => host, diag, name: 'sel' });
 
   function uiLang() { return pickUiLang(cacheView.uiLang || readStored('uiLang', ''), navigatorLang()); }
 
@@ -20758,11 +20898,6 @@ function startSelection(diag, loaderHost, web) {
     return false;
   }
 
-  function elementOf(node) {
-    if (!node) return null;
-    return node.nodeType === 1 ? node : node.parentNode;
-  }
-
   function parentOf(n) {
     const p = n.parentNode;
     return p && p.nodeType === 11 ? (p.host || null) : p;
@@ -20956,7 +21091,7 @@ function startSelection(diag, loaderHost, web) {
   function ensureHost() {
     if (host) {
       if (host.isConnected === false && doc.documentElement) {
-        if (homeEvicted()) return true;
+        if (home.evicted()) return true;
         if (hostReadds >= SEL_HOST_READD_MAX) return false;
         hostReadds++;
         doc.documentElement.appendChild(host);
@@ -21009,7 +21144,7 @@ function startSelection(diag, loaderHost, web) {
     icon.addEventListener('blur', g(onIconBlur, 'sel-icon-blur'));
     icon.addEventListener('keydown', g(onIconKey, 'sel-icon-key'));
     copy.addEventListener('click', g(onCopyClick, 'sel-copy-click'));
-    for (const type of SEL_HOST_STOP_EVENTS) listen(h, type, keepClickInside);
+    for (const type of SEL_HOST_STOP_EVENTS) listen(h, type, home.keepClickInside);
     host = h;
     rootEl = root;
     iconEl = icon;
@@ -21022,122 +21157,6 @@ function startSelection(diag, loaderHost, web) {
     doc.documentElement.appendChild(h);
     diag('sel-host', { action: 'mount' });
     return true;
-  }
-
-  // ---- 對話框類容器：宿主搬進去／搬回來（plans/yakuru-sel-dialog.md A–D）----
-  function dialogKind(n) {
-    const tag = tagOf(n);
-    if (tag === 'HTML' || tag === 'BODY') return '';
-    if (tag === 'DIALOG' && attrOfEl(n, 'open') !== null) return 'dialog';
-    if (attrOfEl(n, 'popover') !== null) {
-      let open = false;
-      try { open = typeof n.matches === 'function' && n.matches(':popover-open') === true; } catch (_) { open = false; }
-      if (open) return 'popover';
-    }
-    const role = String(attrOfEl(n, 'role') || '').toLowerCase();
-    if (role === 'dialog' || role === 'alertdialog') return 'role';
-    if (attrOfEl(n, 'aria-modal') === 'true') return 'modal';
-    return '';
-  }
-
-  function actsOnClick(n) {
-    const tag = tagOf(n);
-    if (tag === 'A' && attrOfEl(n, 'href') !== null) return true;
-    if (SEL_ACTION_TAGS.has(tag)) return true;
-    if (SEL_ACTION_ROLES.has(String(attrOfEl(n, 'role') || '').toLowerCase())) return true;
-    if (attrOfEl(n, 'onclick') !== null) return true;
-    const cs = computed(n);
-    return !!cs && cs.cursor === 'pointer';
-  }
-
-  function dialogHomeOf(node) {
-    let found = null;
-    let act = null;
-    const start = elementOf(node);
-    let n = start;
-    for (let depth = 0; n; depth++) {
-      if (depth >= 256) return null;
-      if (n.nodeType === 11) {
-        if (n.mode === 'closed') return null;
-        n = n.host || null;
-        continue;
-      }
-      if (n.nodeType !== 1) break;
-      if (!found) {
-        const kind = dialogKind(n);
-        if (kind) found = { parent: act ? act.parentNode : start, kind };
-        else if (actsOnClick(n)) act = n;
-      }
-      n = n.parentNode;
-    }
-    return found && found.parent ? found : null;
-  }
-
-  function popoverOpen() {
-    try { return typeof host.matches === 'function' && host.matches(':popover-open') === true; } catch (_) { return false; }
-  }
-
-  function homeReset() {
-    try { if (typeof host.hidePopover === 'function') host.hidePopover(); } catch (_) { }
-    host.removeAttribute('popover');
-    if (host.parentNode !== doc.documentElement && doc.documentElement) doc.documentElement.appendChild(host);
-    hostHome = null;
-    homeFresh = false;
-  }
-
-  function homeEvicted() {
-    if (!host || hostHome === null || host.isConnected !== false) return false;
-    const banned = hostHome.isConnected !== false;
-    if (banned) homeBan.add(hostHome);
-    homeReset();
-    diag('sel-host', { action: 'evicted', banned });
-    return true;
-  }
-
-  function homeBack() {
-    if (!host || homeEvicted()) return;
-    if (hostHome === null && attrOfEl(host, 'popover') === null) return;
-    homeReset();
-    diag('sel-host', { action: 'back' });
-  }
-
-  function homeHost(home) {
-    const p = home ? home.parent : null;
-    if (!p || homeBan.has(p) || typeof host.showPopover !== 'function') { homeBack(); return; }
-    if (hostHome === p && host.isConnected !== false && host.parentNode === p && popoverOpen()) return;
-    hostHome = p;
-    let ok = false;
-    try {
-      p.appendChild(host);
-      host.setAttribute('popover', 'manual');
-      host.showPopover();
-      ok = popoverOpen();
-    } catch (_) { ok = false; }
-    if (ok) {
-      homeFresh = true;
-      diag('sel-host', { action: 'into', kind: home.kind });
-      return;
-    }
-    homeBan.add(p);
-    homeReset();
-    diag('sel-host', { action: 'refused' });
-  }
-
-  function homeFor(anchor) {
-    homeEvicted();
-    homeHost(dialogHomeOf(anchor));
-    if (!homeFresh) return;
-    homeFresh = false;
-    let boxes = 1;
-    try { boxes = typeof host.getClientRects === 'function' ? host.getClientRects().length : 1; } catch (_) { boxes = 1; }
-    if (boxes === 0) {
-      homeBan.add(hostHome);
-      homeBack();
-    }
-  }
-
-  function keepClickInside(e) {
-    if (hostHome !== null && e && typeof e.stopPropagation === 'function') e.stopPropagation();
   }
 
   function applyLang() {
@@ -21186,7 +21205,7 @@ function startSelection(diag, loaderHost, web) {
 
   function showIcon() {
     if (!pending || !ensureHost()) return;
-    homeFor(pending.anchor);
+    home.homeFor(pending.anchor);
     phase = 'icon';
     openHref = location.href;
     panelEl.classList.remove('show');
@@ -21230,7 +21249,7 @@ function startSelection(diag, loaderHost, web) {
     pending.anchor = r.commonAncestorContainer;
     pending.start = { node: r.startContainer, offset: r.startOffset };
     pending.langHint = langOf(r.commonAncestorContainer) || attrOfEl(doc.documentElement, 'lang') || '';
-    homeFor(pending.anchor);
+    home.homeFor(pending.anchor);
     const rect = rectOf(r);
     pending.rect = rect;
     const a = rect.all;
@@ -21367,7 +21386,7 @@ function startSelection(diag, loaderHost, web) {
     if (iconEl) iconEl.classList.remove('show');
     if (panelEl) panelEl.classList.remove('show');
     if (was !== 'idle') diag('sel-close', { why, from: was });
-    homeBack();
+    home.back();
   }
 
   function navCheck() {
@@ -21446,7 +21465,7 @@ function startSelection(diag, loaderHost, web) {
 
   function activate(source) {
     if (!pending || !ensureHost()) return;
-    homeFor(pending.anchor);
+    home.homeFor(pending.anchor);
     clearHover();
     stopStream(true);
     abortInflight();
@@ -21705,23 +21724,16 @@ function startSelection(diag, loaderHost, web) {
     evaluate('key');
   }
 
-  function focusOnSelf() {
-    if (!host) return false;
-    let r = doc;
-    try { if (typeof host.getRootNode === 'function') r = host.getRootNode() || doc; } catch (_) { r = doc; }
-    return r.activeElement === host;
-  }
-
   function onSelectionChange(e) {
     if (!e || e.isTrusted !== true) return;
     if (lastDirectKey && !currentSelection()) lastDirectKey = '';
-    if (phase !== 'icon' || pressingSelf || focusOnSelf()) return;
+    if (phase !== 'icon' || pressingSelf || home.focused()) return;
     if (!currentSelection()) { closeAll('collapsed'); return; }
     repositionIcon();
   }
 
   function onIconBlur() {
-    if (phase !== 'icon' || pressingSelf || focusOnSelf()) return;
+    if (phase !== 'icon' || pressingSelf || home.focused()) return;
     if (!currentSelection()) closeAll('collapsed');
   }
 
