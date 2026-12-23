@@ -10,7 +10,7 @@
 - [managed-components-install](/decisions/managed-components-install.md) — 元件一律用官方免安裝壓縮包安裝到自己的資料夾（不寫登錄、不加 PATH），pip 要加 --no-cache-dir，暫存與備份用專用名稱，暖機放在提交之後，非官方來源要先問使用者並標明；清單改版後，已經裝好的不會自動更新。
 - [manga-local-inpaint](/decisions/manga-local-inpaint.md) — 漫畫本機擦字比過現行 OpenCV 補、LaMa、LaMa 的 512 ONNX 版、manga-image-translator 的漫畫版權重，用漫畫版權重（模型卡寫 MIT、作者另說 Apache-2.0）載進 repo 內建的 LaMa 官方網路定義（輸出逐像素一致），不用 GPL 程式、不下載第三方打包檔；補邊到 8 的倍數不拉伸、遮罩只蓋筆畫、單色底與對話框裡的字直接填色；附模型授權分程式、權重、訓練資料三層查的做法與事實、比對組前處理、量法的坑與驗收停損。
 - [manga-local-ocr-model](/decisions/manga-local-ocr-model.md) — 漫畫本機讀字比過四個模型，PaddleOCR-VL 1.5 與 manga-ocr 差不多準（排版字 2.6% 對 3.2%），RapidOCR、mit48px 約 7% 不用、不混用、讀字前先對套疊的找字框去重；定案 PaddleOCR-VL 為主、沒顯示卡改用 manga-ocr；附切欄、成批送、前處理要在找字框上調、信心分數擋不了非字框等通則。
-- [manga-local-pipeline](/decisions/manga-local-pipeline.md) — 圖片翻譯收成一套：漫畫固定用本機拆字與貼回，翻譯可選 Google、PLaMo、Claude（預設 Claude、只送整頁文字，沒登入改用 Google）；附怎麼分漫畫與一般圖片、PLaMo 整頁一次翻的試驗、分塊、不翻的字、擦字、貼字規則、快取順序、整條驗收結果（沒過，卡在手寫台詞漏翻）與判讀做法。
+- [manga-local-pipeline](/decisions/manga-local-pipeline.md) — 圖片翻譯收成一套：漫畫固定用本機拆字與貼回，只有翻譯可選（預設 Claude、只送整頁文字）；附翻譯引擎比較、拆字與貼字規則，以及沒過的整條驗收結果。
 - [manga-local-ruby-mask](/decisions/manga-local-ruby-mask.md) — 讀字前把標音小字（振假名）塗成底色，標音混進正文從 10 塊降到 0、正文沒少字，採用；代價是偶爾讓讀字器把正文換讀成別的字，底不均勻的塊不塗；附先鎖停損、換沒看過的頁重驗的做法，換讀字器要重驗。
 - [manga-local-text-detector](/decisions/manga-local-text-detector.md) — 漫畫本機找字比過兩個模型（找到率都 96.3%），選授權寬鬆、會分框內外、較快的 ogkalu/comic-text-and-bubble-detector，框收緊到墨跡，再切 2×2 塊補框外小字（框外 45 → 53／55，每頁時間約 2–3 倍、多出的框要靠後面擋）；GPL 的 comic-text-detector、降門檻、RapidOCR 補一輪沒採用。
 - [manga-two-stage](/decisions/manga-two-stage.md) — （已被 manga-local-pipeline 取代）漫畫頁先由本機規則找對話框、Claude 讀圖翻譯；還用得到的是：Claude 一次給框、讀字、翻譯時框會偏 40–140 px，規則式找框的坑，以及 Qwen3-VL 讀字試過未採用。

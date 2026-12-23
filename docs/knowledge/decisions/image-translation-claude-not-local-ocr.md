@@ -18,7 +18,7 @@ sources:
 
 - **預設用 Claude**：非漫畫圖片（商業網站圖等）的翻譯是「把圖交給 Claude，一次讀字、分塊、翻譯、給出位置」，因為品質較好。
 - **使用者選 Google 或 PLaMo 是例外**：這時所有圖片都在本機讀字、貼字，一般圖片也一樣，不交給 Claude，對外標明試用中。「選了這兩個就完全不靠 Claude」是使用者的決定，優先於品質；不要因為下面的試驗結果把一般圖片偷偷改回 Claude，也不要拿掉這個選項。怎麼分漫畫與一般圖片、整條流程見 [manga-local-pipeline](manga-local-pipeline.md)。
-- **定案：沒登入 Claude 時自動改用 Google**，見 [manga-local-pipeline](manga-local-pipeline.md)〈翻譯三選一〉。
+- **定案：沒登入 Claude 時自動改用 Google**（還沒上線），一般圖片也會照下面 Google 那一列的品質翻，見 [manga-local-pipeline](manga-local-pipeline.md)〈翻譯三選一〉。
 
 漫畫頁不在這個決定的範圍，見 [manga-local-pipeline](manga-local-pipeline.md)；各步的選型見 [manga-local-text-detector](manga-local-text-detector.md)、[manga-local-ocr-model](manga-local-ocr-model.md)、[manga-local-inpaint](manga-local-inpaint.md)。
 
@@ -47,7 +47,7 @@ Claude 讀圖時會一起判斷「這是圖示不是字」「這兩個是不同�
 
 - **換模組、換翻譯引擎都沒救到最常見的毛病**：圖示仍被當成字（例：錢幣圖示換成不相干的詞），小字的價格沒翻。
 - **最要小心的是「錯了看不出來」**：優惠條件翻反或被改寫，畫面乾淨、句子通順，讀者不會起疑。
-- 沒有大顯示卡的人用的是 manga-ocr，它只讀日文，遇到多行、英文、中文會讀出圖上沒有的內容，日期、金額也會錯。上表沒有量這種情況。
+- 沒有大顯示卡的人用的是 manga-ocr，它只讀日文：單行、分格清楚的日文大致可用，遇到多行、英文、中文會讀出圖上沒有的內容，日期、金額也會錯。上表沒有量這種情況。
 - Claude 讀圖自己也沒過這個門檻；留它當預設是因為明顯出錯的張數較少，不是因為它合格。
 
 ## 本機路線的優點（重新評估時的依據）
@@ -60,5 +60,7 @@ Claude 讀圖時會一起判斷「這是圖示不是字」「這兩個是不同�
 
 - 有能分辨「圖示／文字」、能依版面分塊的本機模型（例如本機的多模態模型），而不是純 OCR。本機多模態模型（Qwen3-VL）已經試過，單段式與只讀字的兩段式都不合格，見 [manga-two-stage](manga-two-stage.md)。
 - 或只針對「表格、整段文字」這類圖開本機路線，並能可靠地判斷一張圖屬於這一類。
+
+要讓本機版變好，先從「圖示不要當成字」與「非日文改用哪個讀字器」下手；對照圖與重跑腳本在 repo 外的 `yakuru-image-samples\manga-local\out\p35b-general\`。
 
 重新評估時沿用同一套驗收：原圖、Claude 版、本機版並排逐張看，門檻同上。

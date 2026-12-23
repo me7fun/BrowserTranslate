@@ -95,7 +95,7 @@ sources:
 ## 什麼情況重新評估
 
 - 使用者改選（只用 manga-ocr 或只用 PaddleOCR-VL），或沒有顯示卡的使用者變成主要對象（PaddleOCR-VL 在 CPU 上太慢）。
-- Manga109-s 的條款改成不能用於發佈，或發現 manga-ocr 其實用了限學術的 Manga109 → manga-ocr 出局，改評估 PaddleOCR-VL 在 CPU 上的加速或別的模型。
+- manga-ocr 的授權（權重或訓練資料 Manga109-s）查出不能用於發佈 → manga-ocr 出局，改評估 PaddleOCR-VL 在 CPU 上的加速或別的模型。
 - PaddleOCR-VL 出新版、或有新的本機日文漫畫讀字模型：用同一批框、同一套量法比，振假名漏入與失控重複要另外數。
 - 樣本加大、框外字與橫書變成主要需求時，重比這幾類。
 

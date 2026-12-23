@@ -17,7 +17,7 @@ sources:
 
 ## 現在用什麼
 
-**這條路線由 [manga-local-pipeline](manga-local-pipeline.md) 取代**：找字、讀字、擦字、貼字都用本機模型，Claude 只收整頁文字、不看圖；設定 `image.manga` 也併進翻譯引擎的選項。取代的原因：規則式找框抓不到彩色頁與框外的字，而且沒登入 Claude 就不能用。
+**這條路線由 [manga-local-pipeline](manga-local-pipeline.md) 取代**：找字、讀字、擦字、貼字都用本機模型，Claude 只收整頁文字、不看圖；設定 `image.manga` 也併進翻譯引擎的選項。取代的原因：規則式找框抓不到彩色頁與框外的字，而且沒登入 Claude 就不能用。取代它的程式在分支 `dispatch/p3-8b-lettering`；看到程式裡還有 `yakuru/image-manga.js`，就是還沒併進來，跑的仍是這條。
 
 這頁還有用的部分：
 
