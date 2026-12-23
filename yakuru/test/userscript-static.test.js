@@ -916,3 +916,13 @@ test('parseBadList／addBadEntry：最多 8 筆、新的在前、同一個簽章
   assert.equal(again[0].reason, 'runtime-crash');
   assert.deepEqual(us.addBadEntry('{broken', entry(1)), [entry(1)]);
 });
+
+test('靜態（網站小視窗）：搬進小視窗的邏輯只有共用的 createDialogHome 一份，反白用它、不再自帶', () => {
+  const at = SOURCE.indexOf('function createDialogHome(');
+  const start = SOURCE.indexOf('function startSelection');
+  assert.ok(at > 0 && at < start, 'createDialogHome 在 startSelection 之前');
+  const sel = SOURCE.slice(start, SOURCE.indexOf(INPUT_SECTION_MARK));
+  assert.match(sel, /createDialogHome\(\{[^}]*name: 'sel'/);
+  assert.equal((SOURCE.match(/\.showPopover\(\)/g) || []).length, 2, '共用一處、額度提示一處');
+  assert.ok(!/function (?:dialogHomeOf|homeHost|homeReset)\b/.test(sel));
+});

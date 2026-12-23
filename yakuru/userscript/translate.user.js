@@ -5315,9 +5315,9 @@ function tabUserAct(e) {
   if (e.type === 'keydown') {
     if (TAB_MOD_KEYS.includes(String(e.key || '')) || pageKeyMatch(e)) return false;
   } else if (e.type !== 'pointerdown' && e.type !== 'wheel') return false;
-  for (let n = e.target, d = 0; n && d < 64; d++, n = n.parentNode || n.host || null) {
-    if (typeof n.id === 'string' && /^yakuru-/.test(n.id)) return false;
-  }
+  const own = (n) => !!n && typeof n.id === 'string' && /^yakuru-/.test(n.id);
+  for (let n = e.target, d = 0; n && d < 64; d++, n = n.parentNode || n.host || null) if (own(n)) return false;
+  try { if (typeof e.composedPath === 'function' && Array.prototype.some.call(e.composedPath(), own)) return false; } catch (_) { }
   return true;
 }
 
@@ -6510,9 +6510,301 @@ function callHost(host, name, arg) {
 
 const WRITE_HOST_ID = 'yakuru-write';
 function isWriteHost(n) {
-  return !!n && n.nodeType === 1 && n.id === WRITE_HOST_ID;
+  for (let a = n, d = 0; a && a.nodeType === 1 && d < 32; d++) {
+    if (a.id === WRITE_HOST_ID) return true;
+    a = a.shadowRoot ? a.shadowRoot.activeElement : null;
+  }
+  return false;
 }
 const IMAGE_HOST_ID = 'yakuru-image';
+
+function elementOf(node) {
+  if (!node) return null;
+  return node.nodeType === 1 ? node : node.parentNode;
+}
+
+// 網站小視窗裡的宿主：搬進使用者剛操作的元素、放最上層，關掉就搬回 <html>（plans/yakuru-sel-dialog.md A–E、plans/yakuru-hosts-in-dialogs.md）
+const HOME_CHECK_MS = 250;
+const HOME_NO_CHILD_TAGS = new Set(['IMG', 'PICTURE', 'CANVAS', 'VIDEO']);
+const HOME_BOX_SELECTOR = 'dialog[open],[popover],[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
+const HOME_LAYER_MAX_NODES = 300;
+function createDialogHome({ doc, computed, host: hostOf, diag, name, onLost, topLayerOnly }) {
+  let hostHome = null;
+  let homeBox = null;
+  let homeFresh = false;
+  const homeBan = new WeakSet();
+  let lostTimer = null;
+  let hadFocus = false;
+
+  function dialogKind(n) {
+    const tag = tagOf(n);
+    if (tag === 'HTML' || tag === 'BODY') return '';
+    if (tag === 'DIALOG' && attrOfEl(n, 'open') !== null && (!topLayerOnly || isModal(n))) return 'dialog';
+    if (attrOfEl(n, 'popover') !== null) {
+      let open = false;
+      try { open = typeof n.matches === 'function' && n.matches(':popover-open') === true; } catch (_) { open = false; }
+      if (open) return 'popover';
+    }
+    if (topLayerOnly) return '';
+    const role = String(attrOfEl(n, 'role') || '').toLowerCase();
+    if (role === 'dialog' || role === 'alertdialog') return 'role';
+    if (attrOfEl(n, 'aria-modal') === 'true') return 'modal';
+    return '';
+  }
+
+  function isModal(n) {
+    try { return n.matches(':modal') === true; } catch (_) { return false; }
+  }
+
+  function boxOf(node) {
+    for (let n = node, d = 0; n && d < 256; d++, n = n.parentNode || n.host || null) if (n.nodeType === 1 && dialogKind(n)) return n;
+    return null;
+  }
+
+  function actsOnClick(n) {
+    const tag = tagOf(n);
+    if (tag === 'A' && attrOfEl(n, 'href') !== null) return true;
+    if (SEL_ACTION_TAGS.has(tag)) return true;
+    if (SEL_ACTION_ROLES.has(String(attrOfEl(n, 'role') || '').toLowerCase())) return true;
+    if (attrOfEl(n, 'onclick') !== null || n.isContentEditable === true) return true;
+    const cs = computed(n);
+    return !!cs && cs.cursor === 'pointer';
+  }
+
+  function dialogHomeOf(node) {
+    let found = null;
+    let act = null;
+    const start = elementOf(node);
+    let n = start;
+    for (let depth = 0; n; depth++) {
+      if (depth >= 256) return null;
+      if (n.nodeType === 11) {
+        if (n.mode === 'closed') return null;
+        n = n.host || null;
+        continue;
+      }
+      if (n.nodeType !== 1) break;
+      if (!found) {
+        const kind = dialogKind(n);
+        if (kind) found = { parent: act ? act.parentNode : start, kind, box: n };
+        else if (HOME_NO_CHILD_TAGS.has(tagOf(n)) || actsOnClick(n)) act = n;
+      }
+      n = n.parentNode;
+    }
+    return found && found.parent ? found : null;
+  }
+
+  function rootOf(node) {
+    try { return (node && typeof node.getRootNode === 'function' && node.getRootNode()) || doc; } catch (_) { return doc; }
+  }
+
+  function hitAt(root, x, y) {
+    let list = [];
+    try { list = root.elementsFromPoint(x, y) || []; } catch (_) { list = []; }
+    return Array.prototype.find.call(list, (e) => !/^yakuru-/.test(e.id)) || null;
+  }
+
+  function fillsView(el) {
+    const r = el.getBoundingClientRect();
+    return r.left <= 2 && r.top <= 2 && r.right >= window.innerWidth - 20 && r.bottom >= window.innerHeight - 20;
+  }
+
+  function floats(el) {
+    for (let n = el; n && n.nodeType === 1 && n !== doc.body; n = n.parentNode) {
+      const cs = computed(n);
+      if (cs && (cs.position === 'fixed' || cs.position === 'absolute')) return true;
+    }
+    return false;
+  }
+
+  function onlyHolds(layer, box) {
+    const todo = Array.prototype.slice.call(layer.childNodes || []);
+    for (let seen = 0; todo.length; seen++) {
+      if (seen >= HOME_LAYER_MAX_NODES) return false;
+      const n = todo.pop();
+      if (n === box) continue;
+      if (n.nodeType === 3 && String(n.nodeValue || '').trim()) return false;
+      if (n.nodeType !== 1 || /^(STYLE|SCRIPT|TEMPLATE|NOSCRIPT)$/.test(tagOf(n))) continue;
+      if (/^(INPUT|TEXTAREA|SELECT|IMG|VIDEO|IFRAME)$/.test(tagOf(n))) return false;
+      todo.push(...Array.prototype.slice.call(n.childNodes || []));
+    }
+    return true;
+  }
+
+  function blocksPage(box, view) {
+    if (isModal(box)) return true;
+    const claim = attrOfEl(box, 'aria-modal');
+    if (claim === 'false') return false;
+    if (claim === 'true' && view[0].box === box) return true;
+    let back = null;
+    for (const h of view) {
+      if (h.box) continue;
+      if (!h.el || (back && h.el !== back)) return false;
+      back = h.el;
+    }
+    if (!back) return view.every((h) => h.box === box);
+    if (back === doc.body || back === doc.documentElement || !fillsView(back) || !floats(back)) return false;
+    return claim === 'true' || ((view[0].box === box || view.every((h) => !h.box || h.box === box)) && onlyHolds(back, box));
+  }
+
+  function frontBoxIn(scope) {
+    const root = rootOf(scope);
+    const look = (x, y) => { const el = hitAt(root, x, y); return { el, box: el ? boxOf(el) : null }; };
+    let boxes = [];
+    try { boxes = Array.prototype.filter.call((scope || doc).querySelectorAll(HOME_BOX_SELECTOR), (n) => dialogKind(n) && !/^yakuru-/.test(n.id)); } catch (_) { return null; }
+    if (!boxes.length) return null;
+    const [w, h] = [window.innerWidth, window.innerHeight];
+    const view = [[w / 2, h / 2], [8, 8], [w / 2, 8], [w - 24, 8], [8, h / 2], [w - 24, h / 2], [8, h - 8], [w / 2, h - 8], [w - 24, h - 8]].map(([x, y]) => look(x, y));
+    let front = null;
+    for (const box of boxes) {
+      let faded = false;
+      try { faded = typeof box.checkVisibility === 'function' && !box.checkVisibility({ opacityProperty: true, visibilityProperty: true }); } catch (_) { faded = false; }
+      if (faded) continue;
+      const r = box.getBoundingClientRect();
+      const [l, t, rr, b] = [Math.max(r.left, 0), Math.max(r.top, 0), Math.min(r.right, w), Math.min(r.bottom, h)];
+      const over = rr > l && b > t ? [[.5, .5], [.25, .25], [.75, .25], [.25, .75], [.75, .75]].map(([x, y]) => look(l + (rr - l) * x, t + (b - t) * y)) : view;
+      const own = [...over, ...view].filter((k) => k.box === box);
+      if (!own.length || !(blocksPage(box, view) || (scope && onlyHolds(scope, box)))) continue;
+      if (front && over.some((k) => k.box === front.box) && !front.over.some((k) => k.box === box)) continue;
+      front = { box, over, at: (own.find((k) => !fillsView(k.el)) || own[0]).el };
+    }
+    return front;
+  }
+
+  function anchorOf(node) {
+    const el = node && node !== doc.body && node !== doc.documentElement ? node : null;
+    if (el && boxOf(el)) return node;
+    const front = frontBoxIn(el);
+    if (!front) return node;
+    let n = front.at;
+    while (n !== front.box && (/^(IFRAME|OBJECT|EMBED)$/.test(tagOf(n)) || /svg$/.test(String(n.namespaceURI || '')))) n = n.parentNode;
+    return n;
+  }
+
+  function popoverOpen() {
+    const host = hostOf();
+    try { return typeof host.matches === 'function' && host.matches(':popover-open') === true; } catch (_) { return false; }
+  }
+
+  function homeReset() {
+    const host = hostOf();
+    try { if (typeof host.hidePopover === 'function') host.hidePopover(); } catch (_) { }
+    host.removeAttribute('popover');
+    if (host.parentNode !== doc.documentElement && doc.documentElement) doc.documentElement.appendChild(host);
+    hostHome = null;
+    homeBox = null;
+    homeFresh = false;
+    clearTimeout(lostTimer);
+    lostTimer = null;
+  }
+
+  function homeEvicted() {
+    const host = hostOf();
+    if (!host || hostHome === null || host.isConnected !== false) return false;
+    const banned = hostHome.isConnected !== false;
+    if (banned) homeBan.add(hostHome);
+    homeReset();
+    diag(`${name}-host`, { action: 'evicted', banned });
+    return true;
+  }
+
+  function homeBack() {
+    const host = hostOf();
+    if (!host || homeEvicted()) return;
+    if (hostHome === null && attrOfEl(host, 'popover') === null) return;
+    homeReset();
+    diag(`${name}-host`, { action: 'back' });
+  }
+
+  function homeHost(home) {
+    const host = hostOf();
+    const p = home ? home.parent : null;
+    if (!p || homeBan.has(p) || typeof host.showPopover !== 'function') { homeBack(); return; }
+    if (hostHome === p && host.isConnected !== false && host.parentNode === p && popoverOpen()) return;
+    hostHome = p;
+    homeBox = home.box;
+    let ok = false;
+    try {
+      p.appendChild(host);
+      host.setAttribute('popover', 'manual');
+      host.showPopover();
+      ok = popoverOpen();
+    } catch (_) { ok = false; }
+    if (ok) {
+      homeFresh = true;
+      diag(`${name}-host`, { action: 'into', kind: home.kind });
+      return;
+    }
+    homeBan.add(p);
+    homeReset();
+    diag(`${name}-host`, { action: 'refused' });
+  }
+
+  function homeFor(anchor) {
+    const host = hostOf();
+    homeEvicted();
+    homeHost(dialogHomeOf(anchor));
+    if (!homeFresh) return;
+    homeFresh = false;
+    if (!drawn(host)) {
+      homeBan.add(hostHome);
+      homeBack();
+    } else if (onLost) {
+      hadFocus = true;
+      watchLost();
+    }
+  }
+
+  function drawn(host) {
+    try { return typeof host.getClientRects !== 'function' || host.getClientRects().length > 0; } catch (_) { return true; }
+  }
+
+  function watchLost() {
+    clearTimeout(lostTimer);
+    lostTimer = setTimeout(() => {
+      lostTimer = null;
+      const host = hostOf();
+      if (!host || hostHome === null) return;
+      if (host.isConnected !== false && drawn(host)) {
+        hadFocus = focused();
+        watchLost();
+        return;
+      }
+      homeBack();
+      onLost(hadFocus);
+    }, HOME_CHECK_MS);
+  }
+
+  function keepClickInside(e) {
+    if (e && (hostHome !== null || cameFromHome(e)) && typeof e.stopPropagation === 'function') e.stopPropagation();
+  }
+
+  function cameFromHome(e) {
+    const host = hostOf();
+    try {
+      const path = e.composedPath();
+      const i = path.indexOf(host);
+      return i !== -1 && path[i + 1] !== doc.documentElement;
+    } catch (_) { return false; }
+  }
+
+  function focused() {
+    const host = hostOf();
+    if (!host) return false;
+    let r = doc;
+    try { if (typeof host.getRootNode === 'function') r = host.getRootNode() || doc; } catch (_) { r = doc; }
+    return r.activeElement === host;
+  }
+
+  function isLive() {
+    const host = hostOf();
+    return !!host && hostHome !== null && host.isConnected !== false && dialogKind(homeBox) !== '' && popoverOpen() && drawn(host);
+  }
+
+  function holds(node) { return hostHome !== null && boxOf(node) === homeBox; }
+
+  return { boxOf, holds, isLive, anchorOf, actsOnClick, rootOf, homeFor, back: homeBack, evicted: homeEvicted, inside: () => hostHome !== null, focused, keepClickInside };
+}
 
 // 框架裡（plans/imt-lite-web-embedded.md 第 4 項）：平常只向最上層打一聲招呼、聽它的回覆，其他什麼都不做
 //
@@ -7906,6 +8198,7 @@ function startSettingsPage(diag) {
       if (ok) {
         const ui = settingsView(json.settings).uiLang;
         if (ui) GM_setValue('uiLang', ui);
+        GM_setValue(SETTINGS_STAMP_KEY, `${Date.now()}.${Math.random().toString(36).slice(2)}`);
       }
       diag('settings-cache', { ok, status, why: 'saved' });
     } catch (e) {
@@ -7921,6 +8214,72 @@ function startSettingsPage(diag) {
 }
 
 const SETTINGS_CACHE_KEY = 'settingsCache';
+const SETTINGS_STAMP_KEY = 'settingsStamp';
+const SETTINGS_WATCH_MS = 2000;
+const SETTINGS_RELOAD_MAX = 5;
+const SETTINGS_WATCH = { list: [], mark: '', timer: null };
+
+function settingsStampNow() { return String(safeGet(SETTINGS_STAMP_KEY, '')); }
+
+function settingsMark(stamp, raw) { return `${stamp}\n${raw}`; }
+
+function settingsMarkNow() { return settingsMark(settingsStampNow(), String(safeGet(SETTINGS_CACHE_KEY, ''))); }
+
+function watchSettings(cb) {
+  const w = SETTINGS_WATCH;
+  w.list.push({ cb, again: false });
+  if (w.list.length > 1) return;
+  w.mark = settingsMarkNow();
+  const visible = () => document.visibilityState === 'visible';
+  const check = () => {
+    if (w.timer !== null) clearTimeout(w.timer);
+    w.timer = null;
+    if (!visible()) return;
+    const mark = settingsMarkNow();
+    const changed = mark !== w.mark;
+    w.mark = mark;
+    for (const it of w.list) {
+      if (!changed && !it.again) continue;
+      it.again = false;
+      try { it.again = it.cb(changed) === true; } catch (_) { }
+    }
+    w.timer = setTimeout(check, SETTINGS_WATCH_MS);
+  };
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('focus', check);
+  window.addEventListener('pageshow', check);
+  if (visible()) w.timer = setTimeout(check, SETTINGS_WATCH_MS);
+}
+
+function createSettingsReload({ target, get, use }) {
+  let want = false;
+  let busy = false;
+  let stale = false;
+  let fails = 0;
+  const reload = (changed) => {
+    if (changed) { want = true; fails = 0; stale = busy; }
+    const to = target();
+    if (to === undefined) want = false;
+    if (!want) return false;
+    if (busy || to === null) return true;
+    busy = true;
+    stale = false;
+    get((r) => {
+      busy = false;
+      if (stale) { reload(false); return; }
+      if (target() !== to) return;
+      if (!(r.status === 200 && isObj(r.json) && isObj(r.json.settings))) {
+        fails++;
+        if (fails >= SETTINGS_RELOAD_MAX) want = false;
+        return;
+      }
+      want = false;
+      use(r.json.settings, to);
+    });
+    return want;
+  };
+  return reload;
+}
 
 function storeSettingsCache(settings) {
   try {
@@ -8224,6 +8583,8 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
   let view = null;
+  let nextView = null;
+  let ownMark = '';
   let renderEpoch = 0;
   let settingsIssue = null;
   let settingsRetryMode = null;
@@ -8451,6 +8812,10 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
 
   function newGeneration(reason) {
     const old = S;
+    if (nextView) {
+      view = { ...view, ...nextView };
+      nextView = null;
+    }
     if (abortGlossary(old)) diag('glossary-abort', { gen: old.gen, why: reason });
     abortFirstLines(old, reason);
     if (old.scheduler) old.scheduler.stop();
@@ -9093,6 +9458,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       return;
     }
     settingsInFlight = true;
+    const stamp = settingsStampNow();
     gmRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, 'settings', (r) => {
       settingsInFlight = false;
       const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
@@ -9101,8 +9467,28 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         return;
       }
       storeSettingsCache(r.json.settings);
+      ownMark = settingsMark(stamp, String(safeGet(SETTINGS_CACHE_KEY, '')));
       onSettingsView(settingsView(r.json.settings), r.status, why);
     });
+  }
+
+  const reloadSettings = createSettingsReload({
+    target: () => (view ? 'pv' : null),
+    get: (cb) => gmRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, 'settings', cb),
+    use: (settings) => {
+      const { targetLang, concurrency, skipIfTargetLang, uiLang: ui, displayMode, translationOrder, offsetMs, bottomPercent, translation, source } = settingsView(settings);
+      view = { ...view, uiLang: ui, displayMode, translationOrder, offsetMs, bottomPercent, translation, source };
+      nextView = { targetLang, concurrency, skipIfTargetLang };
+      renderEpoch++;
+      diag('settings-applied', { gen: S.gen });
+      refresh();
+    },
+  });
+
+  function onSaved(changed) {
+    if (changed && settingsMarkNow() === ownMark) return false;
+    if (!view && !settingsInFlight) { loadSettings('saved'); return false; }
+    return reloadSettings(changed);
   }
 
   function settingsFailed(out, status, failure, credHash, why) {
@@ -10120,6 +10506,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (document.readyState !== 'loading') scanDom();
     scheduleScan();
     loadSettings('start');
+    watchSettings(guard(onSaved, 'settings-saved'));
   }, 'init')();
 
   const started = (fetchHooked || hookError === 'fetch-missing') && !life.isDead();
@@ -10158,6 +10545,7 @@ function startLive(diag, loaderHost) {
   const stored = (k, d) => { try { return GM_getValue(k, d); } catch (_) { return d; } };
   const mk = (tag, cls, parent) => { const e = doc.createElement(tag); if (cls) e.className = cls; return parent ? parent.appendChild(e) : e; };
   let view = liveCacheView(stored(SETTINGS_CACHE_KEY, ''));
+  let ownMark = '';
   let dead = false;
   let on = false;
   let run = null;
@@ -10588,6 +10976,7 @@ function startLive(diag, loaderHost) {
       mode: 'live', vodOk: null, capturing: false, seg: 0, rollSeg: -1, view: 'roll', jumped: false, lastT: null, segT1: 0, segRate: 1,
       pend: [], log: noProto(), cutSeg: null, needStart: false, notice: null, behindSeg: -1, inAd: false, resetSeq: 0 };
     run = x;
+    const stamp = settingsStampNow();
     return req('/api/settings', null, (r) => {
       if (run !== x) return undefined;
       if (site.id(true) !== id) return off('nav');
@@ -10595,12 +10984,31 @@ function startLive(diag, loaderHost) {
       if (!out.ok) return off('settings', out.issue);
       view = liveSettingsView(r.json.settings);
       storeSettingsCache(r.json.settings);
+      ownMark = settingsMark(stamp, String(stored(SETTINGS_CACHE_KEY, '')));
+      x.loaded = true;
       if (!view.known) return off('settings', 'serverOutdated');
       if (!view.enabled || siteDisabled(location.hostname, view.disabledSites)) return off('settings', 'liveOff');
       if (sc && sc !== view.shortcut) return off('settings');
       x.wantInterim = liveWantsInterim(r.json.settings);
       return capture(x);
     });
+  }
+
+  const reloadSettings = createSettingsReload({
+    target: () => (run ? (run.loaded ? run : null) : undefined),
+    get: (cb) => req('/api/settings', null, cb),
+    use: (settings, x) => {
+      const { uiLang, displayMode, translation, source, displayLines } = liveSettingsView(settings);
+      view = { ...view, uiLang, displayMode, translation, source, displayLines };
+      x.lines = x.lines.slice(-displayLines);
+      diag('live-settings', { saved: true });
+      if (hostEl && x.video) render(x);
+    },
+  });
+
+  function onSaved(changed) {
+    if (changed && settingsMarkNow() === ownMark) return false;
+    return reloadSettings(changed);
   }
 
   function capture(x) {
@@ -11473,6 +11881,7 @@ function startLive(diag, loaderHost) {
     doc.addEventListener('playing', look, true);
     look();
   }
+  watchSettings(g(onSaved, 'live-saved'));
   // 名稱（D3 a；plans/yakuru-twitch-vod.md D1 a）：選單在 YouTube、Twitch 與其他網站都是「直播／影片語音字幕」；面板那一列照模式
   const rowKey = () => {
     if (tw) return (run && run.mode === 'vod') || site.vodPage() ? 'vodTitle' : 'liveTitle';
@@ -11496,6 +11905,8 @@ const IMG_SLOW_STEP_MS = 5000;
 const IMG_PARTIAL_MS = 3500;
 const IMG_OCC_STEP_PX = 32;
 const IMG_OCC_MAX_POINTS = 430;
+const IMG_SPOT_MS = 250;
+const IMG_SPOTS = 4;
 
 const IMG_CSS = [
   '.btn{position:fixed;z-index:2;box-sizing:border-box;width:26px;height:26px;border-radius:50%;background:#7c3aed;color:#fff;display:flex;'
@@ -11578,6 +11989,8 @@ function startImage(diag, loaderHost) {
   let followPend = null;
   let blindAsk = null;
   let tipFn = null;
+  const home = createDialogHome({ doc, computed, host: () => host, diag, name: 'img', topLayerOnly: true });
+  const spotOfBox = new WeakMap();
 
   function pageKey() { return location.pathname + location.search; }
   function uiLang() { return pickUiLang(view.uiLang || readStored('uiLang', ''), navigatorLang()); }
@@ -11635,6 +12048,7 @@ function startImage(diag, loaderHost) {
 
   function ensureHost() {
     if (host) {
+      if (home.evicted()) return true;
       if (host.isConnected === false && doc.documentElement && readds < SEL_HOST_READD_MAX) {
         readds++;
         doc.documentElement.appendChild(host);
@@ -11648,10 +12062,23 @@ function startImage(diag, loaderHost) {
     setImportant(h, { position: 'fixed', top: '0', left: '0', width: '0', height: '0', display: 'block', overflow: 'visible', 'pointer-events': 'none', 'z-index': '2147483645' });
     rootEl = h.attachShadow({ mode: 'closed' });
     rootEl.appendChild(mk('style', '')).textContent = IMG_CSS;
+    for (const type of SEL_HOST_STOP_EVENTS) listen(h, type, home.keepClickInside);
     host = h;
     doc.documentElement.appendChild(h);
     diag('img-host', { action: 'mount' });
     return true;
+  }
+
+  function homeSync() {
+    if (!host) return;
+    if (tab || tabAsk) { home.back(); return; }
+    const cur = hovered ? ents.get(hovered) : null;
+    const needs = (e) => e === cur || e === onBtn || e.phase === 'loading' || !!e.st || !!e.ov;
+    if (!home.isLive() || ![...ents.values()].some((e) => needs(e) && home.holds(e.img))) home.back();
+    if (cur && !home.holds(cur.img) && home.boxOf(cur.img)) {
+      home.homeFor(cur.img);
+      if (home.inside()) place(cur);
+    }
   }
 
   function mk(tag, cls) {
@@ -11755,10 +12182,11 @@ function startImage(diag, loaderHost) {
       if (prev) unhovered(prev);
       if (!ent) addEnt(found);
       else place(ent);
+      homeSync();
       return wake();
     }
     if (hovered && hideTimer === null) {
-      hideTimer = setTimeout(g(() => { hideTimer = null; const p = hovered; hovered = null; unhovered(p); }, 'img-hide'), 150);
+      hideTimer = setTimeout(g(() => { hideTimer = null; const p = hovered; hovered = null; unhovered(p); homeSync(); }, 'img-hide'), 150);
     }
   }
 
@@ -11862,6 +12290,7 @@ function startImage(diag, loaderHost) {
     hovered = null;
     for (const ent of [...ents.values()]) drop(ent, why);
     if (transport) transport.reset();
+    homeSync();
   }
 
   function check(ent) {
@@ -11878,7 +12307,9 @@ function startImage(diag, loaderHost) {
   function tick(ts) {
     loopRaf = 0;
     if (navCheck()) return;
+    homeSync();
     for (const ent of [...ents.values()]) check(ent);
+    if (!ents.size) homeSync();
     watchTab();
     if (tab && tab.lim) limRound(tab, frameNow(ts));
     else followTick();
@@ -11920,17 +12351,57 @@ function startImage(diag, loaderHost) {
     const vh = finiteOr(win.innerHeight, 0);
     const { left: l, top: t, right: rr, bottom: bb } = clipBoxOf(sib || img, box, sib ? computed(sib) : cs);
     const vis = rr > l && bb > t && rr > 0 && bb > 0 && l < vw && t < vh;
-    const bl = Math.min(rr, vw) - 32;
-    const bt = Math.max(t, 0) + 6;
-    show(ent.btn, vis && (ent.phase === 'loading' || hovered === img || !!ent.st));
+    const within = home.holds(img);
+    const under = home.inside() && !within;
+    const on = vis && (!under || hovered === img) && (ent.phase === 'loading' || hovered === img || !!ent.st);
+    const [bl, bt] = spotAt(within && on ? freeSpot(ent, l, t, rr, bb, vw, vh) : 0, l, t, rr, bb, vw, vh);
+    show(ent.btn, on);
     px(ent.btn, 'left', bl);
     px(ent.btn, 'top', bt);
     if (ent.st) {
-      show(ent.st, vis);
+      show(ent.st, vis && !under);
       px(ent.st, 'left', (Math.max(l, 0) + Math.min(rr, vw)) / 2);
       px(ent.st, 'top', (Math.max(t, 0) + Math.min(bb, vh)) / 2);
     }
-    if (ent.ov) placeOverlay(ent, cs, sib ? null : box, { left: l, top: t, right: rr, bottom: bb }, vis, vw, vh);
+    if (ent.ov) placeOverlay(ent, cs, sib ? null : box, { left: l, top: t, right: rr, bottom: bb }, vis && !under, vw, vh);
+  }
+
+  function spotAt(i, l, t, rr, bb, vw, vh) {
+    return [i < 2 ? Math.min(rr, vw) - 32 : Math.max(l, 0) + 6, i % 2 ? Math.min(bb, vh) - 32 : Math.max(t, 0) + 6];
+  }
+
+  // 燈箱裡「譯」蓋得過網站的工具列：這個角被可點的東西擋住才換，換過就不搬回（plans/yakuru-hosts-in-dialogs.md 步驟 4）
+  function freeSpot(ent, l, t, rr, bb, vw, vh) {
+    const box = home.boxOf(ent.img);
+    const at = [l, t, rr, bb, vw, vh].map(Math.round).join(',');
+    const now = performance.now();
+    const s = ent.spot || (ent.spot = { i: spotOfBox.get(box) || 0, bad: new Set(), at, seen: at, when: -Infinity });
+    const still = s.seen === at;
+    s.seen = at;
+    if (onBtn === ent || !still || now - s.when < IMG_SPOT_MS) return s.i;
+    s.when = now;
+    if (s.at !== at || s.bad.size >= IMG_SPOTS) s.bad.clear();
+    s.at = at;
+    while (s.bad.size < IMG_SPOTS && spotBlocked(ent.img, spotAt(s.i, l, t, rr, bb, vw, vh))) {
+      s.bad.add(s.i);
+      s.i = [0, 1, 2, 3].find((i) => !s.bad.has(i)) || 0;
+    }
+    spotOfBox.set(box, s.i);
+    return s.i;
+  }
+
+  function spotBlocked(img, [x, y]) {
+    const root = home.rootOf(img);
+    return [[13, 13], [2, 2], [24, 2], [2, 24], [24, 24]].some(([dx, dy]) => {
+      let list = [];
+      try { list = root.elementsFromPoint(x + dx, y + dy) || []; } catch (_) { list = []; }
+      for (const el of list) {
+        if (/^yakuru-/.test(el.id)) continue;
+        if (el === img || el.contains(img)) return false;
+        for (let n = el; n && n.nodeType === 1 && !n.contains(img); n = n.parentNode) if (home.actsOnClick(n)) return true;
+      }
+      return false;
+    });
   }
 
   function clipBoxOf(el, box, cs) {
@@ -12506,6 +12977,20 @@ function startImage(diag, loaderHost) {
   function setSitePlayerOpen(open) {
     playerOpen = open === true;
     if (playerOpen) { clearAll('player'); followEnd('off'); }
+  }
+
+  function onSaved() {
+    const next = { ...imageCacheView(readStored(SETTINGS_CACHE_KEY, '')), timeoutMs: view.timeoutMs };
+    if (toJson(next) === toJson(view)) return;
+    view = next;
+    const off = view.enabled === false || siteDisabled(location.hostname, view.disabledSites);
+    if (off || view.follow === false) followEnd('off');
+    for (const ent of [...ents.values()]) {
+      if (off && ent.phase === 'idle') {
+        if (hovered === ent.img) hovered = null;
+        drop(ent, 'setting');
+      } else label(ent);
+    }
   }
 
   function scratch(w, h) {
@@ -13114,6 +13599,7 @@ function startImage(diag, loaderHost) {
   function tabRequest(list, trigger) {
     const id = ++tabSeq;
     let pending = null;
+    home.back();
     try {
       pending = askScreen.call(media, TAB_ASK_OPTIONS);
     } catch (e) {
@@ -14286,6 +14772,7 @@ function startImage(diag, loaderHost) {
   listen(win, 'popstate', navCheck);
   listen(doc, 'fullscreenchange', () => { if (doc.fullscreenElement) { clearAll('fullscreen'); tabStop('fullscreen'); followEnd('off'); } });
   listen(win, 'keydown', onPageKey, true);
+  watchSettings(g(onSaved, 'img-saved'));
 
   return {
     isDead: () => dead,
@@ -14389,6 +14876,9 @@ function startWrite(diag, loaderHost, field) {
   };
   const tools = field && typeof field.eligible === 'function' && typeof field.replaceValue === 'function' ? field : null;
   const nowMs = () => performance.now();
+  const computed = (el) => {
+    try { return el && typeof getComputedStyle === 'function' ? getComputedStyle(el) : null; } catch (_) { return null; }
+  };
   let nativeStop = null;
   try {
     const f = typeof Event === 'function' && Event.prototype ? Event.prototype.stopImmediatePropagation : null;
@@ -14452,6 +14942,10 @@ function startWrite(diag, loaderHost, field) {
   let statusKey = '';
   let statusErr = false;
   let hostReadds = 0;
+  let anchor = null;
+  let backTo = null;
+  let escHeld = false;
+  const home = createDialogHome({ doc, computed, host: () => host, diag, name: 'wrt', onLost: g(onHomeLost, 'wrt-home') });
 
   function uiLang() { return pickUiLang((latest && latest.uiLang) || cacheView.uiLang || readStored('uiLang', ''), navigatorLang()); }
   const googleMode = () => panelModel === 'google';
@@ -14603,6 +15097,7 @@ function startWrite(diag, loaderHost, field) {
   function ensureHost() {
     if (host) {
       if (host.isConnected === false && doc.documentElement) {
+        if (home.evicted()) return true;
         if (hostReadds >= WRT_HOST_READD_MAX) return false;
         hostReadds++;
         doc.documentElement.appendChild(host);
@@ -14676,6 +15171,7 @@ function startWrite(diag, loaderHost, field) {
     closeBtn = mkBtn('', btnRow, onCloseClick);
     toastEl = mk('div', 'toast', root);
     toastEl.setAttribute('role', 'status');
+    for (const type of SEL_HOST_STOP_EVENTS) listen(h, type, home.keepClickInside);
     host = h;
     panelEl = panel;
     doc.documentElement.appendChild(h);
@@ -14756,10 +15252,18 @@ function startWrite(diag, loaderHost, field) {
   function hideToast() {
     clearToastTimer();
     if (toastEl) toastEl.className = 'toast';
+    home.back();
   }
 
-  function showToast(key) {
+  function onHomeLost(hadFocus) {
+    const a = doc.activeElement;
+    if (!open || !hadFocus || (a && a !== doc.body)) return;
+    try { draftEl.focus({ preventScroll: true }); } catch (_) { }
+  }
+
+  function showToast(key, from) {
     if (!ensureHost()) return;
+    home.homeFor(from);
     clearToastTimer();
     toastEl.textContent = t(key, uiLang());
     toastEl.style.setProperty('font-family', fontFamilyFor(langTagFor(uiLang())));
@@ -14767,12 +15271,17 @@ function startWrite(diag, loaderHost, field) {
     toastTimer = setTimeout(g(() => {
       toastTimer = null;
       if (toastEl) toastEl.className = 'toast';
+      if (!open) home.back();
     }, 'wrt-toast'), WRT_TOAST_MS);
   }
 
   function openPanel(ctx, shortcut, v, fresh) {
     if (!ensureHost()) return;
     hideToast();
+    const from = ctx.target ? ctx.target.el : activeDeep();
+    backTo = ctx.target || (inAnyField(from) && home.boxOf(from)) ? from : null;
+    anchor = home.anchorOf(from);
+    home.homeFor(anchor);
     open = true;
     const my = ++openSeq;
     genSeq++;
@@ -14810,7 +15319,7 @@ function startWrite(diag, loaderHost, field) {
 
   function closePanel(why, restore) {
     if (!open) return;
-    const hadFocus = !!host && doc.activeElement === host;
+    const hadFocus = home.focused();
     open = false;
     openSeq++;
     genSeq++;
@@ -14824,7 +15333,8 @@ function startWrite(diag, loaderHost, field) {
     abortReq(b);
     latest = null;
     settingsState = 'idle';
-    const tg = target;
+    const el = backTo;
+    backTo = null;
     target = null;
     if (panelEl) {
       panelEl.className = 'panel';
@@ -14834,11 +15344,13 @@ function startWrite(diag, loaderHost, field) {
       resSec.hidden = true;
     }
     setStatus('', false);
-    const refocus = !!(restore && hadFocus && tg && tg.el.isConnected !== false);
+    const refocus = !!(restore && hadFocus && el && el.isConnected !== false);
     diag('wrt-close', { why, refocus });
     if (refocus) {
-      try { tg.el.focus({ preventScroll: true }); } catch (_) { }
+      try { el.focus({ preventScroll: true }); } catch (_) { }
     }
+    anchor = null;
+    home.back();
   }
 
   function navCheck() {
@@ -14874,8 +15386,9 @@ function startWrite(diag, loaderHost, field) {
       const why = !v.known ? 'no-write' : writeSiteReason(location.hostname, v);
       diag('wrt-settings', { ok: true, status: r.status, pass: !why, reason: why || null });
       if (why) {
+        const from = anchor;
         closePanel('settings', true);
-        showToast(v.known ? 'wrtTurnedOff' : 'serverOutdated');
+        showToast(v.known ? 'wrtTurnedOff' : 'serverOutdated', from);
         return;
       }
       latest = v;
@@ -15120,8 +15633,24 @@ function startWrite(diag, loaderHost, field) {
     stopNow(e);
   }
 
+  function onHomeEsc(e) {
+    const k = String(e.key || '');
+    if ((k !== 'Escape' && k !== 'Esc') || e.isTrusted !== true || e.isComposing === true || composing) return false;
+    if (e.type === 'keydown') {
+      if (open && home.inside()) {
+        escHeld = true;
+        closePanel('esc', true);
+      } else if (e.repeat !== true) escHeld = false;
+    }
+    if (!escHeld) return false;
+    if (e.type === 'keyup') escHeld = false;
+    prevent(e);
+    stopNow(e);
+    return true;
+  }
+
   function onKeyDown(e) {
-    if (!e) return;
+    if (!e || onHomeEsc(e)) return;
     if (open && fromHost(e)) { onPanelKey(e); return; }
     if (open) navCheck();
     if (e.isTrusted !== true || e.repeat === true) return;
@@ -15132,7 +15661,7 @@ function startWrite(diag, loaderHost, field) {
   }
 
   function onKeyOther(e) {
-    if (e && open && fromHost(e)) onPanelKey(e);
+    if (e && !onHomeEsc(e) && open && fromHost(e)) onPanelKey(e);
   }
 
   function onShield(e) {
@@ -15510,6 +16039,7 @@ function startWebpage(diag, loaderHost, live) {
   let bubbleTimer = null;
   let ballReadds = 0;
   let ballLook = '';
+  let ballFit = '';
   let drag = null;
   const dragListeners = [];
   let suppressClick = false;
@@ -15523,7 +16053,12 @@ function startWebpage(diag, loaderHost, live) {
   let saving = null;
   let settingsEpoch = 0;
   let reading = null;
+  let savedKey = toJson(cacheView);
+  let savedPending = false;
+  let savedHeld = false;
+  let wired = false;
   let memoModel;
+  let memoMixed = false;
   // 引擎世代（plans/yakuru-claude-onboarding.md）：Claude Code 沒裝／沒登入時伺服器暫時改用 Google，設定的模型不變。
   let engineSeen = null;
   let memoEngine;
@@ -18157,7 +18692,7 @@ function startWebpage(diag, loaderHost, live) {
     const out = matchWebItems(rec.items, res && res.items);
     const fb = fallbackEngineOf(res);
     noteBatchEngine(rec, fb);
-    const sameGen = rec.model === memoModel && (memoEngine === undefined || (fb || rec.model) === memoEngine);
+    const sameGen = memoMixed || (rec.model === memoModel && (memoEngine === undefined || (fb || rec.model) === memoEngine));
     if (out && sameGen) remember(rec, out);
     if (rec.gen !== gen || state !== 'on') return;
     if (checkNav()) return;
@@ -19068,6 +19603,7 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function start(trigger) {
+    settleSaved();
     state = 'starting';
     halted = null;
     const my = ++startSeq;
@@ -19082,10 +19618,15 @@ function startWebpage(diag, loaderHost, live) {
     const onFallback = memoOnFallback();
     if (liveView && !onFallback) { begin(trigger); return; }
     const had = !!liveView;
-    readSettings((r, stale) => {
+    const got = (r, stale) => {
       if (my !== startSeq || state !== 'starting') return;
       const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
-      if (!out.ok && had && liveView) { begin(trigger); return; }
+      if (out.ok && stale && (savedPending || !liveView)) {
+        savedPending = false;
+        readSettings(got, true, onFallback);
+        return;
+      }
+      if (!out.ok && had && liveView) { begin(trigger); settleSaved(); return; }
       if (!out.ok) {
         startFailed(trigger, out.issue, r.status, r.failure);
         return;
@@ -19103,13 +19644,15 @@ function startWebpage(diag, loaderHost, live) {
         return;
       }
       begin(trigger);
-    }, onFallback, onFallback);
+    };
+    readSettings(got, onFallback, onFallback);
   }
 
   function startFailed(trigger, issue, status, failure) {
     state = 'off';
     diag('web-settings', { ok: false, status: Number(status) || 0, failure: failure || null, issue, trigger });
     if (fs) frameStop('failed', 'halted', String(issue || ''));
+    settleSaved();
     refreshBall();
     if (isUserTrigger(trigger)) showBubble(issue);
   }
@@ -19185,6 +19728,7 @@ function startWebpage(diag, loaderHost, live) {
     if (why === 'user' || why === 'nav') removeActiveSite();
     if (wasOn) diag('web-restore', { why, stray: swept, memo: memo.size });
     hideBubble();
+    if (why !== 'settings' && why !== 'error') settleSaved();
     refreshBall();
   }
 
@@ -19204,21 +19748,87 @@ function startWebpage(diag, loaderHost, live) {
     });
   }
 
-  function adoptSettings(settings) {
+  function mergeSaved(base, next) {
+    return {
+      ...base, uiLang: next.uiLang, concurrency: next.concurrency, webpageModel: next.webpageModel, floatingBall: next.floatingBall,
+      webpage: { ...base.webpage, autoTranslate: next.webpage.autoTranslate, autoTranslateSites: next.webpage.autoTranslateSites },
+    };
+  }
+
+  function mergeOn(next) {
+    liveView = mergeSaved(view(), next);
+    if (memoModel !== liveView.webpageModel) {
+      diag('web-model', { from: memoModel, to: liveView.webpageModel, state, memo: memo.size, kept: true });
+      memoModel = liveView.webpageModel;
+      if (engineSeen && engineSeen.model !== memoModel) engineSeen = null;
+      memoEngine = webEngine();
+      memoMixed = true;
+    }
+    savedPending = memoMixed || toJson(liveView) !== toJson(next);
+  }
+
+  function onSaved() {
+    const next = settingsCacheView(readStored(SETTINGS_CACHE_KEY, ''));
+    if (!wired) { cacheView = next; return; }
+    const key = toJson(next);
+    if (key === savedKey) return;
+    savedKey = key;
+    applySaved(next);
+  }
+
+  function applySaved(next) {
+    if (saving) { savedHeld = true; return; }
+    settingsEpoch++;
+    if (state === 'starting') { savedPending = true; return; }
+    const oldLang = uiLang();
+    if (state === 'on') mergeOn(next);
+    else {
+      cacheView = next;
+      liveView = null;
+      savedPending = false;
+    }
+    decision = decide(view());
+    diag('web-settings', { saved: true, state, pending: savedPending, active: decision.active, ball: decision.showBall });
+    if (uiLang() !== oldLang) relangBall(oldLang);
+    if (doc.readyState !== 'loading') syncBall();
+    refreshBall();
+  }
+
+  function settleSaved() {
+    if (!savedPending) return;
+    savedPending = false;
+    applySaved(settingsCacheView(readStored(SETTINGS_CACHE_KEY, '')));
+  }
+
+  function settleHeld(adopted) {
+    if (!savedHeld) return;
+    savedHeld = false;
+    if (adopted) readSettings(onPanelRead, true);
+    else applySaved(settingsCacheView(readStored(SETTINGS_CACHE_KEY, '')));
+  }
+
+  function adoptSettings(settings, redo) {
     const old = liveView;
     const oldLang = uiLang();
-    liveView = webSettingsView(settings);
+    const next = webSettingsView(settings);
+    const quiet = state === 'on' && !!old && redo !== true;
+    if (quiet) mergeOn(next);
+    else liveView = next;
+    savedKey = toJson(next);
     settingsEpoch++;
     writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
     const uiNow = uiLangToStore(settings, readStored('uiLang', ''));
     if (uiNow) writeStored('uiLang', uiNow);
     decision = decide(liveView);
     if (uiLang() !== oldLang) relangBall(oldLang);
-    if (memoModel !== undefined && memoModel !== liveView.webpageModel) {
+    if (quiet) { syncMemoEngine('settings'); return; }
+    if (memoModel !== undefined && (memoModel !== liveView.webpageModel || (memoMixed && state !== 'on'))) {
       diag('web-model', { from: memoModel, to: liveView.webpageModel, state, memo: memo.size });
       memo.clear();
       memoEngine = undefined;
+      memoMixed = false;
     }
+    savedPending = memoMixed;
     memoModel = liveView.webpageModel;
     syncMemoEngine('settings');
     const modelChanged = !!old && old.webpageModel !== liveView.webpageModel;
@@ -19286,6 +19896,7 @@ function startWebpage(diag, loaderHost, live) {
     ball.addEventListener('click', g(onBallClick, 'web-ball-click'));
     ball.addEventListener('pointerdown', g(onBallDown, 'web-ball-down'));
     if (fb.side === 'left') ball.classList.add('left');
+    ballFit = ballFitOf(fb);
     ballHost = h;
     ballRoot = root;
     ballEl = ball;
@@ -19326,9 +19937,17 @@ function startWebpage(diag, loaderHost, live) {
     refreshBall();
   }
 
+  function ballFitOf(fb) { return `${fb.side}|${fb.opacity}`; }
+
   function syncBall() {
     if (decision.showBall && !ballHost) mountBall();
     else if (!decision.showBall && ballHost) unmountBall();
+    else if (ballHost && ballFit !== ballFitOf(view().floatingBall)) {
+      const reopen = !!panelEl;
+      unmountBall();
+      mountBall();
+      if (reopen) openPanel();
+    }
   }
 
   function ensureBall() {
@@ -19521,7 +20140,7 @@ function startWebpage(diag, loaderHost, live) {
   function onPanelRead(r, stale) {
     const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
     diag('web-panel', { action: 'read', ok: out.ok, status: finiteOr(r.status, 0), stale });
-    if (stale) return;
+    if (stale) { syncPanel(); return; }
     if (out.ok) { adoptSettings(r.json.settings); syncBall(); } else panelMsg = out.issue;
     syncPanel();
   }
@@ -19612,6 +20231,7 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function onQuickDone(r, key) {
+    const redo = key === 'targetLang' || key === 'scope' || key === 'webpageModel' || key === 'displayMode';
     const status = finiteOr(r.status, 0);
     const ok = status === 200 && isObj(r.json) && isObj(r.json.settings);
     const timeout = !ok && r.failure === 'timeout';
@@ -19619,17 +20239,20 @@ function startWebpage(diag, loaderHost, live) {
     if (timeout) {
       readSettings((rr, stale) => {
         saving = null;
-        if (settingsOutcome({ hasCredential: true, status: rr.status, failure: rr.failure, json: rr.json }).ok) {
-          if (!stale) { adoptSettings(rr.json.settings); syncBall(); }
+        const got = settingsOutcome({ hasCredential: true, status: rr.status, failure: rr.failure, json: rr.json }).ok;
+        if (got) {
+          if (!stale) { adoptSettings(rr.json.settings, redo); syncBall(); }
         } else panelMsg = 'webSaveFailed';
+        settleHeld(got);
         syncPanel();
       }, true);
       return;
     }
     saving = null;
-    if (ok) { adoptSettings(r.json.settings); syncBall(); }
+    if (ok) { adoptSettings(r.json.settings, redo); syncBall(); }
     else if (status === 401) panelMsg = 'badToken';
     else panelMsg = status === 0 ? 'serverDown' : 'webSaveFailed';
+    settleHeld(ok);
     syncPanel();
   }
 
@@ -20171,6 +20794,7 @@ function startWebpage(diag, loaderHost, live) {
     listen(idleListeners, win, 'message', onFrameSid);
     if (frame.sid !== FRAME_NULL_SID) g(() => frameFollow(frame.sid, frame.n, frame.origin), 'web-frame-start')();
   } else if (decision.active || decision.showBall) {
+    wired = true;
     if (decision.active) {
       listen(idleListeners, win, 'message', onFrameHello);
       listen(idleListeners, win, 'pagehide', onPageHide);
@@ -20182,6 +20806,7 @@ function startWebpage(diag, loaderHost, live) {
     if (doc.readyState === 'loading') listen(idleListeners, doc, 'DOMContentLoaded', onReady, { once: true });
     else g(onReady, 'web-ready')();
   }
+  if (!frame) watchSettings(g(onSaved, 'web-saved'));
 
   function sourceText(node) {
     const r = node ? owned.get(node) : null;
@@ -20311,10 +20936,7 @@ function startSelection(diag, loaderHost, web) {
   let noteEl = null;
   let copyEl = null;
   let hostReadds = 0;
-  // 對話框類容器（plans/yakuru-sel-dialog.md）：選取在「點外面就關」的小視窗裡時，宿主搬進那個容器（top layer），關掉就搬回 <html>
-  let hostHome = null;
-  let homeFresh = false;
-  const homeBan = new WeakSet();
+  const home = createDialogHome({ doc, computed, host: () => host, diag, name: 'sel' });
 
   function uiLang() { return pickUiLang(cacheView.uiLang || readStored('uiLang', ''), navigatorLang()); }
 
@@ -20530,11 +21152,6 @@ function startSelection(diag, loaderHost, web) {
     return false;
   }
 
-  function elementOf(node) {
-    if (!node) return null;
-    return node.nodeType === 1 ? node : node.parentNode;
-  }
-
   function parentOf(n) {
     const p = n.parentNode;
     return p && p.nodeType === 11 ? (p.host || null) : p;
@@ -20578,12 +21195,53 @@ function startSelection(diag, loaderHost, web) {
     return { left: finiteOr(b.left, 0), top: finiteOr(b.top, 0), right: finiteOr(b.right, 0), bottom: finiteOr(b.bottom, 0) };
   }
 
-  function rectOf(range) {
+  function selectable(textNode) {
+    const cs = computed(elementOf(textNode));
+    return !cs || (cs.userSelect || cs.webkitUserSelect) !== 'none';
+  }
+
+  function inkEndRange(range) {
+    try {
+      const { startContainer, startOffset, endContainer, endOffset, commonAncestorContainer: common } = range;
+      const inked = (n, from, to) => /\S/.test(String(n.nodeValue || '').slice(from, to));
+      const fromOf = (n) => (n === startContainer ? startOffset : 0);
+      if (endContainer.nodeType === 3 && inked(endContainer, fromOf(endContainer), endOffset) && selectable(endContainer)) return null;
+      if (typeof range.cloneRange !== 'function' || endContainer.isConnected === false) return null;
+      let n = endContainer;
+      let down = false;
+      if (n.nodeType === 1 && endOffset > 0) { n = n.childNodes[endOffset - 1]; down = true; }
+      for (let step = 0; n && step < 512; step++) {
+        if (down) {
+          while (n.lastChild && step < 512) { n = n.lastChild; step++; }
+          if (n.nodeType === 3 && inked(n, fromOf(n)) && selectable(n)) {
+            const probe = range.cloneRange();
+            probe.setStart(n, fromOf(n));
+            probe.setEnd(n, n.nodeValue.length);
+            if (Array.prototype.some.call(probe.getClientRects(), (b) => b.width > 0)) {
+              const copy = range.cloneRange();
+              copy.setEnd(n, n.nodeValue.length);
+              return copy.collapsed ? null : copy;
+            }
+          }
+          if (n === startContainer) return null;
+        }
+        while (n && n !== common && !n.previousSibling) n = n.parentNode;
+        if (!n || n === common || n.nodeType === 11) return null;
+        n = n.previousSibling;
+        down = true;
+      }
+    } catch (_) { }
+    return null;
+  }
+
+  function shownRange(range) { return inkEndRange(range) || range; }
+
+  function rectOf(measured) {
     let all = null;
     let last = null;
-    try { all = range.getBoundingClientRect(); } catch (_) { all = null; }
+    try { all = measured.getBoundingClientRect(); } catch (_) { all = null; }
     try {
-      const list = typeof range.getClientRects === 'function' ? range.getClientRects() : null;
+      const list = typeof measured.getClientRects === 'function' ? measured.getClientRects() : null;
       if (list && list.length) last = list[list.length - 1];
     } catch (_) { last = null; }
     return { all: boxOf(all || last), last: boxOf(last || all) };
@@ -20693,7 +21351,7 @@ function startSelection(diag, loaderHost, web) {
   function ensureHost() {
     if (host) {
       if (host.isConnected === false && doc.documentElement) {
-        if (homeEvicted()) return true;
+        if (home.evicted()) return true;
         if (hostReadds >= SEL_HOST_READD_MAX) return false;
         hostReadds++;
         doc.documentElement.appendChild(host);
@@ -20746,7 +21404,8 @@ function startSelection(diag, loaderHost, web) {
     icon.addEventListener('blur', g(onIconBlur, 'sel-icon-blur'));
     icon.addEventListener('keydown', g(onIconKey, 'sel-icon-key'));
     copy.addEventListener('click', g(onCopyClick, 'sel-copy-click'));
-    for (const type of SEL_HOST_STOP_EVENTS) listen(h, type, keepClickInside);
+    body.addEventListener('pointerdown', g(onBodyDown, 'sel-body-down'));
+    for (const type of SEL_HOST_STOP_EVENTS) listen(h, type, home.keepClickInside);
     host = h;
     rootEl = root;
     iconEl = icon;
@@ -20759,122 +21418,6 @@ function startSelection(diag, loaderHost, web) {
     doc.documentElement.appendChild(h);
     diag('sel-host', { action: 'mount' });
     return true;
-  }
-
-  // ---- 對話框類容器：宿主搬進去／搬回來（plans/yakuru-sel-dialog.md A–D）----
-  function dialogKind(n) {
-    const tag = tagOf(n);
-    if (tag === 'HTML' || tag === 'BODY') return '';
-    if (tag === 'DIALOG' && attrOfEl(n, 'open') !== null) return 'dialog';
-    if (attrOfEl(n, 'popover') !== null) {
-      let open = false;
-      try { open = typeof n.matches === 'function' && n.matches(':popover-open') === true; } catch (_) { open = false; }
-      if (open) return 'popover';
-    }
-    const role = String(attrOfEl(n, 'role') || '').toLowerCase();
-    if (role === 'dialog' || role === 'alertdialog') return 'role';
-    if (attrOfEl(n, 'aria-modal') === 'true') return 'modal';
-    return '';
-  }
-
-  function actsOnClick(n) {
-    const tag = tagOf(n);
-    if (tag === 'A' && attrOfEl(n, 'href') !== null) return true;
-    if (SEL_ACTION_TAGS.has(tag)) return true;
-    if (SEL_ACTION_ROLES.has(String(attrOfEl(n, 'role') || '').toLowerCase())) return true;
-    if (attrOfEl(n, 'onclick') !== null) return true;
-    const cs = computed(n);
-    return !!cs && cs.cursor === 'pointer';
-  }
-
-  function dialogHomeOf(node) {
-    let found = null;
-    let act = null;
-    const start = elementOf(node);
-    let n = start;
-    for (let depth = 0; n; depth++) {
-      if (depth >= 256) return null;
-      if (n.nodeType === 11) {
-        if (n.mode === 'closed') return null;
-        n = n.host || null;
-        continue;
-      }
-      if (n.nodeType !== 1) break;
-      if (!found) {
-        const kind = dialogKind(n);
-        if (kind) found = { parent: act ? act.parentNode : start, kind };
-        else if (actsOnClick(n)) act = n;
-      }
-      n = n.parentNode;
-    }
-    return found && found.parent ? found : null;
-  }
-
-  function popoverOpen() {
-    try { return typeof host.matches === 'function' && host.matches(':popover-open') === true; } catch (_) { return false; }
-  }
-
-  function homeReset() {
-    try { if (typeof host.hidePopover === 'function') host.hidePopover(); } catch (_) { }
-    host.removeAttribute('popover');
-    if (host.parentNode !== doc.documentElement && doc.documentElement) doc.documentElement.appendChild(host);
-    hostHome = null;
-    homeFresh = false;
-  }
-
-  function homeEvicted() {
-    if (!host || hostHome === null || host.isConnected !== false) return false;
-    const banned = hostHome.isConnected !== false;
-    if (banned) homeBan.add(hostHome);
-    homeReset();
-    diag('sel-host', { action: 'evicted', banned });
-    return true;
-  }
-
-  function homeBack() {
-    if (!host || homeEvicted()) return;
-    if (hostHome === null && attrOfEl(host, 'popover') === null) return;
-    homeReset();
-    diag('sel-host', { action: 'back' });
-  }
-
-  function homeHost(home) {
-    const p = home ? home.parent : null;
-    if (!p || homeBan.has(p) || typeof host.showPopover !== 'function') { homeBack(); return; }
-    if (hostHome === p && host.isConnected !== false && host.parentNode === p && popoverOpen()) return;
-    hostHome = p;
-    let ok = false;
-    try {
-      p.appendChild(host);
-      host.setAttribute('popover', 'manual');
-      host.showPopover();
-      ok = popoverOpen();
-    } catch (_) { ok = false; }
-    if (ok) {
-      homeFresh = true;
-      diag('sel-host', { action: 'into', kind: home.kind });
-      return;
-    }
-    homeBan.add(p);
-    homeReset();
-    diag('sel-host', { action: 'refused' });
-  }
-
-  function homeFor(anchor) {
-    homeEvicted();
-    homeHost(dialogHomeOf(anchor));
-    if (!homeFresh) return;
-    homeFresh = false;
-    let boxes = 1;
-    try { boxes = typeof host.getClientRects === 'function' ? host.getClientRects().length : 1; } catch (_) { boxes = 1; }
-    if (boxes === 0) {
-      homeBan.add(hostHome);
-      homeBack();
-    }
-  }
-
-  function keepClickInside(e) {
-    if (hostHome !== null && e && typeof e.stopPropagation === 'function') e.stopPropagation();
   }
 
   function applyLang() {
@@ -20923,7 +21466,7 @@ function startSelection(diag, loaderHost, web) {
 
   function showIcon() {
     if (!pending || !ensureHost()) return;
-    homeFor(pending.anchor);
+    home.homeFor(pending.anchor);
     phase = 'icon';
     openHref = location.href;
     panelEl.classList.remove('show');
@@ -20964,11 +21507,13 @@ function startSelection(diag, loaderHost, web) {
     if (!cur) return;
     if (normalizeSelectionText(cur.raw) !== pending.text) { hideIcon(); return; }
     const r = cur.range;
-    pending.anchor = r.commonAncestorContainer;
+    const shown = shownRange(r);
+    pending.anchor = shown.commonAncestorContainer;
+    pending.contextRoot = r.commonAncestorContainer;
     pending.start = { node: r.startContainer, offset: r.startOffset };
-    pending.langHint = langOf(r.commonAncestorContainer) || attrOfEl(doc.documentElement, 'lang') || '';
-    homeFor(pending.anchor);
-    const rect = rectOf(r);
+    pending.langHint = langOf(pending.anchor) || attrOfEl(doc.documentElement, 'lang') || '';
+    home.homeFor(pending.anchor);
+    const rect = rectOf(shown);
     pending.rect = rect;
     const a = rect.all;
     if (!(a.bottom > 0 && a.top < viewH() && a.right > 0 && a.left < viewW())) { hideIcon(); return; }
@@ -20981,7 +21526,7 @@ function startSelection(diag, loaderHost, web) {
     const cur = currentSelection();
     if (!cur || normalizeSelectionText(cur.raw) !== pending.text) return null;
     if (cur.range.startContainer !== reqStart.node || cur.range.startOffset !== reqStart.offset) return null;
-    const a = rectOf(cur.range).all;
+    const a = rectOf(shownRange(cur.range)).all;
     return a.bottom > 0 && a.top < viewH() && a.right > 0 && a.left < viewW() ? a : null;
   }
 
@@ -21001,6 +21546,17 @@ function startSelection(diag, loaderHost, web) {
     const m = 8;
     const clamp = (v, lo, hi) => Math.round(Math.min(Math.max(v, lo), Math.max(lo, hi)));
     place(panelEl, { left: clamp(panelAt.left, m, viewW() - w - m), top: clamp(panelAt.top, m, viewH() - h - m) });
+  }
+
+  function panelSelectable(on) {
+    if (on) panelEl.style.removeProperty('user-select');
+    else panelEl.style.setProperty('user-select', 'none');
+  }
+
+  function onBodyDown() {
+    if (panelEl.style.getPropertyValue('user-select') !== 'none') return;
+    panelSelectable(true);
+    try { getSel.call(win).removeAllRanges(); } catch (_) { }
   }
 
   function openPanel() {
@@ -21104,7 +21660,7 @@ function startSelection(diag, loaderHost, web) {
     if (iconEl) iconEl.classList.remove('show');
     if (panelEl) panelEl.classList.remove('show');
     if (was !== 'idle') diag('sel-close', { why, from: was });
-    homeBack();
+    home.back();
   }
 
   function navCheck() {
@@ -21137,12 +21693,14 @@ function startSelection(diag, loaderHost, web) {
       skip(site);
       return;
     }
-    const langHint = langOf(r.commonAncestorContainer) || attrOfEl(doc.documentElement, 'lang') || '';
+    const shown = shownRange(r);
+    const anchor = shown.commonAncestorContainer;
+    const langHint = langOf(anchor) || attrOfEl(doc.documentElement, 'lang') || '';
     const why = selectionSkipReason(text, { targetLang: cacheView.targetLang, translateSameLang: cacheView.translateSameLang, langHint });
     if (why) { skip(why); return; }
     const key = `${location.href}\u0000${text}`;
     if (phase === 'icon' && key === lastKey) { repositionIcon(); return; }
-    pending = { text, anchor: r.commonAncestorContainer, start: { node: r.startContainer, offset: r.startOffset }, langHint, rect: rectOf(r), href: location.href, partial: cur.partial || null };
+    pending = { text, anchor, contextRoot: r.commonAncestorContainer, start: { node: r.startContainer, offset: r.startOffset }, langHint, rect: rectOf(shown), href: location.href, partial: cur.partial || null };
     lastKey = key;
     if (cacheView.trigger === 'direct') {
       if (key === lastDirectKey) return;
@@ -21171,9 +21729,19 @@ function startSelection(diag, loaderHost, web) {
     });
   }
 
+  function onSaved() {
+    const next = { ...selectionCacheView(readStored(SETTINGS_CACHE_KEY, '')), timeoutMs: cacheView.timeoutMs };
+    if (toJson(next) === toJson(cacheView)) return;
+    cacheView = next;
+    recheckDone = false;
+    if (cacheView.trigger !== 'hover') clearHover();
+    applyLang();
+    if (phase === 'icon' && selectionSiteReason(location.hostname, cacheView)) closeAll('setting');
+  }
+
   function activate(source) {
     if (!pending || !ensureHost()) return;
-    homeFor(pending.anchor);
+    home.homeFor(pending.anchor);
     clearHover();
     stopStream(true);
     abortInflight();
@@ -21183,6 +21751,7 @@ function startSelection(diag, loaderHost, web) {
     phase = 'panel';
     watchScroll();
     openHref = location.href;
+    panelSelectable(!home.inside());
     renderLoading();
     diag('sel-trigger', { source, chars: p.text.length });
     callHost(loaderHost, 'notifyPlayerOpen');
@@ -21229,7 +21798,7 @@ function startSelection(diag, loaderHost, web) {
       closeAll('hidden');
       return;
     }
-    const para = paraTextOf(p.anchor, p.start, p.partial);
+    const para = paraTextOf(p.contextRoot, p.start, p.partial);
     const context = buildSelectionContext(para.text, p.text, SELECTION_CONTEXT_MAX_CHARS, para.offset);
     const body = noProto();
     body.text = p.text;
@@ -21432,23 +22001,16 @@ function startSelection(diag, loaderHost, web) {
     evaluate('key');
   }
 
-  function focusOnSelf() {
-    if (!host) return false;
-    let r = doc;
-    try { if (typeof host.getRootNode === 'function') r = host.getRootNode() || doc; } catch (_) { r = doc; }
-    return r.activeElement === host;
-  }
-
   function onSelectionChange(e) {
     if (!e || e.isTrusted !== true) return;
     if (lastDirectKey && !currentSelection()) lastDirectKey = '';
-    if (phase !== 'icon' || pressingSelf || focusOnSelf()) return;
+    if (phase !== 'icon' || pressingSelf || home.focused()) return;
     if (!currentSelection()) { closeAll('collapsed'); return; }
     repositionIcon();
   }
 
   function onIconBlur() {
-    if (phase !== 'icon' || pressingSelf || focusOnSelf()) return;
+    if (phase !== 'icon' || pressingSelf || home.focused()) return;
     if (!currentSelection()) closeAll('collapsed');
   }
 
@@ -21495,6 +22057,7 @@ function startSelection(diag, loaderHost, web) {
     listen(win, 'hashchange', onNavEvent);
     listen(doc, 'selectionchange', onSelectionChange);
     listen(doc, 'fullscreenchange', onFullscreen);
+    watchSettings(g(onSaved, 'sel-saved'));
   }
 
   return {
@@ -21550,6 +22113,9 @@ function startInput(diag, loaderHost) {
   const setInputValue = setterOf(typeof HTMLInputElement === 'function' ? HTMLInputElement.prototype : null);
   const setAreaValue = setterOf(typeof HTMLTextAreaElement === 'function' ? HTMLTextAreaElement.prototype : null);
   const nowMs = () => performance.now();
+  const computed = (el) => {
+    try { return el && typeof getComputedStyle === 'function' ? getComputedStyle(el) : null; } catch (_) { return null; }
+  };
 
   let cacheView = inputCacheView(readStored(SETTINGS_CACHE_KEY, ''));
   let dead = false;
@@ -21566,6 +22132,7 @@ function startInput(diag, loaderHost) {
   let msgEl = null;
   let undoBtn = null;
   let hostReadds = 0;
+  const home = createDialogHome({ doc, computed, host: () => host, diag, name: 'inp' });
 
   function uiLang() { return pickUiLang(cacheView.uiLang || readStored('uiLang', ''), navigatorLang()); }
 
@@ -21711,6 +22278,7 @@ function startInput(diag, loaderHost) {
   function ensureHost() {
     if (host) {
       if (host.isConnected === false && doc.documentElement) {
+        if (home.evicted()) return true;
         if (hostReadds >= INP_HOST_READD_MAX) return false;
         hostReadds++;
         doc.documentElement.appendChild(host);
@@ -21744,6 +22312,7 @@ function startInput(diag, loaderHost) {
     undo.addEventListener('pointerdown', g(keepFocus, 'inp-keep'));
     undo.addEventListener('mousedown', g(keepFocus, 'inp-keep'));
     undo.addEventListener('click', g(onUndoClick, 'inp-undo-click'));
+    for (const type of SEL_HOST_STOP_EVENTS) listen(h, type, home.keepClickInside);
     host = h;
     tipEl = tip;
     msgEl = msg;
@@ -21765,10 +22334,12 @@ function startInput(diag, loaderHost) {
   function hideTip() {
     clearTipTimer();
     if (tipEl) tipEl.className = 'tip';
+    home.back();
   }
 
   function showTip(el, key, ms, withUndo, note) {
     if (!ensureHost()) return;
+    home.homeFor(el);
     clearTipTimer();
     const lang = uiLang();
     msgEl.textContent = note ? `${t(key, lang)}\n${t(note, lang)}` : t(key, lang);
@@ -21789,6 +22360,7 @@ function startInput(diag, loaderHost) {
       tipTimer = setTimeout(g(() => {
         tipTimer = null;
         if (tipEl) tipEl.className = 'tip';
+        home.back();
         if (withUndo) undoRec = null;
       }, 'inp-tip'), ms);
     }

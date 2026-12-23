@@ -1957,3 +1957,82 @@ test('imt-tray.ps1 讀的 UpdateController 成員都是 ImtTray.cs 宣告過的�
   assert.ok(used.size >= 8, [...used].join(','));
   for (const u of used) assert.ok(members.has(u), `imt-tray.ps1 用了 $upd.${u}，UpdateController 沒有這個公開成員`);
 });
+
+const bak = (v, stamp) => `config.backup-${v}-${stamp}.json`;
+const OLD_BACKUPS = [
+  bak('9.9.9', '20190101000000'),
+  bak('9.0.0', '20200101000000'),
+  bak('8.0.0', '20210101000000'),
+  bak('1.0.0', '20220101000000'),
+  bak('0.3.0', '20230101000000'),
+  bak('0.2.0', '20240101000000'),
+  bak('0.1.0', '20250101000000'),
+];
+const backupLayout = (names) => {
+  const L = layout({ versions: ['1.0.0', '1.1.0'] });
+  stagedTxn(L);
+  for (const n of names) write(L.data, n, '{}');
+  return L;
+};
+const APPLY = `
+$A = New-Running '1.0.0'
+[void]$A.upd.ApplyStagedNow()
+$R = @{ results = @($global:S.results); msgs = @($global:S.msgs) }`;
+const thisBackup = (L, known) => listDir(L.data).filter((n) => /^config\.backup-1\.0\.0-\d{14}\.json$/.test(n) && !known.includes(n));
+
+test('設定備份清理：更新成功後只留最近 5 份（照檔名裡的時間、含這次的）；檔名不完全符合的與資料夾不動', { skip: !win, timeout: 150000 }, async () => {
+  const L = backupLayout(OLD_BACKUPS);
+  const others = [
+    'config.backup-x.json',
+    `${bak('1.0.0', '20180101000000')}.bak`,
+    'config.backup-1.0.0-20180101000000-2.json',
+    'Config.Backup-1.0.0-20180102000000.JSON',
+  ];
+  for (const n of others) write(L.data, n, '{}');
+  const folder = bak('1.0.0', '20180103000000');
+  write(L.data, `${folder}/inner.txt`, 'keep');
+  const r = await sim(L, APPLY);
+  assert.deepEqual(r.results, ['L101(1.1.0):Committed'], JSON.stringify(r));
+  const mine = thisBackup(L, [...OLD_BACKUPS, ...others, folder]);
+  assert.equal(mine.length, 1, listDir(L.data).join(' '));
+  assert.deepEqual(listDir(L.data), ['config.json', ...others, folder, ...OLD_BACKUPS.slice(3), ...mine].sort());
+  assert.equal(exists(path.join(L.data, folder, 'inner.txt')), true);
+  assert.ok(!r.msgs.join('\n').includes('SECRET-TOKEN'));
+});
+
+test('設定備份清理：這次交易的備份一定保留，就算其他備份檔名裡的時間比它新', { skip: !win, timeout: 150000 }, async () => {
+  const future = [1, 2, 3, 4, 5, 6].map((y) => bak('1.0.0', `209${y}0101000000`));
+  const L = backupLayout(future);
+  const r = await sim(L, APPLY);
+  assert.deepEqual(r.results, ['L101(1.1.0):Committed'], JSON.stringify(r));
+  const mine = thisBackup(L, future);
+  assert.equal(mine.length, 1, listDir(L.data).join(' '));
+  assert.deepEqual(listDir(L.data), ['config.json', ...mine, ...future.slice(2)].sort());
+});
+
+test('設定備份清理：某份刪不掉 → 更新照樣成功、其他照刪、紀錄寫檔名', { skip: !win, timeout: 150000 }, async () => {
+  const L = backupLayout(OLD_BACKUPS);
+  const held = OLD_BACKUPS[0];
+  const r = await sim(L, `
+$f = New-Object IO.FileStream((Join-Path $paths.DataDir '${held}'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+try {
+  $A = New-Running '1.0.0'
+  [void]$A.upd.ApplyStagedNow()
+} finally { $f.Dispose() }
+$R = @{ results = @($global:S.results); msgs = @($global:S.msgs) }`);
+  assert.deepEqual(r.results, ['L101(1.1.0):Committed'], JSON.stringify(r));
+  const mine = thisBackup(L, OLD_BACKUPS);
+  assert.deepEqual(listDir(L.data), ['config.json', held, ...OLD_BACKUPS.slice(3), ...mine].sort());
+  const line = r.msgs.filter((m) => m.includes(held));
+  assert.equal(line.length, 1, r.msgs.join('\n'));
+  assert.ok(!line[0].includes(L.data), line[0]);
+});
+
+test('設定備份清理：更新失敗回復時一份都不刪', { skip: !win, timeout: 150000 }, async () => {
+  const L = backupLayout(OLD_BACKUPS);
+  const r = await sim(L, `$global:S.unhealthy['1.1.0'] = $true\n${APPLY}`);
+  assert.deepEqual(r.results, ['L102(1.0.0):RolledBack', 'L101(1.1.0):HandedOff'], JSON.stringify(r));
+  const mine = thisBackup(L, OLD_BACKUPS);
+  assert.equal(mine.length, 1);
+  assert.deepEqual(listDir(L.data), ['config.json', ...OLD_BACKUPS, ...mine].sort());
+});
