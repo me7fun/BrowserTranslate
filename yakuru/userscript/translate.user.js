@@ -14770,6 +14770,9 @@ const WEB_INLINE_BOX_DEPTH = 3;
 const WEB_INLINE_SCAN_MAX = 300;
 // 行內單位裡又夾格式時（plans/yakuru-inline-nested-unit.md）：單位裡有這些就不合併——畫面上看得到、但不在收集到的文字節點裡
 const WEB_NEST_VISUAL = new Set(['BR', 'RUBY', 'RT', 'RP', 'IMG', 'SVG', 'PICTURE', 'MATH']);
+const WEB_FLAT_NO_WRAP = new Set(['A', 'BUTTON', 'SUMMARY', 'LABEL', 'SLOT', 'SUP', 'SUB']);
+const WEB_FLAT_OPEN = '[\\p{Ps}\\p{Pi}"\'＂＇]';
+const WEB_FLAT_CLOSE = '[\\p{Pe}\\p{Pf}"\'＂＇]';
 
 const WEB_SKIP_MEDIA = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'MATH', 'CANVAS', 'IFRAME', 'OBJECT', 'EMBED', 'AUDIO', 'VIDEO']);
 const WEB_NO_RENDER = new Set(['STYLE', 'SCRIPT', 'LINK', 'META', 'TEMPLATE', 'NOSCRIPT']);
@@ -15976,25 +15979,49 @@ function startWebpage(diag, loaderHost, live) {
     return q;
   }
 
-  function inlineAt(P, el) {
-    const no = (why) => ({ ok: false, why });
-    if (tagOf(el) === 'SLOT' || openRoot(el) || rootOf(el)) return no('shadow');
+  function inlineSlots(P, el, list) {
     const kids = movedKids(el) || Array.from(el.childNodes || []);
     const at = new Map();
     kids.forEach((k, i) => at.set(k, i));
     const unitAt = new Map();
-    const free = new Set();
+    const free = new Map();
     let last = -1;
-    for (let i = 0; i < P.tn.length; i++) {
+    for (const i of list) {
       let c = P.tn[i].node;
       for (let hop = 0; c && c.parentNode !== el && hop < 64; hop++) c = c.parentNode;
       const k = c && c.parentNode === el ? at.get(c) : undefined;
-      if (k === undefined || k < last) return no('tree');
+      if (k === undefined || k < last) return null;
       last = k;
-      if (c.nodeType === 3) { free.add(k); continue; }
-      const list = unitAt.get(k);
-      if (list) list.push(i); else unitAt.set(k, [i]);
+      if (c.nodeType === 3) { free.set(k, i); continue; }
+      const own = unitAt.get(k);
+      if (own) own.push(i); else unitAt.set(k, [i]);
     }
+    return { kids, unitAt, free };
+  }
+
+  function inlineGaps({ kids, unitAt, free }, a, b) {
+    const fixed = new Set();
+    const spacers = new Set();
+    for (let k = a; k <= b; k++) {
+      if (free.has(k) || unitAt.has(k)) continue;
+      const c = kids[k];
+      if (c.nodeType === 8 || (c.nodeType === 3 && !/\S/.test(srcOf(c)))) continue;
+      const fill = c.nodeType === 1 ? inlineFiller(c) : '';
+      if (fill === 'hidden') { fixed.add(k); continue; }
+      if (fill === 'blank') { spacers.add(k); continue; }
+      return null;
+    }
+    return { fixed, spacers };
+  }
+
+  function inlineAt(P, el) {
+    const no = (why) => ({ ok: false, why });
+    if (tagOf(el) === 'SLOT' || openRoot(el) || rootOf(el)) return no('shadow');
+    const slots = inlineSlots(P, el, P.tn.keys());
+    if (!slots) return no('tree');
+    const { kids, unitAt, free } = slots;
+    const tops = [];
+    const wraps = [];
     const els = [];
     const kinds = [];
     const hosts = [];
@@ -16013,10 +16040,26 @@ function startWebpage(diag, loaderHost, live) {
         // 單位裡又夾格式（plans/yakuru-inline-nested-unit.md）：外殼路走得通時照舊往裡走；走不通而且 nestedHost 說安全
         const inner = unitAt.size === 1 && !free.size ? kids[k] : null;
         host = inner ? -1 : nestedHost(P, kids[k], list);
-        if (host === -1) return { ok: false, why: 'nested', inner };
+        const flat = host === -1 && !inner ? flatWrap(P, kids[k], list) : null;
+        if (host === -1 && !flat) return { ok: false, why: 'nested', inner };
+        if (flat) {
+          const units = new Set();
+          for (const x of flat.units) {
+            for (const i of x.list) unitOf[i] = els.length;
+            units.add(els.length);
+            els.push(x.el);
+            kinds.push(x.host === -1 ? 'keep' : 'text');
+            hosts.push(x.host);
+            if (x.host !== -1) words++;
+          }
+          wraps.push({ ...flat.box, units });
+          tops.push(kids[k]);
+          continue;
+        }
       }
       if (real.length) words++;
       for (const i of list) unitOf[i] = els.length;
+      tops.push(kids[k]);
       els.push(kids[k]);
       kinds.push(real.length ? 'text' : 'keep');
       hosts.push(host);
@@ -16029,21 +16072,12 @@ function startWebpage(diag, loaderHost, live) {
     let a = -1;
     let b = -1;
     for (let k = 0; k < kids.length; k++) if (free.has(k) || unitAt.has(k)) { if (a === -1) a = k; b = k; }
-    const fixed = new Set();
-    const spacers = new Set();
-    for (let k = a + 1; k < b; k++) {
-      if (free.has(k) || unitAt.has(k)) continue;
-      const c = kids[k];
-      if (c.nodeType === 8 || (c.nodeType === 3 && !/\S/.test(srcOf(c)))) continue;
-      const fill = c.nodeType === 1 ? inlineFiller(c) : '';
-      if (fill === 'hidden') { fixed.add(k); continue; }
-      if (fill === 'blank') { spacers.add(k); continue; }
-      return no('gap');
-    }
+    const gaps = inlineGaps(slots, a, b);
+    if (!gaps) return no('gap');
     const cs = computed(el);
     if (cs && /flex|grid/.test(String(cs.display || ''))) return no('flex');
     let scanned = 0;
-    for (const u of els) {
+    for (const u of tops) {
       const ucs = computed(u);
       if (ucs && isBlockDisplay(ucs.display)) return no('block');
       const stack = [u];
@@ -16064,10 +16098,65 @@ function startWebpage(diag, loaderHost, live) {
     try { ae = docOf(el).activeElement; } catch (_) { ae = null; }
     for (let n = ae, hop = 0; n && n !== el && hop < 64; n = n.parentNode, hop++) {
       if (n.parentNode !== el) continue;
-      if (els.indexOf(n) !== -1) return no('focus');
+      if (tops.indexOf(n) !== -1) return no('focus');
       break;
     }
-    return { ok: true, box: el, kids, a, b, free, els, kinds, hosts, unitOf, fixed, spacers, tn: P.tn.map((t) => t.node), formula };
+    return { ok: true, box: el, kids, a, b, free, els, kinds, hosts, unitOf, ...gaps, wraps, tn: P.tn.map((t) => t.node), formula };
+  }
+
+  // 外包一層（plans/yakuru-web-backlog4.md 批 4）：u 的子元素各自當單位送，寫回時留在 u 裡。安全方向：有疑義就回 null（照舊 nested）。不處理：外包兩層以上、兩端有字母數字或符號、單位在譯文裡不相連；外包層的字被譯文搬到兩端之外時，會寫在外包層外面（少了它的樣式）
+  function flatWrap(P, u, list) {
+    const wm = webEngine();
+    if ((wm !== 'google' && wm !== 'plamo') || (!P.piece && P.tn.length > WEB_MARK_MAX)) return null;
+    if (WEB_FLAT_NO_WRAP.has(tagOf(u)) || /^(button|link)$/i.test(String(attrOfEl(u, 'role') || '').trim()) || ownBox(u)) return null;
+    const cs = computed(u);
+    if (!cs || String(cs.display || '').trim() !== 'inline') return null;
+    for (const which of ['::before', '::after']) {
+      const content = pseudoContent(u, which);
+      if (content !== 'none' && content !== 'normal') return null;
+    }
+    if (list.some((i) => P.tn[i].code)) return null;
+    const own = new Set(list.map((i) => P.tn[i].node));
+    const stack = Array.from(u.childNodes || []);
+    for (let seen = 0; stack.length; seen++) {
+      if (seen >= WEB_INLINE_SCAN_MAX) return null;
+      const e = stack.pop();
+      if (e.nodeType === 3) {
+        if (!own.has(e) && !madeText.has(e) && /\S/.test(srcOf(e))) return null;
+        continue;
+      }
+      const tag = tagOf(e);
+      if (e.nodeType !== 1 || WEB_NO_RENDER.has(tag)) continue;
+      const ecs = computed(e);
+      if (attrOfEl(e, 'hidden') !== null || (ecs && ecs.display === 'none')) continue;
+      if (tag === 'SUP' || tag === 'SUB' || WEB_NEST_VISUAL.has(tag) || webIconClass(attrOfEl(e, 'class'))) return null;
+      if (ecs && isBlockDisplay(ecs.display)) return null;
+      for (const n of e.childNodes || []) stack.push(n);
+    }
+    const slots = inlineSlots(P, u, list);
+    if (!slots || slots.unitAt.size < 2) return null;
+    const { kids, unitAt, free } = slots;
+    const b = kids.length - 1;
+    const gaps = inlineGaps(slots, 0, b);
+    if (!gaps) return null;
+    const units = [];
+    for (const [k, sub] of unitAt) {
+      const host = sub.length > 1 ? nestedHost(P, kids[k], sub) : WEB_LETTER_RE.test(P.tn[sub[0]].text) ? sub[0] : -1;
+      if (sub.length > 1 && host === -1) return null;
+      units.push({ el: kids[k], list: sub, host });
+    }
+    const at = [...unitAt.keys()];
+    const side = (on) => [...free].filter(([k]) => on(k)).map(([, i]) => P.tn[i].text).join('');
+    const head = side((k) => k < at[0]);
+    const tail = side((k) => k > at[at.length - 1]);
+    if (!/^[\p{P}\s]*$/u.test(head + tail)) return null;
+    const count = (s, set) => (s.match(new RegExp(set, 'gu')) || []).length;
+    const blanks = [...gaps.spacers].flatMap((k) => textsIn(kids[k]));
+    return { units, box: { el: u, kids, a: 0, b, free, fixed: new Set([...gaps.fixed, ...gaps.spacers]), spacers: new Set(), blanks, open: count(head, WEB_FLAT_OPEN), close: count(tail, WEB_FLAT_CLOSE) } };
+  }
+
+  function textsIn(e) {
+    return e.nodeType === 3 ? [e] : Array.from(e.childNodes || []).flatMap(textsIn);
   }
 
   function formulaNodes(P, u, list) {
@@ -16196,7 +16285,7 @@ function startWebpage(diag, loaderHost, live) {
     return normalizeWebText(out);
   }
 
-  function inlineFiller(c) {
+  function inlineFiller(c, depth = 0) {
     const cs = computed(c);
     if (!cs) return '';
     const d = String(cs.display || '').trim();
@@ -16217,8 +16306,12 @@ function startWebpage(diag, loaderHost, live) {
     if (d !== 'inline') return '';
     const ce = attrOfEl(c, 'contenteditable');
     if (ce !== null && String(ce).toLowerCase() !== 'false') return '';
-    if ((c.children || []).length) return '';
-    const text = String(c.textContent || '');
+    const sub = Array.from(c.children || []);
+    if (sub.length) {
+      const wm = webEngine();
+      if ((wm !== 'google' && wm !== 'plamo') || depth >= WEB_INLINE_BOX_DEPTH || sub.some((e) => inlineFiller(e, depth + 1) !== 'blank')) return '';
+    }
+    const text = textsIn(c).map(srcOf).join('');
     if (text === '' || /\S/.test(text)) return '';
     for (const which of ['::before', '::after']) {
       const content = pseudoContent(c, which);
@@ -16239,6 +16332,62 @@ function startWebpage(diag, loaderHost, live) {
     return 'blank';
   }
 
+  function pullWrap(flow, w) {
+    const mine = (x) => x.u !== undefined && w.units.has(x.u);
+    let from = flow.findIndex(mine);
+    let to = from;
+    for (let k = from; k < flow.length; k++) if (mine(flow[k])) to = k;
+    if (flow.slice(from, to + 1).some((x) => x.s === undefined && !mine(x))) return null;
+    const take = (x, re) => {
+      const m = x && x.s !== undefined ? re.exec(x.s) : null;
+      if (!m) return [];
+      x.s = m.index ? x.s.slice(0, m.index) : x.s.slice(m[0].length);
+      return [{ s: m[0], node: null }];
+    };
+    const head = w.open ? take(flow[from - 1], new RegExp(`(?:${WEB_FLAT_OPEN}\\s*){1,${w.open}}$`, 'u')) : [];
+    const tail = w.close ? take(flow[to + 1], new RegExp(`^(?:\\s*${WEB_FLAT_CLOSE}){1,${w.close}}`, 'u')) : [];
+    const run = [...head, ...flow.slice(from, to + 1), ...tail];
+    if (from > 0 && flow[from - 1].s === '') from--;
+    if (to + 1 < flow.length && flow[to + 1].s === '') to++;
+    flow.splice(from, to - from + 1, { el: w.el });
+    return run;
+  }
+
+  function layInline(box, flow, els, writes) {
+    const { el, kids, a, b, free, fixed, spacers } = box;
+    const wordy = [];
+    const blank = [];
+    for (let k = a; k <= b; k++) if (kids[k].nodeType === 3) (free.has(k) ? wordy : blank).push(kids[k]);
+    let wi = 0;
+    let bi = 0;
+    for (const x of flow) if (x.s !== undefined && /\S/.test(x.s) && wi < wordy.length) x.node = wordy[wi++];
+    for (const x of flow) {
+      if (x.s === undefined || /\S/.test(x.s)) continue;
+      if (bi < blank.length) x.node = blank[bi++];
+      else if (wi < wordy.length) x.node = wordy[wi++];
+    }
+    const make = [];
+    const seq = [];
+    for (const x of flow) {
+      if (x.s === undefined) { seq.push(x.el || els[x.u]); continue; }
+      if (x.node) { writes.push([x.node, x.s]); seq.push(x.node); continue; }
+      seq.push({ make: make.length });
+      make.push(x.s);
+    }
+    for (; wi < wordy.length; wi++) { writes.push([wordy[wi], '']); seq.push(wordy[wi]); }
+    for (; bi < blank.length; bi++) { writes.push([blank[bi], '']); seq.push(blank[bi]); }
+    const mid = [];
+    let si = 0;
+    for (let k = a; k <= b; k++) {
+      if (spacers.has(k)) continue;
+      mid.push(kids[k].nodeType === 8 || fixed.has(k) ? kids[k] : seq[si++]);
+    }
+    while (si < seq.length) mid.push(seq[si++]);
+    for (const k of spacers) mid.push(kids[k]);
+    const still = !make.length && sameList(mid, kids.slice(a, b + 1));
+    return { el, kids, from: a, to: b + 1, nodes: mid, make, still };
+  }
+
   function planInline(P, q, r) {
     const n = q.els.length;
     if (!isObj(r) || !Array.isArray(r.flow) || !Array.isArray(r.units) || r.units.length !== n) return null;
@@ -16256,33 +16405,20 @@ function startWebpage(diag, loaderHost, live) {
       }
     }
     if (seen.size !== n) return null;
+    const writes = [];
+    const inner = [];
+    for (const w of q.wraps) {
+      const run = pullWrap(flow, w);
+      if (!run) return null;
+      inner.push(layInline(w, run, q.els, writes));
+      for (const t of w.blanks) writes.push([t, '']);
+    }
     const { kids, a, b } = q;
     const lead = kids[a].nodeType === 3 ? /^\s*/.exec(srcOf(kids[a]))[0] : '';
     const trail = kids[b].nodeType === 3 ? /\s*$/.exec(srcOf(kids[b]))[0] : '';
-    if (lead) { if (flow[0].u === undefined) flow[0].s = lead + flow[0].s; else flow.unshift({ s: lead, node: null }); }
-    if (trail) { const z = flow[flow.length - 1]; if (z.u === undefined) z.s += trail; else flow.push({ s: trail, node: null }); }
-    const wordy = [];
-    const blank = [];
-    for (let k = a; k <= b; k++) if (kids[k].nodeType === 3) (q.free.has(k) ? wordy : blank).push(kids[k]);
-    let wi = 0;
-    let bi = 0;
-    for (const x of flow) if (x.u === undefined && /\S/.test(x.s) && wi < wordy.length) x.node = wordy[wi++];
-    for (const x of flow) {
-      if (x.u !== undefined || /\S/.test(x.s)) continue;
-      if (bi < blank.length) x.node = blank[bi++];
-      else if (wi < wordy.length) x.node = wordy[wi++];
-    }
-    const writes = [];
-    const make = [];
-    const seq = [];
-    for (const x of flow) {
-      if (x.u !== undefined) { seq.push(q.els[x.u]); continue; }
-      if (x.node) { writes.push([x.node, x.s]); seq.push(x.node); continue; }
-      seq.push({ make: make.length });
-      make.push(x.s);
-    }
-    for (; wi < wordy.length; wi++) { writes.push([wordy[wi], '']); seq.push(wordy[wi]); }
-    for (; bi < blank.length; bi++) { writes.push([blank[bi], '']); seq.push(blank[bi]); }
+    if (lead) { if (flow[0].s !== undefined) flow[0].s = lead + flow[0].s; else flow.unshift({ s: lead, node: null }); }
+    if (trail) { const z = flow[flow.length - 1]; if (z.s !== undefined) z.s += trail; else flow.push({ s: trail, node: null }); }
+    const main = layInline({ ...q, el: q.box }, flow, q.els, writes);
     for (let k = 0; k < n; k++) {
       if (q.kinds[k] !== 'text') continue;
       const host = q.hosts ? q.hosts[k] : q.unitOf.indexOf(k);
@@ -16296,17 +16432,7 @@ function startWebpage(diag, loaderHost, live) {
       const same = normalizeWebText(v) === nestedSrc(P, list);
       for (const i of list) writes.push([P.tn[i].node, same ? null : i === host ? v : '']);
     }
-    const fixed = q.fixed || new Set();
-    const spacers = q.spacers || new Set();
-    const mid = [];
-    let si = 0;
-    for (let k = a; k <= b; k++) {
-      if (spacers.has(k)) continue;
-      mid.push(kids[k].nodeType === 8 || fixed.has(k) ? kids[k] : seq[si++]);
-    }
-    while (si < seq.length) mid.push(seq[si++]);
-    for (const k of spacers) mid.push(kids[k]);
-    return { from: a, to: b + 1, nodes: mid, writes, make };
+    return { boxes: [main, ...inner], writes };
   }
 
   // 一個元素的搬動紀錄（plans/yakuru-web-backlog4.md 批 2）：orig＝原本的子節點全列；parts＝段落 → 它佔 orig 的 [from, to) 與搬完後的先後，彼此不重疊
@@ -16348,10 +16474,11 @@ function startWebpage(diag, loaderHost, live) {
     let why = '';
     if (!q.ok) why = q.why;
     else if (held && !sharesBox(P)) why = 'busy';
-    else if (!isObj(inl) || !sameList(q.els, inl.els) || !sameList(q.unitOf, inl.unitOf) || !sameList(q.tn, inl.tn)) why = 'changed';
+    else if (!isObj(inl) || !sameList(q.els, inl.els) || !sameList(q.unitOf, inl.unitOf) || !sameList(q.tn, inl.tn) || !sameList(q.wraps.map((w) => w.el), inl.wraps)) why = 'changed';
     let plan = why ? null : planInline(P, q, r);
-    const still = !!plan && !plan.make.length && sameList(plan.nodes, q.kids.slice(plan.from, plan.to));
-    if (plan && held && !still && (q.kids !== shared.orig || [...shared.parts.values()].some((x) => plan.from < x.to && x.from < plan.to))) { why = 'busy'; plan = null; }
+    const main = plan ? plan.boxes[0] : null;
+    if (plan && held && !main.still && (q.kids !== shared.orig || [...shared.parts.values()].some((x) => main.from < x.to && x.from < main.to))) { why = 'busy'; plan = null; }
+    if (plan && q.wraps.some((w) => ordered.has(w.el))) { why = 'busy'; plan = null; }
     if (!plan) { inlineRetreat(P, { stale: 1, why: why || 'plan' }); return false; }
     for (const [node] of plan.writes) {
       const o = owned.get(node);
@@ -16364,14 +16491,12 @@ function startWebpage(diag, loaderHost, live) {
     P.res = { text: r.text, segs: null, inl: r };
     P.state = 'done';
     if (isSameWebTranslation(P.text, r.text)) { restoreOwned(P); return false; }
-    const el = q.box;
     const touch = plan.writes.map((w) => w[0]);
     const touched = new Set(touch);
     for (const node of P.wrote) if (!touched.has(node)) restoreNode(node, P);
     P.wrote = touch;
-    const rec = shared || { orig: q.kids.slice(), applied: [], parts: new Map() };
-    const part = { from: plan.from, to: plan.to, nodes: [], made: [] };
     let moved = 0;
+    let made = 0;
     let wrote = 0;
     flushMo();
     try {
@@ -16384,22 +16509,27 @@ function startWebpage(diag, loaderHost, live) {
         owned.set(node, { orig, written: val, P, hits: o ? o.hits : 0, t0: o ? o.t0 : 0 });
         wrote++;
       }
-      for (const val of plan.make) {
-        const t = docOf(el).createTextNode(val);
-        madeText.add(t);
-        part.made.push(t);
-      }
-      if (!still) {
-        part.nodes = plan.nodes.map((x) => (x.nodeType ? x : part.made[x.make]));
+      for (const { el, kids, from, to, nodes, make, still } of plan.boxes) {
+        if (still) continue;
+        const rec = ordered.get(el) || { orig: kids.slice(), applied: [], parts: new Map() };
+        const part = { from, to, nodes: [], made: [] };
+        for (const val of make) {
+          const t = docOf(el).createTextNode(val);
+          madeText.add(t);
+          part.made.push(t);
+        }
+        part.nodes = nodes.map((x) => (x.nodeType ? x : part.made[x.make]));
         rec.parts.set(P, part);
         ordered.set(el, rec);
         P.boxes.push(el);
-        moved = arrange(el, orderTarget(rec));
+        moved += arrange(el, orderTarget(rec));
         rec.applied = Array.from(el.childNodes);
+        made += make.length;
       }
     } catch (e) {
       takeMo();
-      const back = dropPart(el, P, true);
+      let back = true;
+      for (const el of P.boxes.splice(0)) back = dropPart(el, P, true) && back;
       if (!back) {
         giveUp(P);
         diag('web-inline', { abort: 1, err: errName(e), undo: 0 });
@@ -16409,7 +16539,7 @@ function startWebpage(diag, loaderHost, live) {
       return false;
     }
     takeMo();
-    diag('web-inline', { use: 1, units: q.els.length, moved, made: part.made.length, ...(held ? { shared: 1 } : {}) });
+    diag('web-inline', { use: 1, units: q.els.length, moved, made, ...(held ? { shared: 1 } : {}), ...(q.wraps.length ? { flat: q.wraps.length } : {}) });
     return wrote > 0 || moved > 0;
   }
 
@@ -16829,7 +16959,7 @@ function startWebpage(diag, loaderHost, live) {
             const asIs = [];
             keep.forEach((k, i) => { if (k) asIs.push(i + 1); });
             if (asIs.length) it.asIs = asIs;
-            const f = { kind: 'inline', esc: ie.esc, keep, inl: { els: q.els, unitOf: q.unitOf, tn: q.tn }, items: [item(it)] };
+            const f = { kind: 'inline', esc: ie.esc, keep, inl: { els: q.els, unitOf: q.unitOf, tn: q.tn, wraps: q.wraps.map((w) => w.el) }, items: [item(it)] };
             if (q.formula) f.formula = q.formula;
             return f;
           }
@@ -18106,7 +18236,7 @@ function startWebpage(diag, loaderHost, live) {
       if (P && !seen.has(P)) { seen.add(P); onParaChanged(P); }
     }
     const touched = new Set(changed);
-    for (const P of [...ctlParas]) if (P.join && touched.has(P.el) && !seen.has(P)) { seen.add(P); onParaChanged(P); }
+    for (const P of [...ctlParas]) if (((P.join && touched.has(P.el)) || P.boxes.some((el) => el !== P.el && touched.has(el))) && !seen.has(P)) { seen.add(P); onParaChanged(P); }
     const root = scopeRoot();
     let added = 0;
     if (root) {

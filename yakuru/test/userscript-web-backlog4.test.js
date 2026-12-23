@@ -772,3 +772,247 @@ for (const [what, [kids, want, lang]] of Object.entries(SAME)) {
     }
   });
 }
+
+// ---- 批 4：外包一層的行內元素攤平送、寫回時留在外包層裡（plans/yakuru-web-backlog4.md 批 4）----
+const wrapKids = (h) => [' (', h('span', { id: 'ja', title: 'Japanese-language text' }, h('span', { lang: 'ja' }, '祖母昔')), h('link', { rel: 'x', css: { display: 'none' } }), '; ',
+  h('a', { id: 'lit', href: '/lit' }, h('abbr', { title: 'literal translation' }, 'lit.')), h('span', { id: 'sp' }, h('span', { typeof: 'mw:Entity' }, '\u00a0')),
+  h('span', { id: 'q1' }, "'"), h('span', { id: 'gl' }, "grandmother's old days"), h('span', { id: 'q2' }, "'"), ')'];
+const flatPara = (kids = wrapKids, attrs = {}, tag = 'span', around = []) => (h) => h('p', { id: 'p' }, 'The oldest known brand is ', h('span', { id: 'bm' }, h('i', { lang: 'ja-Latn' }, 'Baba Mukashi')),
+  ...around, h(tag, { id: 'w', title: 'gloss', ...attrs }, ...kids(h)), '. It was served to the shogun.');
+const FLAT_SRC = `The oldest known brand is ${M(1, 'Baba Mukashi')} (${M(2, '祖母昔')}; ${M(3, 'lit.')} ${M(4, "'")}${M(5, "grandmother's old days")}${M(6, "'")}). It was served to the shogun.`;
+const FLAT_OUT = `最早（${M(3, '字面意思')}${M(4, "'")}${M(5, '祖母的往昔')}${M(6, "'")}；${M(2, '祖母昔')}）的品牌是${M(1, '婆婆昔日')}。曾獻給將軍。`;
+const FLAT_TEXT = "最早（字面意思'祖母的往昔'；祖母昔）的品牌是婆婆昔日。曾獻給將軍。";
+const FLAT_IN = "（字面意思'祖母的往昔'；祖母昔）";
+const flatAns = (out) => (it) => (it.units ? { id: it.id, text: typeof out === 'function' ? out(it) : out, inline: true } : good(it));
+const answerFlat = (env, out = FLAT_OUT) => rounds(env, (r) => reply(r, 200, { items: r.body.items.map(flatAns(out)) }));
+const flatEnv = async (build = flatPara(), { model = 'plamo', out, before: prep } = {}) => {
+  const env = makeEnv({ gmStore: paired(), page: page(build) });
+  const p = byId(env, 'p');
+  const w = byId(env, 'w');
+  const o = { env, p, w, before: pageSnap(env), kids: [...p.childNodes], inner: [...w.childNodes] };
+  if (prep) prep(o);
+  await trigger(env, MODEL(model));
+  await answerFlat(env, out);
+  return o;
+};
+const flatRestored = async (o) => { await restored(o); assert.deepEqual([...o.w.childNodes], o.inner, '外包層的子節點逐一相同'); };
+const whys = (env) => env.by('web-inline').filter((d) => d.why).map((d) => d.why);
+const skips = (env) => env.by('web-inline').map((d) => d.skip).filter((s) => s && Object.keys(s).length);
+const moved = (now, was) => now.filter((n) => was.includes(n)).some((n, i, list) => i && was.indexOf(list[i - 1]) > was.indexOf(n));
+
+for (const model of ['plamo', 'google']) {
+  test(`外包一層（${model}）：括號說明攤平送一次；段落和外包層都照譯文搬、連結還在外包層裡、括號留在外包層裡、沒有英文；還原兩層都逐節點相同；再點不重送`, async () => {
+    const o = await flatEnv(undefined, { model });
+    const { env, p, w, kids, inner } = o;
+    const { id, ...item } = sentItems(env)[0];
+    assert.deepEqual(item, { text: FLAT_SRC, units: 6, asIs: [4, 6] });
+    assert.equal(sentItems(env).length, 1);
+    const check = () => {
+      assert.equal(p.textContent, FLAT_TEXT);
+      assert.equal(w.textContent, FLAT_IN);
+      assert.ok(moved([...p.childNodes], kids), '段落元素真的搬過');
+      assert.ok(moved([...w.childNodes], inner), '外包層真的搬過');
+      const a = byId(env, 'lit');
+      assert.deepEqual([a.parentNode, a.getAttribute('href'), a.textContent, inner.includes(a)], [w, '/lit', '字面意思', true]);
+      assert.deepEqual([w.parentNode, w.getAttribute('title')], [p, 'gloss']);
+    };
+    check();
+    await flatRestored(o);
+    click(env);
+    await settle(env);
+    check();
+    assert.equal(sentItems(env).length, 1);
+    await flatRestored(o);
+    noLeak(env, 'grandmother', '祖母');
+  });
+}
+
+test('外包一層：只有外包層裡面要搬、只有外面要搬、都不用搬 → 都寫對；還原相同', async () => {
+  const IN = `（${M(2, '祖母昔')}；${M(3, '字面')}${M(4, "'")}${M(5, '往昔')}${M(6, "'")}）`;
+  for (const [out, text] of [
+    [`最早的是${M(1, '婆婆')}（${M(5, '往昔')}${M(4, "'")}${M(6, "'")}；${M(3, '字面')}${M(2, '祖母昔')}）。獻給將軍。`, "最早的是婆婆（往昔''；字面祖母昔）。獻給將軍。"],
+    [`${IN}最早的是${M(1, '婆婆')}。獻給將軍。`, "（祖母昔；字面'往昔'）最早的是婆婆。獻給將軍。"],
+    [`最早的是${M(1, '婆婆')}${IN}。獻給將軍。`, "最早的是婆婆（祖母昔；字面'往昔'）。獻給將軍。"],
+  ]) {
+    const o = await flatEnv(undefined, { out });
+    assert.equal(o.p.textContent, text);
+    assert.match(o.w.textContent, /^（.*）$/);
+    assert.equal(sentItems(o.env).length, 1);
+    await flatRestored(o);
+  }
+});
+
+test('外包一層：單位在譯文裡不相連（中間夾了外層的單位）→ 退回舊格式，照原順序；還原相同', async () => {
+  const o = await flatEnv(undefined, { out: FLAT_OUT.replace(M(1, '婆婆昔日'), '').replace('；', `；${M(1, '婆婆昔日')}`) });
+  const { env, p, w, kids, inner } = o;
+  assert.deepEqual(whys(env), ['plan']);
+  assert.deepEqual(sentItems(env).map((it) => [it.units, it.marks > 1]), [[6, false], [undefined, true]]);
+  assert.deepEqual([[...p.childNodes], [...w.childNodes]], [kids, inner]);
+  assert.deepEqual(hasEn(env, 'p'), []);
+  await flatRestored(o);
+});
+
+test('外包一層：只收回原文那一端有的括號引號、最多收同樣多個；其他字寫在外包層外面', async () => {
+  const two = (head, tail) => (h) => [head, h('a', { href: '/1', id: 'l1' }, 'first page'), ' and ', h('a', { href: '/2', id: 'l2' }, 'second page'), tail].filter(Boolean);
+  for (const [head, tail, out, want] of [
+    ['(', ')', `見「（${M(2, '甲')}和${M(3, '乙')}）」${M(1, '婆婆')}。`, '（甲和乙）'],
+    ['', '', `見（${M(2, '甲')}和${M(3, '乙')}）${M(1, '婆婆')}。`, '甲和乙'],
+    ['“', '”', `見“${M(2, '甲')}和${M(3, '乙')}”（${M(1, '婆婆')}）。`, '“甲和乙”'],
+    ['(', ')', `見例如${M(2, '甲')}和${M(3, '乙')}等等）${M(1, '婆婆')}。`, '甲和乙'],
+    [', ', '.', `見（${M(2, '甲')}和${M(3, '乙')}）${M(1, '婆婆')}。`, '甲和乙'],
+  ]) {
+    const o = await flatEnv(flatPara(two(head, tail)), { out });
+    assert.equal(o.w.textContent, want, JSON.stringify([head, tail, out]));
+    assert.equal(o.p.textContent, out.replace(/⟦\/?\d+⟧/g, ''));
+    await flatRestored(o);
+  }
+});
+
+const L = (h, id, text, attrs = {}) => h('a', { href: `/${id}`, id, ...attrs }, text);
+const pair = (h, mid = ' and ') => ['(', L(h, 'l1', 'first page'), mid, L(h, 'l2', 'second page'), ')'];
+const NOT_FLAT = {
+  前端有字: [(h) => ['see ', ...pair(h).slice(1)]],
+  後端有字: [(h) => [...pair(h).slice(0, 4), ' too)']],
+  後端有數字: [(h) => [...pair(h).slice(0, 4), ', 1598)']],
+  '帶 lang、斜體、兩端有字、只有一個子單位': [(h) => ['one ', L(h, 'l1', 'page'), ' two'], { lang: 'fr' }, 'i'],
+  兩端只有標點但只有一個子單位: [(h) => ['(', h('span', { id: 'one' }, L(h, 'l1', 'first page'), ' and ', L(h, 'l2', 'second page')), ')']],
+  外包層是連結: [(h) => ['(', h('b', {}, '12'), ' and ', h('b', {}, 'second page'), ')'], { href: '/w' }, 'a'],
+  外包層是按鈕角色: [pair, { role: 'button' }],
+  有框線: [pair, { css: { borderBottomWidth: '1px', borderBottomStyle: 'solid' } }],
+  有背景: [pair, { css: { backgroundColor: 'rgb(255, 255, 0)' } }],
+  有內距: [pair, { css: { paddingLeft: '4px' } }],
+  有偽元素: [pair, { pseudo: { '::before': '"•"' } }],
+  不是一般行內: [pair, { css: { display: 'inline-block' } }],
+  裡面有上標: [(h) => ['(', L(h, 'l1', 'first page'), h('sup', {}, L(h, 'n', '[1]')), ' and ', L(h, 'l2', 'second page'), ')']],
+  裡面有程式碼: [(h) => ['(', L(h, 'l1', 'first page'), ' and ', L(h, 'l2', 'second page'), h('code', {}, 'run()'), ')']],
+  裡面有換行: [(h) => ['(', L(h, 'l1', 'first page'), h('br', {}), L(h, 'l2', 'second page'), ')']],
+  裡面有圖: [(h) => ['(', L(h, 'l1', 'first page'), ' and ', h('span', {}, h('img', { src: 'x' }), 'second page'), L(h, 'l2', 'third page'), ')']],
+  裡面有不翻的字: [(h) => ['(', L(h, 'l1', 'first page'), h('span', { translate: 'no' }, 'Brand'), L(h, 'l2', 'second page'), ')']],
+  '外包兩層（裡面那層也不合格）': [(h) => ['(', h('span', {}, ...pair(h)), ' or ', L(h, 'l3', 'third page'), ')']],
+};
+for (const [what, [kids, attrs, tag]] of Object.entries(NOT_FLAT)) {
+  test(`外包一層：${what} → 照舊 nested、送舊格式`, async () => {
+    for (const model of ['plamo', 'google']) {
+      const o = await flatEnv(flatPara(kids, attrs, tag), { model });
+      assert.deepEqual(skips(o.env), [{ nested: 1 }], model);
+      assert.ok(sentItems(o.env).every((it) => !it.units));
+      assert.deepEqual([...o.w.childNodes], o.inner);
+      await flatRestored(o);
+    }
+  });
+}
+
+test('對照：同樣的外包層沒有那些條件時會攤平', async () => {
+  for (const attrs of [{}, { lang: 'fr', css: { fontStyle: 'italic' } }, { css: { borderBottomWidth: '1px', borderBottomStyle: 'none', backgroundColor: 'rgba(0, 0, 0, 0)' } }]) {
+    const o = await flatEnv(flatPara(pair, attrs), { out: `見（${M(3, '乙')}和${M(2, '甲')}）${M(1, '婆婆')}。` });
+    assert.equal(o.w.textContent, '（乙和甲）');
+    await flatRestored(o);
+  }
+});
+
+test('外包一層：Claude 照舊——外包層、巢狀空白都不變，送出的是 marks', async () => {
+  const nbsp = (h) => h('span', { id: 'nb' }, h('span', {}, '\u00a0'));
+  const env = makeEnv({ gmStore: paired(), page: page(flatPara(), (h) => h('p', { id: 'q' }, 'Tea such as ', L(h, 'l1', 'first page'), nbsp(h), L(h, 'l2', 'second page'), ' here.')) });
+  await trigger(env, MODEL('haiku'));
+  assert.deepEqual(sentItems(env).map(({ id, keep, ...it }) => it), [
+    { text: `${M(1, 'The oldest known brand is')} ${M(2, 'Baba Mukashi')} ${M(3, '(')}${M(4, '祖母昔')}${M(5, ';')} ${M(6, 'lit.')} ${M(7, "'")}${M(8, "grandmother's old days")}${M(9, "'")}${M(10, ')')}${M(11, '. It was served to the shogun.')}`, marks: 11 },
+    { text: `${M(1, 'Tea such as')} ${M(2, 'first page')} ${M(3, 'second page')} ${M(4, 'here.')}`, marks: 4 },
+  ]);
+  assert.deepEqual(skips(env), [{ nested: 1, gap: 1 }]);
+});
+
+test('巢狀的空白元素（PLaMo、Google）當填充；空白外面或裡面有裝飾、偽元素的照舊 gap；還原相同', async () => {
+  const para = (outer, inner) => (h) => h('p', { id: 'p' }, 'Tea such as ', L(h, 'l1', 'first page'), h('span', outer, h('span', inner, '\u00a0')), L(h, 'l2', 'second page'), ' here.', h('span', { id: 'w' }, ''));
+  const deco = { css: { textDecorationLine: 'underline' } };
+  for (const model of ['plamo', 'google']) {
+    for (const [a, b, ok] of [[{}, {}, true], [deco, {}, false], [{}, deco, false], [{}, { pseudo: { '::after': '"x"' } }, false]]) {
+      const o = await flatEnv(para(a, b), { model, out: `茶如${M(2, '乙')}${M(1, '甲')}。` });
+      assert.deepEqual(skips(o.env), ok ? [] : [{ gap: 1 }]);
+      if (ok) assert.equal(o.p.textContent, '茶如乙甲。\u00a0');
+      await flatRestored(o);
+    }
+  }
+});
+
+for (const [who, id, node] of [['段落元素', 'p', 'w'], ['外包層', 'w', 'lit']]) {
+  test(`外包一層：搬到${who}時丟例外 → 兩個元素都退回原順序、改舊格式；還原相同`, async () => {
+    let armed = true;
+    let both = null;
+    const o = await flatEnv(undefined, { before: ({ env, p, w }) => {
+      const host = byId(env, id);
+      const real = host.insertBefore.bind(host);
+      host.insertBefore = (c, ref) => {
+        if (armed && c === byId(env, node)) { armed = false; throw new Error('boom'); }
+        return real(c, ref);
+      };
+      both = [p, w];
+    } });
+    assert.equal(armed, false, '前提：真的丟過');
+    assert.deepEqual(both.map((el) => [...el.childNodes]), [o.kids, o.inner]);
+    assert.deepEqual(o.env.by('web-inline').filter((d) => d.abort), [{ abort: 1, err: 'Error' }]);
+    assert.deepEqual(hasEn(o.env, 'p'), []);
+    await flatRestored(o);
+  });
+}
+
+const FLAT_SITE = {
+  改了外包層裡連結的字: (o) => { byId(o.env, 'lit').childNodes[0].childNodes[0].nodeValue = 'literally'; return {}; },
+  拿掉外包層裡的一個元素: (o) => { const x = byId(o.env, 'q1'); o.w.removeChild(x); return { gone: x }; },
+  在外包層裡加一個連結: (o) => { const x = o.env.h('a', { href: '/n' }, 'new link'); o.w.insertBefore(x, byId(o.env, 'gl')); return { added: x }; },
+  把外包層的順序排回去: (o) => { for (const c of [...o.w.childNodes]) if (!o.inner.includes(c)) o.w.removeChild(c); for (const c of o.inner) o.w.appendChild(c); return {}; },
+};
+for (const [what, act] of Object.entries(FLAT_SITE)) {
+  test(`外包一層：搬完之後網站${what} → 重新翻好；還原後兩層的節點照原順序、沒有新建的字`, async () => {
+    const o = await flatEnv();
+    const { env, p, w, kids, inner } = o;
+    const { gone, added } = act(o);
+    const echo = (it) => { let n = 0; return it.text === FLAT_SRC ? FLAT_OUT : it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, k, x) => (/[a-z]/i.test(x) ? M(k, `譯:${x}`) : m)).replace(/[A-Za-z][A-Za-z ]*(?=⟦|\. It|$)/g, (m) => (n++ ? m : `譯:${m}`)).replace('It was served', '譯:It was served'); };
+    await settle(env);
+    env.ioFire();
+    await answerFlat(env, echo);
+    assert.deepEqual(hasEn(env, 'p').filter((t) => !/^\W*$/.test(t)), []);
+    assert.deepEqual(env.by('web-own'), []);
+    click(env);
+    await settle(env);
+    assert.deepEqual([...p.childNodes], kids);
+    assert.deepEqual([...w.childNodes].filter((c) => c !== added), inner.filter((c) => c !== gone));
+    if (added) assert.equal(added.parentNode, w);
+    assert.ok(!/[譯（；]/.test(p.textContent));
+    assert.deepEqual(env.by('web-error'), []);
+  });
+}
+
+test('外包一層在句段裡（超過 60 個文字節點）：其他句段照搬，外包層照樣攤平；網站拿掉外包層裡的元素也會重翻；還原相同', async () => {
+  const build = (h) => { const p = piecePara(h); for (const c of [' Zeta ', L(h, 'z1', 'Zeta first'), h('span', { id: 'w' }, ...pair(h)), ' ends.']) p.appendChild(typeof c === 'string' ? h('i', {}, c).childNodes[0] : c); return p; };
+  const env = makeEnv({ gmStore: paired(), page: page(build) });
+  const p = byId(env, 'p');
+  const w = byId(env, 'w');
+  const o = { env, p, w, before: pageSnap(env), kids: [...p.childNodes], inner: [...w.childNodes] };
+  const ans = (rec) => ({ items: rec.body.items.map((it) => {
+    if (!it.units || !/first page/.test(it.text)) return pieceServer({ body: { items: [it] } }).items[0];
+    const at = (s) => Number(new RegExp(`⟦(\\d+)⟧${s}`).exec(it.text)[1]);
+    const [z, a, b] = [at('Zeta first'), at('first page'), at('second page')];
+    const rest = [...it.text.matchAll(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g)].filter((m) => ![z, a, b].includes(Number(m[1]))).map((m) => m[0]).join('');
+    return { id: it.id, inline: true, text: `見${rest}（${M(b, '乙')}和${M(a, '甲')}）以及${M(z, '丙')}。` };
+  }) });
+  await trigger(env, MODEL('plamo'));
+  await rounds(env, (r) => reply(r, 200, ans(r)));
+  assert.ok(env.by('web-piece').length === 1, '前提：切成句段');
+  assert.match(p.textContent, /（乙和甲）以及丙。$/);
+  assert.equal(w.textContent, '（乙和甲）');
+  assert.equal(linkIds(p), 'a2 a1 b2 b1 g2 g1 d2 d1');
+  assert.equal(busy(env), 0);
+  await flatRestored(o);
+  click(env);
+  await settle(env);
+  assert.equal(w.textContent, '（乙和甲）');
+  w.removeChild(byId(env, 'l1'));
+  await settle(env);
+  await rounds(env, (r) => reply(r, 200, { items: r.body.items.map(good) }));
+  assert.ok(!/[乙甲丙]/.test(p.textContent), '重翻過');
+  assert.equal(linkIds(p), 'a2 a1 b2 b1 g2 g1 d2 d1', '其他句段沒受影響');
+  click(env);
+  await settle(env);
+  assert.deepEqual([...p.childNodes], o.kids);
+  assert.deepEqual([...w.childNodes], o.inner.filter((c) => c.id !== 'l1'));
+});
