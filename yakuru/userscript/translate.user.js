@@ -15518,6 +15518,7 @@ function startWrite(diag, loaderHost, field) {
     setStatus(issue, true);
   }
 
+  const ENGINE_ERROR_KEYS = [...AI_STOP_REASONS, 'aiFailed', 'claudeNotLoggedIn', 'claudeMissing', 'isolationFailed', 'googleUnavailable', 'googleRateLimited', 'wrtGoogleOnlyTranslate'];
   // 面板開著時設定頁換了 AI（plans/yakuru-settings-live-apply.md）：只換模式與說明，草稿、參考內容、結果不動；產生中、還在讀第一次設定時先等
   const reloadSettings = createSettingsReload({
     target: () => (!open ? undefined : generating || waitingSend || settingsState === 'pending' ? null : openSeq),
@@ -15526,9 +15527,10 @@ function startWrite(diag, loaderHost, field) {
       const v = writeSettingsView(settings);
       if (v.model === panelModel) return;
       const was = googleMode();
+      const engineError = ENGINE_ERROR_KEYS.indexOf(statusKey) !== -1;
       if (latest) latest = { ...latest, timeoutMs: v.timeoutMs };
       applyModel(v.model);
-      if (was !== googleMode() || AI_STOP_REASONS.indexOf(statusKey) !== -1) {
+      if (engineError || (was !== googleMode() && !statusErr)) {
         statusKey = hintKey();
         statusErr = false;
       }
