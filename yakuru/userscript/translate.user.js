@@ -15592,6 +15592,7 @@ function startWebpage(diag, loaderHost, live) {
   let bubbleTimer = null;
   let ballReadds = 0;
   let ballLook = '';
+  let ballFit = '';
   let drag = null;
   const dragListeners = [];
   let suppressClick = false;
@@ -15605,7 +15606,12 @@ function startWebpage(diag, loaderHost, live) {
   let saving = null;
   let settingsEpoch = 0;
   let reading = null;
+  let savedKey = toJson(cacheView);
+  let savedPending = false;
+  let savedHeld = false;
+  let wired = false;
   let memoModel;
+  let memoMixed = false;
   // 引擎世代（plans/yakuru-claude-onboarding.md）：Claude Code 沒裝／沒登入時伺服器暫時改用 Google，設定的模型不變。
   let engineSeen = null;
   let memoEngine;
@@ -18239,7 +18245,7 @@ function startWebpage(diag, loaderHost, live) {
     const out = matchWebItems(rec.items, res && res.items);
     const fb = fallbackEngineOf(res);
     noteBatchEngine(rec, fb);
-    const sameGen = rec.model === memoModel && (memoEngine === undefined || (fb || rec.model) === memoEngine);
+    const sameGen = memoMixed || (rec.model === memoModel && (memoEngine === undefined || (fb || rec.model) === memoEngine));
     if (out && sameGen) remember(rec, out);
     if (rec.gen !== gen || state !== 'on') return;
     if (checkNav()) return;
@@ -19150,6 +19156,7 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function start(trigger) {
+    settleSaved();
     state = 'starting';
     halted = null;
     const my = ++startSeq;
@@ -19164,10 +19171,15 @@ function startWebpage(diag, loaderHost, live) {
     const onFallback = memoOnFallback();
     if (liveView && !onFallback) { begin(trigger); return; }
     const had = !!liveView;
-    readSettings((r, stale) => {
+    const got = (r, stale) => {
       if (my !== startSeq || state !== 'starting') return;
       const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
-      if (!out.ok && had && liveView) { begin(trigger); return; }
+      if (out.ok && stale && (savedPending || !liveView)) {
+        savedPending = false;
+        readSettings(got, true, onFallback);
+        return;
+      }
+      if (!out.ok && had && liveView) { begin(trigger); settleSaved(); return; }
       if (!out.ok) {
         startFailed(trigger, out.issue, r.status, r.failure);
         return;
@@ -19185,13 +19197,15 @@ function startWebpage(diag, loaderHost, live) {
         return;
       }
       begin(trigger);
-    }, onFallback, onFallback);
+    };
+    readSettings(got, onFallback, onFallback);
   }
 
   function startFailed(trigger, issue, status, failure) {
     state = 'off';
     diag('web-settings', { ok: false, status: Number(status) || 0, failure: failure || null, issue, trigger });
     if (fs) frameStop('failed', 'halted', String(issue || ''));
+    settleSaved();
     refreshBall();
     if (isUserTrigger(trigger)) showBubble(issue);
   }
@@ -19267,6 +19281,7 @@ function startWebpage(diag, loaderHost, live) {
     if (why === 'user' || why === 'nav') removeActiveSite();
     if (wasOn) diag('web-restore', { why, stray: swept, memo: memo.size });
     hideBubble();
+    if (why !== 'settings' && why !== 'error') settleSaved();
     refreshBall();
   }
 
@@ -19286,21 +19301,87 @@ function startWebpage(diag, loaderHost, live) {
     });
   }
 
-  function adoptSettings(settings) {
+  function mergeSaved(base, next) {
+    return {
+      ...base, uiLang: next.uiLang, concurrency: next.concurrency, webpageModel: next.webpageModel, floatingBall: next.floatingBall,
+      webpage: { ...base.webpage, autoTranslate: next.webpage.autoTranslate, autoTranslateSites: next.webpage.autoTranslateSites },
+    };
+  }
+
+  function mergeOn(next) {
+    liveView = mergeSaved(view(), next);
+    if (memoModel !== liveView.webpageModel) {
+      diag('web-model', { from: memoModel, to: liveView.webpageModel, state, memo: memo.size, kept: true });
+      memoModel = liveView.webpageModel;
+      if (engineSeen && engineSeen.model !== memoModel) engineSeen = null;
+      memoEngine = webEngine();
+      memoMixed = true;
+    }
+    savedPending = memoMixed || toJson(liveView) !== toJson(next);
+  }
+
+  function onSaved() {
+    const next = settingsCacheView(readStored(SETTINGS_CACHE_KEY, ''));
+    if (!wired) { cacheView = next; return; }
+    const key = toJson(next);
+    if (key === savedKey) return;
+    savedKey = key;
+    applySaved(next);
+  }
+
+  function applySaved(next) {
+    if (saving) { savedHeld = true; return; }
+    settingsEpoch++;
+    if (state === 'starting') { savedPending = true; return; }
+    const oldLang = uiLang();
+    if (state === 'on') mergeOn(next);
+    else {
+      cacheView = next;
+      liveView = null;
+      savedPending = false;
+    }
+    decision = decide(view());
+    diag('web-settings', { saved: true, state, pending: savedPending, active: decision.active, ball: decision.showBall });
+    if (uiLang() !== oldLang) relangBall(oldLang);
+    if (doc.readyState !== 'loading') syncBall();
+    refreshBall();
+  }
+
+  function settleSaved() {
+    if (!savedPending) return;
+    savedPending = false;
+    applySaved(settingsCacheView(readStored(SETTINGS_CACHE_KEY, '')));
+  }
+
+  function settleHeld(adopted) {
+    if (!savedHeld) return;
+    savedHeld = false;
+    if (adopted) readSettings(onPanelRead, true);
+    else applySaved(settingsCacheView(readStored(SETTINGS_CACHE_KEY, '')));
+  }
+
+  function adoptSettings(settings, redo) {
     const old = liveView;
     const oldLang = uiLang();
-    liveView = webSettingsView(settings);
+    const next = webSettingsView(settings);
+    const quiet = state === 'on' && !!old && redo !== true;
+    if (quiet) mergeOn(next);
+    else liveView = next;
+    savedKey = toJson(next);
     settingsEpoch++;
     writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
     const uiNow = uiLangToStore(settings, readStored('uiLang', ''));
     if (uiNow) writeStored('uiLang', uiNow);
     decision = decide(liveView);
     if (uiLang() !== oldLang) relangBall(oldLang);
-    if (memoModel !== undefined && memoModel !== liveView.webpageModel) {
+    if (quiet) { syncMemoEngine('settings'); return; }
+    if (memoModel !== undefined && (memoModel !== liveView.webpageModel || (memoMixed && state !== 'on'))) {
       diag('web-model', { from: memoModel, to: liveView.webpageModel, state, memo: memo.size });
       memo.clear();
       memoEngine = undefined;
+      memoMixed = false;
     }
+    savedPending = memoMixed;
     memoModel = liveView.webpageModel;
     syncMemoEngine('settings');
     const modelChanged = !!old && old.webpageModel !== liveView.webpageModel;
@@ -19368,6 +19449,7 @@ function startWebpage(diag, loaderHost, live) {
     ball.addEventListener('click', g(onBallClick, 'web-ball-click'));
     ball.addEventListener('pointerdown', g(onBallDown, 'web-ball-down'));
     if (fb.side === 'left') ball.classList.add('left');
+    ballFit = ballFitOf(fb);
     ballHost = h;
     ballRoot = root;
     ballEl = ball;
@@ -19408,9 +19490,17 @@ function startWebpage(diag, loaderHost, live) {
     refreshBall();
   }
 
+  function ballFitOf(fb) { return `${fb.side}|${fb.opacity}`; }
+
   function syncBall() {
     if (decision.showBall && !ballHost) mountBall();
     else if (!decision.showBall && ballHost) unmountBall();
+    else if (ballHost && ballFit !== ballFitOf(view().floatingBall)) {
+      const reopen = !!panelEl;
+      unmountBall();
+      mountBall();
+      if (reopen) openPanel();
+    }
   }
 
   function ensureBall() {
@@ -19603,7 +19693,7 @@ function startWebpage(diag, loaderHost, live) {
   function onPanelRead(r, stale) {
     const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
     diag('web-panel', { action: 'read', ok: out.ok, status: finiteOr(r.status, 0), stale });
-    if (stale) return;
+    if (stale) { syncPanel(); return; }
     if (out.ok) { adoptSettings(r.json.settings); syncBall(); } else panelMsg = out.issue;
     syncPanel();
   }
@@ -19694,6 +19784,7 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function onQuickDone(r, key) {
+    const redo = key === 'targetLang' || key === 'scope' || key === 'webpageModel' || key === 'displayMode';
     const status = finiteOr(r.status, 0);
     const ok = status === 200 && isObj(r.json) && isObj(r.json.settings);
     const timeout = !ok && r.failure === 'timeout';
@@ -19701,17 +19792,20 @@ function startWebpage(diag, loaderHost, live) {
     if (timeout) {
       readSettings((rr, stale) => {
         saving = null;
-        if (settingsOutcome({ hasCredential: true, status: rr.status, failure: rr.failure, json: rr.json }).ok) {
-          if (!stale) { adoptSettings(rr.json.settings); syncBall(); }
+        const got = settingsOutcome({ hasCredential: true, status: rr.status, failure: rr.failure, json: rr.json }).ok;
+        if (got) {
+          if (!stale) { adoptSettings(rr.json.settings, redo); syncBall(); }
         } else panelMsg = 'webSaveFailed';
+        settleHeld(got);
         syncPanel();
       }, true);
       return;
     }
     saving = null;
-    if (ok) { adoptSettings(r.json.settings); syncBall(); }
+    if (ok) { adoptSettings(r.json.settings, redo); syncBall(); }
     else if (status === 401) panelMsg = 'badToken';
     else panelMsg = status === 0 ? 'serverDown' : 'webSaveFailed';
+    settleHeld(ok);
     syncPanel();
   }
 
@@ -20253,6 +20347,7 @@ function startWebpage(diag, loaderHost, live) {
     listen(idleListeners, win, 'message', onFrameSid);
     if (frame.sid !== FRAME_NULL_SID) g(() => frameFollow(frame.sid, frame.n, frame.origin), 'web-frame-start')();
   } else if (decision.active || decision.showBall) {
+    wired = true;
     if (decision.active) {
       listen(idleListeners, win, 'message', onFrameHello);
       listen(idleListeners, win, 'pagehide', onPageHide);
@@ -20264,6 +20359,7 @@ function startWebpage(diag, loaderHost, live) {
     if (doc.readyState === 'loading') listen(idleListeners, doc, 'DOMContentLoaded', onReady, { once: true });
     else g(onReady, 'web-ready')();
   }
+  if (!frame) watchSettings(g(onSaved, 'web-saved'));
 
   function sourceText(node) {
     const r = node ? owned.get(node) : null;

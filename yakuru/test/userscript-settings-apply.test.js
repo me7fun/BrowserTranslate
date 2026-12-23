@@ -302,3 +302,366 @@ test('圖片跟讀：存檔關掉跟讀或停用圖片翻譯 → 結束跟讀，
     assert.equal(IMG.submits(env), n);
   }
 });
+
+const WEB = toolsOf('userscript-webpage-browser.test.js', ['makeEnv', 'reply', 'settle', 'echo', 'markEcho', 'SETTINGS', 'paired', 'cacheOf', 'ballHost', 'ballEl', 'panelOf', 'inPanel', 'ballClick', 'altA',
+  'settingsReqs', 'nextTr', 'pageSnap', 'trigger', 'answerAll', 'articlePage', 'byId', 'sentTexts', 'manyPage', 'fieldPage', 'tooManyPage', 'avogadroPage', 'pieceEcho', 'quickReqs', 'lastQuick', 'quickOk', 'seg',
+  'tap', 'pickLang', 'pickModel', 'MS', 'openReady', 'ballLabel', 'closePanelEsc', 'frameClock', 'makeTop', 'makeFrame', 'settleAll', 'frameTicks', 'topBeat', 'serveFrames', 'pollTimers', 'shown', 'ph']);
+const BASE = (patch = {}) => WEB.SETTINGS({ models: { webpage: 'haiku' }, meta: { webpageModels: ['opus', 'sonnet', 'haiku', 'plamo', 'google'] }, ...patch,
+  webpage: { immediateChars: 50000, ...(patch.webpage || {}) } });
+const TR = (patch = {}) => BASE({ ...patch, general: { displayMode: 'translation', ...(patch.general || {}) } });
+const webEnv = ({ page = WEB.articlePage, cache = BASE(), ...o } = {}) => {
+  const env = WEB.makeEnv({ gmStore: WEB.paired({ settingsCache: RAW(cache.settings) }), page: (h, dom) => { dom.document.visibilityState = 'visible'; page(h, dom); }, ...o });
+  assert.deepEqual(env.by('web-error'), []);
+  return env;
+};
+const webSave = async (env, settings) => { store(env, settings.settings); look(env); await WEB.settle(env); };
+const sent = (env) => env.syncs().length + env.ticketReqs.length;
+const noErr = (env) => assert.deepEqual(env.by('web-error'), []);
+const restarts = (env) => env.by('web-start').length;
+const FOUR = [
+  ['顯示方式', (x) => ({ general: { displayMode: x === 'dual' ? 'translation' : 'dual' } })],
+  ['目標語言', () => ({ general: { targetLang: 'ja' } })],
+  ['範圍', () => ({ webpage: { scope: 'all' } })],
+  ['模型', () => ({ models: { webpage: 'sonnet' } })],
+];
+const patched = (mode, patch) => (mode === 'dual' ? BASE : TR)(patch);
+const onPage = async (mode, page, answer = WEB.markEcho) => {
+  const env = webEnv({ page, cache: patched(mode) });
+  env.orig = WEB.pageSnap(env);
+  await WEB.trigger(env, patched(mode), 'key');
+  await WEB.answerAll(env, answer);
+  assert.ok(sent(env) > 0, '前提：有翻');
+  return env;
+};
+const nudge = async (env) => {
+  const main = env.dom.body.querySelector('main');
+  main.setAttribute('class', 'touched');
+  const badge = main.appendChild(env.h('div', {}, '42'));
+  for (let i = 0; i < 4; i++) { await WEB.settle(env); env.clock.runTimers(1500); }
+  env.ioFire();
+  await WEB.settle(env);
+  badge.remove();
+  main.removeAttribute('class');
+  await WEB.settle(env);
+};
+
+test('網頁翻譯：還沒翻的頁面存檔 → 介面語言、懸浮球（左右、透明度、開關、隱藏網站）即時換；0 請求、不自動開始翻', async () => {
+  const env = webEnv();
+  assert.equal(WEB.ballLabel(env), 'T');
+  await webSave(env, BASE({ general: { uiLang: 'ja' } }));
+  assert.equal(WEB.ballLabel(env), '訳');
+  await webSave(env, BASE({ floatingBall: { side: 'left', opacity: 40 } }));
+  assert.equal(WEB.ballHost(env).style.props.left, '4px');
+  assert.equal(WEB.ballHost(env).style.props.right, undefined);
+  assert.equal(WEB.ballEl(env).style.props.opacity, '0.4');
+  assert.ok(WEB.ballEl(env).classList.contains('left'));
+  for (const off of [{ floatingBall: { enabled: false } }, { floatingBall: { hiddenSites: ['example.com'] } }, { general: { disabledSites: ['example.com'] } }]) {
+    await webSave(env, BASE(off));
+    assert.equal(WEB.ballHost(env), null, JSON.stringify(off));
+    await webSave(env, BASE({ webpage: { autoTranslate: true } }));
+    assert.ok(WEB.ballHost(env));
+  }
+  assert.equal(env.requests.length + env.ticketReqs.length, 0);
+  assert.equal(env.by('web-trigger').length, 0);
+  noErr(env);
+});
+
+test('網頁翻譯：這一站被停用後 Alt+A 不翻，拿掉就又能翻；載入時就停用的分頁拿掉後要重新整理', async () => {
+  const env = webEnv();
+  await webSave(env, BASE({ general: { disabledSites: ['example.com'] } }));
+  WEB.altA(env);
+  assert.equal(env.requests.length, 0);
+  await webSave(env, BASE());
+  WEB.altA(env);
+  assert.equal(WEB.settingsReqs(env).length, 1);
+  const cold = webEnv({ cache: BASE({ general: { disabledSites: ['example.com'] } }) });
+  await webSave(cold, BASE());
+  assert.equal(WEB.ballHost(cold), null);
+  WEB.altA(cold);
+  assert.equal(cold.requests.length, 0);
+});
+
+test('網頁翻譯：翻過又還原的頁面存檔 → 下次翻先重讀伺服器、用新語言與新顯示方式', async () => {
+  const env = await onPage('dual', WEB.articlePage);
+  WEB.altA(env);
+  const n = sent(env);
+  const next = TR({ general: { targetLang: 'ja' } });
+  await webSave(env, next);
+  assert.equal(sent(env), n);
+  const reads = WEB.settingsReqs(env).length;
+  await WEB.trigger(env, next, 'key');
+  assert.equal(WEB.settingsReqs(env).length, reads + 1);
+  assert.ok(env.live().length > 0);
+  assert.ok(env.live().every((r) => r.body.targetLang === 'ja'));
+  await WEB.answerAll(env, WEB.markEcho);
+  assert.equal(WEB.nextTr(WEB.byId(env, 'p1')), null, '僅譯文：沒有另外插一行');
+  noErr(env);
+});
+
+const PAGES = [
+  ['一般段落（雙語）', 'dual', WEB.articlePage, WEB.markEcho],
+  ['一般段落（僅譯文）', 'translation', WEB.articlePage, WEB.markEcho],
+  ['句段', 'translation', WEB.avogadroPage, WEB.pieceEcho, (env) => assert.ok(env.by('web-piece').some((d) => d.pieces > 1), '前提：有句段')],
+  ['節點太多', 'translation', WEB.tooManyPage, WEB.markEcho],
+  ['輸入框提示字', 'translation', WEB.fieldPage, WEB.markEcho, (env) => assert.match(WEB.ph(env, 'email'), /^譯:/)],
+  ['輸入框（雙語）', 'dual', WEB.fieldPage, WEB.markEcho],
+];
+for (const [name, mode, page, answer, pre] of PAGES) {
+  test(`網頁翻譯：已翻好的頁面（${name}）改顯示方式／語言／範圍／模型存檔 → 畫面一字不動、0 翻譯請求；再有網頁變動也沒有多送；還原後和原本相同`, async () => {
+    for (const [what, make] of FOUR) {
+      const env = await onPage(mode, page, answer);
+      if (pre) pre(env);
+      const before = WEB.pageSnap(env);
+      const n = sent(env);
+      await webSave(env, patched(mode, make(mode)));
+      assert.equal(sent(env), n, `${what}：存檔`);
+      assert.equal(WEB.pageSnap(env), before, `${what}：畫面不動`);
+      assert.equal(restarts(env), 1, `${what}：沒有整頁重翻`);
+      await nudge(env);
+      assert.equal(sent(env), n, `${what}：網頁變動之後`);
+      noErr(env);
+      WEB.altA(env);
+      assert.equal(WEB.pageSnap(env), env.orig, `${what}：還原`);
+      assert.equal(sent(env), n, `${what}：還原`);
+    }
+  });
+}
+
+test('網頁翻譯：存檔後網站把同一段重畫一次 → 用記住的譯文、不重送；真的新段落才送，語言照這一頁原本的', async () => {
+  for (const mode of ['dual', 'translation']) {
+    for (const [what, make] of FOUR) {
+      const env = await onPage(mode, WEB.manyPage(4));
+      await webSave(env, patched(mode, make(mode)));
+      const n = sent(env);
+      const old = env.dom.body.querySelectorAll('p')[1];
+      const text = WEB.sentTexts(env)[1];
+      old.parentNode.replaceChild(env.h('p', {}, text), old);
+      await nudge(env);
+      assert.equal(sent(env), n, `${mode} ${what}：重畫不重送`);
+      env.dom.body.querySelector('main').appendChild(env.h('p', { id: 'fresh' }, 'A brand new paragraph appears here.'));
+      await nudge(env);
+      await WEB.answerAll(env, WEB.markEcho);
+      assert.deepEqual(WEB.sentTexts(env).slice(4), ['A brand new paragraph appears here.'], `${mode} ${what}`);
+      const last = env.syncs()[env.syncs().length - 1];
+      assert.equal(last.body.targetLang, 'zh-TW');
+      noErr(env);
+    }
+  }
+});
+
+test('網頁翻譯：送出中的段落遇到存檔 → 回來照常貼上、只送一次；之後重畫也不重送', async () => {
+  for (const mode of ['dual', 'translation']) {
+    for (const [what, make] of FOUR) {
+      const env = webEnv({ page: WEB.manyPage(4), cache: patched(mode) });
+      await WEB.trigger(env, patched(mode), 'key');
+      assert.ok(env.live().length > 0, '前提：還在送');
+      const all = env.live().length;
+      await webSave(env, patched(mode, make(mode)));
+      assert.equal(env.live().length, all, `${what}：沒有取消、沒有加送`);
+      await WEB.answerAll(env, WEB.markEcho);
+      assert.equal(WEB.sentTexts(env).length, 4, `${mode} ${what}`);
+      const n = sent(env);
+      const old = env.dom.body.querySelectorAll('p')[1];
+      old.parentNode.replaceChild(env.h('p', {}, WEB.sentTexts(env)[1]), old);
+      await nudge(env);
+      assert.equal(sent(env), n, `${mode} ${what}：重畫`);
+      noErr(env);
+    }
+  }
+});
+
+test('網頁翻譯：只換了模型 → 還原再翻才全部用新模型重送；改了又改回來 → 不用重讀、照用記住的譯文', async () => {
+  const env = await onPage('dual', WEB.manyPage(4));
+  const next = BASE({ models: { webpage: 'sonnet' } });
+  await webSave(env, next);
+  WEB.altA(env);
+  await WEB.trigger(env, next, 'key');
+  await WEB.answerAll(env);
+  assert.equal(WEB.sentTexts(env).length, 8);
+  const back = await onPage('dual', WEB.manyPage(4));
+  await webSave(back, BASE({ general: { targetLang: 'ja' } }));
+  await webSave(back, BASE());
+  const reads = WEB.settingsReqs(back).length;
+  WEB.altA(back);
+  WEB.altA(back);
+  await WEB.settle(back);
+  assert.equal(WEB.settingsReqs(back).length, reads);
+  assert.equal(WEB.sentTexts(back).length, 4);
+});
+
+test('網頁翻譯：翻譯中的頁面存檔 → 介面語言與懸浮球照樣即時換；這一站加進不翻譯清單 → 球留著，還原後才收', async () => {
+  const env = await onPage('dual', WEB.manyPage(3));
+  const n = sent(env);
+  await webSave(env, BASE({ general: { uiLang: 'ja' }, floatingBall: { side: 'left' } }));
+  assert.equal(WEB.ballLabel(env), '訳');
+  assert.equal(WEB.ballHost(env).style.props.left, '4px');
+  assert.ok(WEB.ballEl(env).classList.contains('on'), '新的球還是「翻好了」的樣子');
+  await webSave(env, BASE({ general: { disabledSites: ['example.com'] } }));
+  assert.ok(WEB.ballHost(env));
+  WEB.altA(env);
+  assert.equal(env.dom.document.querySelectorAll('[data-imt-tr]').length, 0);
+  assert.equal(WEB.ballHost(env), null);
+  WEB.altA(env);
+  await WEB.settle(env);
+  assert.equal(sent(env), n);
+  noErr(env);
+});
+
+test('懸浮球面板：存檔後打開面板只是讀設定 → 不重翻；開面板再還原也不送；面板顯示這一頁正在用的值', async () => {
+  for (const [what, make] of FOUR) {
+    const env = await onPage('dual', WEB.manyPage(4));
+    const before = WEB.pageSnap(env);
+    const n = sent(env);
+    const next = BASE(make('dual'));
+    await webSave(env, next);
+    await WEB.openReady(env, next);
+    assert.equal(WEB.pageSnap(env), before, what);
+    assert.equal(sent(env), n, what);
+    assert.equal(WEB.inPanel(env, 'lang').value, 'zh-TW');
+    WEB.tap(WEB.inPanel(env, 'main'));
+    await WEB.settle(env);
+    assert.equal(sent(env), n, `${what}：還原`);
+    assert.equal(restarts(env), 1);
+    noErr(env);
+  }
+});
+
+test('懸浮球面板：在面板上改語言、範圍、模型、顯示方式 → 照原本重翻或重排；改「自動翻譯這個網站」不重翻；逾時後重讀也一樣', async () => {
+  const acts = [
+    ['targetLang', (e) => WEB.pickLang(e, 'ja'), { general: { targetLang: 'ja' } }, 2],
+    ['scope', (e) => WEB.tap(WEB.seg(e, 'scope', 'all')), { webpage: { scope: 'all' } }, 2],
+    ['webpageModel', (e) => WEB.pickModel(e, 'sonnet'), { models: { webpage: 'sonnet' } }, 2],
+    ['displayMode', (e) => WEB.tap(WEB.seg(e, 'mode', 'translation')), { general: { displayMode: 'translation' } }, 1],
+    ['autoTranslateSite', (e) => WEB.tap(WEB.inPanel(e, 'sw')), { webpage: { autoTranslateSites: ['example.com'] } }, 1],
+  ];
+  for (const timeout of [false, true]) {
+    for (const [key, act, patch, starts] of acts) {
+      const env = await onPage('dual', WEB.manyPage(3));
+      await WEB.openReady(env, BASE());
+      const before = WEB.pageSnap(env);
+      act(env);
+      const next = BASE(patch);
+      if (timeout) {
+        const q = WEB.lastQuick(env);
+        q.replied = true;
+        q.opts.ontimeout();
+        const r = WEB.settingsReqs(env).filter((x) => !x.replied && !x.aborted).pop();
+        WEB.reply(r, 200, next);
+      } else WEB.reply(WEB.lastQuick(env), 200, { ok: true, settings: next.settings });
+      await WEB.settle(env);
+      assert.equal(restarts(env), starts, `${key} 逾時=${timeout}`);
+      if (key === 'displayMode') assert.notEqual(WEB.pageSnap(env), before);
+      if (key === 'autoTranslateSite') {
+        assert.equal(WEB.pageSnap(env), before);
+        assert.equal(WEB.inPanel(env, 'sw').getAttribute('aria-checked'), 'true');
+      }
+      noErr(env);
+    }
+  }
+});
+
+test('網頁翻譯：自己寫的快照不觸發；別的功能寫一樣的內容、只有戳記變（字幕樣式）也不動', async () => {
+  const env = await onPage('dual', WEB.manyPage(3));
+  await WEB.openReady(env, BASE());
+  const events = () => env.by('web-settings').filter((d) => d.saved).length;
+  look(env);
+  assert.equal(events(), 0);
+  await webSave(env, BASE());
+  assert.equal(events(), 0);
+  assert.ok(WEB.panelOf(env), '面板沒被關掉');
+});
+
+test('網頁翻譯：正在讀設定時存檔 → 舊回應不用、重讀一次才開始，用新語言；讀失敗 → 照新快照回到沒翻的狀態', async () => {
+  const env = webEnv({ page: WEB.manyPage(3) });
+  WEB.altA(env);
+  const next = BASE({ general: { targetLang: 'ja' } });
+  await webSave(env, next);
+  const [r1] = WEB.settingsReqs(env);
+  WEB.reply(r1, 200, BASE());
+  await WEB.settle(env);
+  assert.equal(sent(env), 0);
+  assert.equal(JSON.parse(env.gmStore.settingsCache).general.targetLang, 'ja', '舊回應沒有蓋掉新快照');
+  WEB.reply(WEB.settingsReqs(env)[1], 200, next);
+  await WEB.settle(env);
+  await WEB.answerAll(env);
+  assert.ok(env.syncs().length > 0 && env.syncs().every((r) => r.body.targetLang === 'ja'));
+  noErr(env);
+  const bad = webEnv();
+  WEB.altA(bad);
+  await webSave(bad, BASE({ general: { uiLang: 'ja' } }));
+  WEB.reply(WEB.settingsReqs(bad)[0], 500, {});
+  await WEB.settle(bad);
+  assert.equal(WEB.ballLabel(bad), '訳');
+  assert.equal(sent(bad), 0);
+  noErr(bad);
+});
+
+test('懸浮球面板：讀設定途中存檔，接著按翻譯 → 不套舊回應、不出錯，重讀後才開始', async () => {
+  const env = webEnv({ page: WEB.manyPage(3) });
+  WEB.ballClick(env);
+  const next = BASE({ general: { targetLang: 'ja' } });
+  await webSave(env, next);
+  WEB.altA(env);
+  WEB.reply(WEB.settingsReqs(env)[0], 200, BASE());
+  await WEB.settle(env);
+  noErr(env);
+  WEB.reply(WEB.settingsReqs(env)[1], 200, next);
+  await WEB.settle(env);
+  assert.ok(env.live().length > 0 && env.live().every((r) => r.body.targetLang === 'ja'));
+});
+
+test('懸浮球面板：面板正在存的時候設定頁也存了 → 先完成面板的，再重讀一次套上設定頁的；不重翻', async () => {
+  const env = await onPage('dual', WEB.manyPage(3));
+  await WEB.openReady(env, BASE());
+  const n = sent(env);
+  WEB.tap(WEB.inPanel(env, 'sw'));
+  const next = BASE({ floatingBall: { side: 'left' }, general: { targetLang: 'ja' }, webpage: { autoTranslateSites: ['example.com'] } });
+  await webSave(env, next);
+  assert.equal(WEB.ballHost(env).style.props.right, '4px', '還沒套');
+  WEB.reply(WEB.lastQuick(env), 200, WEB.quickOk({ models: { webpage: 'haiku' }, webpage: { immediateChars: 50000, autoTranslateSites: ['example.com'] } }));
+  await WEB.settle(env);
+  const r = WEB.settingsReqs(env).filter((x) => !x.replied && !x.aborted)[0];
+  WEB.reply(r, 200, next);
+  await WEB.settle(env);
+  assert.equal(WEB.ballHost(env).style.props.left, '4px');
+  assert.equal(sent(env), n);
+  assert.equal(restarts(env), 1);
+  assert.equal(JSON.parse(env.gmStore.settingsCache).general.targetLang, 'ja');
+  noErr(env);
+});
+
+test('網頁翻譯：跟隨的框架——最上層存檔改四項 → 框架與最上層都 0 翻譯請求、譯文不動；還原再翻，框架才用新的', async () => {
+  for (const [what, make] of FOUR) {
+    const clk = WEB.frameClock();
+    const top = WEB.makeTop(clk, [[760, 125]], { gmStore: WEB.paired({ settingsCache: RAW(BASE().settings) }) });
+    const frame = WEB.makeFrame(top, clk, 0);
+    for (const e of [top, frame]) turnVisible(e);
+    await WEB.trigger(top, BASE());
+    await WEB.answerAll(top);
+    await WEB.serveFrames(top, [frame], BASE());
+    assert.ok(WEB.nextTr(WEB.byId(frame, 'fp1')), '前提：框架翻好');
+    turnVisible(frame);
+    const n = [sent(top), sent(frame)];
+    const before = [WEB.pageSnap(top), WEB.pageSnap(frame)];
+    const next = BASE(make('dual'));
+    store(top, next.settings);
+    look(top);
+    look(frame);
+    for (let i = 0; i < 3; i++) await WEB.frameTicks(top, [frame]);
+    await WEB.topBeat(top, [frame]);
+    const badge = frame.dom.body.querySelector('main').appendChild(frame.h('div', {}, '42'));
+    await WEB.frameTicks(top, [frame]);
+    badge.remove();
+    await WEB.frameTicks(top, [frame]);
+    assert.deepEqual([sent(top), sent(frame)], n, what);
+    assert.deepEqual([WEB.pageSnap(top), WEB.pageSnap(frame)], before, what);
+    WEB.altA(top);
+    await WEB.frameTicks(top, [frame]);
+    assert.equal(frame.dom.document.querySelectorAll('[data-imt-tr]').length, 0);
+    await WEB.trigger(top, next, 'key');
+    await WEB.answerAll(top, WEB.markEcho);
+    await WEB.serveFrames(top, [frame], next, WEB.markEcho);
+    if (what === '目標語言') assert.equal(frame.syncs()[frame.syncs().length - 1].body.targetLang, 'ja');
+    for (const e of [top, frame]) noErr(e);
+  }
+});
