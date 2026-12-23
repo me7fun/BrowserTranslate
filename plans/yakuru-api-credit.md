@@ -71,3 +71,12 @@ childEnv 兩種模式；額度不足三種路（一般、快速／預熱、串�
 1. claude.js（childEnv、classifyApiError、runAttempts 的 billing、checkLogin 的 plan）＋ claude-credit.js ＋ fake-claude.js 的新情境 ＋ 單元測試 ＋ .gitignore、make-release 檢查。
 2. server.js（路由、billing 接線、登入判斷、通知標頭、關機存檔）＋ live-claude.js ＋ claude-pool.js（flush）＋ 測試。
 3. settings.html（卡片、確認框、三語）＋ translate.user.js（標頭、toast）＋ 測試。
+
+## 畫面文字（使用者要求寫短）
+只管這次新增的文字，原本的說明不動。說明最多兩句，三語都照這個長度；中文定稿：
+- 勾選：「使用贈送的 API 額度」；說明：「Claude 翻譯改扣每月贈送的 API 額度，用完自動改回月費。」
+- 確認框：「請先到帳單頁看剩餘額度。」「確認沒有儲值、沒開自動加值，也不是後付帳單，否則用完會繼續扣錢，也不會通知。」＋帳單頁連結＋「確認勾選」「取消」。
+- 金額：「這期已用約 US$X，估計剩 US$Y」；小字：「估計值，不含其他程式用掉的。」
+- 剩一成：「API 額度估計剩不到一成」。用完：「API 額度已用完，已改用月費」；設定頁那行另加時間。
+- 方案不符：「目前方案沒有贈送 API 額度。」讀不到：「讀不到方案，請自行確認有沒有額度。」
+- 換期：「新的一期，請到帳單頁確認額度已進來。」
