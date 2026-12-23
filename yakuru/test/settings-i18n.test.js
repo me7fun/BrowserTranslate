@@ -3534,18 +3534,21 @@ test('圖片翻譯：漫畫翻譯用／本機模式的翻譯——在漫畫頁�
   assert.doesNotMatch(extractFn('renderImageManga'), /save\(|api\(|state\.settings\s*=/, '只改畫面、不送設定');
   const want = {
     'zh-TW': {
+      trial: [/「本機」還在試用，翻譯可能不準/, /^本機（試用，翻譯可能不準；不用登入 Claude）$/],
       engine: [/所有圖片（不只漫畫）都在這台電腦/, /不用 Claude；/, /讀字以日文為主，其他語言的圖可能讀不準或讀錯/, /第一次使用（或閒置幾分鐘後）要先載入模型，會慢幾十秒/, /有顯示卡較快/],
       gate: [/「環境」分頁/, /「漫畫本機翻譯」元件/, /裝好之前不能選/],
       tr: [/Google 翻譯免費、要連網/, /文字會送到 Google/, /PLaMo 3 在這台電腦翻/, /要先安裝 PLaMo 模型/],
       page: /關掉就全部照原本的做法（都用 Claude）。下面選「本機」時，所有圖片改在這台電腦處理/,
     },
     en: {
+      trial: [/"This computer" is experimental, and its translations may be inaccurate/, /^This computer \(experimental, may be inaccurate; no Claude sign-in\)$/],
       engine: [/all images, not just comics/, /without using Claude/, /works best with Japanese; text in other languages may be misread/, /loads the models first and takes tens of seconds longer/, /a graphics card makes it faster/],
       gate: [/Environment tab/, /"Local manga translation" component/, /can't be chosen until then/],
       tr: [/Google Translate is free and needs an internet connection/, /the text goes to Google/, /PLaMo 3 translates on this computer/, /needs a PLaMo model installed first/],
       page: /When off, everything is translated the usual way \(with Claude\)\. If you choose "This computer" below, all images are handled on this computer/,
     },
     ja: {
+      trial: [/「このパソコン」は試験提供中で、翻訳が正確でないことがあります/, /^このパソコン（試験提供中、翻訳が不正確な場合あり。Claude のログイン不要）$/],
       engine: [/漫画に限らずすべての画像/, /Claude は使いません/, /日本語が中心で、ほかの言語の画像はうまく読めない/, /モデルの読み込みで数十秒遅くなります/, /グラフィックボードがあると速くなります/],
       gate: [/「環境」タブ/, /「漫画のローカル翻訳」コンポーネント/, /インストールするまでは選べません/],
       tr: [/Google 翻訳は無料でインターネット接続が必要/, /文字は Google に送られます/, /PLaMo 3 はこのパソコンで翻訳/, /PLaMo モデルのインストールが必要/],
@@ -3554,6 +3557,8 @@ test('圖片翻譯：漫畫翻譯用／本機模式的翻譯——在漫畫頁�
   };
   for (const lang of LANGS) {
     const d = I18N[lang];
+    assert.match(d['img.mangaEngineDesc'], want[lang].trial[0], `${lang} 說明標明試用、翻譯可能不準`);
+    assert.match(d['img.mangaEngineLocal'], want[lang].trial[1], `${lang} 選項標明試用、翻譯可能不準`);
     for (const re of want[lang].engine) assert.match(d['img.mangaEngineDesc'], re, `${lang} img.mangaEngineDesc`);
     for (const re of want[lang].gate) assert.match(d['img.mangaLocalGate'], re, `${lang} img.mangaLocalGate`);
     for (const re of want[lang].tr) assert.match(d['img.mangaTranslatorDesc'], re, `${lang} img.mangaTranslatorDesc`);
