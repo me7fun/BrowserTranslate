@@ -617,6 +617,15 @@
   .imt-dialog-body a { color: var(--c-accent-text); align-self: flex-start; }
   .imt-dialog-body .imt-actions { flex-wrap: wrap; }
 
+  /* ---------- 使用哪個 AI（plans/yakuru-other-ai.md） ---------- */
+  .imt-ai .imt-row { flex-wrap: wrap; gap: 8px 24px; }
+  .imt-ai .imt-row-text { flex: 1 1 220px; overflow-wrap: anywhere; }
+  .imt-ai .imt-row-ctl { flex-wrap: wrap; max-width: 100%; margin-left: auto; }
+  .imt-ai-state { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 12px; line-height: 18px; color: var(--c-secondary); }
+  .imt-ai-state > span { flex: 1 1 200px; overflow-wrap: anywhere; }
+  .imt-ai-state .is-warn { color: var(--c-warning); }
+  .imt-ai-help a { color: var(--c-accent-text); }
+
   /* ---------- 開始使用（安裝引導） ---------- */
   /* 步驟標題：編號圓點（沿用 .imt-model-dot）＋標題＋「已完成」 */
   .imt-gs-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
@@ -935,6 +944,7 @@
                 <!-- 模型選 PLaMo 3（本機）時：開關灰掉、顯示這行（伺服器也忽略這個開關） -->
                 <div class="imt-row-desc imt-row-warn" id="wp-thinking-na" data-i18n="plamo.thinkingNA" hidden></div>
                 <div class="imt-row-desc imt-row-warn" id="wp-thinking-na-google" data-i18n="google.thinkingNA" hidden></div>
+                <div class="imt-row-desc imt-row-warn" id="wp-thinking-na-ai" data-i18n="ai.thinkingNA" hidden></div>
               </div>
               <div class="imt-row-ctl">
                 <button type="button" class="imt-switch" id="sw-wp-thinking" role="switch" aria-checked="false" aria-labelledby="lbl-wp-thinking"></button>
@@ -1120,6 +1130,7 @@
                 <div class="imt-row-desc" data-i18n="sel.thinkingDesc"></div>
                 <div class="imt-row-desc imt-row-warn" id="sel-thinking-na" data-i18n="plamo.thinkingNA" hidden></div>
                 <div class="imt-row-desc imt-row-warn" id="sel-thinking-na-google" data-i18n="google.thinkingNA" hidden></div>
+                <div class="imt-row-desc imt-row-warn" id="sel-thinking-na-ai" data-i18n="ai.thinkingNA" hidden></div>
               </div>
               <div class="imt-row-ctl">
                 <button type="button" class="imt-switch" id="sw-sel-thinking" role="switch" aria-checked="false" aria-labelledby="lbl-sel-thinking"></button>
@@ -1284,6 +1295,7 @@
                 <div class="imt-row-title" id="lbl-wrt-thinking" data-i18n="wrt.thinkingTitle"></div>
                 <div class="imt-row-desc" data-i18n="wrt.thinkingDesc"></div>
                 <div class="imt-row-desc imt-row-warn" id="wrt-thinking-na-google" data-i18n="google.thinkingNA" hidden></div>
+                <div class="imt-row-desc imt-row-warn" id="wrt-thinking-na-ai" data-i18n="ai.thinkingNA" hidden></div>
               </div>
               <div class="imt-row-ctl">
                 <button type="button" class="imt-switch" id="sw-wrt-thinking" role="switch" aria-checked="false" aria-labelledby="lbl-wrt-thinking"></button>
@@ -1364,6 +1376,7 @@
                 <div class="imt-row-desc" data-i18n="sub.thinkingDesc"></div>
                 <div class="imt-row-desc imt-row-warn" id="sub-thinking-na" data-i18n="plamo.thinkingNA" hidden></div>
                 <div class="imt-row-desc imt-row-warn" id="sub-thinking-na-google" data-i18n="google.thinkingNA" hidden></div>
+                <div class="imt-row-desc imt-row-warn" id="sub-thinking-na-ai" data-i18n="ai.thinkingNA" hidden></div>
               </div>
               <div class="imt-row-ctl">
                 <button type="button" class="imt-switch" id="sw-sub-thinking" role="switch" aria-checked="false" aria-labelledby="lbl-sub-thinking"></button>
@@ -1708,6 +1721,26 @@
 
       <!-- ========== 模型 ========== -->
       <div id="page-models" class="imt-page" data-page="models" hidden>
+        <!-- 使用哪個 AI（plans/yakuru-other-ai.md）：走自己的 /api/ai，不進 PUT /api/settings；舊伺服器沒有就整區藏著（renderAi） -->
+        <section aria-labelledby="h-ai" id="sec-ai" hidden>
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-ai" data-i18n="ai.title"></h2>
+          </div></div>
+          <div class="imt-card imt-ai">
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-ai" data-i18n="ai.pick"></div>
+                <div class="imt-row-desc" id="ai-state" role="status" hidden></div>
+                <div class="imt-row-desc imt-row-warn" id="ai-billing" data-i18n="ai.keyBilling" hidden></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-btn" id="ai-recheck" data-i18n="ai.recheck" hidden></button>
+                <span id="slot-ai"></span>
+              </div>
+            </div>
+          </div>
+          <div class="imt-status" id="st-ai" role="status" aria-live="polite"></div>
+        </section>
         <!-- 顯示卡記憶體（A131）：總量與實際已用（GET /api/gpu：進這一頁查一次＋「重新整理」，不定時查；已用是整張卡、含其他程式）、
              目前選的組合估計要多少（meta.vram 的估計表，存檔後在這裡重算）。伺服器沒有 meta.vram（舊伺服器）就整區藏起來；renderVram() 決定 -->
         <section aria-labelledby="h-vram" id="sec-vram" hidden>
@@ -1747,7 +1780,7 @@
         <section aria-labelledby="h-models">
           <div class="imt-sec-head"><div>
             <h2 class="imt-sec-title" id="h-models" data-i18n="models.title"></h2>
-            <p class="imt-sec-desc" data-i18n="models.desc"></p>
+            <p class="imt-sec-desc" id="models-desc" data-i18n="models.desc"></p>
           </div></div>
           <details class="imt-fold" open>
             <summary>
@@ -1756,6 +1789,7 @@
               <svg class="imt-ic imt-fold-arrow" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chevron"/></svg>
             </summary>
             <div class="imt-fold-body">
+              <p class="imt-row-desc imt-ai-help" id="m-ai-help" hidden><a id="ai-compare" target="_blank" rel="noopener noreferrer" data-i18n="ai.compare"></a></p>
               <!-- 伺服器有 settings.models.webpage 才顯示 -->
               <div class="imt-scene" id="scene-m-webpage" hidden>
                 <span class="imt-scene-name" id="lbl-m-webpage"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-globe"/></svg><span data-i18n="task.webpage"></span><span class="imt-tag" id="m-claude-webpage" data-i18n="claude.needTag" hidden></span></span>
@@ -1784,10 +1818,12 @@
                 <span class="imt-scene-name" id="lbl-m-image"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-image"/></svg><span data-i18n="task.image"></span><span class="imt-tag" id="m-claude-image" data-i18n="claude.needTag" hidden></span></span>
                 <span id="slot-m-image"></span>
               </div>
+              <p class="imt-row-desc" id="m-ai-image" data-i18n="ai.imageNote" hidden></p>
               <div class="imt-scene">
                 <span class="imt-scene-name" id="lbl-m-live"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-mic"/></svg><span data-i18n="task.live"></span><span class="imt-tag" id="m-claude-live" data-i18n="claude.needTag" hidden></span></span>
                 <span id="slot-m-live"></span>
               </div>
+              <p class="imt-row-desc" id="m-ai-live" data-i18n="ai.liveNote" hidden></p>
               <!-- 伺服器有 meta.plamoTasks（會列出「PLaMo 3（本機）」選項）才顯示 -->
               <p class="imt-row-desc" id="m-plamo-note" data-i18n="models.plamoNote" hidden></p>
               <!-- PLaMo 3（本機）要的元件（llama-server＋至少一個模型）確定沒裝：各下拉的 PLaMo 選項變灰＋這一行與「去安裝」；renderCompGates() 決定 -->
@@ -2244,6 +2280,25 @@
   </div>
 </dialog>
 
+<!-- 第一次選 GPT／Gemini 前的確認框（plans/yakuru-other-ai.md「使用者看到的」） -->
+<dialog class="imt-dialog" id="ai-dialog" aria-labelledby="ai-dialog-title">
+  <div class="imt-dialog-body">
+    <h2 class="imt-sec-title" id="ai-dialog-title"></h2>
+    <p id="ai-dialog-1"></p>
+    <p id="ai-dialog-2"></p>
+    <p id="ai-dialog-3"></p>
+    <a id="ai-terms" target="_blank" rel="noopener noreferrer" data-i18n="ai.terms"></a>
+    <div class="imt-ai-state">
+      <span id="ai-dialog-state" role="status"></span>
+      <button type="button" class="imt-btn" id="ai-dialog-recheck" data-i18n="ai.recheck"></button>
+    </div>
+    <div class="imt-actions">
+      <button type="button" class="imt-btn" id="ai-cancel" data-i18n="credit.cancel"></button>
+      <button type="button" class="imt-btn imt-btn--primary" id="ai-ok" data-i18n="ai.ok"></button>
+    </div>
+  </div>
+</dialog>
+
 <script>
 (function () {
   'use strict';
@@ -2681,6 +2736,14 @@
       "err.GOOGLE_UNAVAILABLE": "Google 翻譯目前無法使用",
       "err.GOOGLE_RATE_LIMITED": "Google 翻譯限制了請求次數，請稍後再試",
       "err.GOOGLE_BAD_RESPONSE": "Google 翻譯的回應格式不正確",
+      "err.AI_NOT_FOUND": "找不到這個 AI 的程式，請到「模型」分頁查看",
+      "err.AI_NOT_LOGGED_IN": "這個 AI 還沒登入，請到「模型」分頁查看",
+      "err.AI_MODEL_UNAVAILABLE": "目前不能用這個模型，請換一個",
+      "err.AI_QUOTA": "AI 額度用完了，等重置或換一個 AI",
+      "err.AI_RATE_LIMITED": "請求太多，請稍後再試",
+      "err.AI_FAILED": "AI 翻譯失敗，請再試一次",
+      "err.AI_NOT_ACCEPTED": "還沒確認使用這個 AI，請到「模型」分頁選擇",
+      "err.AI_DISABLED": "這個功能還沒選模型，請到「模型」分頁選擇",
       "err.SHUTTING_DOWN": "伺服器正在關閉",
       "err.CANCELLED": "已取消",
       "err.UNKNOWN": "未知錯誤",
@@ -2781,6 +2844,44 @@
       "credit.billing": "開啟帳單頁",
       "credit.ok": "確認勾選",
       "credit.cancel": "取消",
+      "ai.title": "AI",
+      "ai.pick": "使用哪個 AI",
+      "ai.optClaude": "Claude",
+      "ai.optGpt": "GPT（ChatGPT 帳號）",
+      "ai.optGemini": "Gemini（Antigravity）",
+      "ai.pickAgain": "請重新選擇",
+      "ai.recheck": "重新檢查",
+      "ai.sNull": "還沒檢查。",
+      "ai.sProbing": "檢查中…",
+      "ai.sOk": "可以使用。",
+      "ai.sMissing": "沒安裝 {cli}，裝好後按「重新檢查」。",
+      "ai.sLogin": "還沒登入：在終端機執行 {cmd}，再按「重新檢查」。",
+      "ai.sUnusable": "現在不能用，請按「重新檢查」。",
+      "ai.sInstructions": "不能用：你有 Codex 全域指示檔（AGENTS.md），會一起送出。",
+      "ai.keyBilling": "用 API 金鑰登入，照 API 用量收費。",
+      "ai.dialogTitle": "改用 {ai}？",
+      "ai.gpt1": "內容會送到 OpenAI，用你的 ChatGPT 額度。",
+      "ai.gpt2": "官方沒寫明能不能這樣用。",
+      "ai.gemini1": "內容會送到 Google，可能被用來改進產品；對話紀錄會留在這台電腦，刪不乾淨。",
+      "ai.gemini2": "官方沒寫明能不能這樣用，違規可能被停用 Antigravity。",
+      "ai.gemini3": "工具已設定擋下，但無法自動確認全部關好。",
+      "ai.terms": "查看條款",
+      "ai.ok": "確認使用",
+      "ai.compare": "怎麼選",
+      "ai.imageNote": "圖片翻譯只能用 Claude。",
+      "ai.liveNote": "直播字幕不能用 GPT、Gemini，可選 PLaMo 或 Google。",
+      "ai.thinkingNA": "GPT、Gemini 不適用思考開關。",
+      "ai.tagged": "{model}：{tag}",
+      "ai.tagFast": "快，較準",
+      "ai.tagFastNames": "快，人名偶爾錯",
+      "ai.tagUntested": "沒測過",
+      "ai.tagSlowNames": "慢，人名偶爾錯",
+      "ai.tagSlow": "慢，較準",
+      "ai.tagSlower": "更慢，較準",
+      "ai.tagSlowest": "最慢，較準",
+      "ai.tagGoogle": "快，準度沒測",
+      "ai.tagPlamo": "快，俚語易錯",
+      "gs.engineAi": "目前用 {ai}，狀態看「模型」分頁。",
       "err.INVALID_KEY": "金鑰格式不對，要用 Console 建立的 API 金鑰（sk-ant- 開頭）。",
       "err.NOT_CONFIRMED": "還沒確認，沒有勾選。",
       "err.INVALID_PERIOD": "金額要大於 0，到期日不能早於今天。",
@@ -3724,6 +3825,14 @@
       "err.GOOGLE_UNAVAILABLE": "Google Translate is unavailable right now",
       "err.GOOGLE_RATE_LIMITED": "Google Translate is limiting requests; try again later",
       "err.GOOGLE_BAD_RESPONSE": "Google Translate sent a response in an unexpected format",
+      "err.AI_NOT_FOUND": "This AI's program wasn't found. See the Models tab",
+      "err.AI_NOT_LOGGED_IN": "This AI isn't logged in. See the Models tab",
+      "err.AI_MODEL_UNAVAILABLE": "This model isn't available. Choose another",
+      "err.AI_QUOTA": "AI quota used up. Wait for the reset or switch AI",
+      "err.AI_RATE_LIMITED": "Too many requests. Try again later",
+      "err.AI_FAILED": "AI translation failed. Try again",
+      "err.AI_NOT_ACCEPTED": "You haven't confirmed this AI. Choose it on the Models tab",
+      "err.AI_DISABLED": "No model is chosen for this feature. Choose one on the Models tab",
       "err.SHUTTING_DOWN": "The server is shutting down",
       "err.CANCELLED": "Cancelled",
       "err.UNKNOWN": "Unknown error",
@@ -3824,6 +3933,44 @@
       "credit.billing": "Open the billing page",
       "credit.ok": "Turn on",
       "credit.cancel": "Cancel",
+      "ai.title": "AI",
+      "ai.pick": "Which AI to use",
+      "ai.optClaude": "Claude",
+      "ai.optGpt": "GPT (ChatGPT account)",
+      "ai.optGemini": "Gemini (Antigravity)",
+      "ai.pickAgain": "Choose again",
+      "ai.recheck": "Recheck",
+      "ai.sNull": "Not checked yet.",
+      "ai.sProbing": "Checking…",
+      "ai.sOk": "Ready to use.",
+      "ai.sMissing": "{cli} isn't installed. Install it, then press Recheck.",
+      "ai.sLogin": "Not logged in. Run {cmd} in a terminal, then press Recheck.",
+      "ai.sUnusable": "Not usable right now. Press Recheck.",
+      "ai.sInstructions": "Not usable: your global Codex instructions (AGENTS.md) would be sent along.",
+      "ai.keyBilling": "Logged in with an API key: billed by API usage.",
+      "ai.dialogTitle": "Switch to {ai}?",
+      "ai.gpt1": "Your content goes to OpenAI and uses your ChatGPT quota.",
+      "ai.gpt2": "OpenAI doesn't say whether this use is allowed.",
+      "ai.gemini1": "Your content goes to Google and may be used to improve its products. Chat records stay on this computer and can't be fully deleted.",
+      "ai.gemini2": "Google doesn't say whether this use is allowed; a violation could get your Antigravity access suspended.",
+      "ai.gemini3": "Its tools are set to be blocked, but we can't automatically confirm that all of them are off.",
+      "ai.terms": "View terms",
+      "ai.ok": "Use it",
+      "ai.compare": "How to choose",
+      "ai.imageNote": "Image translation only works with Claude.",
+      "ai.liveNote": "Live captions can't use GPT or Gemini; choose PLaMo or Google.",
+      "ai.thinkingNA": "The thinking switch doesn't apply to GPT or Gemini.",
+      "ai.tagged": "{model}: {tag}",
+      "ai.tagFast": "fast, accurate",
+      "ai.tagFastNames": "fast, name slips",
+      "ai.tagUntested": "untested",
+      "ai.tagSlowNames": "slow, name slips",
+      "ai.tagSlow": "slow, accurate",
+      "ai.tagSlower": "slower, accurate",
+      "ai.tagSlowest": "slowest, accurate",
+      "ai.tagGoogle": "fast, untested",
+      "ai.tagPlamo": "fast, slang slips",
+      "gs.engineAi": "Using {ai}. See its status on the Models tab.",
       "err.INVALID_KEY": "Invalid key format. Use an API key created in the Console (starts with sk-ant-).",
       "err.NOT_CONFIRMED": "Not confirmed, so it wasn't turned on.",
       "err.INVALID_PERIOD": "The amount must be above 0 and the expiry date can't be in the past.",
@@ -4767,6 +4914,14 @@
       "err.GOOGLE_UNAVAILABLE": "Google 翻訳を現在使えません",
       "err.GOOGLE_RATE_LIMITED": "Google 翻訳がリクエスト数を制限しています。しばらくしてから再試行してください",
       "err.GOOGLE_BAD_RESPONSE": "Google 翻訳の応答の形式が正しくありません",
+      "err.AI_NOT_FOUND": "この AI のプログラムが見つかりません。「モデル」タブを確認してください",
+      "err.AI_NOT_LOGGED_IN": "この AI は未ログインです。「モデル」タブを確認してください",
+      "err.AI_MODEL_UNAVAILABLE": "このモデルは使えません。別のモデルを選んでください",
+      "err.AI_QUOTA": "AI の利用枠を使い切りました。リセットを待つか、別の AI に切り替えてください",
+      "err.AI_RATE_LIMITED": "リクエストが多すぎます。しばらくしてからお試しください",
+      "err.AI_FAILED": "AI の翻訳に失敗しました。もう一度お試しください",
+      "err.AI_NOT_ACCEPTED": "この AI の使用が未確認です。「モデル」タブで選んでください",
+      "err.AI_DISABLED": "この機能のモデルが未選択です。「モデル」タブで選んでください",
       "err.SHUTTING_DOWN": "サーバーを終了しています",
       "err.CANCELLED": "キャンセルされました",
       "err.UNKNOWN": "不明なエラー",
@@ -4867,6 +5022,44 @@
       "credit.billing": "請求ページを開く",
       "credit.ok": "オンにする",
       "credit.cancel": "キャンセル",
+      "ai.title": "AI",
+      "ai.pick": "使う AI",
+      "ai.optClaude": "Claude",
+      "ai.optGpt": "GPT（ChatGPT アカウント）",
+      "ai.optGemini": "Gemini（Antigravity）",
+      "ai.pickAgain": "選び直してください",
+      "ai.recheck": "再確認",
+      "ai.sNull": "未確認です。",
+      "ai.sProbing": "確認中…",
+      "ai.sOk": "使えます。",
+      "ai.sMissing": "{cli} がありません。インストール後に「再確認」を押してください。",
+      "ai.sLogin": "未ログインです。ターミナルで {cmd} を実行し、「再確認」を押してください。",
+      "ai.sUnusable": "現在使えません。「再確認」を押してください。",
+      "ai.sInstructions": "使えません：Codex の全体指示ファイル（AGENTS.md）も一緒に送信されるためです。",
+      "ai.keyBilling": "API キーでログイン中：API の使用量に応じて課金されます。",
+      "ai.dialogTitle": "{ai} に切り替えますか？",
+      "ai.gpt1": "内容は OpenAI に送信され、ChatGPT の利用枠を使います。",
+      "ai.gpt2": "この使い方が許可されるか、公式には明記されていません。",
+      "ai.gemini1": "内容は Google に送信され、製品の改善に使われることがあります。会話の記録はこのパソコンに残り、完全には消せません。",
+      "ai.gemini2": "この使い方が許可されるか明記されておらず、違反とされると Antigravity を停止されることがあります。",
+      "ai.gemini3": "ツールはブロック設定済みですが、すべて無効かは自動で確認できません。",
+      "ai.terms": "規約を見る",
+      "ai.ok": "使う",
+      "ai.compare": "選び方",
+      "ai.imageNote": "画像翻訳は Claude だけで使えます。",
+      "ai.liveNote": "ライブ字幕では GPT・Gemini を使えません。PLaMo か Google を選べます。",
+      "ai.thinkingNA": "GPT・Gemini では思考のスイッチは使われません。",
+      "ai.tagged": "{model}：{tag}",
+      "ai.tagFast": "速い・より正確",
+      "ai.tagFastNames": "速い・人名ミスあり",
+      "ai.tagUntested": "未検証",
+      "ai.tagSlowNames": "遅い・人名ミスあり",
+      "ai.tagSlow": "遅い・より正確",
+      "ai.tagSlower": "かなり遅い・より正確",
+      "ai.tagSlowest": "最も遅い・より正確",
+      "ai.tagGoogle": "速い・精度は未検証",
+      "ai.tagPlamo": "速い・俗語に弱い",
+      "gs.engineAi": "{ai} を使用中です。状態は「モデル」タブで確認できます。",
       "err.INVALID_KEY": "キーの形式が正しくありません。Console で作成した API キー（sk-ant- で始まる）を使ってください。",
       "err.NOT_CONFIRMED": "確認されていないため、オンにしていません。",
       "err.INVALID_PERIOD": "金額は 0 より大きく、期限は今日以降にしてください。",
@@ -5403,6 +5596,11 @@
   // meta 沒給清單時退回約定的預設清單，避免下拉整個打不開
   var TARGET_LANG_FALLBACK = ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'];
   var MODEL_LABELS = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' }; // 專有名詞，三種語言相同
+  // GPT／Gemini 的模型（plans/yakuru-other-ai.md）：代號同 config.js 的 AI_MODELS
+  var AI_MODEL_LABELS = {
+    'gpt-luna': 'GPT 5.6 Luna', 'gpt-astra': 'GPT 6 Astra',
+    'gemini-helium': 'Gemini Helium', 'gemini-carbon': 'Gemini Carbon', 'gemini-neon': 'Gemini Neon'
+  };
   var THEME_OPTIONS = [
     { value: 'auto', key: tk('theme.auto') },
     { value: 'light', key: tk('theme.light') },
@@ -5625,6 +5823,7 @@
     notFound: { key: tk('gs.engineNotFound'), badge: 'is-warn', env: true, install: true },
     login: { key: tk('gs.engineLogin'), badge: 'is-warn', env: false, install: false },
     credit: { key: tk('credit.noSub'), badge: 'is-ok', env: false, install: false },
+    otherAi: { key: tk('gs.engineAi'), badge: 'is-wait', env: false, install: false },
     unusable: { key: tk('gs.engineUnusable'), badge: 'is-warn', env: true, install: false },
     failed: { key: tk('gs.engineFailed'), badge: 'is-warn', env: true, install: false }
   };
@@ -5969,6 +6168,7 @@
     iso: null,            // 最近一次 /api/status 的 isolation（「找不到 Claude Code」的標示與環境頁的原因用）
     claude: null,         // 最近一次 /api/status 的 claude（{ state, since, probing, fallback }；舊伺服器沒有 → null）
     credit: null,         // 最近一次 GET /api/claude-credit（舊伺服器沒有 → null；plans/yakuru-api-credit.md）
+    ai: null,             // 最近一次 GET /api/ai（舊伺服器沒有 → null；plans/yakuru-other-ai.md）
     comp: null,           // 最近一次成功的 GET /api/components（環境頁）
     compErr: null,        // 最近一次 GET /api/components 的錯誤（成功就清掉）
     compBusy: null,       // 送出中的 POST /api/components/*：{ id, action }
@@ -6214,7 +6414,8 @@
   /* ================= 存檔（依序排隊，只送改到的那一塊） ================= */
   var saveChain = Promise.resolve();
   var savesPending = 0;
-  function save(section, patchOrFn, after) {
+  // send（可省略）：不走 PUT、自己送出並回 { settings } 的函式（換 AI 用；plans/yakuru-other-ai.md）
+  function save(section, patchOrFn, after, send) {
     savesPending++;
     setStatus(section, 'pending', msg('save.pending'));
     saveChain = saveChain.then(async function () {
@@ -6223,7 +6424,7 @@
         // 回傳 false＝組內容的函式自己已經顯示了提示（例：重讀後才發現重複），不送也不清掉提示；null＝沒有要送的
         var patch = typeof patchOrFn === 'function' ? await patchOrFn() : patchOrFn;
         if (!patch) { if (patch !== false) setStatus(section, '', null); return; }
-        var res = await api('PUT', '/api/settings', patch);
+        var res = send ? await send() : await api('PUT', '/api/settings', patch);
         if (res.settings && typeof res.settings === 'object') state.settings = res.settings;
         if (typeof res.restartRequired === 'boolean') setRestart(res.restartRequired);
         var done = hasOwn(patch, 'port') && res.restartRequired ? msg('save.okRestart') : msg('save.ok');
@@ -6531,6 +6732,7 @@
   // 一個用途的選項：Claude 模型＋（可以選時）PLaMo 3（本機）。檔案確定不在、或元件確定沒裝時變灰（目前已選就照常顯示、標示找不到，也能改回別的）
   function modelOptions(task, current, found, meta) {
     var models = Array.isArray(meta && meta.allowedModels) && meta.allowedModels.length ? meta.allowedModels : Object.keys(MODEL_LABELS);
+    if (state.ai) models = aiModelsFor(task, models);
     var opts = models.map(function (v) { return { value: v, label: MODEL_LABELS[v] || String(v) }; });
     // 確定用不了（元件沒裝或找不到檔）：照樣列出但變灰、不能選（A128：讓人知道有這個選項）；目前選著的照常顯示在按鈕上
     if (plamoSelectable(task, state.settings, meta)) {
@@ -6538,7 +6740,7 @@
     }
     // Google 翻譯：伺服器的 meta.googleTasks 列出的用途才有（舊伺服器沒有這個鍵 → 不列；直播的 'live' 在 0.16.7 起才列，值存在 live.engine）
     if (Array.isArray(meta && meta.googleTasks) && meta.googleTasks.indexOf(task) !== -1) opts.push({ value: 'google', label: t(tk('model.google')), short: t(tk('model.google.short')) });
-    return opts;
+    return state.ai || /^(?:gpt|gemini|ai)-/.test(String(current)) ? aiOptions(task, current, opts) : opts;
   }
   // PLaMo 3（本機）能不能選：要的元件確定沒裝（llama-server 或全部模型）→ false；否則照 /api/status 的檔案檢查（plamoFound；不知道 → null，不擋）
   function plamoUsable() {
@@ -6621,11 +6823,14 @@
   // 思考開關：該功能選了 PLaMo 3（本機）或 Google 翻譯時灰掉並顯示說明（伺服器也忽略）。
   // engine＝models.<用途> 的值；說明是 noteId（PLaMo）與 noteId-google（Google）兩行，沒有那一行的用途（寫作沒有 PLaMo）略過
   function markThinkingNA(swId, noteId, engine) {
-    $(swId).disabled = engine === 'plamo' || engine === 'google';
+    var other = /^(?:gpt|gemini)-/.test(String(engine)); // GPT／Gemini 固定用低思考（plans/yakuru-other-ai.md）
+    $(swId).disabled = engine === 'plamo' || engine === 'google' || other;
     var p = $(noteId);
     if (p) p.hidden = engine !== 'plamo';
     var g = $(noteId + '-google');
     if (g) g.hidden = engine !== 'google';
+    var a = $(noteId + '-ai');
+    if (a) a.hidden = !other;
   }
 
   /* ================= 連線設定 ================= */
@@ -7738,14 +7943,17 @@
     $('gs-auto-state').textContent = t(s.userscriptAutoUpdate === true ? tk('gs.autoOn') : tk('gs.autoOff'));
     var name = guideEngineState(state.iso, claudeMissing(), state.claude);
     if (name === 'login' && state.credit && state.credit.enabled === true) name = 'credit';
+    var other = state.ai && state.ai.provider !== 'claude' ? state.ai.provider : '';
+    if (other) name = 'otherAi';
+    var otherOk = !!other && aiInfo(other).state === 'ok';
     var eng = GS_ENGINE[name];
-    setGuideState($('gs-engine'), eng.badge, t(eng.key));
-    $('gs-s4-ok').hidden = name !== 'ok' && name !== 'credit';
+    setGuideState($('gs-engine'), otherOk ? 'is-ok' : eng.badge, other ? t(eng.key, { ai: AI_INFO[other].name }) : t(eng.key));
+    $('gs-s4-ok').hidden = name !== 'ok' && name !== 'credit' && !otherOk;
     $('gs-to-env').hidden = !eng.env;
     $('gs-claude-install').hidden = !eng.install;
     // 「重新檢查」：伺服器有 claude（POST /api/claude/recheck）才有；可以用時不給，檢查中照舊顯示但不能按
     var recheck = $('gs-recheck');
-    recheck.hidden = !state.claude || (name === 'ok' && !claudeRecheckBusy);
+    recheck.hidden = !state.claude || !!other || (name === 'ok' && !claudeRecheckBusy);
     recheck.disabled = claudeRecheckBusy || name === 'checking';
     var done = readGuideDone();
     $('gs-done').hidden = done;
@@ -7912,6 +8120,7 @@
     renderUpdateRow();
     renderEnv(); // 環境頁（列的簽名含介面語言：語言沒變的列不重建）
     renderCredit();
+    renderAi();
     if (!changed) return;
     applyDocLang(true);
     applyStatic(document);
@@ -7961,7 +8170,7 @@
       var tr = el('tr');
       tr.appendChild(el('td', 'is-nowrap', formatTime(h.timestamp)));
       tr.appendChild(el('td', 'is-nowrap', codeLabel('task.', h.task)));
-      tr.appendChild(el('td', 'is-nowrap', h.model === 'google' ? 'Google' : (MODEL_LABELS[h.model] || String(h.model == null ? '—' : h.model))));
+      tr.appendChild(el('td', 'is-nowrap', h.model === 'google' ? 'Google' : (MODEL_LABELS[h.model] || AI_MODEL_LABELS[h.model] || String(h.model == null ? '—' : h.model))));
       tr.appendChild(el('td', 'is-nowrap', h.count == null ? '—' : String(h.count)));
       tr.appendChild(el('td', 'is-nowrap', formatDuration(h.durationMs)));
       tr.appendChild(el('td', 'is-nowrap', h.cached ? t('history.hit') : '—'));
@@ -8152,7 +8361,7 @@
   function ceModelLabel(m) {
     if (m === 'google') return 'Google';
     if (m === 'plamo') return 'PLaMo';
-    return MODEL_LABELS[m] || String(m == null ? '—' : m);
+    return MODEL_LABELS[m] || AI_MODEL_LABELS[m] || String(m == null ? '—' : m);
   }
   function ceListQuery(q, offset) {
     return '?limit=' + CE_PAGE + '&offset=' + offset + (q ? '&q=' + encodeURIComponent(q) : '');
@@ -8418,8 +8627,8 @@
     if (!s) return;
     var meta = state.meta || {};
     var missing = claudeMissing();
-    $('env-claude-banner').hidden = !missing;
-    $('wrt-claude-gate').hidden = !(missing && mdl(s).write !== 'google');
+    $('env-claude-banner').hidden = !missing || (!!state.ai && state.ai.provider !== 'claude');
+    $('wrt-claude-gate').hidden = !(missing && mdl(s).write !== 'google' && !/^(?:gpt|gemini|ai)-/.test(String(mdl(s).write)));
     $('img-claude-gate').hidden = !missing;
     $('live-claude-gate').hidden = !(missing && lv(s).engine !== 'plamo' && lv(s).engine !== 'google');
     ['webpage', 'selection', 'input', 'write', 'subtitles', 'image', 'live'].forEach(function (task) {
@@ -8458,6 +8667,229 @@
       claudeStatusTimer = setTimeout(function () { refreshClaudeStatus(true); }, CLAUDE_STATUS_RETRY_MS);
     }
   }
+
+  /* ================= 使用哪個 AI（plans/yakuru-other-ai.md「使用者看到的」、「實作時定案」） ================= */
+  // 不走一般的設定存檔：換 AI 只有 POST /api/ai/provider 改得到，畫面只照伺服器回的 provider、accepted 畫
+  var AI_TASKS = ['webpage', 'selection', 'input', 'write', 'subtitles'];
+  var AI_COMPARE_URL = 'https://github.com/me7fun/BrowserTranslate#' + encodeURIComponent('\u600e\u9ebc\u9078');
+  var AI_POLL_MS = 3000;
+  var AI_POLL_TRIES = 150; // 約 450 秒：Gemini 的自檢最久 400 秒
+  var AI_INFO = {
+    claude: { name: 'Claude', opt: tk('ai.optClaude') },
+    gpt: {
+      name: 'GPT', opt: tk('ai.optGpt'), cli: 'Codex', cmd: 'codex login', models: ['gpt-luna', 'gpt-astra'],
+      terms: 'https://openai.com/policies/terms-of-use/', confirm: [tk('ai.gpt1'), tk('ai.gpt2')]
+    },
+    gemini: {
+      name: 'Gemini', opt: tk('ai.optGemini'), cli: 'Antigravity CLI', cmd: 'agy login', models: ['gemini-helium', 'gemini-carbon', 'gemini-neon'],
+      terms: 'https://antigravity.google/terms', confirm: [tk('ai.gemini1'), tk('ai.gemini2'), tk('ai.gemini3')]
+    }
+  };
+  // 模型旁的短標（實測依據見計畫的表；Haiku 只有網頁慢）
+  var AI_TAGS = {
+    opus: tk('ai.tagUntested'), sonnet: tk('ai.tagFast'), haiku: tk('ai.tagFastNames'),
+    'gpt-luna': tk('ai.tagSlowNames'), 'gpt-astra': tk('ai.tagSlow'),
+    'gemini-helium': tk('ai.tagSlow'), 'gemini-carbon': tk('ai.tagSlower'), 'gemini-neon': tk('ai.tagSlowest'),
+    google: tk('ai.tagGoogle'), plamo: tk('ai.tagPlamo')
+  };
+  var aiDialog = $('ai-dialog');
+  var aiPending = '';      // 確認框正在問的 AI
+  var aiSwitching = false;
+  var aiChecking = '';     // 「重新檢查」送出中的 AI
+  var aiCheckErr = null;   // 上次「重新檢查」的錯誤：{ provider, err }
+  var aiSeq = 0;
+  var aiPollTimer = null;
+  var aiPollTries = 0;
+  var aiJustSwitched = false; // 剛換完：伺服器回應之後才開始檢查，至少再讀一次
+  var ddAi = createDropdown({ labelId: 'lbl-ai', onChange: pickAi });
+  $('slot-ai').appendChild(ddAi.el);
+
+  function aiAccepted(p) {
+    return p === 'claude' || !!(state.ai.accepted && state.ai.accepted[p] === true);
+  }
+  function aiInfo(p) {
+    var x = state.ai && state.ai.providers && state.ai.providers[p];
+    return x && typeof x === 'object' ? x : {};
+  }
+  // 這個用途可以選的 AI 模型；圖片與直播字幕不跟著換
+  function aiModelsFor(task, claude) {
+    var p = state.ai.provider;
+    if (p === 'claude' || AI_TASKS.indexOf(task) === -1) return claude;
+    if (!aiAccepted(p)) return [];
+    var list = state.ai.models && state.ai.models[p];
+    return Array.isArray(list) && list.length ? list : AI_INFO[p].models;
+  }
+  // 加上短標；目前的值不在清單裡（停用的 'ai-disabled'、和 AI 不合）→ 顯示「請重新選擇」，不顯示成別的模型
+  function aiOptions(task, current, opts) {
+    if (AI_TASKS.indexOf(task) === -1) return opts;
+    var out = opts.map(function (o) {
+      var label = AI_MODEL_LABELS[o.value] || o.label;
+      var tag = task === 'webpage' && o.value === 'haiku' ? tk('ai.tagSlowNames') : AI_TAGS[o.value];
+      if (!state.ai || o.disabled || !tag) return Object.assign({}, o, { label: label });
+      var tagged = { value: o.value, label: t(tk('ai.tagged'), { model: label, tag: t(tag) }) };
+      if (o.short) tagged.short = t(tk('ai.tagged'), { model: o.short, tag: t(tag) });
+      return tagged;
+    });
+    if (current != null && !out.some(function (o) { return o.value === current; })) {
+      out.push({ value: current, label: (!state.ai && AI_MODEL_LABELS[current]) || t('ai.pickAgain'), disabled: true });
+    }
+    return out;
+  }
+  function aiStateText(p) {
+    var x = aiInfo(p);
+    if (aiChecking === p || x.probing === true) return t('ai.sProbing');
+    if (aiCheckErr && aiCheckErr.provider === p) return formatApiError(aiCheckErr.err);
+    if (x.state === 'ok') return t('ai.sOk');
+    if (x.state === 'missing') return t('ai.sMissing', { cli: AI_INFO[p].cli });
+    if (x.state === 'not-logged-in') return t('ai.sLogin', { cmd: AI_INFO[p].cmd });
+    if (x.state !== 'unusable') return t('ai.sNull');
+    if (x.reasonCode === 'USER_INSTRUCTIONS') return t('ai.sInstructions');
+    return /^AI_/.test(String(x.reasonCode)) && hasKey('err.' + x.reasonCode) ? t('err.' + x.reasonCode) : t('ai.sUnusable');
+  }
+  // 文字一樣就不寫：role=status 會再唸一次
+  function aiText(id, text) {
+    if ($(id).textContent !== text) $(id).textContent = text;
+  }
+  function renderAi() {
+    var ai = state.ai;
+    var other = !!ai && ai.provider !== 'claude';
+    $('sec-ai').hidden = !ai;
+    $('m-ai-help').hidden = !ai;
+    $('m-ai-image').hidden = !other;
+    $('m-ai-live').hidden = !other;
+    $('models-desc').hidden = other;
+    if (!ai) { closeAiDialog(); return; }
+    var p = ai.provider;
+    var opts = Object.keys(AI_INFO).map(function (k) { return { value: k, label: t(AI_INFO[k].opt) }; });
+    if (!aiAccepted(p)) opts.push({ value: '', label: t('ai.pickAgain'), disabled: true });
+    ddAi.setOptions(opts);
+    if (!aiPending && !aiSwitching) ddAi.setValue(aiAccepted(p) ? p : '');
+    ddAi.setDisabled(aiSwitching);
+    $('ai-state').hidden = !other;
+    $('ai-recheck').hidden = !other;
+    $('ai-recheck').disabled = !!aiChecking || aiInfo(p).probing === true;
+    aiText('ai-state', other ? aiStateText(p) : '');
+    $('ai-state').className = 'imt-row-desc' + (other && aiInfo(p).state && aiInfo(p).state !== 'ok' ? ' imt-row-warn' : '');
+    $('ai-billing').hidden = !(other && aiInfo(p).loginMethod === 'api-key');
+    renderAiDialog();
+  }
+  function renderAiDialog() {
+    if (!aiPending) return;
+    var d = AI_INFO[aiPending];
+    aiText('ai-dialog-title', t('ai.dialogTitle', { ai: d.name }));
+    [0, 1, 2].forEach(function (i) {
+      var n = $('ai-dialog-' + (i + 1));
+      n.hidden = !d.confirm[i];
+      n.textContent = d.confirm[i] ? t(d.confirm[i]) : '';
+    });
+    $('ai-terms').href = d.terms;
+    aiText('ai-dialog-state', aiStateText(aiPending) + (aiInfo(aiPending).loginMethod === 'api-key' ? ' ' + t('ai.keyBilling') : ''));
+    $('ai-dialog-recheck').disabled = !!aiChecking || aiInfo(aiPending).probing === true;
+  }
+  function aiReceive(v) {
+    state.ai = v && typeof v === 'object' && hasOwn(AI_INFO, v.provider) ? v : null;
+    renderAi();
+    if (state.settings) { renderModelOptions(); renderClaudeMarks(); renderGuide(); }
+    scheduleAiPoll();
+  }
+  // 正在檢查、或目前的 AI 還沒查過，才隔一段時間再讀，有次數上限；不在模型分頁、分頁看不見就停
+  function scheduleAiPoll() {
+    clearTimeout(aiPollTimer);
+    aiPollTimer = null;
+    var p = state.ai ? state.ai.provider : 'claude';
+    var wait = p !== 'claude' && aiAccepted(p) && (aiJustSwitched || !aiInfo(p).state);
+    if (!wait && aiInfo('gpt').probing !== true && aiInfo('gemini').probing !== true) { aiPollTries = 0; return; }
+    if (state.page !== 'models' || document.hidden || aiPollTries >= AI_POLL_TRIES) return;
+    aiPollTries++;
+    aiPollTimer = setTimeout(refreshAi, AI_POLL_MS);
+  }
+  async function refreshAi() {
+    if (aiSwitching || aiChecking) return;
+    var seq = ++aiSeq;
+    var v;
+    try {
+      v = await api('GET', '/api/ai', undefined, LOAD_TIMEOUT_MS);
+    } catch (e) {
+      if (e.code !== 'NOT_FOUND' && e.code !== 'HTTP_404') return;
+      v = null;
+    }
+    if (seq !== aiSeq) return;
+    aiJustSwitched = false;
+    aiReceive(v);
+  }
+  async function recheckAi(p) {
+    if (aiChecking || aiSwitching || !state.ai) return;
+    aiChecking = p;
+    aiCheckErr = null;
+    aiPollTries = 0;
+    aiSeq++;
+    renderAi();
+    var v = null;
+    try {
+      v = await api('POST', '/api/ai/recheck', { provider: p });
+    } catch (e) {
+      aiCheckErr = { provider: p, err: e };
+    }
+    aiChecking = '';
+    aiReceive(v || state.ai);
+  }
+  function closeAiDialog() {
+    if (aiDialog.open) aiDialog.close();
+  }
+  function openAiDialog(p) {
+    aiPending = p;
+    renderAiDialog();
+    aiDialog.showModal();
+    $('ai-cancel').focus();
+  }
+  function pickAi(p) {
+    if (!state.ai || aiSwitching) { renderAi(); return; }
+    if (aiAccepted(p)) switchAi(p, false); else openAiDialog(p);
+  }
+  // 排進同一條存檔佇列：伺服器會一起改五個用途的模型，所以接著重讀設定
+  function switchAi(p, accept) {
+    aiSwitching = true;
+    aiSeq++;
+    aiCheckErr = null;
+    aiPollTries = 0;
+    renderAi();
+    save('ai', {}, function (ok, err) {
+      aiSwitching = false;
+      if (ok) { renderAi(); scheduleAiPoll(); return; }
+      renderAi();
+      refreshAi();
+      if (!accept && err && err.code === 'AI_NOT_ACCEPTED') openAiDialog(p);
+    }, async function () {
+      aiJustSwitched = true;
+      aiReceive(await api('POST', '/api/ai/provider', accept ? { provider: p, accept: true } : { provider: p }));
+      return api('GET', '/api/settings', undefined, LOAD_TIMEOUT_MS);
+    });
+  }
+  $('ai-compare').href = AI_COMPARE_URL;
+  $('ai-recheck').addEventListener('click', function () { if (state.ai) recheckAi(state.ai.provider); });
+  $('ai-dialog-recheck').addEventListener('click', function () { recheckAi(aiPending); });
+  $('ai-cancel').addEventListener('click', closeAiDialog);
+  $('ai-ok').addEventListener('click', function () {
+    var p = aiPending;
+    closeAiDialog();
+    aiPending = '';
+    if (p) switchAi(p, true);
+  });
+  // 取消、Esc、點外面都經過這裡：下拉回到伺服器上的 AI
+  aiDialog.addEventListener('close', function () {
+    if (aiDialog.open) return;
+    aiPending = '';
+    renderAi();
+  });
+  var aiDownOutside = false;
+  aiDialog.addEventListener('pointerdown', function (e) { aiDownOutside = e.target === aiDialog; });
+  aiDialog.addEventListener('click', function (e) {
+    if (aiDownOutside && e.target === aiDialog) closeAiDialog();
+  });
+  window.addEventListener('hashchange', closeAiDialog);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && state.loaded && state.page === 'models') refreshAi();
+  });
 
   /* ================= Claude API 額度（plans/yakuru-api-credit.md「做法」3、7～10） ================= */
   // 不走一般的設定存檔：勾選與金鑰只有這裡的 POST 改得到，開關只照伺服器回的 enabled 畫
@@ -8785,7 +9217,7 @@
   var CLAUDE_FALLBACK_ORDER = ['webpage', 'selection', 'input', 'subtitles', 'live', 'write', 'image'];
   function claudeUsesTask(task, s) {
     var v = modelValue(task, s);
-    return typeof v === 'string' && v !== 'plamo' && v !== 'google';
+    return typeof v === 'string' && v !== 'plamo' && v !== 'google' && !/^(?:gpt|gemini|ai)-/.test(v);
   }
   function claudeFallbackText(cl, s) {
     if (!cl || (cl.state !== 'missing' && cl.state !== 'not-logged-in')) return '';
@@ -9379,6 +9811,7 @@
     if (state.loaded && changed && plamoPage(page)) refreshLiveStatus();
     // 模型分頁的顯示卡記憶體卡片：進頁時查一次（之後只有按「重新整理」才查）
     if (state.loaded && changed && page === 'models') refreshGpu();
+    if (state.loaded && changed && page === 'models') refreshAi();
     if (state.loaded && page === 'start') renderGuide();
     // 環境頁：進頁時讀一次元件與 Claude 的狀態（之後有工作才每秒重讀）；離開就停、收起確認框（重畫，回來時才不會還留著）
     if (state.loaded && changed && page === 'env') { refreshComponents(false); refreshClaudeStatus(); }
@@ -9425,6 +9858,7 @@
       route();
       loadShellNeeded(); // 不等它：只影響「外殼較舊」那一則提示
       refreshClaudeStatus(); // 不等它：只影響「需要 Claude Code」的標示
+      if (state.page !== 'models') refreshAi(); // 不等它：模型選單跟著目前的 AI（模型分頁 route() 已經讀了）
       if (state.page !== 'env') refreshComponents(false); // 不等它：元件沒裝時其他分頁的變灰（環境頁 route() 已經讀了）
     } catch (err) {
       state.loaded = false;

@@ -11371,3 +11371,20 @@ frameTest('API 額度提示：跨網域框架領到的通知交給最上層顯�
   assert.ok(nextTr(byId(frame, 'fp1')), '翻譯照常');
   msgsClean(top);
 });
+
+test('GPT／Gemini：面板選單列名稱、選了照送；翻譯中懸浮球的說明寫 GPT 整批顯示，Gemini 照舊；暫時改用 Google 時寫 GPT（plans/yakuru-other-ai.md）', async () => {
+  const list = ['gpt-luna', 'gpt-astra', 'google'];
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  await openReady(env, MS('gpt-astra', list));
+  assert.deepEqual(modelOpts(env), [['gpt-luna', 'GPT 5.6 Luna'], ['gpt-astra', 'GPT 6 Astra'], ['google', 'Google Translate']]);
+  pickModel(env, 'gpt-luna');
+  assert.deepEqual(lastQuick(env).body, { webpageModel: 'gpt-luna' });
+
+  for (const [model, title, note] of [['gpt-astra', 'webTranslatingGpt', 'fallbackGoogleGpt'], ['gemini-helium', 'webTranslating', 'fallbackGoogleGemini']]) {
+    const e = makeEnv({ gmStore: paired(), page: manyPage(2) });
+    await trigger(e, FB(model, model), 'key');
+    assert.equal(ballEl(e).getAttribute('title'), us.MESSAGES.en[title], model);
+    await answerAll(e, gEcho);
+    assert.equal(bubbleText(e), us.MESSAGES.en[note], model);
+  }
+});

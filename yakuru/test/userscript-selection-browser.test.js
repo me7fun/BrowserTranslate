@@ -482,6 +482,7 @@ const SETTINGS = (patch = {}) => ({
     webpage: { scope: 'main', continuous: true, autoTranslate: false, minChars: 2, immediateChars: 4999, translateToBottom: false },
     floatingBall: { enabled: true, side: 'right', opacity: 85, hiddenSites: [] },
     selection: { enabled: true, trigger: 'click', blockedSites: [], translateSameLang: false, ...(patch.selection || {}) },
+    models: { selection: 'haiku' },
   },
   meta: {},
 });
@@ -2817,4 +2818,22 @@ test('API 額度提示：反白的回應帶 X-Yakuru-Notice → 網頁上跳一�
   const hidden = makeEnv({ gmStore: paired() });
   hidden.dom.document.visibilityState = 'hidden';
   assert.equal('X-Yakuru-Caps' in (await sendBank(hidden)).opts.headers, false);
+});
+
+test('GPT 沒有逐段顯示：讀到設定後等待提示寫「GPT 會整批翻完再顯示」；其他模型照舊；暫時改用時寫 GPT（plans/yakuru-other-ai.md）', async () => {
+  const go = async (model) => {
+    const env = makeEnv({ gmStore: paired() });
+    mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+    clickIcon(env);
+    const s = SETTINGS();
+    s.settings.models = { selection: model };
+    reply(settingsReqs(env)[0], 200, s);
+    await settle(env);
+    return env;
+  };
+  const gpt = await go('gpt-astra');
+  assert.equal(find(panelBody(gpt), 'loading').textContent, us.t('selLoadingGpt', 'en'));
+  for (const m of ['haiku', 'gemini-helium']) assert.equal(find(panelBody(await go(m)), 'loading').textContent, 'Translating…', m);
+  const r = selReqs(gpt)[0] || gpt.requests[gpt.requests.length - 1];
+  assert.ok(r.path.startsWith(SEL_PATH), r.path);
 });

@@ -43,7 +43,7 @@ test('inputSettingsView：known 分得出「伺服器有沒有 input」；逾時
   });
   assert.deepEqual(v, {
     known: true, uiLang: 'ja', disabledSites: ['bank.example'], enabled: true, targetLang: 'ko', shortcut: 'off',
-    blockedSites: ['b.com'], timeoutMs: 35000,
+    blockedSites: ['b.com'], timeoutMs: 35000, model: '',
   });
   assert.ok(!JSON.stringify(v).includes('x'.repeat(64)), '不帶通行碼');
   const old = us.inputSettingsView({ general: {}, timeouts: { input: 9999 } });

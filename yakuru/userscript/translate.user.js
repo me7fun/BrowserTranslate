@@ -907,7 +907,16 @@ const STOP_REASON_BY_CODE = Object.freeze({
   PLAMO_CRASHED: 'plamo',
   GOOGLE_UNAVAILABLE: 'google',
   GOOGLE_BAD_RESPONSE: 'google',
+  AI_NOT_FOUND: 'aiNotFound',
+  AI_NOT_LOGGED_IN: 'aiNotLoggedIn',
+  AI_MODEL_UNAVAILABLE: 'aiModel',
+  AI_QUOTA: 'aiQuota',
+  AI_RATE_LIMITED: 'aiRateLimited',
+  AI_NOT_ACCEPTED: 'aiNotAccepted',
+  AI_DISABLED: 'aiDisabled',
 });
+// GPT／Gemini（plans/yakuru-other-ai.md「使用者看到的」）：停止原因就是提示鍵；限流與額度也停下，不自動重送
+const AI_STOP_REASONS = Object.freeze(['aiNotFound', 'aiNotLoggedIn', 'aiModel', 'aiQuota', 'aiRateLimited', 'aiNotAccepted', 'aiDisabled']);
 const PLAMO_UNAVAILABLE_CODES = Object.freeze(['PLAMO_MISSING', 'PLAMO_LOAD_FAILED', 'PLAMO_CRASHED', 'PLAMO_NOT_READY']);
 // 反白、輸入框、寫作輔助選了 Google 翻譯（plans/yakuru-google-all-tasks.md）：錯誤碼 → 提示鍵；其他回 null
 function googleIssueKey(code) {
@@ -923,15 +932,33 @@ function claudeIssueKey(codeOrReason) {
   return null;
 }
 
+function aiIssueKey(code) {
+  if (code === 'AI_FAILED') return 'aiFailed';
+  const key = Object.prototype.hasOwnProperty.call(STOP_REASON_BY_CODE, code) ? STOP_REASON_BY_CODE[code] : '';
+  return AI_STOP_REASONS.indexOf(key) !== -1 ? key : null;
+}
+
+function aiOfModel(model) {
+  const m = /^(gpt|gemini)-/.exec(typeof model === 'string' ? model : '');
+  return m ? m[1] : '';
+}
+
+function taskModelOf(settings, task) {
+  const m = isObj(settings) && isObj(settings.models) ? settings.models[task] : '';
+  return typeof m === 'string' && /^[a-z0-9-]{1,32}$/.test(m) ? m : '';
+}
+
 function fallbackEngineOf(v) {
   const f = isObj(v) ? v.fallback : null;
   return f === 'google' || f === 'plamo' ? f : '';
 }
 
-function fallbackNoteKey(engine) {
-  if (engine === 'google') return 'fallbackGoogle';
-  if (engine === 'plamo') return 'fallbackPlamo';
-  return null;
+// model＝這個功能設定的模型：GPT／Gemini 換成它的名字，空字串（拿不到）就不指名（plans/yakuru-other-ai.md）
+function fallbackNoteKey(engine, model) {
+  const key = engine === 'google' ? 'fallbackGoogle' : engine === 'plamo' ? 'fallbackPlamo' : null;
+  if (!key || model === undefined) return key;
+  if (model === '' || model === null) return `${key}Ai`;
+  return key + ({ gpt: 'Gpt', gemini: 'Gemini' }[aiOfModel(model)] || '');
 }
 
 function stopReasonOf(err) {
@@ -1980,7 +2007,21 @@ const MESSAGES = Object.freeze({
     claudeNotLoggedIn: 'Claude Code 還沒登入：請在終端機執行 claude，照提示登入（登入後會自動恢復）',
     claudeMissing: '找不到 Claude Code，請看設定頁的安裝說明',
     fallbackGoogle: 'Claude Code 目前無法使用，暫時用 Google 翻譯',
+    fallbackGoogleGpt: 'GPT 目前無法使用，暫時用 Google 翻譯',
+    fallbackGoogleGemini: 'Gemini 目前無法使用，暫時用 Google 翻譯',
+    fallbackGoogleAi: '選的 AI 目前無法使用，暫時用 Google 翻譯',
     fallbackPlamo: 'Claude Code 目前無法使用，暫時用本機模型翻譯',
+    fallbackPlamoGpt: 'GPT 目前無法使用，暫時用本機模型翻譯',
+    fallbackPlamoGemini: 'Gemini 目前無法使用，暫時用本機模型翻譯',
+    fallbackPlamoAi: '選的 AI 目前無法使用，暫時用本機模型翻譯',
+    aiNotFound: '找不到選的 AI，請看設定頁「模型」分頁',
+    aiNotLoggedIn: '選的 AI 還沒登入，請看設定頁「模型」分頁',
+    aiModel: '目前不能用這個模型，請到設定頁換一個',
+    aiQuota: 'AI 額度用完了，等重置或換一個 AI',
+    aiRateLimited: '請求太多，請稍後再試',
+    aiFailed: 'AI 翻譯失敗，請再試一次',
+    aiNotAccepted: '還沒確認使用這個 AI，請到設定頁「模型」分頁選擇',
+    aiDisabled: '這個功能還沒選模型，請到設定頁「模型」分頁選擇',
     // 字幕開始時提示這次用哪個引擎（plans/yakuru-engine-hint.md）；{engine} 是 engineLabel 的結果
     engHintSubs: '字幕：{engine}',
     engHintLive: '直播字幕：{engine}',
@@ -2016,6 +2057,7 @@ const MESSAGES = Object.freeze({
     langJa: '日文',
     langKo: '韓文',
     webTranslating: '翻譯中…',
+    webTranslatingGpt: '翻譯中…GPT 會整批翻完再顯示',
     webTranslated: '已翻譯',
     webShowOriginal: '顯示原文',
     serverOutdated: '本機伺服器需要更新（請重新啟動伺服器）',
@@ -2049,6 +2091,7 @@ const MESSAGES = Object.freeze({
     webSaveFailed: '沒有存成功，請稍後再試',
     selTranslate: '翻譯選取的文字',
     selLoading: '翻譯中…',
+    selLoadingGpt: '翻譯中…GPT 會整批翻完再顯示',
     selCopy: '複製譯文',
     selCopied: '已複製',
     selCopyFailed: '無法複製',
@@ -2183,7 +2226,21 @@ const MESSAGES = Object.freeze({
     claudeNotLoggedIn: 'Claude Code is not signed in. Run claude in a terminal and follow the prompts to sign in (translation resumes automatically afterwards).',
     claudeMissing: 'Claude Code was not found. See the setup instructions on the settings page.',
     fallbackGoogle: 'Claude Code is unavailable right now; using Google Translate for the time being.',
+    fallbackGoogleGpt: 'GPT is unavailable right now; using Google Translate for the time being.',
+    fallbackGoogleGemini: 'Gemini is unavailable right now; using Google Translate for the time being.',
+    fallbackGoogleAi: 'The selected AI is unavailable right now; using Google Translate for the time being.',
     fallbackPlamo: 'Claude Code is unavailable right now; using the local model for the time being.',
+    fallbackPlamoGpt: 'GPT is unavailable right now; using the local model for the time being.',
+    fallbackPlamoGemini: 'Gemini is unavailable right now; using the local model for the time being.',
+    fallbackPlamoAi: 'The selected AI is unavailable right now; using the local model for the time being.',
+    aiNotFound: 'The selected AI was not found. See the Models page in settings.',
+    aiNotLoggedIn: 'The selected AI is not signed in. See the Models page in settings.',
+    aiModel: 'This model is not available. Choose another in settings.',
+    aiQuota: 'AI quota used up. Wait for the reset or switch AI.',
+    aiRateLimited: 'Too many requests. Try again later.',
+    aiFailed: 'AI translation failed. Try again.',
+    aiNotAccepted: 'You have not confirmed this AI. Choose it on the Models page in settings.',
+    aiDisabled: 'No model is chosen for this feature. Choose one on the Models page in settings.',
     engHintSubs: 'Subtitles: {engine}',
     engHintLive: 'Live captions: {engine}',
     engHintVod: 'Video speech captions: {engine}',
@@ -2218,6 +2275,7 @@ const MESSAGES = Object.freeze({
     langJa: 'Japanese',
     langKo: 'Korean',
     webTranslating: 'Translating…',
+    webTranslatingGpt: 'Translating… GPT shows each batch all at once',
     webTranslated: 'Translated',
     webShowOriginal: 'Show original',
     serverOutdated: 'The local server needs an update (restart the server)',
@@ -2251,6 +2309,7 @@ const MESSAGES = Object.freeze({
     webSaveFailed: "Couldn't save. Try again in a moment.",
     selTranslate: 'Translate selection',
     selLoading: 'Translating…',
+    selLoadingGpt: 'Translating… GPT shows the result all at once',
     selCopy: 'Copy translation',
     selCopied: 'Copied',
     selCopyFailed: "Couldn't copy",
@@ -2385,7 +2444,21 @@ const MESSAGES = Object.freeze({
     claudeNotLoggedIn: 'Claude Code にログインしていません。ターミナルで claude を実行し、表示に従ってログインしてください（ログイン後は自動で再開します）',
     claudeMissing: 'Claude Code が見つかりません。設定ページのインストール手順を確認してください',
     fallbackGoogle: 'Claude Code を現在使えないため、一時的に Google 翻訳を使っています',
+    fallbackGoogleGpt: 'GPT を現在使えないため、一時的に Google 翻訳を使っています',
+    fallbackGoogleGemini: 'Gemini を現在使えないため、一時的に Google 翻訳を使っています',
+    fallbackGoogleAi: '選択中の AI を現在使えないため、一時的に Google 翻訳を使っています',
     fallbackPlamo: 'Claude Code を現在使えないため、一時的にローカルモデルを使っています',
+    fallbackPlamoGpt: 'GPT を現在使えないため、一時的にローカルモデルを使っています',
+    fallbackPlamoGemini: 'Gemini を現在使えないため、一時的にローカルモデルを使っています',
+    fallbackPlamoAi: '選択中の AI を現在使えないため、一時的にローカルモデルを使っています',
+    aiNotFound: '選択中の AI が見つかりません。設定ページの「モデル」タブを確認してください',
+    aiNotLoggedIn: '選択中の AI は未ログインです。設定ページの「モデル」タブを確認してください',
+    aiModel: 'このモデルは使えません。設定ページで別のモデルを選んでください',
+    aiQuota: 'AI の利用枠を使い切りました。リセットを待つか、別の AI に切り替えてください',
+    aiRateLimited: 'リクエストが多すぎます。しばらくしてからお試しください',
+    aiFailed: 'AI の翻訳に失敗しました。もう一度お試しください',
+    aiNotAccepted: 'この AI の使用が未確認です。設定ページの「モデル」タブで選んでください',
+    aiDisabled: 'この機能のモデルが未選択です。設定ページの「モデル」タブで選んでください',
     engHintSubs: '字幕翻訳：{engine}',
     engHintLive: 'ライブ字幕：{engine}',
     engHintVod: '動画の音声字幕：{engine}',
@@ -2420,6 +2493,7 @@ const MESSAGES = Object.freeze({
     langJa: '日本語',
     langKo: '韓国語',
     webTranslating: '翻訳中…',
+    webTranslatingGpt: '翻訳中…GPT はまとまりごとに表示します',
     webTranslated: '翻訳済み',
     webShowOriginal: '原文を表示',
     serverOutdated: 'ローカルサーバーの更新が必要です（サーバーを再起動してください）',
@@ -2453,6 +2527,7 @@ const MESSAGES = Object.freeze({
     webSaveFailed: '保存できませんでした。しばらくしてからもう一度お試しください',
     selTranslate: '選択したテキストを翻訳',
     selLoading: '翻訳中…',
+    selLoadingGpt: '翻訳中…GPT はまとめて表示します',
     selCopy: '訳文をコピー',
     selCopied: 'コピーしました',
     selCopyFailed: 'コピーできませんでした',
@@ -2960,6 +3035,7 @@ function toastKeyForStatus(st) {
     if (s.stopReason === 'auth') return 'badToken';
     if (s.stopReason === 'isolation') return 'isolationFailed';
     if (s.stopReason === 'claudeLogin' || s.stopReason === 'claudeMissing') return claudeIssueKey(s.stopReason);
+    if (AI_STOP_REASONS.indexOf(s.stopReason) !== -1) return s.stopReason;
     if (s.stopReason === 'plamo') return 'plamoUnavailable';
     if (s.stopReason === 'google') return 'googleUnavailable';
     if (s.stopReason === 'scriptOld') return 'scriptTooOld';
@@ -3733,6 +3809,7 @@ function webStopMessageKey(reason) {
   if (reason === 'auth') return 'badToken';
   if (reason === 'isolation') return 'isolationFailed';
   if (reason === 'claudeLogin' || reason === 'claudeMissing') return claudeIssueKey(reason);
+  if (AI_STOP_REASONS.indexOf(reason) !== -1) return reason;
   if (reason === 'plamo') return 'plamoUnavailable';
   if (reason === 'google') return 'googleUnavailable';
   if (reason === 'scriptOld') return 'scriptTooOld';
@@ -4102,11 +4179,15 @@ function siteListOf(v) {
   return Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice(0, 500) : [];
 }
 
-const WEB_MODEL_LIST = ['opus', 'sonnet', 'haiku', 'plamo', 'google'];
+const AI_MODEL_NAMES = {
+  'gpt-luna': 'GPT 5.6 Luna', 'gpt-astra': 'GPT 6 Astra',
+  'gemini-helium': 'Gemini Helium', 'gemini-carbon': 'Gemini Carbon', 'gemini-neon': 'Gemini Neon',
+};
+const WEB_MODEL_LIST = ['opus', 'sonnet', 'haiku', ...Object.keys(AI_MODEL_NAMES), 'plamo', 'google'];
 const WEB_MODEL_NAMES = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' };
 const WEB_MODEL_KEYS = { plamo: 'webModelPlamo', google: 'webModelGoogle' };
 
-// 回應的 engine（伺服器這次實際用的引擎，plans/yakuru-engine-hint.md；伺服器只回給這一版以後的腳本）→ 認得的五個值之一；沒有或不認得回 ''
+// 回應的 engine（伺服器這次實際用的引擎，plans/yakuru-engine-hint.md；伺服器只回給這一版以後的腳本）→ WEB_MODEL_LIST 的值之一；沒有或不認得回 ''
 function engineNameOf(v) {
   const e = isObj(v) ? v.engine : null;
   return typeof e === 'string' && WEB_MODEL_LIST.indexOf(e) !== -1 ? e : '';
@@ -4114,6 +4195,7 @@ function engineNameOf(v) {
 
 function engineLabel(engine, lang) {
   if (Object.prototype.hasOwnProperty.call(WEB_MODEL_NAMES, engine)) return t('engClaude', lang, { model: WEB_MODEL_NAMES[engine] });
+  if (Object.prototype.hasOwnProperty.call(AI_MODEL_NAMES, engine)) return AI_MODEL_NAMES[engine];
   if (engine === 'plamo') return t('engPlamo', lang);
   if (engine === 'google') return t('webModelGoogle', lang);
   return '';
@@ -4292,6 +4374,7 @@ function selectionSettingsView(settings) {
     disabledSites: base.disabledSites,
     ...selectionBlockOf(s),
     timeoutMs: sec * 1000 + SELECTION_TIMEOUT_EXTRA_MS,
+    model: taskModelOf(s, 'selection'),
   };
 }
 
@@ -4408,6 +4491,7 @@ function selectionOutcome(raw) {
   if (code === 'QUEUE_FULL') return fail('selBusy', status, code);
   if (code === 'ISOLATION_CHECK_FAILED') return fail('isolationFailed', status, code);
   if (claudeIssueKey(code)) return fail(claudeIssueKey(code), status, code);
+  if (aiIssueKey(code)) return fail(aiIssueKey(code), status, code);
   if (PLAMO_UNAVAILABLE_CODES.indexOf(code) !== -1) return fail('plamoUnavailable', status, code);
   if (googleIssueKey(code)) return fail(googleIssueKey(code), status, code);
   if (code === 'SHUTTING_DOWN') return fail('serverDown', status, code);
@@ -4519,6 +4603,7 @@ function inputSettingsView(settings) {
     shortcut: blk ? blk.shortcut : D.shortcut,
     blockedSites: blk ? blk.blockedSites : [],
     timeoutMs: sec * 1000 + INPUT_TIMEOUT_EXTRA_MS,
+    model: taskModelOf(s, 'input'),
   };
 }
 
@@ -4685,6 +4770,7 @@ function inputOutcome(raw) {
   if (code === 'QUEUE_FULL') return fail('inpBusy', status, code);
   if (code === 'ISOLATION_CHECK_FAILED') return fail('isolationFailed', status, code);
   if (claudeIssueKey(code)) return fail(claudeIssueKey(code), status, code);
+  if (aiIssueKey(code)) return fail(aiIssueKey(code), status, code);
   if (PLAMO_UNAVAILABLE_CODES.indexOf(code) !== -1) return fail('plamoUnavailable', status, code);
   if (googleIssueKey(code)) return fail(googleIssueKey(code), status, code);
   if (code === 'SHUTTING_DOWN') return fail('serverDown', status, code);
@@ -4719,10 +4805,7 @@ function writeBlockOf(settings) {
   };
 }
 
-const writeModelOf = (settings) => {
-  const m = isObj(settings) && isObj(settings.models) ? settings.models.write : '';
-  return typeof m === 'string' && /^[a-z0-9-]{1,32}$/.test(m) ? m : '';
-};
+const writeModelOf = (settings) => taskModelOf(settings, 'write');
 
 // model＝models.write（'google' 時面板只能用「翻譯」，plans/yakuru-google-all-tasks.md）
 function writeSettingsView(settings) {
@@ -4807,6 +4890,7 @@ function writeOutcome(raw) {
   if (code === 'QUEUE_FULL') return fail('wrtBusy', status, code);
   if (code === 'ISOLATION_CHECK_FAILED') return fail('isolationFailed', status, code);
   if (claudeIssueKey(code)) return fail(claudeIssueKey(code), status, code);
+  if (aiIssueKey(code)) return fail(aiIssueKey(code), status, code);
   if (googleIssueKey(code)) return fail(googleIssueKey(code), status, code);
   if (code === 'SHUTTING_DOWN') return fail('serverDown', status, code);
   if (status === 504 || code === 'TIMEOUT') return fail('wrtTimeout', status, code);
@@ -5933,6 +6017,9 @@ const pure = {
   stopReasonOf,
   STOP_REASON_BY_CODE,
   claudeIssueKey,
+  aiIssueKey,
+  aiOfModel,
+  taskModelOf,
   fallbackEngineOf,
   fallbackNoteKey,
   engineNameOf,
@@ -7795,6 +7882,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
   let view = null;
+  let subtitlesModel = '';
   let renderEpoch = 0;
   let settingsIssue = null;
   let settingsRetryMode = null;
@@ -8479,7 +8567,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   }
 
   function noteFallback(gen, res) {
-    const key = fallbackNoteKey(fallbackEngineOf(res));
+    const key = fallbackNoteKey(fallbackEngineOf(res), subtitlesModel);
     if (key && S.gen === gen) showToastOnce(key);
   }
 
@@ -8672,6 +8760,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         return;
       }
       storeSettingsCache(r.json.settings);
+      subtitlesModel = taskModelOf(r.json.settings, 'subtitles');
       onSettingsView(settingsView(r.json.settings), r.status, why);
     });
   }
@@ -18048,7 +18137,7 @@ function startWebpage(diag, loaderHost, live) {
     if (fb && fallbackNoted !== pageKey) {
       fallbackNoted = pageKey;
       diag('web-fallback', { engine: fb });
-      showBubble(fallbackNoteKey(fb));
+      showBubble(fallbackNoteKey(fb, rec.model));
     }
     if (actual === webEngine()) return;
     engineSeen = { model: rec.model, engine: actual };
@@ -18504,6 +18593,7 @@ function startWebpage(diag, loaderHost, live) {
     let titleKey = 'webBallTitle';
     if (state === 'on') titleKey = look === 'paused' ? 'webBudgetPaused' : (look === 'on' ? 'webTranslated' : 'webTranslating');
     else if (state === 'starting') titleKey = 'webTranslating';
+    if (titleKey === 'webTranslating' && aiOfModel(webEngine()) === 'gpt') titleKey = 'webTranslatingGpt';
     ballEl.setAttribute('title', t(titleKey, lang));
   }
 
@@ -18685,7 +18775,7 @@ function startWebpage(diag, loaderHost, live) {
       if (!opts.length) mk('option', '', '—', pnl.msel).value = '';
       for (const m of opts) {
         const missing = Array.isArray(webModels) && list.indexOf(m) === -1;
-        mk('option', '', (WEB_MODEL_NAMES[m] || t(WEB_MODEL_KEYS[m], lang)) + (missing ? t('webPanelModelMissing', lang) : ''), pnl.msel).value = m;
+        mk('option', '', (WEB_MODEL_NAMES[m] || AI_MODEL_NAMES[m] || t(WEB_MODEL_KEYS[m], lang)) + (missing ? t('webPanelModelMissing', lang) : ''), pnl.msel).value = m;
       }
     }
     pnl.msel.value = cur || '';
@@ -20141,7 +20231,7 @@ function startSelection(diag, loaderHost, web) {
     bodyEl.textContent = '';
     const box = el('div', 'loading');
     box.appendChild(el('span', 'spin'));
-    box.appendChild(el('span', '', t('selLoading', uiLang())));
+    box.appendChild(el('span', '', t(aiOfModel(cacheView.model) === 'gpt' ? 'selLoadingGpt' : 'selLoading', uiLang())));
     bodyEl.appendChild(box);
     actionsEl.className = 'actions off';
     noteEl.textContent = '';
@@ -20361,6 +20451,7 @@ function startSelection(diag, loaderHost, web) {
     const href = location.href;
     const t0 = performance.now();
     const ctxChars = context ? context.length : 0;
+    if (aiOfModel(v.model) === 'gpt') renderLoading();
     diag('sel-send', { chars: p.text.length, ctx: ctxChars, timeoutMs: v.timeoutMs, source });
     if (legacyOnly) sendLegacy(my, body, v, t0, href);
     else startStream(my, body, v, t0, href);
@@ -20377,7 +20468,7 @@ function startSelection(diag, loaderHost, web) {
     if (out.ok) {
       diag('sel-result', out.fallback ? { ok: true, status: 200, ms, kind: out.result.kind, cached: out.cached, fallback: out.fallback }
         : { ok: true, status: 200, ms, kind: out.result.kind, cached: out.cached });
-      renderResult(out.result, v.targetLang, fallbackNoteKey(out.fallback));
+      renderResult(out.result, v.targetLang, fallbackNoteKey(out.fallback, v.model));
       return;
     }
     if (out.key === null) return;
@@ -21102,7 +21193,7 @@ function startInput(diag, loaderHost) {
       }
       diag('inp-result', out.fallback ? { ok: true, status: 200, ms, sameLang: out.result.sameLang, fallback: out.fallback }
         : { ok: true, status: 200, ms, sameLang: out.result.sameLang });
-      const note = fallbackNoteKey(out.fallback);
+      const note = fallbackNoteKey(out.fallback, v.model);
       if (out.result.sameLang) {
         endJob(j);
         showTip(j.el, 'inpSameLang', INP_TIP_MS, false, note);

@@ -6395,7 +6395,7 @@ test('開始使用：guideEngineState()——找不到／檢查中／可以用�
   assert.equal(f({ ok: false, reasonCode: 'CLAUDE_UNUSABLE' }, false), 'unusable');
   assert.equal(f({ ok: false, reasonCode: 'NO_INIT' }, false), 'failed');
   const table = run({ vars: ['GS_ENGINE'], env: { tk: tkId } }, 'GS_ENGINE');
-  assert.deepEqual(Object.keys(table).sort(), ['checking', 'credit', 'failed', 'login', 'missing', 'notFound', 'ok', 'unusable']);
+  assert.deepEqual(Object.keys(table).sort(), ['checking', 'credit', 'failed', 'login', 'missing', 'notFound', 'ok', 'otherAi', 'unusable']);
   assert.equal(table.missing.env, true, '找不到時帶到「環境」分頁');
   assert.equal(table.ok.env, false);
   assert.deepEqual(Object.keys(table).filter((k) => table[k].install).sort(), ['missing', 'notFound'], '只有沒裝時給官方安裝說明');
