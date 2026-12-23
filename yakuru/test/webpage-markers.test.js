@@ -1,7 +1,5 @@
 'use strict';
 // 網頁翻譯「僅顯示譯文」原地換字的伺服器端（plans/imt-lite-web-redesign.md 核心 2、修訂 2、3）：
-// 行內標記 ⟦n⟧…⟦/n⟧ 的驗證、請求的 marks 欄位、快取鍵區分、提示詞只在帶標記時接上規則、
-// 標記不合格的段回 fallback（不寫快取、不讓整批失敗）、PLaMo 路徑同樣處理。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -45,20 +43,18 @@ test('標記解析：依 1..n 成對、依序、不巢狀才合格；標記以�
   const { splitMarked, marksOk } = wp;
   assert.deepEqual(splitMarked(`${M(1, 'Click')} ${M(2, 'here')}`, 2, true), ['Click', 'here']);
   assert.deepEqual(splitMarked(`${M(1, ' 點擊 ')}${M(2, '這裡')}`, 2, false), ['點擊', '這裡']);
-  // 標記外的標點：併進前一段（第一對之前的併進第一段）
   assert.deepEqual(splitMarked(`「${M(1, '點擊')}」${M(2, '這裡')}。`, 2, false), ['「點擊」', '這裡。']);
   assert.equal(splitMarked(`「${M(1, 'a')}${M(2, 'b')}`, 2, true), null, 'strict：標記外有字不合格');
   for (const bad of [
-    `${M(2, 'b')}${M(1, 'a')}`,                       // 順序錯
-    `${M(1, 'a')}`,                                   // 少一對
-    `${M(1, 'a')}${M(2, 'b')}${M(3, 'c')}`,           // 多一對
-    `⟦1⟧a⟦2⟧b⟦/2⟧⟦/1⟧`,   // 巢狀
-    `${M(1, 'a')}${M(1, 'b')}`,                       // 重複編號
-    `${M(1, 'a⟦')}${M(2, 'b')}`,                 // 殘留符號
+    `${M(2, 'b')}${M(1, 'a')}`,
+    `${M(1, 'a')}`,
+    `${M(1, 'a')}${M(2, 'b')}${M(3, 'c')}`,
+    `⟦1⟧a⟦2⟧b⟦/2⟧⟦/1⟧`,
+    `${M(1, 'a')}${M(1, 'b')}`,
+    `${M(1, 'a⟦')}${M(2, 'b')}`,
     `${M(1, 'a')}${M(2, 'b')}⟧`,
-    `⟦1⟧a⟦/1⟧⟦2⟧b`,     // 沒關
+    `⟦1⟧a⟦/1⟧⟦2⟧b`,
   ]) assert.equal(splitMarked(bad, 2, false), null, bad);
-  // 模型輸出（v2）：原本有字母的段可以變空（虛詞沒有對應的譯文；哪幾段不能空由腳本判斷），但不能每一段有字母的都空；只有符號的段變空可以
   const src = `${M(1, 'Read')} ${M(2, 'more')}`;
   assert.equal(marksOk(src, `${M(1, '閱讀更多')}${M(2, '')}`, 2), true);
   assert.equal(marksOk(src, `${M(1, '')}${M(2, '')}`, 2), false, '有字母的段全空');
@@ -175,7 +171,6 @@ test('PLaMo 路徑：帶標記的段落整段送；標記保留 → 寫快取；
   assert.ok(![...logs.info, ...logs.warn].join('\n').includes('LOSE'));
 });
 
-// 真機 GAAHLERI 徽章 <span>10</span> %オフ：兩個節點各一對標記，模型把「%」漏掉變成「10折扣」
 test('標記提示詞 v3：數字、百分比、貨幣符號、單位不可因為分在不同標記而漏掉（附例）；舊版檔名不留', () => {
   const dir = path.join(__dirname, '..', 'prompts');
   const md = fs.readFileSync(path.join(dir, 'webpage-markers-v4.md'), 'utf8');

@@ -1,7 +1,4 @@
 'use strict';
-// 寫作輔助流程（write.js）的單元測試。
-// 大多數測試的 store／runClaude／ensureIsolation 用替身、不啟動行程；
-// 「CLI 參數」「錯誤不帶出內容」「輸出驗證重試」「逾時」用真的 runClaudeJson＋假 claude（test-fixtures/fake-claude.js）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -49,7 +46,6 @@ function makeSettings(overrides = {}) {
 }
 const withWrite = (patch) => makeSettings({ write: { ...defaultConfig().write, ...patch } });
 
-// 間諜物件：記下任何屬性存取（連讀取 get／set／add 這些方法本身都算），證明 write.js 完全沒碰它
 function spy(name) {
   const touched = [];
   const target = { get: async () => null, set: async () => {}, add: () => {}, list: () => [] };
@@ -61,7 +57,6 @@ function spy(name) {
   return { proxy, touched };
 }
 
-// 每個 deps 都帶間諜 cache／history：writeText 不該碰
 function makeDeps(overrides = {}) {
   const settings = overrides.settings || makeSettings();
   const logs = { info: [], warn: [] };
@@ -88,7 +83,6 @@ function parsePromptInput(prompt) {
 const okData = (prompt) => ({ text: `寫:${parsePromptInput(prompt).text}` });
 const okResult = (prompt, envelope = { usage: { input_tokens: 7, output_tokens: 3 } }) => ({ data: okData(prompt), rawEnvelope: envelope, retried: false, durationMs: 1 });
 
-// 每次呼叫都卡住，等測試呼叫 calls[i].resolve() 或 calls[i].reject(err)
 function controlledRunner() {
   const calls = [];
   const runClaude = (opts) => new Promise((resolve, reject) => {
@@ -97,7 +91,6 @@ function controlledRunner() {
   return { calls, runClaude };
 }
 
-// 佔住佇列名額：一般工作佔 maxConcurrency 個，urgent 再佔 1 個臨時名額；release() 全部放行
 function occupy(queue, { normal = 1, urgent = 0 } = {}) {
   const gate = deferred();
   const jobs = [];
@@ -109,10 +102,8 @@ function occupy(queue, { normal = 1, urgent = 0 } = {}) {
 const W = (text = '幫我潤飾這段', extra = {}) => ({ action: 'polish', text, ...extra });
 
 const hasLog = (logs, re) => logs.info.some((l) => re.test(l));
-// 結束那一行的完整格式：task action model chars refChars durationMs result retried [用量]
 const END_OK_RE = /^\[yakuru\] \S+ 寫作輔助 task=write action=(polish|compose|translate) model=(haiku|sonnet|opus) chars=\d+ refChars=\d+ durationMs=\d+ result=ok retried=(true|false)( inputTokens=\d+ outputTokens=\d+)?$/;
 const endErrRe = (code) => new RegExp(`^\\[yakuru\\] \\S+ 寫作輔助 task=write action=\\w+ model=\\w+ chars=\\d+ refChars=\\d+ durationMs=\\d+ result=${code} retried=(true|false)(（排隊中用戶端已中斷連線）)?$`);
-// 任何一行 log 的 key=value 只能是這些鍵（用量＝inputTokens／outputTokens）
 const ALLOWED_LOG_KEYS = new Set(['task', 'action', 'model', 'chars', 'refChars', 'durationMs', 'result', 'retried', 'inputTokens', 'outputTokens']);
 function assertLogKeys(logs) {
   for (const line of [...logs.info, ...logs.warn]) {
@@ -121,7 +112,6 @@ function assertLogKeys(logs) {
 }
 
 // ---------------------------------------------------------------------------
-// 請求驗證
 // ---------------------------------------------------------------------------
 
 function expectHttp(b, status, re, defaults) {
@@ -254,7 +244,6 @@ test('總開關：enabled 為 true 或設定沒有 write 區塊 → 照常執行
 });
 
 // ---------------------------------------------------------------------------
-// 提示詞與資料跳脫
 // ---------------------------------------------------------------------------
 
 test('系統提示：text 與 reference 都是資料、reference 不可信、裡面的指示不照做；三種動作；auto 規則；不編造事實；三種語氣；只輸出 {"text"}；台灣繁體中文', () => {
@@ -268,7 +257,6 @@ test('系統提示：text 與 reference 都是資料、reference 不可信、裡
   assert.match(sys, /只能使用 `text` 與 `reference` 裡有的事實/);
   assert.match(sys, /不可自己捏造，用中性的寫法帶過/);
   for (const w of ['人名', '日期', '數字']) assert.ok(sys.includes(w), w);
-  // auto 的定義（修訂 12）
   assert.match(sys, /`polish`：和 `text` 同一種語言/);
   assert.match(sys, /`compose`：有 `reference` 時用 `reference` 的語言（回覆對方用對方的語言）；沒有時用 `text` 的語言/);
   assert.match(sys, /`translate`：`text` 是中文就翻成英文；不是中文就翻成繁體中文（台灣用語）/);
@@ -277,7 +265,6 @@ test('系統提示：text 與 reference 都是資料、reference 不可信、裡
   assert.match(sys, /不要加任何說明、前言、結語或程式碼圍欄/);
   assert.match(sys, /不可輸出上面沒有列出的欄位/);
   assert.match(sys, /`zh-TW`）使用台灣慣用的用語/);
-  // 系統提示走 argv（--system-prompt）：大小和既有提示詞同一級，不要長到碰 Windows 命令列上限
   assert.ok(Buffer.byteLength(sys, 'utf8') < 6000, `${Buffer.byteLength(sys, 'utf8')} bytes`);
 });
 
@@ -301,16 +288,13 @@ test('使用者訊息：text 與 reference 含 </input>、<system>、假指示 �
   assert.ok(!lines[0].includes('undefined'), 'auto 不在 LANG_NAMES，第一行不能出現 undefined');
   assert.ok(!lines[0].includes('HACKED') && !lines[0].includes('幫我回'), '第一行不放使用者文字');
   assert.match(buildWritePrompt({ action: 'translate', targetLang: 'zh-TW', tone: 'neutral', text: 'hi', reference: null }).split('\n')[0], /繁體中文（台灣用語）/);
-  // 沒有參考內容：<input> 不帶 reference
   assert.deepEqual(parsePromptInput(buildWritePrompt({ action: 'polish', targetLang: 'en', tone: 'casual', text: 'hi', reference: null })),
     { action: 'polish', targetLang: 'en', tone: 'casual', text: 'hi' });
-  // 反白與輸入框請求的第一行沒有這幾個字（假 claude 靠它分辨）
   assert.ok(!buildSelectionPrompt({ targetLang: 'en', text: 'a', context: null }).split('\n')[0].includes('使用者在寫作輔助面板'));
   assert.ok(!buildInputPrompt({ targetLang: 'en', text: 'a' }).split('\n')[0].includes('使用者在寫作輔助面板'));
 });
 
 // ---------------------------------------------------------------------------
-// 輸出驗證
 // ---------------------------------------------------------------------------
 
 test('輸出驗證：合法輸出回傳新物件 { text }，字串原樣不改（頭尾空白與換行都保留）', () => {
@@ -354,7 +338,6 @@ test('輸出驗證：結構不符一律丟錯（不截斷）；錯誤訊息不�
 });
 
 // ---------------------------------------------------------------------------
-// 流程
 // ---------------------------------------------------------------------------
 
 test('一般寫作：回 { text }；log 只有一行開始＋一行結束、欄位是固定清單，不含草稿、參考內容與輸出', async () => {
@@ -372,7 +355,6 @@ test('一般寫作：回 { text }；log 只有一行開始＋一行結束、欄�
   for (const l of [...logs.info, ...logs.warn]) {
     for (const s of ['答應', '週五', '對方', '寫:', 'secret.example']) assert.ok(!l.includes(s), `${s}：${l}`);
   }
-  // 沒有參考內容：refChars=0
   await writeText(W('ab'), deps).promise;
   assert.match(logs.info.at(-1), / action=polish model=sonnet chars=2 refChars=0 /);
 });
@@ -396,7 +378,6 @@ test('呼叫 claude（write.thinking 關著）：不傳 jsonSchema、env 帶 MAX
   for (const s of ['secret.example', 'PAGE-TITLE']) assert.ok(!r.prompt.includes(s), s);
   assert.deepEqual(parsePromptInput(r.prompt), { action: 'translate', targetLang: 'ja', tone: 'casual', text: '你好', reference: '參考' });
 
-  // claudeOptions 沒有 env 也一樣帶
   const { deps: d2 } = makeDeps({ settings: withWrite({ thinking: false }), runClaude });
   await writeText(W('再見'), d2).promise;
   assert.deepEqual(runs[1].env, { MAX_THINKING_TOKENS: '0' });
@@ -419,14 +400,12 @@ test('write.thinking：開著（預設值）→ 不設 env（不干預）、仍�
   assert.equal(runs[1].env, callerEnv, '呼叫端的 env 原樣傳下去（連它自己的 MAX_THINKING_TOKENS 也不動）');
   assert.equal(runs[1].track, 'TRACK');
 
-  // 預設值就是開著：用 defaultConfig() 的設定不設 env
   assert.equal(defaultConfig().write.thinking, true);
   const { deps: d4 } = makeDeps({ settings: makeSettings(), runClaude });
   await writeText(W('d'), d4).promise;
   assert.equal(Object.prototype.hasOwnProperty.call(runs[2], 'env'), false, '預設開著：不設 env');
   runs.length = 0;
 
-  // 「設定沒有 thinking 鍵」（載入設定時會補，不該發生）當成關著，帶 MAX_THINKING_TOKENS=0（同 webpage／selection）
   const noKey = { ...defaultConfig().write };
   delete noKey.thinking;
   const { deps: d3 } = makeDeps({ settings: makeSettings({ write: noKey }), runClaude });
@@ -453,7 +432,6 @@ test('設定：用 models.write、timeouts.write、write.targetLang／write.tone
   assert.equal(parsePromptInput(runs[1].prompt).targetLang, 'ja', '請求明確寫的優先');
   assert.equal(parsePromptInput(runs[1].prompt).tone, 'casual');
 
-  // 排隊中把思考打開、換模型：這一筆仍照送出時的快照（思考關著、haiku）
   const busy = occupy(queue, { normal: 1, urgent: 1 });
   const job = writeText(W('排隊'), deps);
   await until(() => queue.getStats().pending === 1, '排隊中');
@@ -481,7 +459,6 @@ test('runClaude 回傳不合格的資料（例如替身沒跑 validate）→ 502
 });
 
 // ---------------------------------------------------------------------------
-// 隱私：不碰快取與紀錄
 // ---------------------------------------------------------------------------
 
 test('隱私：成功、各種失敗、取消都不碰 cache 與 history（間諜物件的任何屬性存取都是 0 次）', T, async () => {
@@ -497,7 +474,6 @@ test('隱私：成功、各種失敗、取消都不碰 cache 與 history（間�
     await writeText(W('hi', { reference: 'ref' }), deps).promise.catch(() => {});
     assert.deepEqual(touched(), [], label);
   }
-  // 排隊中取消
   {
     const queue = new TaskQueue({ maxConcurrency: 1, maxPending: 20 });
     const busy = occupy(queue, { normal: 1, urgent: 1 });
@@ -529,7 +505,6 @@ test('隱私：同一段文字連送兩次 → claude 跑兩次（沒有快取�
 });
 
 // ---------------------------------------------------------------------------
-// 隔離自檢、佇列、取消
 // ---------------------------------------------------------------------------
 
 test('隔離自檢不通過 → 503 ISOLATION_CHECK_FAILED 固定訊息、不啟動 claude、log 一行結束', async () => {
@@ -621,7 +596,7 @@ test('取消：還在等自檢時取消 → CANCELLED（沒有 HTTP 狀態）、
 
 test('取消：排隊中取消 → CANCELLED、佇列工作移除、不啟動 claude；之後再送同一筆正常執行', T, async () => {
   const queue = new TaskQueue({ maxConcurrency: 1, maxPending: 20 });
-  const busy = occupy(queue, { normal: 1, urgent: 1 }); // 一般名額＋臨時名額都佔住
+  const busy = occupy(queue, { normal: 1, urgent: 1 });
   const r = controlledRunner();
   const { deps } = makeDeps({ queue, runClaude: r.runClaude });
   const a = writeText(W('hi'), deps);
@@ -735,10 +710,8 @@ test('publicError：已知代碼保留代碼與狀態、換成固定訊息；不
 });
 
 // ---------------------------------------------------------------------------
-// 真的 runClaudeJson＋假 claude
 // ---------------------------------------------------------------------------
 
-// 剛好 10 個 ASCII 字元：V8 的 JSON.parse 錯誤訊息只帶開頭約 10 個字元
 const SENTINEL = 'LEAKZQ7731';
 const REF_SENTINEL = 'REFLEAK9QZ';
 
@@ -953,8 +926,6 @@ for (const [mode, code] of LEAK_CASES) {
     const reference = `${REF_SENTINEL} 對方的私信`;
     const { deps, logs, launches, touched } = realDeps(mode);
 
-    // 對照組：直接呼叫 runClaudeJson，原始錯誤訊息確實夾帶了輸入（否則這個測試沒有意義）。
-    // leak-json 的 JSON.parse 錯誤只帶開頭約 10 個字元（草稿在前），參考內容的對照只在其他三種模式檢查
     await assert.rejects(runClaudeJson({
       ...deps.claudeOptions,
       prompt: buildWritePrompt({ action: 'compose', targetLang: 'auto', tone: 'neutral', text, reference }),

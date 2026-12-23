@@ -1,5 +1,4 @@
 'use strict';
-// 掃產品程式碼有沒有違反知識庫定下的寫法（docs/knowledge/pitfalls/）
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

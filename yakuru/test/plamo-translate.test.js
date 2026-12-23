@@ -1,6 +1,5 @@
 'use strict';
 // plamo-translate.js：網頁、反白、輸入框、影片字幕共用的 PLaMo 翻譯層（plans/imt-lite-plamo-all.md 修訂 3–5、8）。
-// 純函式（切句、接回、輸出上限、詞彙表指紋）＋用假 llama-server 跑的整條路（等就緒、切句送、明確失敗、整個請求的期限）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -25,7 +24,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function fastKill(child) {
   if (child.exitCode === null && child.signalCode === null) {
     const closed = new Promise((r) => child.once('close', r));
-    try { child.kill(); } catch { /* ignore */ }
+    try { child.kill(); } catch { }
     await Promise.race([closed, sleep(3000)]);
   }
   return { clean: true };
@@ -33,7 +32,6 @@ async function fastKill(child) {
 const codeOf = (p) => p.then(() => 'OK', (e) => e.code);
 
 // ---------------------------------------------------------------------------
-// 純函式
 // ---------------------------------------------------------------------------
 
 test('修訂 4 切句：不超過上限原樣一段；超過依換行、句末標點（英文句號後要有空白）切、合併到不超過上限；所有字都在（不靜默截斷）', () => {
@@ -51,7 +49,6 @@ test('修訂 4 切句：不超過上限原樣一段；超過依換行、句末�
   const r = splitForPlamo(lines, 300);
   assert.deepEqual(r.map((x) => [x.text.length, x.sep]), [[250, '\n'], [262, '']], '放得下就合併（段內的換行原樣送）');
   assert.equal(r.map((x) => x.text + x.sep).join(''), lines);
-  // 沒有任何標點的一長串：先找逗號／空白，沒有才硬切（不切開代理對）
   const longNoPunct = '字'.repeat(1000);
   const h = splitForPlamo(longNoPunct, 400);
   assert.deepEqual(h.map((x) => x.text.length), [400, 400, 200]);
@@ -115,7 +112,6 @@ test('接回端到端（假推論層）：長英文段落翻成中文、切成�
   assert.equal(en.dst, '第一句在這裡。 第二句在這裡！\n第三句就在這裡 第四句結束。', 'en 目標照舊');
 });
 
-// 一段 html 裡的 <a i=k>…</a> 是不是都成對、不巢狀
 const pairsOk = (s) => {
   let open = false;
   for (const m of s.matchAll(/<a i=\d+>|<\/a>/g)) {
@@ -127,29 +123,24 @@ const joined = (p) => p.map((x) => x.text + x.sep).join('');
 
 test('行內重排 splitHtmlForPlamo：不超過上限原樣一片；超過時不從 <a i=k>…</a> 裡面切（連結文字裡的句點、問號、空白都不是切點），每片標籤成對、所有字都在', () => {
   assert.deepEqual(splitHtmlForPlamo('<a i=1>x</a> y', 400), [{ text: '<a i=1>x</a> y', sep: '' }]);
-  // 連結文字裡有句末標點：照純文字的切法會切在標籤裡面，這裡不會
   const a = `${'Word '.repeat(12)}<a i=1>Dr. Smith</a> met <a i=2>What?</a> and <a i=3>あ。い</a> again. ${'More words here. '.repeat(6)}End`;
   assert.ok(!splitForPlamo(a, 100).every((x) => pairsOk(x.text)), '前提：照純文字切會切壞（這條測試才有意義）');
   const p = splitHtmlForPlamo(a, 100);
   assert.ok(p.length > 1);
   assert.ok(p.every((x) => x.text.length <= 100 && pairsOk(x.text)));
   assert.equal(joined(p), a);
-  // 沒有句末標點的長句：只在標籤外的空白切，不切在連結文字的空白
   const soft = `${'a'.repeat(70)} <a i=1>${'b '.repeat(20)}</a> ${'c'.repeat(70)}`;
   const q = splitHtmlForPlamo(soft, 100);
   assert.deepEqual(q.map((x) => x.text), ['a'.repeat(70), `<a i=1>${'b '.repeat(20)}</a>`, 'c'.repeat(70)]);
   assert.equal(joined(q), soft);
-  // 連結文字裡有 <br>：整對不切開
   const br = `${'あ'.repeat(60)}。<a i=1>first<br>second</a>${'い'.repeat(60)}。${'う'.repeat(30)}`;
   const r = splitHtmlForPlamo(br, 100);
   assert.ok(r.length > 1 && r.every((x) => pairsOk(x.text)));
   assert.ok(r.some((x) => x.text.includes('<a i=1>first<br>second</a>')));
   assert.equal(joined(r), br);
-  // 標籤外的 <br>：不會被切成兩半、不會消失
   const br2 = `${'あ'.repeat(60)}。<br>${'い'.repeat(60)}。`;
   const s = splitHtmlForPlamo(br2, 100);
   assert.deepEqual(s.map((x) => x.text), [`${'あ'.repeat(60)}。`, `<br>${'い'.repeat(60)}。`]);
-  // 代理對照舊不切開
   const emoji = `${'a'.repeat(99)}😀${'b'.repeat(20)}`;
   assert.equal(splitHtmlForPlamo(emoji, 100)[0].text.length, 99);
   assert.equal(joined(splitHtmlForPlamo(emoji, 100)), emoji);
@@ -160,7 +151,6 @@ const TEAPOT_EU = 'When European potteries in Holland, Germany, and England bega
 
 test('B18a splitHtmlForPlamo：像引用編號的連結緊接在句末標點後面 → 算句尾（切在引用之後、引用跟著前一句）；連續引用串起來；一般連結、數字連結、引號後的引用照舊', () => {
   const max = 400;
-  // 1) Teapot 實際字串：切在 designs.[17] 之後，不再從 second half 中間切
   const tea = toHtml(TEAPOT_EU);
   assert.equal(tea.length, 433, '前提：toHtml 後 433 字');
   const t1 = splitHtmlForPlamo(tea, max);
@@ -168,32 +158,26 @@ test('B18a splitHtmlForPlamo：像引用編號的連結緊接在句末標點後�
   assert.ok(t1[0].text.endsWith('designs.<a i=2>[17]</a>'), t1[0].text.slice(-40));
   assert.ok(t1[1].text.startsWith('However'), t1[1].text.slice(0, 40));
   assert.equal(joined(t1), tea, '接回去和原文逐字相同');
-  // 2) 連續引用：切點在最後一個引用之後
   const pre = 'Plain words go here ';
   const two = `${pre}they imitated designs.<a i=2>[17]</a><a i=3>[18]</a> However ${'more words follow on '.repeat(5)}end`;
   const t2 = splitHtmlForPlamo(two, 100);
   assert.ok(t2[0].text.endsWith('designs.<a i=2>[17]</a><a i=3>[18]</a>'), JSON.stringify(t2.map((x) => x.text)));
   assert.ok(t2[1].text.startsWith('However'), JSON.stringify(t2.map((x) => x.text)));
   assert.equal(joined(t2), two);
-  // 3) 日文：句號後接一般連結 → 照舊切在連結前面（連結不被扯到前一片）
   const ja = `${'あ'.repeat(90)}。<a i=1>徳川家康</a>は${'い'.repeat(30)}。`;
   const t3 = splitHtmlForPlamo(ja, 100);
   assert.deepEqual(t3.map((x) => x.text), [`${'あ'.repeat(90)}。`, `<a i=1>徳川家康</a>は${'い'.repeat(30)}。`]);
-  // 4) 日文引用：句號後接 [3] → 切在 [3]</a> 之後
   const jaCite = `${'あ'.repeat(80)}である。<a i=1>[3]</a>次の文${'う'.repeat(30)}。`;
   const t4 = splitHtmlForPlamo(jaCite, 100);
   assert.deepEqual(t4.map((x) => x.text), [`${'あ'.repeat(80)}である。<a i=1>[3]</a>`, `次の文${'う'.repeat(30)}。`]);
-  // 5) see vol.12：連結文字 12 不像引用編號 → 不新增切點（和舊遮法一樣）
   const vol = `${'Some words here '.repeat(4)}see vol.<a i=1>12</a> of the series and ${'other words '.repeat(6)}end`;
   const t5 = splitHtmlForPlamo(vol, 100);
   assert.deepEqual(t5, splitHtmlForPlamo(vol, 100, { citeAsEnd: false }));
   assert.ok(!t5.some((x) => x.text.endsWith('<a i=1>12</a>')), JSON.stringify(t5.map((x) => x.text)));
-  // 7) 這次不涵蓋：句號和引用之間夾右引號 → 照舊不在引用後面切
   const quote = `${pre}they imitated "designs."<a i=2>[17]</a> However ${'more words follow on '.repeat(5)}end`;
   const t7 = splitHtmlForPlamo(quote, 100);
   assert.deepEqual(t7, splitHtmlForPlamo(quote, 100, { citeAsEnd: false }));
   assert.ok(!t7.some((x) => x.text.endsWith('[17]</a>')), JSON.stringify(t7.map((x) => x.text)));
-  // 8) 舊遮法（只給快取重翻規則用）：Teapot 照舊在 second half 切
   const t8 = splitHtmlForPlamo(tea, max, { citeAsEnd: false });
   assert.equal(t8.length, 2);
   assert.ok(t8[0].text.endsWith('in the second half'), t8[0].text.slice(-40));
@@ -208,12 +192,10 @@ test('行內重排 splitHtmlForPlamo：只能硬切、切點落在標籤、<br>�
   assert.deepEqual(texts(`${'a'.repeat(97)}&amp;${'b'.repeat(50)}`), ['a'.repeat(97), `&amp;${'b'.repeat(50)}`], '不切開 &amp;');
   assert.deepEqual(texts(`${'あ'.repeat(98)}<br>${'い'.repeat(50)}`), ['あ'.repeat(98), `<br>${'い'.repeat(50)}`], '不切開 <br>');
   assert.deepEqual(texts(`${'a'.repeat(96)}&#x1F600;${'b'.repeat(50)}`), ['a'.repeat(96), `&#x1F600;${'b'.repeat(50)}`], '不切開數字實體');
-  // 單一連結比上限長：它自己一片（超過上限），前後照常切；後面的空白當 sep
   const big = `<a i=1>${'z'.repeat(150)}</a>`;
   assert.deepEqual(splitHtmlForPlamo(`${big} tail. More.`, 100), [{ text: big, sep: ' ' }, { text: 'tail. More.', sep: '' }]);
   const mid = `${'あ'.repeat(90)}${big}${'い'.repeat(90)}`;
   assert.deepEqual(texts(mid), ['あ'.repeat(90), big, 'い'.repeat(90)]);
-  // 沒有空白的長段落、切點剛好落在短連結裡：只有那個切點往前退，其餘照樣切成不超過上限的片（不會整段一次送）
   const long = `${'字'.repeat(395)}<a i=1>乙</a>${'文'.repeat(2000)}`;
   const p = splitHtmlForPlamo(long, 400);
   assert.equal(joined(p), long);
@@ -228,7 +210,6 @@ test('修訂 8 詞彙表指紋：使用者詞彙表改了就不同；預設相�
   assert.equal(glossaryFingerprint(defaultConfig()), a);
   const b = glossaryFingerprint(deepMerge(defaultConfig(), { live: { plamoGlossary: [{ source: 'エイム', target: '瞄準' }] } }));
   assert.notEqual(a, b);
-  // 決策 a：非直播功能只套使用者詞彙表 → 指紋只算使用者詞彙表（內建詞彙表改版不影響這些功能的快取）
   const userOnly = (list) => require('node:crypto').createHash('sha256').update(JSON.stringify({ user: list.map((g) => [g.source, g.target]) })).digest('hex').slice(0, 16);
   assert.equal(a, userOnly([]));
   assert.equal(b, userOnly([{ source: 'エイム', target: '瞄準' }]));
@@ -245,7 +226,6 @@ test('對外錯誤：PLaMo 的代碼都有 HTTP 狀態（缺檔／載入失敗�
 });
 
 // ---------------------------------------------------------------------------
-// 整條路（假 llama-server）
 // ---------------------------------------------------------------------------
 
 function setup(t, { env = {}, cfgPatch = {}, avail = { serverFound: true, modelFound: true }, limits = {}, hostLimits = {} } = {}) {
@@ -272,7 +252,7 @@ test('修訂 5 載入中的請求等就緒：行程還沒載入時開始的請�
   s.host.sync('startup');
   assert.equal(s.manager.getStatus().state, 'loading');
   const sess = s.tr.begin({ caller: 'webpage', timeoutMs: 10000 });
-  const r = await sess.translate('コンニチハ', { targetLang: 'zh-TW' });   // 片假名：假替身的回聲譯文不會被譯文檢查判壞
+  const r = await sess.translate('コンニチハ', { targetLang: 'zh-TW' });
   sess.end();
   assert.equal(r.dst, '譯:コンニチハ');
   const m = setup(t, { avail: { serverFound: true, modelFound: false } });
@@ -285,7 +265,6 @@ test('修訂 5 載入中的請求等就緒：行程還沒載入時開始的請�
 test('修訂 4 長文字先切句再分段送：每段不超過呼叫端上限、n_predict 依長度；後一段帶前一段當上下文；譯文照原文的換行接回', async (t) => {
   const s = setup(t);
   s.host.sync('startup');
-  // 片假名：平假名的話假替身的回聲譯文會被譯文檢查判成殘留平假名（這則測切片）
   const text = `${'ア'.repeat(300)}。\n${'イ'.repeat(300)}。`;
   const sess = s.tr.begin({ caller: 'webpage', timeoutMs: 10000 });
   const r = await sess.translate(text, { targetLang: 'zh-TW' });
@@ -326,7 +305,6 @@ test('修訂 3 整個請求的期限：begin 的 timeoutMs 涵蓋等就緒＋排
   assert.equal(await p, 'CANCELLED');
   s2.end();
   assert.equal(s.host.status().inUse, false);
-  // 全部改回 Claude 後 end() → touch → 倒數
   s.cfg.current = deepMerge(s.cfg.current, { models: { webpage: 'haiku' } });
   const s3 = s.tr.begin({ caller: 'webpage', timeoutMs: 10000 });
   await s3.translate('ok', { targetLang: 'zh-TW' }).catch(() => {});
@@ -367,7 +345,6 @@ test('決策 a：「My boss said…」走網頁、反白、輸入框都不套 bo
 // 行內重排（html 模式；plans/imt-lite-plamo-inline.md）
 // ---------------------------------------------------------------------------
 
-// 提示裡最後一段 input（這一次要翻的原文）
 const lastInputOf = (prompt) => {
   const k = '<|plamo:tag|>input<|plamo:msg|>';
   const rest = prompt.slice(prompt.lastIndexOf(k) + k.length);
@@ -410,7 +387,6 @@ test('行內重排 html 模式的詞彙表：比對用去掉標籤、解開實�
   assert.ok(!plain.includes('美國電話電報') && plain.includes('<|plamo:index|>br<|plamo:item|>不該出現'), '純文字模式照舊');
 });
 
-// 假的推論層：infer 回 reply(那一片原文, 第幾片)
 function fakeTranslator(reply, max = 60) {
   const seen = [];
   const manager = {
@@ -434,10 +410,8 @@ test('行內重排 html 模式逐片驗標籤：某一片譯文的 <a i=k> 編�
   assert.equal(await codeOf(bad.run(html, { html: true })), 'PLAMO_TAGS');
   assert.equal(bad.seen.length, 1, '第一片不合格就停，不再送下一片');
   assert.equal(isFatal({ code: 'PLAMO_TAGS' }), false);
-  // 每片各自合格（片內調換先後可以）→ 照常接回
   const ok = fakeTranslator((x) => x);
   assert.equal((await ok.run(html, { html: true })).dst, html);
-  // 不帶 html：同樣的輸出照舊原樣回（純文字、marks 路徑不受影響）
   const plain = fakeTranslator(swap);
   assert.equal((await plain.run(html, {})).dst, swap(`${'あ'.repeat(40)}<a i=1>甲</a>。`) + swap(`${'い'.repeat(40)}<a i=2>乙</a>。`));
 });
@@ -472,7 +446,6 @@ test('行內重排 html 模式：上一個 <a> 還沒關就開下一個 → 先�
 });
 
 // ---- 0.16.12 角括號〈〉（plans/yakuru-backlog-batch4.md 問題 1）----
-// 英文維基 Matcha「In Japan, illustrations of "matcha jars"…」：原文（⟦k⟧ 寫法）與真機重放（PLaMo 2B、溫度 0）的三片原始輸出
 const MATCHA_SRC = 'In Japan, illustrations of "⟦1⟧matcha jars⟦/1⟧" (⟦2⟧抹茶壺⟦/2⟧, in this case referring to ⟦3⟧tea caddies⟦/3⟧) appear in the ⟦4⟧Kundaikan sōchōki⟦/4⟧ (⟦5⟧君台観左右帳記⟦/5⟧, literally "Record of Appraising Objects for the Lord’s Viewing Stand"), a ⟦6⟧Muromachi-period⟦/6⟧ manual on art connoisseurship and interior decoration compiled by the art connoisseurs ⟦7⟧Nōami⟦/7⟧ and ⟦8⟧Sōami⟦/8⟧ for the shogun ⟦9⟧Ashikaga Yoshimasa⟦/9⟧. The "Nōami-bon" (1476)⟦10⟧[36]⟦/10⟧ and "Sōami-bon" (1511)⟦11⟧[34]⟦/11⟧⟦12⟧: 314⟦/12⟧ versions of this text both include such illustrations, indicating that the term matcha (⟦13⟧抹茶⟦/13⟧) was already in use in the late 15th century. Furthermore, in the oldest surviving manuscript of the Sōami-bon, the "⟦14⟧Tōhoku University⟦/14⟧ manuscript" (dated to 1559, the second year of ⟦15⟧Eiroku⟦/15⟧), the characters ⟦16⟧抹茶⟦/16⟧ are glossed with the phonetic reading "Surichatsubo" (⟦17⟧スリチヤツホ⟦/17⟧), indicating that the word may originally have been pronounced suricha rather than matcha.⟦18⟧[37]⟦/18⟧';
 const MATCHA_RAW = [
   '在日本，〈<a i=1>抹茶壺</a>〉（〈<a i=2>抹茶壺</a>，在此指〈<a i=3>茶壺</a>）的插圖出現在〈<a i=4>君台觀左右帳記</a>（〈<a i=5>君台觀左右帳記</a>，字面意思為「供君王觀賞之物品評鑑記」）中，這是一本由藝術鑑賞家〈<a i=7>能阿美</a>等人編撰的〈<a i=6>室町時代</a>藝術鑑賞與室內裝飾手冊，',
@@ -480,7 +453,6 @@ const MATCHA_RAW = [
   '此外，在現存最古老的宗阿美本手稿「〈<a i=14>東北大學</a>手稿」（日期為 1559 年，即〈<a i=15>永祿〉2 年）中，〈<a i=16>抹茶</a>字被註釋為讀音「Surichatsubo」(〈<a i=17>スリチヤツホ</a>)，顯示該詞原先可能發音為 suricha 而非 matcha。<a i=18>[37]</a>',
 ];
 
-// 假推論層：第 n 次呼叫回 replies[n-1]（函式就叫它）；記下每次送進來的原文與上下文
 function histTranslator(replies, max) {
   const calls = [];
   const manager = {
@@ -518,7 +490,6 @@ test('0.16.12 角括號：Matcha 真機三片——連結前落單的〈在整�
     + '⟦8⟧宗阿美⟦/8⟧為將軍⟦9⟧足利義政⟦/9⟧所繪。此文本的「能阿美本」(1476)⟦10⟧[36]⟦/10⟧與「宗阿美本」(1511)⟦11⟧[34]⟦/11⟧⟦12⟧: 314⟦/12⟧版本均包含此類插圖，顯示「抹茶」(⟦13⟧抹茶⟦/13⟧)一詞在 15 世紀末就已在使用。'
     + '此外，在現存最古老的宗阿美本手稿「⟦14⟧東北大學⟦/14⟧手稿」（日期為 1559 年，即〈⟦15⟧永祿⟦/15⟧〉2 年）中，⟦16⟧抹茶⟦/16⟧字被註釋為讀音「Surichatsubo」(⟦17⟧スリチヤツホ⟦/17⟧)，顯示該詞原先可能發音為 suricha 而非 matcha。⟦18⟧[37]⟦/18⟧');
   assert.equal(angles(back), '〈〉〈〉', '只剩兩對');
-  // 上下文：第二片收到的上一片譯文沒有落單的〈（〈抹茶壺〉那一對還在）；第三片同樣
   assert.equal(tr.calls[1].history.length, 1);
   assert.equal(angles(tr.calls[1].history[0].dst), '〈〉');
   assert.ok(tr.calls[1].history[0].dst.includes('〈<a i=1>抹茶壺</a>〉'));

@@ -1,7 +1,5 @@
 'use strict';
 // 腳本 0.15.46：伺服器的腳本相容下限（plans/imt-lite-dist-stage3.md 3a）。
-// 每個請求帶 X-Imt-Script: <VERSION>；功能請求收到 426 SCRIPT_TOO_OLD → 這一頁之後的功能請求不再送出（直接回同一個 426），
-// 各功能照錯誤碼顯示「腳本太舊，請重新整理這一頁；還是一樣就到設定頁更新腳本」。/api/*、查新版照常。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -74,7 +72,6 @@ test('功能請求收到 426 SCRIPT_TOO_OLD：呼叫端照常收到這個回應�
   assert.equal(gate.minVersion(), '0.15.50');
   assert.deepEqual(got, [['first', 426, tooOldBody()]], '原本的回應原樣交給呼叫端');
 
-  // 之後的功能請求：不送出（raw 沒被呼叫），下一個微任務回 426（帶下限版本）
   const later = opts('/translate/webpage/submit', { onload: (r) => got.push(['later', r.status, JSON.parse(r.responseText)]) });
   send(later);
   assert.equal(sent.length, 1, '沒有送出');
@@ -82,7 +79,6 @@ test('功能請求收到 426 SCRIPT_TOO_OLD：呼叫端照常收到這個回應�
   await flush();
   assert.deepEqual(got[1], ['later', 426, { error: { code: 'SCRIPT_TOO_OLD', message: 'script too old', minVersion: '0.15.50' } }]);
 
-  // /api/* 與 /health 照常送（設定、懸浮球面板、健康檢查）
   send(opts('/api/settings', { method: 'GET' }));
   send(opts('/api/settings/quick', { method: 'PATCH' }));
   send(opts('/health', { method: 'GET' }));

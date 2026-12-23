@@ -1,6 +1,4 @@
 'use strict';
-// 輸入框翻譯（第五階段第 2 批）的純邏輯測試：設定白名單與快照、'//' 分割與語言代碼（修訂 13）、
-// 快捷鍵比對、欄位排除、回應驗證與分類、提示文字三語齊全。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -9,14 +7,12 @@ const us = require(path.join(__dirname, '..', 'userscript', 'translate.user.js')
 const config = require('../config');
 
 const parse = (raw, lang = 'en') => us.parseInputText(raw, lang);
-// 只看要翻的文字、前文、語言（寫回範圍另外驗）
 const brief = (raw, lang) => {
   const r = parse(raw, lang);
   return r.ok ? { prefix: r.prefix, text: r.text, targetLang: r.targetLang } : r.reason;
 };
 
 // ---------------------------------------------------------------------------
-// 設定與快照
 // ---------------------------------------------------------------------------
 
 test('常數：路徑、上限、快捷鍵清單與伺服器 config.js 一致；預設開啟、Alt+I、目標英文', () => {
@@ -57,7 +53,6 @@ test('inputSettingsView：known 分得出「伺服器有沒有 input」；逾時
   assert.equal(old.timeoutMs, 45000, '不合法的逾時用預設 30 秒');
 });
 
-// 0.9.5 的 inputBlockOf 讀 triggerSpaces 的寫法（boolOr(x.triggerSpaces, true)）：還開著的舊分頁就是這樣讀共用快照的
 const legacy095TriggerSpaces = (cacheInput) => {
   const x = cacheInput && typeof cacheInput === 'object' ? cacheInput : {};
   return typeof x.triggerSpaces === 'boolean' ? x.triggerSpaces : true;
@@ -76,14 +71,13 @@ test('0.9.6 設定快照：input 區塊固定帶 triggerSpaces:false（不管伺
 test('0.9.6 設定快照給舊讀者：用 0.9.5 的讀法讀 0.9.6 寫出的快照 → triggerSpaces 是 false（舊分頁的三下空白停用）；0.9.6 自己讀回照樣丟掉這個鍵', () => {
   for (const input of [undefined, true, false]) {
     const s = { general: {}, input: { enabled: true, targetLang: 'en', shortcut: 'Alt+I', blockedSites: [], ...(input === undefined ? {} : { triggerSpaces: input }) } };
-    const raw = JSON.stringify(us.settingsCacheFrom(s));   // 寫進 GM 儲存的就是這個字串
+    const raw = JSON.stringify(us.settingsCacheFrom(s));
     assert.equal(legacy095TriggerSpaces(JSON.parse(raw).input), false, `伺服器回 ${input}`);
     const view = us.inputCacheView(raw);
     assert.equal(view.known, true);
     assert.ok(!('triggerSpaces' in view), '0.9.6 的 view 不帶這個鍵');
     assert.deepEqual(us.inputBlockOf(JSON.parse(raw)), { enabled: true, targetLang: 'en', shortcut: 'Alt+I', blockedSites: [] });
   }
-  // 對照：0.9.6 修好之前那種「不帶這個鍵」的快照，舊讀者會讀成 true（這就是要修的情況）
   assert.equal(legacy095TriggerSpaces({ enabled: true, shortcut: 'Alt+I' }), true);
 });
 
@@ -94,16 +88,13 @@ test('inputCacheView：快照（物件或 JSON 字串）讀回＝inputSettingsVi
   const want = { ...us.inputSettingsView(s) };
   assert.deepEqual(us.inputCacheView(cache), want);
   assert.deepEqual(us.inputCacheView(JSON.stringify(cache)), want);
-  // 舊版腳本寫的快照還帶著 triggerSpaces：照樣讀、那個鍵丟掉
   assert.deepEqual(us.inputCacheView({ ...cache, input: { ...cache.input, triggerSpaces: true } }), want);
-  // 舊版腳本寫的快照（沒有 input 鍵）與舊伺服器時寫的快照（input: null）
   const { input: _x, ...oldShape } = cache; // eslint-disable-line no-unused-vars
   for (const bad of [undefined, null, '', 'not json', 42, '[]', { ...cache, schema: 2 }, oldShape, { ...cache, input: null }, JSON.stringify(oldShape)]) {
     const v = us.inputCacheView(bad);
     assert.equal(v.known, false, JSON.stringify(bad));
     assert.equal(v.enabled, true);
   }
-  // 快照不帶通行碼
   const secret = 'f'.repeat(64);
   assert.ok(!JSON.stringify(us.settingsCacheFrom({ token: secret, input: { ...s.input, token: secret } })).includes(secret));
 });
@@ -123,7 +114,6 @@ test('inputSiteReason：關閉 → off；全站停用 → site-disabled；輸入
 });
 
 // ---------------------------------------------------------------------------
-// parseInputText：尾端空白、'//' 分割（修訂 13）、語言代碼（規則 A／B）、長度上限
 // ---------------------------------------------------------------------------
 
 test('parseInputText：尾端的半形空白、Tab、全形空白剝掉；寫回範圍從 0（或 // 的位置）到值的結尾', () => {
@@ -147,9 +137,7 @@ test('parseInputText（//）：只翻最後一個合格的 // 之後、前面保
   assert.deepEqual(brief('前文\u3000//後文'), { prefix: '前文\u3000', text: '後文', targetLang: 'en' }, '全形空白也算');
   assert.equal(brief('前文 //'), 'empty', '// 後面是空的：略過');
   assert.equal(brief('前文 //   '), 'empty');
-  // 前面不是空白：不分割，整段翻
   assert.deepEqual(brief('Hi//你好'), { prefix: '', text: 'Hi//你好', targetLang: 'en' });
-  // 寫回範圍包含 // 本身與尾端空白
   const r = parse('留著 // 換掉   ');
   assert.equal(r.replaceStart, 3);
   assert.equal('留著 // 換掉   '.slice(0, r.replaceStart), '留著 ');
@@ -164,7 +152,6 @@ test('parseInputText（//）：網址不誤判——https://、http://a/b、file
     assert.equal(r.text, raw, `${raw}：整段翻`);
     assert.equal(r.langFromCode, false, `${raw}：不當語言代碼`);
   }
-  // 網址之後再接一個合格的 //：照樣分割
   assert.deepEqual(brief('https://a.com/x // 你好'), { prefix: 'https://a.com/x ', text: '你好', targetLang: 'en' });
 });
 
@@ -182,7 +169,6 @@ test('parseInputText（語言代碼）：「文字 /ja」「/ja 文字」、與 
   assert.deepEqual(brief('hello /cn'), { prefix: '', text: 'hello', targetLang: 'zh-CN' });
   assert.deepEqual(brief('你好\u3000/ja'), { prefix: '', text: '你好', targetLang: 'ja' }, '全形空白也算');
   assert.deepEqual(brief('/ja\n明天見'), { prefix: '', text: '明天見', targetLang: 'ja' }, '代碼後面換行也算');
-  // 不當指令：白名單外、中文名稱、沒有空白隔開、只有代碼
   for (const raw of ['/日文 你好', '你好 /日文', 'I like /me', '/fr bonjour', 'foo/ja', '12/07 會議', 'and/or', '/en/docs', '/ja', 'see /ja-jp']) {
     const r = parse(raw, 'zh-TW');
     if (!r.ok) { assert.fail(`${raw} 應該整段翻`); }
@@ -203,7 +189,6 @@ test('parseInputText：長度上限 2000（UTF-16 長度，看要送的那一段
 });
 
 // ---------------------------------------------------------------------------
-// 快捷鍵、欄位、回應
 // ---------------------------------------------------------------------------
 
 test('matchInputShortcut：看 code 與四個修飾鍵完全相同；off 與不認得的值一律不中', () => {
@@ -290,10 +275,8 @@ test('isEligibleInputMeta（名稱判斷）：name／id／placeholder／aria-lab
     ['aria-label', '留言'], ['placeholder', '輸入訊息']]) {
     assert.equal(ok({ [keyOf[field]]: v }), true, `${field}=${v} 不該被擋`);
   }
-  // 只看前 100 字
   assert.equal(ok({ placeholder: `${'x'.repeat(100)}password` }), true);
   assert.equal(ok({ placeholder: `${'x'.repeat(90)}password` }), false);
-  // 同一個表單裡有同名（name 或 id）的密碼欄
   assert.equal(ok({ samePasswordName: true }), false);
   assert.equal(ok({ samePasswordName: false }), true);
 });

@@ -147,7 +147,6 @@ test('列出、搜尋、修改、刪除；安全與錯誤處理', async (t) => {
 });
 
 // 頁面標題（plans/imt-lite-web-page-title-context.md）：Claude 引擎的短段落 source 多存 pageTitle。
-// 設定頁的快取編輯器認得這個欄位 → 列出時 editable:true、source.pageTitle 原樣，修改照純文字規則
 test('帶 source.pageTitle 的項目：列出時 editable:true、pageTitle 原樣；PUT 修改成功、source 不變', async (t) => {
   const s = await start(t);
   const k = key(10);
@@ -165,7 +164,6 @@ test('帶 source.pageTitle 的項目：列出時 editable:true、pageTitle 原�
   assert.deepEqual(saved.source, source, '原文與標題不變');
   assert.equal((await s.req('PUT', `/api/cache/webpage/${k}`, { headers: s.same, body: { text: '   ' } })).status, 400, '照純文字規則：不能是空白');
   assert.ok(!s.logs.some((l) => l.includes('ちいかわクリニック')), 'log 不寫標題');
-  // 搜尋標題的片段找得到這筆（cache.js list 也比對 source.pageTitle）
   const found = await s.req('GET', `/api/cache/webpage?q=${encodeURIComponent('クリニック')}`, { headers: s.same });
   assert.equal(found.status, 200, found.text);
   assert.deepEqual(found.json.entries.map((x) => x.key), [k]);

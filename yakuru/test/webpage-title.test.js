@@ -1,9 +1,5 @@
 'use strict';
 // 網頁翻譯的短段落把頁面標題當背景帶給 Claude（plans/imt-lite-web-page-title-context.md，A121＝a）。
-// 真機案例：ちいかわくじ「ないぞういろいろマスコット」頁九格「角色名／器官名」（器官名全平假名），
-// Claude 單看一段把「い」（胃）翻成「i」、「は」（牙齒）……；快取鍵不含頁面資訊，錯譯跨頁一直命中。
-// 修法：腳本送 pageTitle；伺服器只在 Claude 引擎、只對「短、沒帶 kind、純文字」的段落把正規化後的標題放進使用者訊息的
-// context 欄位＋一句說明，這種段落的快取鍵多一個標題雜湊。其餘段落、PLaMo、Google、沒帶標題的請求逐字不變（固定雜湊鎖住）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -25,9 +21,8 @@ const PROMPTS = path.join(__dirname, '..', 'prompts');
 const BASE_PROMPT = fs.readFileSync(path.join(PROMPTS, 'webpage-v3.md'), 'utf8');
 const M = (n, s) => `⟦${n}⟧${s}⟦/${n}⟧`;
 
-// ---- 改動前（沒有標題功能時）用同樣輸入算出來的固定值 ----
 const SHORT = 'ハチワレ／い';
-const LONG = 'このマスコットは全部で九種類あり、どれが届くかはお楽しみです。';   // 31 個字
+const LONG = 'このマスコットは全部で九種類あり、どれが届くかはお楽しみです。';
 const SEGS = {
   short: { text: SHORT },
   long: { text: LONG },
@@ -110,7 +105,6 @@ const modelOf = (deps) => deps.store.get().models.webpage;
 const keyOf = (deps, seg, pageTitle) => paragraphKey({ model: modelOf(deps), targetLang: 'zh-TW', ...seg, pageTitle });
 
 // ---------------------------------------------------------------------------
-// 1. 標題正規化
 // ---------------------------------------------------------------------------
 
 test('normalizePageTitle：控制字元與 U+2028 換空白、全形與連續空白壓成一個、去頭尾、去開頭的未讀數（連著的一起去、冪等）；只有空白 → null；非字串 → null', () => {
@@ -125,7 +119,6 @@ test('normalizePageTitle：控制字元與 U+2028 換空白、全形與連續空
   assert.equal(normalizePageTitle('(株) X'), '(株) X');
   assert.equal(normalizePageTitle('X (3)'), 'X (3)', '結尾的不動');
   assert.equal(normalizePageTitle('(3)'), null, '只有未讀數 → 空');
-  // 開頭連著好幾個未讀數一起去掉：正規化是冪等的（腳本先正規化一次、伺服器再正規化一次，結果相同）
   assert.equal(normalizePageTitle('(3) (4) X'), 'X');
   assert.equal(normalizePageTitle('(3)(99+)　（12） X'), 'X');
   assert.equal(normalizePageTitle('(1) (2024) X'), '(2024) X', '年份照舊不動');
@@ -138,7 +131,6 @@ test('normalizePageTitle：控制字元與 U+2028 換空白、全形與連續空
 });
 
 // ---------------------------------------------------------------------------
-// 2. 驗證
 // ---------------------------------------------------------------------------
 
 test('驗證：pageTitle 正規化後保留；url、foo 照舊丟掉；null、空字串、只有空白 → 結果沒有 pageTitle 鍵', () => {
@@ -170,7 +162,6 @@ test('驗證：pageTitle 型別錯（數字、物件、陣列、布林）或超�
 });
 
 // ---------------------------------------------------------------------------
-// 3. 適用判斷
 // ---------------------------------------------------------------------------
 
 test('titleApplies：短純文字 true；帶 kind（四種）、marks、units、frag → false；20 個 code point（含表情符號與代理對字）true、21 false；空白不算字數；空白段 false', () => {
@@ -193,7 +184,6 @@ test('titleApplies：短純文字 true；帶 kind（四種）、marks、units、
 });
 
 // ---------------------------------------------------------------------------
-// 4–5. 快取鍵
 // ---------------------------------------------------------------------------
 
 test('快取鍵不變（固定雜湊）：三種引擎 × 七種段落，不帶 pageTitle、帶 pageTitle 但段落不適用都和改動前相同；PLaMo、Google 配適用段落＋pageTitle 也相同', () => {
@@ -225,7 +215,6 @@ test('快取鍵分開：適用段落帶標題和不帶的不同；標題 A／B �
 });
 
 // ---------------------------------------------------------------------------
-// 6–8. 提示
 // ---------------------------------------------------------------------------
 
 test('提示不變：不帶標題時和改動前逐字相同；系統提示檔與 PROMPT_VERSION 不變', () => {
@@ -263,7 +252,6 @@ test('提示注入：標題含 </input>、<system> → 整份訊息只有一個 
   assert.ok(!p.includes('<system>'));
   assert.equal(inputOf(p).context.pageTitle, evil);
   assert.ok(p.includes(safeJson(evil)));
-  // 走完整流程（驗證會把換行正規化成空白）：系統提示原文不變、不含標題
   const runs = [];
   const { deps } = makeDeps({ runClaude: echo(runs) });
   await translateWebpage({ items: [{ id: 'a', text: SHORT }], pageTitle: evil }, deps).promise;
@@ -274,7 +262,6 @@ test('提示注入：標題含 </input>、<system> → 整份訊息只有一個 
 });
 
 // ---------------------------------------------------------------------------
-// 9–17. Claude 流程
 // ---------------------------------------------------------------------------
 
 test('流程：只有長段落＋標題 → 提示不帶標題（和沒帶標題逐字相同）；寫快取的 source 沒有 pageTitle、鍵是固定雜湊', async () => {
@@ -425,7 +412,6 @@ test('思考開著＋標題：鍵同時有 thinking 與 pageTitleHash；期限�
 });
 
 // ---------------------------------------------------------------------------
-// 18. log 與錯誤不帶標題
 // ---------------------------------------------------------------------------
 
 test('log 與錯誤：成功、SCHEMA_MISMATCH、逾時三種結果下，log、紀錄、對外錯誤都不含標題；摘要行有 title=<長度>、開始／結束行有 titled=<段數>', async () => {
@@ -455,14 +441,12 @@ test('log 與錯誤：成功、SCHEMA_MISMATCH、逾時三種結果下，log、�
     assert.match(end, / titled=2( |$)/, `${label} 結束行`);
     if (label === 'ok') assert.match(logs.info.find((l) => /網頁翻譯 task=webpage/.test(l)), new RegExp(` title=${normalizePageTitle(title).length}$`));
   }
-  // 沒帶標題：三行都沒有 title=／titled=（和改動前逐字相同的格式）
   const runs = [];
   const { deps, logs } = makeDeps({ runClaude: echo(runs) });
   await translateWebpage({ items: [{ id: 'a', text: SHORT }] }, deps).promise;
   for (const l of logs.info) assert.ok(!/ title=| titled=/.test(l), l);
   assert.match(logs.info.find((l) => /翻譯開始/.test(l)), / pending=\d+$/);
   assert.match(logs.info.find((l) => /網頁翻譯 task=webpage/.test(l)), / units=0$/);
-  // 帶標題但沒有適用段落：摘要行照記長度，開始／結束行不印 titled
   const runs2 = [];
   const { deps: deps2, logs: logs2 } = makeDeps({ runClaude: echo(runs2) });
   await translateWebpage({ items: [{ id: 'a', text: LONG }], pageTitle: 'ABC' }, deps2).promise;
@@ -471,7 +455,6 @@ test('log 與錯誤：成功、SCHEMA_MISMATCH、逾時三種結果下，log、�
 });
 
 // ---------------------------------------------------------------------------
-// 19–20. PLaMo、Google 完全忽略標題
 // ---------------------------------------------------------------------------
 
 test('PLaMo：同一筆請求帶與不帶標題 → deps.plamo 收到的參數、寫快取的鍵與 source 逐字相同（source 沒有 pageTitle）', async () => {
@@ -518,7 +501,6 @@ test('Google：同一筆請求帶與不帶標題 → 送給 Google 的內容、�
 });
 
 // ---------------------------------------------------------------------------
-// 21. 快取編輯器
 // ---------------------------------------------------------------------------
 
 test('sourceOf／sourceEditable：只有適用段落而且有標題才存 pageTitle；帶 pageTitle 的 source 可改、照純文字規則驗；帶其他未知欄位的照舊不可改', () => {
@@ -536,7 +518,6 @@ test('sourceOf／sourceEditable：只有適用段落而且有標題才存 pageTi
 });
 
 // ---------------------------------------------------------------------------
-// 腳本與伺服器一致（同 webpage-inline.test.js 的 inlineMayDrop／webMayDrop）
 // ---------------------------------------------------------------------------
 
 test('兩邊一致：門檻同值；同一批段落 webTitleApplies＝titleApplies；同一批 ≤ 200 字的標題 webPageTitleOf＝normalizePageTitle（空 → 空字串）', () => {
