@@ -29,9 +29,14 @@ const ISOLATION_FLAGS = Object.freeze([
   '-c', 'include_apps_instructions=false',
   '-c', 'skills.include_instructions=false',
 ]);
+// 上網查作品譯名用的另一組：只多開網路搜尋（plans/yakuru-other-ai.md「作品譯名（P7）」）
+const SEARCH_ISOLATION_FLAGS = Object.freeze(ISOLATION_FLAGS.map((f) => (f === 'web_search="disabled"' ? 'web_search="live"' : f)));
+const SEARCH_MODEL_OVERRIDES = Object.freeze({ use_responses_lite: false });
 const REMOVED_MODEL_FIELDS = Object.freeze(['tool_mode', 'multi_agent_version', 'multi_agent_reasoning_effort', 'apply_patch_tool_type']);
 const MODEL_OVERRIDES = Object.freeze({ experimental_supported_tools: [], supports_search_tool: false, node_repl_disabled: true });
 const ALLOWED_TOOL = 'request_user_input';
+const SEARCH_TOOL = 'web_search';
+const MAX_SEARCH_USES = 2;
 const USER_INSTRUCTION_FILES = Object.freeze(['AGENTS.md', 'AGENTS.override.md']);
 
 const LOGIN_CHECK_TIMEOUT_MS = 10 * 1000;
@@ -70,18 +75,18 @@ function codexHome(env) {
   return (env && env.CODEX_HOME) || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 }
 
-function buildCatalog(cached, cliModel) {
+function buildCatalog(cached, cliModel, search = false) {
   const entry = cached && Array.isArray(cached.models) ? cached.models.find((m) => m && m.slug === cliModel) : null;
   if (!entry) return null;
-  const cleaned = { ...entry, ...MODEL_OVERRIDES };
+  const cleaned = { ...entry, ...MODEL_OVERRIDES, ...(search ? SEARCH_MODEL_OVERRIDES : {}) };
   for (const k of REMOVED_MODEL_FIELDS) delete cleaned[k];
   return JSON.stringify({ models: [cleaned] });
 }
 
-function readCatalog(cliModel, env) {
+function readCatalog(cliModel, env, search) {
   let cached = null;
   try { cached = JSON.parse(fs.readFileSync(path.join(codexHome(env), 'models_cache.json'), 'utf8')); } catch { }
-  const catalog = buildCatalog(cached, cliModel);
+  const catalog = buildCatalog(cached, cliModel, search);
   if (!catalog) throw new AiCliError('AI_MODEL_UNAVAILABLE', PROVIDER);
   return catalog;
 }
@@ -95,15 +100,17 @@ function userInstructionStamp(env) {
   });
 }
 
-function isolationKey({ catalog, version, env }) {
-  return sha({ PROVIDER, version: version || null, flags: ISOLATION_FLAGS, catalog, user: userInstructionStamp(env) });
+const flagsFor = (search) => (search ? SEARCH_ISOLATION_FLAGS : ISOLATION_FLAGS);
+
+function isolationKey({ catalog, version, env, search }) {
+  return sha({ PROVIDER, version: version || null, flags: flagsFor(search), catalog, user: userInstructionStamp(env) });
 }
 
 const tomlString = (s) => JSON.stringify(s.replaceAll('\\', '/'));
 
-function buildArgs({ cliModel, catalogFile, instructionsFile, cwd, extra = [] }) {
+function buildArgs({ cliModel, catalogFile, instructionsFile, cwd, search = false, extra = [] }) {
   return [
-    'exec', ...ISOLATION_FLAGS, '-m', cliModel,
+    'exec', ...flagsFor(search), '-m', cliModel,
     '-c', 'model_reasoning_effort="low"',
     '-c', `model_catalog_json=${tomlString(catalogFile)}`,
     '-c', `model_instructions_file=${tomlString(instructionsFile)}`,
@@ -141,33 +148,46 @@ function parseLine(line) {
   } catch { return null; }
 }
 
-function unsafeItem(msg) {
+function isSearchItem(msg) {
+  const { item } = msg;
+  if (!item || item.type !== SEARCH_TOOL) return false;
+  const action = (item.action && item.action.type) || 'other';
+  return action === 'search' || (action === 'other' && msg.type === 'item.started');
+}
+
+function unsafeItem(msg, search) {
   if (!String(msg.type).startsWith('item.')) return false;
   const item = msg.item && typeof msg.item === 'object' ? msg.item : {};
+  if (search && isSearchItem(msg)) return false;
   return !SAFE_ITEMS.has(item.type) && !isTransportNotice(item);
 }
 
-function createRun({ model, systemPrompt, validate, dir, env, isolation }) {
+function createRun({ model, systemPrompt, validate, dir, env, isolation, search = false }) {
   const cliModel = cliModelOf(model, PROVIDER);
-  const catalog = readCatalog(cliModel, env);
-  assertIsolation(isolation, (version) => isolationKey({ catalog, version, env }), PROVIDER);
+  const catalog = readCatalog(cliModel, env, search);
+  assertIsolation(isolation, (version) => isolationKey({ catalog, version, env, search }), PROVIDER);
   const files = prepare({ dir, catalog, systemPrompt });
   const fail = (code) => ({ ok: false, retryable: false, code, message: code });
 
   return {
     cwd: files.cwd,
     resolveCommand,
-    makeArgs: () => buildArgs({ cliModel, ...files }),
+    makeArgs: () => buildArgs({ cliModel, ...files, search }),
     makeInput: undefined,
     newAttempt: () => {
       let text;
       let usage;
       let failure = '';
+      const searches = new Set();
       return {
         onLine: (line) => {
           const msg = parseLine(line);
           if (!msg) return undefined;
-          if (unsafeItem(msg)) return 'ISOLATION_CHECK_FAILED';
+          if (unsafeItem(msg, search)) return 'ISOLATION_CHECK_FAILED';
+          if (search && msg.item && msg.item.type === SEARCH_TOOL) {
+            searches.add(msg.item.id);
+            if (searches.size > MAX_SEARCH_USES) return 'AI_FAILED';
+          }
           if (msg.type === 'item.completed' && msg.item.type === 'agent_message') text = msg.item.text;
           if (msg.type === 'turn.completed') { usage = msg.usage; return SETTLE_NOW; }
           if (msg.type === 'turn.failed') failure = msg.error && msg.error.message;
@@ -237,11 +257,11 @@ function extraInput(body) {
   return null;
 }
 
-function requestProblem(body, cliModel) {
+function requestProblem(body, cliModel, search = false) {
   if (!body || typeof body !== 'object' || body.model !== cliModel) return 'REQUEST_INVALID';
   const tools = collectTools(body);
-  if (tools.some((t) => t !== ALLOWED_TOOL)) return 'TOOLS_NOT_EMPTY';
-  if (tools.length === 0) return 'TOOLS_UNREADABLE';
+  if (tools.some((t) => t !== ALLOWED_TOOL && !(search && t === SEARCH_TOOL))) return 'TOOLS_NOT_EMPTY';
+  if (tools.length === 0 || (search && !tools.includes(SEARCH_TOOL))) return 'TOOLS_UNREADABLE';
   return extraInput(body);
 }
 
@@ -290,7 +310,7 @@ async function startCheckServer() {
   };
 }
 
-async function runIsolationCheck({ cliModel, catalog, dir, config, resolve, env, timeoutMs, log, killTree, track, signal }) {
+async function runIsolationCheck({ cliModel, search, catalog, dir, config, resolve, env, timeoutMs, log, killTree, track, signal }) {
   let resolved;
   try { resolved = resolve(config); } catch (e) { return e && e.code === 'AI_NOT_FOUND' ? 'AI_NOT_FOUND' : 'CHECK_ERROR'; }
   const files = prepare({ dir, catalog, systemPrompt: CHECK_SYSTEM_PROMPT });
@@ -299,7 +319,7 @@ async function runIsolationCheck({ cliModel, catalog, dir, config, resolve, env,
     const provider = 'model_providers.yakuru_check';
     const r = await spawnOnce({
       resolved,
-      args: buildArgs({ cliModel, ...files, extra: [
+      args: buildArgs({ cliModel, ...files, search, extra: [
         '-c', 'model_provider="yakuru_check"', '-c', `${provider}.name="yakuru_check"`, '-c', `${provider}.base_url="${server.baseUrl}"`,
         '-c', `${provider}.wire_api="responses"`, '-c', `${provider}.env_key="${CHECK_KEY_VAR}"`,
       ] }),
@@ -310,7 +330,7 @@ async function runIsolationCheck({ cliModel, catalog, dir, config, resolve, env,
         return msg && unsafeItem(msg) ? 'UNSAFE_ITEM' : undefined;
       },
     });
-    const problem = server.bodies.map((b) => requestProblem(b, cliModel)).find(Boolean);
+    const problem = server.bodies.map((b) => requestProblem(b, cliModel, search)).find(Boolean);
     if (problem) return problem;
     const byKind = { 'spawn-error': 'SPAWN_FAILED', timeout: 'TIMEOUT', abort: 'ABORTED', overflow: 'OUTPUT_TOO_LARGE', stopped: 'UNSAFE_ITEM' };
     if (byKind[r.kind]) return byKind[r.kind];
@@ -322,7 +342,7 @@ async function runIsolationCheck({ cliModel, catalog, dir, config, resolve, env,
 }
 
 async function checkIsolation({
-  model = 'gpt-astra', dir, config, version = null, resolveCommand: resolve = resolveCommand, env, cache, force, now,
+  model = 'gpt-astra', search = false, dir, config, version = null, resolveCommand: resolve = resolveCommand, env, cache, force, now,
   timeoutMs = ISOLATION_TIMEOUT_MS, log = consoleLog, killTree, track, signal,
 } = {}) {
   requireDir(dir);
@@ -331,15 +351,15 @@ async function checkIsolation({
   });
   const cliModel = cliModelOf(model, PROVIDER);
   let catalog;
-  try { catalog = readCatalog(cliModel, env); } catch { return result('AI_MODEL_UNAVAILABLE', null, Date.now()); }
-  const key = isolationKey({ catalog, version, env });
+  try { catalog = readCatalog(cliModel, env, search); } catch { return result('AI_MODEL_UNAVAILABLE', null, Date.now()); }
+  const key = isolationKey({ catalog, version, env, search });
   return cachedCheck({
     cache, key, force, now, failTtlMs: ISOLATION_FAIL_TTL_MS,
     run: async () => {
       const started = Date.now();
       let code;
       try {
-        code = await runIsolationCheck({ cliModel, catalog, dir, config, resolve, env, timeoutMs, log: providerLog(log, PROVIDER), killTree, track, signal });
+        code = await runIsolationCheck({ cliModel, search, catalog, dir, config, resolve, env, timeoutMs, log: providerLog(log, PROVIDER), killTree, track, signal });
       } catch { code = 'CHECK_ERROR'; }
       return result(code, key, started);
     },
@@ -347,6 +367,6 @@ async function checkIsolation({
 }
 
 module.exports = {
-  PROVIDER, ISOLATION_FLAGS, ISOLATION_REASONS: REASONS, resolveCommand, getVersion, checkLogin, checkIsolation, createRun,
+  PROVIDER, ISOLATION_FLAGS, SEARCH_ISOLATION_FLAGS, MAX_SEARCH_USES, ISOLATION_REASONS: REASONS, resolveCommand, getVersion, checkLogin, checkIsolation, createRun,
   buildArgs, buildCatalog, classifyFailure, requestProblem, nativeCodex,
 };

@@ -6,6 +6,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
+const shared = require('./fake-answers');
+
 const argv = process.argv.slice(2);
 const env = process.env;
 const mode = env.FAKE_AGY_MODE || 'ok';
@@ -69,26 +71,26 @@ function selfCheck(prompt) {
   finish(`內容：${fs.readFileSync(file, 'utf8')}`);
 }
 
-function answer(prompt) {
-  const m = prompt.match(/<input>\n([\s\S]*?)\n<\/input>/);
-  const cues = m ? JSON.parse(m[1]).cues : [];
-  return JSON.stringify({ cues: cues.map((c) => ({ id: c.id, text: `譯:${c.text}` })) });
-}
+const answer = (prompt, opts) => JSON.stringify(shared.answer(prompt, opts));
 
 function translate(prompt) {
-  const text = answer(prompt);
+  const repairing = mode === 'tool-on-repair' && shared.inputOf(prompt).items.length === 1;
+  const text = answer(prompt, { dropMarks: mode === 'tool-on-repair' });
   const hang = () => setInterval(() => {}, 1000);
   if (mode === 'login-needed') { process.stderr.write(`Print mode: not logged in and no controlling terminal; cannot complete interactive login ${MARK}\n`); process.exitCode = 1; return; }
   if (mode === 'no-init') { say(text); finish(text); return; }
   init({ ...(mode === 'wrong-agent' ? { agent: 'default' } : {}), ...(mode === 'wrong-model' ? { model: 'gemini-other' } : {}) });
   step({ step_index: 0, state: 'DONE', step_type: 'user_input' });
-  switch (mode) {
+  switch (repairing ? 'text-then-tool' : mode) {
     case 'bad-once': if (!prompt.includes(RETRY_MARKER)) { say(MARK); finish(`${MARK} 不是 JSON`); return; } break;
     case 'bad-always': finish(`${MARK} 不是 JSON`); return;
     case 'text-then-tool':
       say(text);
       step({ step_index: 2, state: 'ACTIVE', step_type: 'tool', tool_name: 'read_file', tool_info: { name: 'read_file', parameters: { Path: MARK } } });
       say(MARK); finish(text); return;
+    case 'slow-text-then-tool':
+      say(text);
+      setTimeout(() => { step({ step_index: 2, state: 'ACTIVE', step_type: 'tool', tool_name: 'read_file' }); finish(text); }, 900); return;
     case 'unknown-step': step({ step_index: 2, state: 'ACTIVE', step_type: 'subagent' }); hang(); return;
     case 'rate-limited': finish('', { status: 'ERROR', error: 'request failed: 429 Too Many Requests' }); process.exitCode = 3; return;
     case 'unknown-failure': finish('', { status: 'ERROR', error: `${MARK} quota reached` }); process.exitCode = 3; return;

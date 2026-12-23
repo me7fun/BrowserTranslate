@@ -301,7 +301,7 @@ const LIVE_LOCAL_KEYS = Object.freeze([...LIVE_LOCAL_PATH_KEYS, 'haasUrl', 'haas
 // sanitizePatch 用它當白名單模板，所以這裡拿掉的欄位 PUT 送來一律是「不認得的欄位」（已退役的 google 例外，見 sanitizePatch）。
 // google（已退役的使用者自填 Google 官方金鑰，plans/imt-lite-google-pa.md）：validateSettings 已經丟掉，這裡再防一次（不回傳舊金鑰）
 function toPublicSettings(config) {
-  const { claude, ...rest } = config; // eslint-disable-line no-unused-vars
+  const { claude, codex, agy, ...rest } = config; // eslint-disable-line no-unused-vars
   const out = clone(rest);
   if (isPlainObject(out.live)) for (const k of LIVE_LOCAL_KEYS) delete out.live[k];
   delete out.google;
@@ -1120,6 +1120,8 @@ module.exports = {
   AI_DEFAULT_MODEL,
   AI_DISABLED_MODEL,
   providerOfModel,
+  aiProviderOf,
+  aiAccepted,
   aiTaskState,
   TARGET_LANGS,
   THEMES,

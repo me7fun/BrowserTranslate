@@ -3,8 +3,9 @@
 
 const { runAttempts } = require('./claude');
 const {
-  CLI_MODELS, AI_ERRORS, AiCliError, providerOf, cliEnv, providerLog, consoleLog,
+  CLI_MODELS, AI_ERRORS, AiCliError, aiPublic, providerOf, cliEnv, providerLog, consoleLog,
 } = require('./ai-common');
+const { AI_DISABLED_MODEL } = require('./config');
 const codex = require('./ai-codex');
 const agy = require('./ai-agy');
 
@@ -70,6 +71,16 @@ async function runAiJson(opts) {
   }
 }
 
+const isCliAi = (model) => Object.hasOwn(PROVIDERS, providerOf(model) || '');
+
+// 各功能依模型選呼叫函式。GPT／Gemini 只能走伺服器給的 deps.runAi（它每次都帶通過的自檢）；沒給就擋下（plans/yakuru-other-ai.md「呼叫層」）
+function runnerFor(model, deps, claudeFn) {
+  if (model === AI_DISABLED_MODEL) throw new AiCliError('AI_DISABLED', null);
+  if (deps.runClaude) return deps.runClaude;
+  if (!isCliAi(model)) return claudeFn;
+  return deps.runAi || (async () => { throw new AiCliError('ISOLATION_CHECK_FAILED', providerOf(model)); });
+}
+
 module.exports = {
-  runAiJson, providerOf, CLI_MODELS, AI_ERRORS, AiCliError, PROVIDERS, createRateGate, RATE_LIMIT_COOLDOWN_MS,
+  runAiJson, runnerFor, isCliAi, aiPublic, providerOf, CLI_MODELS, AI_ERRORS, AiCliError, PROVIDERS, createRateGate, RATE_LIMIT_COOLDOWN_MS,
 };

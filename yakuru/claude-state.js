@@ -3,7 +3,7 @@
 //
 //   使用者自己選的 Google（models.<用途>＝'google'、live.engine＝'google'，plans/yakuru-google-all-tasks.md）不算 Claude、也不算備援：
 
-const { ALLOWED_MODELS, PLAMO_MODEL, GOOGLE_MODEL } = require('./config');
+const { ALLOWED_MODELS, PLAMO_MODEL, GOOGLE_MODEL, providerOfModel } = require('./config');
 
 const STATES = Object.freeze(['ok', 'missing', 'not-logged-in', 'unusable']);
 const UNAVAILABLE = new Set(['missing', 'not-logged-in']);
@@ -15,7 +15,7 @@ const PROBE_TIMEOUT_MS = 30000;
 const isClaude = (v) => v === 'claude' || ALLOWED_MODELS.includes(v);
 
 function effectiveEngine(task, configured, state, plamoReady) {
-  if (!isClaude(configured) || !UNAVAILABLE.has(state)) return configured;
+  if (!(isClaude(configured) || providerOfModel(configured)) || !UNAVAILABLE.has(state)) return configured;
   if (task === 'webpage') return GOOGLE_MODEL;
   if (PLAMO_FALLBACK_TASKS.includes(task) && plamoReady === true) return PLAMO_MODEL;
   return configured;
@@ -26,7 +26,7 @@ const defaultLog = { info: (...a) => console.log(...a), warn: (...a) => console.
 
 function createClaudeState({
   probe, initial = null, retryAfterMs = RETRY_AFTER_MS, probeTimeoutMs = PROBE_TIMEOUT_MS,
-  now = Date.now, log = defaultLog, onChange,
+  now = Date.now, log = defaultLog, onChange, name = 'Claude Code',
 } = {}) {
   let state = STATES.includes(initial) ? initial : null;
   let since = now();
@@ -41,7 +41,7 @@ function createClaudeState({
     const prev = state;
     state = next;
     since = now();
-    log.info(`[yakuru] ${ts()} Claude Code 狀態 ${prev || '未確認'} → ${next}（${why}）`);
+    log.info(`[yakuru] ${ts()} ${name} 狀態 ${prev || '未確認'} → ${next}（${why}）`);
     if (typeof onChange === 'function') {
       try { onChange(next, prev); } catch { }
     }
@@ -84,6 +84,7 @@ function createClaudeState({
     },
     recheck: () => (closed ? Promise.resolve(snapshot()) : runProbe('recheck')),
     markNotLoggedIn() { set('not-logged-in', 'Claude 回報沒登入'); },
+    mark(next, why) { if (STATES.includes(next)) set(next, why); },
     pending: () => inflight,
     close() { closed = true; },
   };

@@ -164,3 +164,20 @@ test('找執行檔：npm 包裝檔找到 codex.js 再換成原生執行檔；都
   assert.throws(() => codex.resolveCommand({}, { ...base, findCandidates: () => [], exists: () => false }), (e) => e.code === 'AI_NOT_FOUND');
   assert.throws(() => codex.resolveCommand({}, { ...base, env: { CODEX_BIN: 'C:\\x.exe' }, exists: () => false }), (e) => e.code === 'AI_NOT_FOUND');
 });
+
+test('上網查詢：工具只多一個 web_search；和一般翻譯的自檢互不通用；多查、開網頁都擋', async () => {
+  const { opts, rows } = setup();
+  const plain = await codex.checkIsolation(opts);
+  const search = await codex.checkIsolation({ ...opts, search: true });
+  assert.ok(plain.ok && search.ok && plain.key !== search.key);
+  await assert.rejects(translate(opts, { search: true, isolation: plain }), (e) => e.code === 'ISOLATION_CHECK_FAILED');
+  await assert.rejects(translate(opts, { isolation: search }), (e) => e.code === 'ISOLATION_CHECK_FAILED');
+  await translate(opts, { search: true, isolation: search });
+  const row = rows().filter((r) => r.prompt).pop();
+  assert.deepEqual(row.argv.slice(1, codex.ISOLATION_FLAGS.length + 1).filter((f, i) => f !== codex.ISOLATION_FLAGS[i]), ['web_search="live"']);
+
+  assert.equal((await codex.checkIsolation({ ...setup({ env: { FAKE_CODEX_CHECK: 'no-search' } }).opts, search: true })).reasonCode, 'TOOLS_UNREADABLE');
+  for (const [env, code] of [[{ FAKE_CODEX_SEARCHES: '3' }, 'AI_FAILED'], [{ FAKE_CODEX_SEARCH_ACTION: 'open_page' }, 'ISOLATION_CHECK_FAILED']]) {
+    await assert.rejects(translate(setup({ env }).opts, { search: true }), (e) => e.code === code);
+  }
+});

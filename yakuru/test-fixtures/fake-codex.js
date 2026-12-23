@@ -4,6 +4,8 @@
 const fs = require('node:fs');
 const http = require('node:http');
 
+const shared = require('./fake-answers');
+
 const argv = process.argv.slice(2);
 const env = process.env;
 const mode = env.FAKE_CODEX_MODE || 'ok';
@@ -36,22 +38,25 @@ const failTurn = (message) => {
 
 const CHECK_TOOLS = {
   ok: ['request_user_input'], 'top-level': ['request_user_input'], 'extra-tool': ['request_user_input', 'exec_command'],
-  'extra-top-tool': ['request_user_input'], 'no-tools': [], 'agents-md': ['request_user_input'], 'extra-input': ['request_user_input'], 'wrong-model': ['request_user_input'],
+  'no-search': ['request_user_input'], 'extra-top-tool': ['request_user_input'], 'no-tools': [], 'agents-md': ['request_user_input'], 'extra-input': ['request_user_input'], 'wrong-model': ['request_user_input'],
 };
 
 function checkBody(check, prompt) {
   const tools = CHECK_TOOLS[check].map((name) => ({ type: 'function', name, parameters: { type: 'object', properties: {} } }));
   const message = (role, text) => ({ type: 'message', role, content: [{ type: 'input_text', text }] });
   const input = [message('developer', fs.readFileSync(config('model_instructions_file'), 'utf8')), message('developer', '<collaboration_mode># Default</collaboration_mode>')];
-  if (check === 'agents-md') input.push(message('user', `# AGENTS.md instructions\n\n<INSTRUCTIONS>\n${MARK}\n</INSTRUCTIONS>`));
+  if (check === 'agents-md' || (env.CODEX_HOME && fs.existsSync(`${env.CODEX_HOME}/AGENTS.md`))) input.push(message('user', `# AGENTS.md instructions\n\n<INSTRUCTIONS>\n${MARK}\n</INSTRUCTIONS>`));
   if (check === 'extra-input') input.push(message('user', `<environment_context>${MARK}</environment_context>`));
   input.push(message('user', prompt));
   const body = { model: check === 'wrong-model' ? 'other' : argv[argv.indexOf('-m') + 1], input };
   if (check === 'top-level') return { ...body, instructions: '', tools };
+  if (config('web_search') === 'live' && check !== 'no-search') return { ...body, tools: [...tools, { type: 'web_search' }] };
   if (check === 'extra-top-tool') body.tools = [{ type: 'web_search' }];
   input.unshift({ type: 'additional_tools', role: 'developer', tools: [{ type: 'namespace', name: 'functions', tools }] });
   return body;
 }
+
+const loginMode = () => (env.FAKE_CODEX_LOGIN_FILE ? fs.readFileSync(env.FAKE_CODEX_LOGIN_FILE, 'utf8') : env.FAKE_CODEX_LOGIN || 'ok');
 
 function post(url, body) {
   return new Promise((resolve, reject) => {
@@ -77,17 +82,17 @@ async function selfCheck(base, prompt) {
   done();
 }
 
-function answer(prompt) {
-  const m = prompt.match(/<input>\n([\s\S]*?)\n<\/input>/);
-  const cues = m ? JSON.parse(m[1]).cues : [];
-  return JSON.stringify({ cues: cues.map((c) => ({ id: c.id, text: `譯:${c.text}` })) });
-}
+const answer = (prompt, opts) => JSON.stringify(shared.answer(prompt, opts));
 
 async function translate(prompt) {
   const retry = prompt.includes(RETRY_MARKER);
   const say = (text) => item('agent_message', { text });
   emit({ type: 'thread.started', thread_id: 'fake' });
   emit({ type: 'turn.started' });
+  if (config('web_search') === 'live') {
+    const search = (state, id, action) => emit({ type: `item.${state}`, item: { id, type: 'web_search', query: 'q', action: { type: action } } });
+    for (let i = 0; i < Number(env.FAKE_CODEX_SEARCHES || 1); i += 1) { search('started', `ws_${i}`, 'other'); search('completed', `ws_${i}`, env.FAKE_CODEX_SEARCH_ACTION || 'search'); }
+  }
   switch (mode) {
     case 'bad-once': item('reasoning', { text: '想一下' }); say(retry ? answer(prompt) : `${MARK} 不是 JSON`); done(); return;
     case 'bad-always': say(`${MARK} 不是 JSON`); done(); return;
@@ -114,7 +119,7 @@ async function translate(prompt) {
   if (argv[0] === '--version') { log({}); console.log(env.FAKE_CODEX_VERSION || 'codex-cli 0.153.2'); return; }
   if (argv[0] === 'login') {
     log({});
-    const [text, code] = { ok: ['Logged in using ChatGPT', 0], key: ['Logged in using an API key - sk-***', 0], none: ['Not logged in', 1], odd: [MARK, 3] }[env.FAKE_CODEX_LOGIN || 'ok'];
+    const [text, code] = { ok: ['Logged in using ChatGPT', 0], key: ['Logged in using an API key - sk-***', 0], none: ['Not logged in', 1], odd: [MARK, 3] }[loginMode()];
     process.stderr.write(`${text}\n`);
     process.exitCode = code;
     return;
@@ -123,5 +128,7 @@ async function translate(prompt) {
   const base = config('model_providers.yakuru_check.base_url');
   if (base) { await selfCheck(base, prompt); return; }
   log({ prompt, instructions: fs.readFileSync(config('model_instructions_file'), 'utf8'), catalog: JSON.parse(fs.readFileSync(config('model_catalog_json'), 'utf8')) });
+  if (env.FAKE_CODEX_DELAY_MS) await new Promise((r) => setTimeout(r, Number(env.FAKE_CODEX_DELAY_MS)));
+  if (loginMode() === 'none') { failTurn(`unexpected status 401 Unauthorized: ${MARK}`); return; }
   await translate(prompt);
 })();

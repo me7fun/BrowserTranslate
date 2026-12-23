@@ -36,6 +36,7 @@ const AI_ERRORS = Object.freeze({
   AI_MODEL_UNAVAILABLE: { status: 503, text: (n) => `目前不能用這個 ${n.ai} 模型：請到設定頁換一個` },
   AI_QUOTA: { status: 503, text: (n) => `${n.ai} 的額度用完了，等重置或換一個 AI` },
   AI_RATE_LIMITED: { status: 429, text: () => '請求太多，請稍後再試' },
+  AI_DISABLED: { status: 503, text: () => '請到設定頁重新選擇 AI' },
   AI_FAILED: { status: 502, text: (n) => `${n.ai} 翻譯失敗，請再試一次` },
   TIMEOUT: { status: 504, text: (n) => `${n.ai} 翻譯超過時限，已停止` },
   INVALID_MODEL_JSON: { status: 502, text: (n) => `${n.ai} 的回覆格式不對，重試後仍失敗` },
@@ -53,6 +54,9 @@ class AiCliError extends ClaudeError {
     this.provider = provider || null;
   }
 }
+
+// AiCliError 的訊息都是上面的固定文字，各功能的錯誤出口可以原樣送出（plans/yakuru-other-ai.md「使用者看到的」）
+const aiPublic = (err) => (err instanceof AiCliError ? [err.status, err.message] : null);
 
 const STRIPPED_ENV_VARS = Object.freeze([
   'OPENAI_API_KEY', 'CODEX_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS',
@@ -172,6 +176,6 @@ function assertIsolation(isolation, currentKey, provider) {
 const consoleLog = { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
 
 module.exports = {
-  CLI_MODELS, providerOf, cliModelOf, NAMES, AI_ERRORS, AiCliError, STRIPPED_ENV_VARS, cliEnv, providerLog, consoleLog,
+  CLI_MODELS, providerOf, cliModelOf, NAMES, AI_ERRORS, AiCliError, aiPublic, STRIPPED_ENV_VARS, cliEnv, providerLog, consoleLog,
   sha, requireDir, writeFileAtomic, writeIfChanged, resolveCli, wrapperTarget, cachedCheck, assertIsolation,
 };

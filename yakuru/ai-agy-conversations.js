@@ -11,12 +11,12 @@ const CONVERSATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 const CLEAN_TIMEOUT_MS = 30 * 1000;
 const isConversationId = (id) => typeof id === 'string' && CONVERSATION_ID_RE.test(id);
 
-async function cleanConversation(id, { config, resolveCommand, env, log, killTree, track, cwd, timeoutMs = CLEAN_TIMEOUT_MS }) {
+async function cleanConversation(id, { config, resolveCommand, env, log, killTree, track, signal, cwd, timeoutMs = CLEAN_TIMEOUT_MS }) {
   if (!isConversationId(id)) return false;
   let resolved;
   try { resolved = resolveCommand(config); } catch { return false; }
   const r = await spawnOnce({
-    resolved, args: ['conversations', 'clean', '--yes', id], timeoutMs, env: cliEnv(env), log, killTree, track, cwd, maxOutputBytes: 256 * 1024,
+    resolved, args: ['conversations', 'clean', '--yes', id], timeoutMs, env: cliEnv(env), log, killTree, track, signal, cwd, maxOutputBytes: 256 * 1024,
   });
   if (r.kind !== 'exit') return false;
   return r.code === 0 || `${r.stdout}\n${r.stderr}`.includes(`conversation "${id}" not found`);
@@ -27,6 +27,7 @@ function createConversationList({ file, clean = cleanConversation }) {
   const queued = new Set();
   let ids = null;
   let tail = Promise.resolve();
+  let stopCtl = new AbortController();
 
   const load = () => {
     if (ids) return ids;
@@ -43,9 +44,10 @@ function createConversationList({ file, clean = cleanConversation }) {
   const enqueue = (id, ctx) => {
     if (queued.has(id)) return tail;
     queued.add(id);
+    const { signal } = stopCtl;
     tail = tail.then(async () => {
       let ok = false;
-      try { ok = await clean(id, ctx); } catch { }
+      try { ok = !signal.aborted && await clean(id, { ...ctx, signal }); } catch { }
       queued.delete(id);
       if (ok) {
         load().delete(id);
@@ -74,6 +76,11 @@ function createConversationList({ file, clean = cleanConversation }) {
       return tail;
     },
     idle: () => tail,
+    stop() {
+      stopCtl.abort();
+      stopCtl = new AbortController();
+      return tail;
+    },
     ids: () => [...load()],
   };
 }

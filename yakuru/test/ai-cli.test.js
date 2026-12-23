@@ -219,7 +219,7 @@ for (const provider of ['gpt', 'gemini']) {
 
 test('錯誤碼都有狀態；訊息是固定短句', () => {
   assert.deepEqual(Object.fromEntries(Object.entries(AI_ERRORS).map(([k, v]) => [k, v.status])), {
-    AI_NOT_FOUND: 503, AI_NOT_LOGGED_IN: 503, AI_MODEL_UNAVAILABLE: 503, AI_QUOTA: 503, AI_RATE_LIMITED: 429, AI_FAILED: 502,
+    AI_NOT_FOUND: 503, AI_NOT_LOGGED_IN: 503, AI_MODEL_UNAVAILABLE: 503, AI_QUOTA: 503, AI_RATE_LIMITED: 429, AI_FAILED: 502, AI_DISABLED: 503,
     TIMEOUT: 504, INVALID_MODEL_JSON: 502, SCHEMA_MISMATCH: 502, ISOLATION_CHECK_FAILED: 503, SHUTTING_DOWN: 503,
   });
 });
