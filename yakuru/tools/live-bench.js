@@ -1,47 +1,22 @@
 'use strict';
 // 直播字幕延遲重播工具（開發用；plans/imt-lite-live-interim.md 修訂 2 第 5 條）：把同一個 WAV 照真實速度切成 0.5 秒一塊，
-// 直接送到本機伺服器的直播端點（/translate/live/start｜chunk｜poll｜stop，不經瀏覽器），關暫定與開暫定各跑一次，
-// 算每一句的「音訊到首字」「音訊到定稿」「句尾到定稿」與 worker 的 waitedMs，輸出 P50／P90 與驗收門檻的判定。
 //
-// 用法：node tools/live-bench.js --wav <16-bit PCM 的 WAV> [--runs off,on] [--port <埠>] [--config <config.json>]
-//         [--target zh-TW] [--speed 1] [--tail-sec 3] [--settle-sec 8] [--out <結果.json>]
-//   --runs      要跑哪幾輪、照順序（預設 off,on）。off＝/start 不帶 interim（＝舊腳本或設定頁關掉暫定字幕時的行為）；on＝帶 interim:true。
-//               兩輪都帶 metrics:true（定稿項目才有語段編號與送出時間；這個欄位只有本工具會送）
-//   --config    讀通行碼與連接埠的設定檔（預設照伺服器的資料位置規則找 config.json）。通行碼只放進請求標頭，不印、不寫進結果檔
-//   --speed     重播速度倍數（1＝真實速度；測統計邏輯時才用別的值，延遲數字只有 1 倍速有意義）
-//   --tail-sec  音檔後面補幾秒靜音（讓最後一句切得出來）；--settle-sec  送完後再等幾秒收尾
-//   --out       結果寫成 JSON（每句一列、只有編號與毫秒數／字數，不含原文、譯文、通行碼與本機路徑）
-// 前提：伺服器在跑、直播字幕已啟用；跑 on 那一輪前要在設定頁打開「邊講邊出字（暫定字幕）」（沒開會直接停下並說明）。
-//   同時只有一個直播字幕會話：跑的時候瀏覽器裡的直播字幕會被取代（舊分頁收到「已在別的分頁開始」）。
 //
-// 時鐘：firstSentAt／lastSentAt 是伺服器把那一塊音訊交給 worker 的時間（伺服器的 Date.now()）；「看到」的時間是本工具收到 /poll
-//   回應的 Date.now()。兩者在同一台電腦上、同一個時鐘。/poll 用長輪詢（waitMs 1500＋interimRev），結果一出來就回，
-//   所以這裡量到的是伺服器端「可以顯示」的時間；瀏覽器腳本每約 0.5 秒取一次件，畫面上還要再加上這段（兩輪一樣）。
-// 每句的指標（同一個語段編號 uttId）：
-//   firstCharMs   ＝ min(第一次看到暫定, 看到定稿) − firstSentAt（這一句第一次有字可以顯示）
-//   audioToFinalMs＝ 看到定稿 − firstSentAt
-//   endToFinalMs  ＝ 看到定稿 − lastSentAt（這句最後一個語音所在那一塊送出 → 定稿可以顯示）
-//   waitedMs      ＝ worker 回報這句定稿在佇列裡等暫定推論結束的時間
-//   只算有字顯示的定稿（不算錯誤、雜訊略過）；暫定出現了但沒有定稿的語段（被清掉的）另計數。
 // 快速模式另記沿用暫定（plans/imt-lite-plamo-quality.md 包 5）：伺服器在 metrics:true 的會話給定稿項目 reused／plamoMs，
-//   摘要多一行「沿用暫定 N 句（佔有字定稿的 x%）、沿用句的 plamoMs、未沿用句的 plamoMs P50／P90」（沒有這兩欄就不印）。
-// 驗收門檻（修訂 2）：開暫定後 endToFinal 的 P50 增加 ≤ 150 ms、P90 增加 ≤ 400 ms；開暫定的 firstChar P50 比關暫定的 audioToFinal P50 少 ≥ 1000 ms。
 
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 
 const SAMPLE_RATE = 16000;
-const CHUNK_SAMPLES = SAMPLE_RATE / 2;              // 0.5 秒一塊（同腳本）
-const POLL_WAIT_MS = 1500;                          // 長輪詢等待上限（伺服器的 maxPollWaitMs）
-const READY_TIMEOUT_MS = 10 * 60 * 1000;            // 等語音模型載入（第一次可能要好幾分鐘）
+const CHUNK_SAMPLES = SAMPLE_RATE / 2;
+const POLL_WAIT_MS = 1500;
+const READY_TIMEOUT_MS = 10 * 60 * 1000;
 const GATE = Object.freeze({ endP50: 150, endP90: 400, firstCharSaving: 1000 });
 
 // ---------------------------------------------------------------------------
-// 純函式（測試用）
 // ---------------------------------------------------------------------------
 
-// WAV（RIFF，16-bit PCM；單聲道或多聲道、任意取樣率）→ { sampleRate, channels, samples: Int16Array（交錯） }
 function parseWav(buf) {
   if (buf.length < 12 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') throw new Error('不是 WAV 檔（RIFF/WAVE）');
   let fmt = null;
@@ -63,7 +38,6 @@ function parseWav(buf) {
   return { sampleRate: fmt.sampleRate, channels: fmt.channels, samples };
 }
 
-// → 16 kHz 單聲道 16-bit LE 的 Buffer。本來就是 16 kHz 單聲道時位元組原樣不動；其餘先混成單聲道再線性內插
 function toPcm16k({ sampleRate, channels, samples }) {
   const frames = Math.floor(samples.length / channels);
   const mono = new Float64Array(frames);
@@ -89,7 +63,6 @@ function toPcm16k({ sampleRate, channels, samples }) {
   return buf;
 }
 
-// PCM → 0.5 秒一塊的 base64（最後不足一塊的補靜音到整塊）；tailSec 秒靜音另外接在後面
 function chunkPcm(pcm, tailSec = 0) {
   const bytes = CHUNK_SAMPLES * 2;
   const total = pcm.length + Math.round(tailSec * SAMPLE_RATE) * 2;
@@ -100,7 +73,6 @@ function chunkPcm(pcm, tailSec = 0) {
   return out;
 }
 
-// 最近排名法的百分位數（沒有資料 → null）
 function percentile(values, p) {
   const v = values.filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
   if (!v.length) return null;
@@ -111,7 +83,6 @@ const stat = (values) => {
   return { n: v.length, p50: percentile(v, 50), p90: percentile(v, 90) };
 };
 
-// 收集器：每次 /poll 回應（json）＋收到的時間 → 依語段編號累積（不存文字，只存字數）
 function createCollector() {
   const utts = new Map();
   let interimUpdates = 0;
@@ -150,7 +121,6 @@ function createCollector() {
   };
 }
 
-// 一句的指標（見檔頭）
 function rowOf(r) {
   const row = { ...r };
   const shownAt = r.shown ? r.finalAt : undefined;
@@ -162,7 +132,6 @@ function rowOf(r) {
   return row;
 }
 
-// 一輪的摘要
 function summarize(rows) {
   const shown = rows.filter((r) => r.shown);
   return {
@@ -181,7 +150,6 @@ function summarize(rows) {
   };
 }
 
-// 沿用暫定的統計（只算有字的定稿裡、伺服器有給 reused 的；都沒有 → null：Claude 引擎或舊伺服器）
 function reuseOf(shown) {
   const known = shown.filter((r) => typeof r.reused === 'boolean');
   if (!known.length) return null;
@@ -195,7 +163,6 @@ function reuseOf(shown) {
   };
 }
 
-// 關暫定（off）與開暫定（on）的比較＋驗收門檻（缺資料的那一項是 null）
 function compare(off, on) {
   const d = (a, b) => (Number.isFinite(a) && Number.isFinite(b) ? a - b : null);
   const endP50 = d(on.endToFinalMs.p50, off.endToFinalMs.p50);
@@ -236,7 +203,6 @@ function formatCompare(c) {
 }
 
 // ---------------------------------------------------------------------------
-// 對伺服器
 // ---------------------------------------------------------------------------
 
 function request({ port, token, method = 'POST', pathname, body, timeoutMs = 15000 }) {
@@ -263,7 +229,6 @@ function request({ port, token, method = 'POST', pathname, body, timeoutMs = 150
 const errorOf = (r) => (r.json && r.json.error && r.json.error.code) || `HTTP ${r.status}`;
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 
-// 跑一輪：回 { rows, summary, counts, chunks }
 async function runOnce({ port, token, chunks, interim, targetLang = 'zh-TW', speed = 1, settleSec = 8, log = () => {} }) {
   const start = await request({ port, token, pathname: '/translate/live/start', body: { targetLang, metrics: true, ...(interim ? { interim: true } : {}) } });
   if (start.status !== 200 || !start.json || !start.json.sessionId) throw new Error(`/start 失敗：${errorOf(start)}`);
@@ -271,7 +236,6 @@ async function runOnce({ port, token, chunks, interim, targetLang = 'zh-TW', spe
   const poll = (extra) => request({ port, token, pathname: '/translate/live/poll', body: { sessionId, ...extra }, timeoutMs: POLL_WAIT_MS + 10000 });
   let polling = false;
   try {
-    // 等就緒（語音模型載入）
     const until = Date.now() + READY_TIMEOUT_MS;
     for (;;) {
       const r = await poll({ after: 0, waitMs: 0 });
@@ -319,13 +283,12 @@ async function runOnce({ port, token, chunks, interim, targetLang = 'zh-TW', spe
     const rows = col.rows();
     return { rows, summary: summarize(rows), counts: { ...col.counts(), chunks: chunks.length, notAccepted: dropped } };
   } finally {
-    polling = false;   // 中途出錯也要停掉取件迴圈（不然它會一直長輪詢下去）
+    polling = false;
     await request({ port, token, pathname: '/translate/live/stop', body: { sessionId } }).catch(() => {});
   }
 }
 
 // ---------------------------------------------------------------------------
-// 命令列
 // ---------------------------------------------------------------------------
 
 function parseArgs(argv) {
@@ -350,7 +313,6 @@ function parseArgs(argv) {
   return o;
 }
 
-// 設定檔：--config，或照伺服器的資料位置規則（data-dir.js）找。回 { token, port }（通行碼不印）
 function readServerConfig(configPath) {
   let p = configPath;
   if (!p) {
