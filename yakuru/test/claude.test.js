@@ -822,7 +822,7 @@ for (const [label, spec] of [
     const s = runSearch({ FAKE_CLAUDE_SEARCH_INIT: spec, FAKE_CLAUDE_SEARCH_HANG: '1' });
     await assert.rejects(s.p, (e) => e instanceof ClaudeError && e.code === 'ISOLATION_CHECK_FAILED' && e.retried === false);
     assert.equal(s.launches().length, 1);
-    assert.equal(await waitGone(s.launches()[0].pid), true);
+    await procs.waitGone(s.launches()[0].pid);
   });
 }
 
@@ -831,7 +831,7 @@ test('runClaudeSearchJson：沒有 init 就出現搜尋或結果 → ISOLATION_C
     const s = runSearch({ FAKE_CLAUDE_SEARCH_INIT: 'none', FAKE_CLAUDE_SEARCH_USES: uses });
     await assert.rejects(s.p, (e) => e.code === 'ISOLATION_CHECK_FAILED', uses);
     assert.equal(s.launches().length, 1);
-    assert.equal(await waitGone(s.launches()[0].pid), true);
+    await procs.waitGone(s.launches()[0].pid);
   }
 });
 
@@ -840,7 +840,7 @@ test('runClaudeSearchJson：第 2 次搜尋還可以；第 3 次就停 → CLAUD
   const s = runSearch({ FAKE_CLAUDE_SEARCH_USES: '3', FAKE_CLAUDE_SEARCH_HANG: '1' });
   await assert.rejects(s.p, (e) => e.code === 'CLAUDE_EXIT_ERROR' && e.retried === false);
   assert.equal(s.launches().length, 1);
-  assert.equal(await waitGone(s.launches()[0].pid), true);
+  await procs.waitGone(s.launches()[0].pid);
 });
 
 test('runClaudeSearchJson：不是 JSON → 重試一次（搜尋次數每次重算）；逾時 → TIMEOUT；沒登入 → CLAUDE_NOT_LOGGED_IN', async () => {
@@ -850,7 +850,7 @@ test('runClaudeSearchJson：不是 JSON → 重試一次（搜尋次數每次重
   await assert.rejects(runSearch({ FAKE_CLAUDE_SEARCH_HANG: '1' }, { timeoutMs: 1500 }).p, (e) => e.code === 'TIMEOUT');
   const out = runSearch({ FAKE_CLAUDE_AUTH: 'not-logged-in' });
   await assert.rejects(out.p, (e) => e.code === 'CLAUDE_NOT_LOGGED_IN');
-  assert.equal(await waitGone(out.launches()[0].pid), true);
+  await procs.waitGone(out.launches()[0].pid);
 });
 
 const IMG_W = 1200;

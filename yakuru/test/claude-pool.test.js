@@ -99,7 +99,7 @@ test('第一批冷啟動（同一組 stream-json 引數）並補滿池子；第�
   assert.deepEqual(first.argv.slice(0, 7), ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--input-format', 'stream-json']);
   assert.ok(first.argv.includes('--strict-mcp-config'), '隔離旗標照帶');
   await until(() => pool.idleCount() === 2, '補滿 2 個');
-  const idle = pool.idlePids();
+  const idle = idlePids(pool);
   assert.equal(idle.includes(first.pid), false, '第一批是自己啟動的，不是池子裡的');
   await sleep(150);
   const t0 = Date.now();
@@ -328,12 +328,12 @@ test('dropIdle（plans/yakuru-api-credit.md）：閒置的全部收掉、池子�
   assert.equal(pool.take(want({})), null);
   const used = pool.take(want({}));
   assert.ok(used, '第二次拿到預熱行程');
-  const idle = pool.idlePids();
+  const idle = idlePids(pool);
   assert.equal(idle.length, 1);
   pool.dropIdle();
   assert.deepEqual([pool.idleCount(), pool.groupCount(), pool.enabled()], [0, 0, true]);
-  assert.equal(await waitGone(idle[0]), true);
-  assert.equal(isPidAlive(used.child.pid), true, '已經拿走的照跑');
+  await procs.waitGone(idle[0]);
+  assert.equal(pidExists(used.child.pid), true, '已經拿走的照跑');
   assert.equal(pool.take(want({ ANTHROPIC_AUTH_TOKEN: undefined })), null);
   assert.equal('ANTHROPIC_AUTH_TOKEN' in specs.at(-1), true, '補進來的是新環境（分組的鍵看不出這個差別）');
   await fastKill(used.child);

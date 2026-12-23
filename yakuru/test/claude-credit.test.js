@@ -519,7 +519,6 @@ test('真的 DPAPI 來回一次（假金鑰）', { skip: process.platform !== 'w
   assert.equal(await dpapi.decrypt('AAAA').then(() => 'ok', () => 'failed'), 'failed');
 });
 
-/* 存檔卡住再失敗的假 write：卡住期間插別的動作 */
 function stuckWrite() {
   let hold = null;
   const write = async (f, d) => {
