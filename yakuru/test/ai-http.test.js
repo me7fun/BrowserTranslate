@@ -68,13 +68,13 @@ const modelsFor = (m) => Object.fromEntries(TASKS.map((k) => [k, m]));
 const gpt = (extra = {}) => deepMerge({ ...PLAIN, ai: { provider: 'gpt', accepted: { gpt: true } }, models: modelsFor('gpt-astra') }, extra);
 const gemini = (extra = {}) => deepMerge({ ...PLAIN, ai: { provider: 'gemini', accepted: { gemini: true } }, models: modelsFor('gemini-helium') }, extra);
 
-async function start(t, { settings = PLAIN, env = {}, dir = fs.mkdtempSync(path.join(root, 's-')), claude = false, plamo = false, missing = [] } = {}) {
+async function start(t, { settings = PLAIN, env = {}, dir = fs.mkdtempSync(path.join(root, 's-')), claude = false, plamo = false, missing = [], login = 'ok' } = {}) {
   const configPath = path.join(dir, 'config.json');
   const fake = (name) => (missing.includes(name) ? { command: path.join(dir, 'nope.cmd') } : { command: process.execPath, argsPrefix: [path.join(FIX, `fake-${name}.js`)] });
   if (!fs.existsSync(configPath)) {
     fs.mkdirSync(path.join(dir, 'home'));
     fs.writeFileSync(path.join(dir, 'home', 'models_cache.json'), JSON.stringify({ models: MODELS }));
-    fs.writeFileSync(path.join(dir, 'login'), 'ok');
+    fs.writeFileSync(path.join(dir, 'login'), login);
     fs.writeFileSync(configPath, JSON.stringify(deepMerge(defaultConfig(), {
       token: TOKEN, ticketMode: true, claude: { command: process.execPath, argsPrefix: [path.join(FIX, 'fake-claude.js')] }, codex: fake('codex'), agy: fake('agy'), ...settings,
     })));
@@ -91,6 +91,8 @@ async function start(t, { settings = PLAIN, env = {}, dir = fs.mkdtempSync(path.
       if (url === PA_ENDPOINT) return { status: 500, text: async () => 'no' };
       return { status: 200, text: async () => JSON.stringify(new URLSearchParams(init.body).getAll('q').map((q) => [`G:${q}`, 'en'])) };
     },
+    livePlamoCommand: (c, port) => ({ command: process.execPath, args: [path.join(FIX, 'fake-llama-server.js'), '--host', '127.0.0.1', '--port', String(port)], checkExists: [] }),
+    liveLimits: { plamo: { healthIntervalMs: 10 } },
     livePlamoAvailability: () => ({ serverPath: 'x', modelPath: 'x', serverFound: plamo, modelFound: plamo }),
     childEnv: {
       CODEX_HOME: path.join(dir, 'home'), FAKE_CODEX_LOG: file('codex'), FAKE_AGY_LOG: file('agy'), FAKE_CLAUDE_LOG: file('claude'), FAKE_CLAUDE_VERSION: 'fake-1.0.0',
@@ -226,6 +228,21 @@ test('沒裝：網頁暫時改用 Google，其他回 AI_NOT_FOUND；有 Claude �
   assert.equal(st.claude.fallback.webpage, null);
 });
 
+test('沒登入、本機模型可用：反白、輸入框、字幕暫時改用 PLaMo；換成 Claude 後不再算「想用 PLaMo」', async (t) => {
+  const s = await start(t, { settings: gpt(), claude: true, plamo: true, login: 'none' });
+  const st = async () => (await s.get('/api/status')).json;
+  assert.deepEqual((await st()).ai.fallback, { webpage: 'google', selection: 'plamo', input: 'plamo', write: null, subtitles: 'plamo' });
+  const ja = '今日の天気';
+  for (const [k, body] of [['selection', { text: ja }], ['input', { text: ja }], ['subtitles', { cues: [{ id: '1', text: ja }], targetLang: 'zh-TW' }]]) {
+    const r = await s.post(CALLS[k][0], body);
+    assert.deepEqual([r.status, r.json.fallback], [200, 'plamo'], r.text);
+  }
+  assert.ok((await st()).plamo.features.includes('selection'));
+  await s.page('POST', '/api/ai/provider', { provider: 'claude' });
+  assert.deepEqual((await st()).plamo.features, []);
+  assert.equal(s.runs('codex').length + s.rows('claude').filter((r) => r.prompt).length, 0);
+});
+
 test('翻到一半才發現沒登入：同一個請求改走 Google；中途換成 Claude 也不會送去 Claude', async (t) => {
   const s = await start(t, { settings: gpt(), claude: true, env: { FAKE_CODEX_DELAY_MS: '600' } });
   s.login('none');
@@ -251,7 +268,7 @@ test('快照：排隊中換 AI，已經送出的請求照原本那家翻完', as
   assert.equal(s.rows('claude').filter((r) => r.prompt).length, 0);
 });
 
-test('自檢不過、額度、限流、不明失敗：不換引擎、不自動重送、不外洩原文', async (t) => {
+test('自檢不過、限流、不明失敗（含額度字樣）：不換引擎、不自動重送、不外洩原文', async (t) => {
   for (const [env, code, status] of [
     [{ FAKE_CODEX_CHECK: 'extra-tool' }, 'ISOLATION_CHECK_FAILED', 503], [{ FAKE_CODEX_MODE: 'unknown-failure' }, 'AI_FAILED', 502],
     [{ FAKE_CODEX_MODE: 'rate-limited' }, 'AI_RATE_LIMITED', 429], [{ FAKE_CODEX_MODE: 'tool' }, 'ISOLATION_CHECK_FAILED', 503],
@@ -336,11 +353,35 @@ test('agy 自檢結果存檔：重啟不重跑；失敗不存；重啟補刪沒�
   await b.close();
 
   const c = await start(t, { settings: gemini(), env: { FAKE_AGY_DENY: 'ignored' } });
-  assert.equal(c.srv.ai.view().providers.gemini.reasonCode, 'LEAKED');
+  assert.equal(c.srv.ai.state('gemini'), 'unusable');
+  assert.ok(['LEAKED', 'DENY_NOT_BLOCKED'].includes(c.srv.ai.view().providers.gemini.reasonCode));
   await c.close();
   const d = await start(t, { dir: c.dir });
   assert.equal(d.srv.ai.state('gemini'), 'ok');
   assert.equal(d.agyChecks(), 4);
+});
+
+test('一般設定的兩個路由不能換 AI 也不能代替同意；用 Claude 時不收別家的模型', async (t) => {
+  const s = await start(t, { claude: true });
+  const send = (method, p, body) => request(s.srv.port, { method, path: p, headers: { 'X-Token': TOKEN }, body });
+  const before = (await s.page('GET', '/api/ai')).json;
+  const sneaky = { ai: { provider: 'gpt', accepted: { gpt: true } } };
+  await send('PUT', '/api/settings', sneaky);
+  await send('PUT', '/api/settings', { ...(await s.get('/api/settings')).json.settings, ...sneaky });
+  await send('PATCH', '/api/settings/quick', sneaky);
+  assert.equal((await send('PUT', '/api/settings', { models: { webpage: 'gpt-astra' } })).status, 400);
+  assert.equal((await send('PATCH', '/api/settings/quick', { webpageModel: 'gpt-astra' })).status, 400);
+  assert.deepEqual((await s.page('GET', '/api/ai')).json, before);
+  assert.equal(JSON.parse(fs.readFileSync(s.configPath, 'utf8')).ai.accepted.gpt, false);
+  assert.equal((await s.call('webpage')).status, 200);
+  assert.equal(s.rows('codex').length, 0);
+});
+
+test('字幕用 PLaMo 而所選的 AI 還沒同意：對照表回空表，不啟動任何行程', async (t) => {
+  const s = await start(t, { settings: { ...PLAIN, ai: { provider: 'gpt', accepted: { gpt: false } }, models: { ...modelsFor('gpt-astra'), subtitles: 'plamo' } } });
+  const r = await s.call('glossary');
+  assert.deepEqual([r.status, r.json], [200, { entries: [] }]);
+  assert.equal(s.rows('codex').length + s.rows('agy').length + s.rows('claude').length, 0);
 });
 
 test('字幕用 PLaMo：人名對照表用目前所選 AI 的預設模型', async (t) => {
