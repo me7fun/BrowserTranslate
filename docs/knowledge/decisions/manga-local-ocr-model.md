@@ -1,9 +1,9 @@
 ---
 type: Decision
-title: 漫畫本機讀字：PaddleOCR-VL 和 manga-ocr 一樣準，RapidOCR、mit48px 不用，不混用（用哪個暫定、待確認）
-description: 漫畫本機管線第 2 步讀字比過四個模型（吃同一批找字定案的框），PaddleOCR-VL 1.5 與 manga-ocr 排版字錯字率 2.6% 對 3.2%，差不多準；RapidOCR、mit48px 約 7% 不用，混用最多只降 0.39 個百分點不採用；暫定 PaddleOCR-VL 為主、沒有顯示卡的電腦改用 manga-ocr，讀字層做成可換，待使用者確認。
+title: 漫畫本機讀字：PaddleOCR-VL 和 manga-ocr 一樣準，RapidOCR、mit48px 不用，不混用
+description: 漫畫本機管線第 2 步讀字比過四個模型（吃同一批找字定案的框），PaddleOCR-VL 1.5 與 manga-ocr 排版字錯字率 2.6% 對 3.2%，差不多準；RapidOCR、mit48px 約 7% 不用，混用最多只降 0.39 個百分點不採用；PaddleOCR-VL 為主、沒有顯示卡的電腦改用 manga-ocr，讀字層做成可換。
 tags: [manga, local-model, ocr, manga-ocr, paddleocr-vl, rapidocr, vertical-text, furigana, benchmark, license]
-status: draft
+status: stable
 sources:
   - branch dispatch/p3-manga-local（yakuru/tools/manga-ocr-models/README.md）
   - branch dispatch/p3-manga-local 35fffd7（讀字試驗腳本：ocrkit.py、run_mangaocr.py、run_rapidocr.py、run_paddlevl.py、make_inputs.py、reffix.py、analyze.js、summary.js、mix.py、page_p33.js）
@@ -11,8 +11,6 @@ sources:
 ---
 
 # 漫畫本機讀字：PaddleOCR-VL 和 manga-ocr 一樣準，RapidOCR、mit48px 不用，不混用
-
-> **狀態：暫定、待使用者確認。** 「PaddleOCR-VL 和 manga-ocr 用哪個」還沒由使用者拍板，見〈決定〉。其餘結論（RapidOCR、mit48px 不用、不混用、通用做法）已定。
 
 ## 問題
 
@@ -70,10 +68,11 @@ sources:
 - **不混用。**
 - **讀字前先對找字框去重**：小框面積 ≥ 50% 落在大框裡算套疊；大框裡最外層的小框有 ≥ 2 個 → 大框是把幾塊併在一起，拿掉大框；只有 1 個 → 小框只框到一部分，拿掉小框。比「拿掉分數低的」準（分數、類別、面積比都分不出該拿掉哪個）。
 - **輸入用收緊後的找字框、不再留白**（見下面通用做法第 3 條）。
-- **PaddleOCR-VL 與 manga-ocr 用哪個：暫定、待使用者確認。** 這是使用者不在時照建議先做的暫定：PaddleOCR-VL 為主（框外字、橫書較好，多語加分），沒有顯示卡的電腦改用 manga-ocr（PaddleOCR-VL 只用 CPU 一頁要十幾到三十秒，超過 10 秒目標）；讀字那一層做成可換的（兩個模型吃同一份框、回同樣格式的字）。使用者確認或改選之後，把這段改成定案、`status` 改成 `stable`。
+- **PaddleOCR-VL 為主，沒有顯示卡（或顯示卡記憶體不夠）的電腦改用 manga-ocr**：PaddleOCR-VL 框外字、橫書較好，多語加分；但只用 CPU 一頁要十幾到三十秒，超過 10 秒目標。讀字那一層保持可換（兩個模型吃同一份框、回同樣格式的字），之後可能改選。
 - 選定設定（接進產品時照做）：
-  - PaddleOCR-VL：1.5 版、transformers 原生類別（不用 `trust_remote_code`）、bf16、提示詞 `OCR:`、貪婪生成、最多 128 個記號、短邊不到 96 px 等比放大到 96、四周加 8 px 白邊（加在裁好的圖上，不是多裁原圖）、整頁的塊一批送；輸出的振假名要自己去掉（括號讀音、漢字前面的平假名讀音），片假名的振假名去不掉。
-  - manga-ocr：照官方套件的前後處理、整頁的塊一批送。
+  - PaddleOCR-VL：1.5 版、transformers 原生類別（不用 `trust_remote_code`）、bf16、提示詞 `OCR:`、貪婪生成、最多 128 個記號、短邊不到 96 px 等比放大到 96、四周加 8 px 白邊（加在裁好的圖上，不是多裁原圖）、整頁的塊一批送；輸出的振假名要自己去掉，產品只留「括號讀音」那條規則：「漢字前面的平假名讀音」那條要查字典，字典套件只有原始碼包、元件裝不進去。少了它，產品的排版字錯字率是 3.0%（試驗 2.6%），和 manga-ocr 仍差不多。
+  - PaddleOCR-VL 的影像處理器要用 torchvision 版：沒裝 torchvision 時 transformers 會不出聲地換成 PIL 版，讀出的字會變。載入後檢查是哪一版，不對就報錯。
+  - manga-ocr：照官方套件的前後處理（束搜尋 4 條，不是貪婪）、整頁的塊一批送。權重是 `pytorch_model.bin`，載入要明確給 `use_safetensors=False` 與 `weights_only=True`；分詞器不用建，拿 `vocab.txt` 把編號轉回字就好。
 
 ## 通用做法（換模型、換一批頁也成立）
 
@@ -81,7 +80,7 @@ sources:
 2. **視覺語言模型（和 manga-ocr 這類生成式讀字模型）要把一頁的塊一批送。** 逐塊送 PaddleOCR-VL 一頁 5.1 秒、一批 1.5 秒。成批和逐塊會差幾塊字（bf16 數值差），讀出的字不保證逐塊相同。
 3. **模型的前處理（留白、放大、切欄）要在實際上游給的框上調，不要在參考框上調。** 參考框貼字，找字框本來就有留白、還常帶到鄰欄。例：PaddleOCR-VL 在參考框上多裁 6 px 最好（排版字 2.20% → 1.77%），換成找字框反而是不留最好（2.63%，留 4／6 px 是 2.98／2.96%），多裁會把鄰欄的振假名框進來。
 4. **找字框互相套疊（大框包小框）時，同一段字會被讀兩次，讀字前要先去重**，去重要寫成規則（見〈決定〉），不要靠分數。
-5. **讀字的信心分數擋不乾淨非字框。** 模型對網點、眼睛、分格線也會硬讀出字（manga-ocr 從不輸出空字串，PaddleOCR-VL 會編句子），失控重複時信心反而高（例：PaddleOCR-VL 失控重複的塊信心 0.83–0.91，比對到真字的中位數 0.958 低不了多少）；擋非字框要靠分類，不靠讀字的信心。
+5. **讀字的信心分數擋不乾淨非字框。** 模型對網點、眼睛、分格線也會硬讀出字（manga-ocr 從不輸出空字串，PaddleOCR-VL 會編句子），失控重複時信心反而高（例：PaddleOCR-VL 失控重複的塊信心 0.83–0.91，比對到真字的中位數 0.958 低不了多少）；擋非字框要靠分類，不單獨靠讀字的信心；信心只能和別的條件（字級、字數）一起用，而且兩個模型的尺度不同。
 6. **比模型時，參考答案也要回原圖查**：模型讀得和參考不同的地方逐塊看原圖，參考也會錯；拿不準的修正另報一套數字（不套／只套確定的／全套），看結論在幾套下都成立才算數。算分工具本身的坑見 [scoring-tool-denominator-and-self-check](../pitfalls/scoring-tool-denominator-and-self-check.md)。
 
 ## 限制
@@ -91,7 +90,7 @@ sources:
 - **速度只在一台電腦量**，而且量時顯示卡另被佔用；別台電腦、沒有顯示卡的一般電腦沒量。PaddleOCR-VL 只用 CPU 一頁十幾到三十秒。
 - **授權要在發佈前查**：manga-ocr 的訓練資料 Manga109 原本只給學術用；模型檔本身是 Apache-2.0。
 - **mit48px 的試驗腳本在 repo 外**：呼叫模型的程式和 GPL 原始碼幾乎逐行對應，不符合「repo 不含 GPL 程式碼」，連同 clone 與權重放在 repo 外。
-- **還沒做的**：非字框與不用翻的字（擬聲、標題、作者名）怎麼擋；拆成兩三框的對話框要不要先併（試過用對話框類別併，差不到 0.1 個百分點）。
+- **拆成兩三框的對話框先併再讀，對準度沒差**（差不到 0.1 個百分點）；併是為了翻譯與貼字。不用翻的字怎麼擋見 [manga-local-pipeline](manga-local-pipeline.md)。
 
 ## 什麼情況重新評估
 
@@ -102,7 +101,7 @@ sources:
 
 ## 下次從哪接
 
-- 試驗腳本在分支 `dispatch/p3-manga-local` 的 `yakuru/tools/manga-ocr-models/`（共用骨架、各模型辨識器、輸入框變體、分項算分、混用與去重、逐塊對照頁）；環境重建、各模型選定設定、量法、各試驗的完整數字寫在同資料夾的 README。這些是試驗腳本，接進產品要照上面的做法重寫。
+- 試驗腳本在分支 `dispatch/p3-manga-local` 的 `yakuru/tools/manga-ocr-models/`（共用骨架、各模型辨識器、輸入框變體、分項算分、混用與去重、逐塊對照頁）；環境重建、各模型選定設定、量法、各試驗的完整數字寫在同資料夾的 README。這些是試驗腳本；產品的讀字程式在 `yakuru/render/mangalocal/ocr.py`，整條流程見 [manga-local-pipeline](manga-local-pipeline.md)。
 - 總表一個指令重算：`node yakuru/tools/manga-ocr-models/summary.js --set <樣本根>\p33-root --out p33-summary`（寫 `out\p33-summary\summary.md`）。
 - 樣本、參考答案、讀字結果、Python 環境與模型檔都在 repo 外 `C:\Work\SideProject\yakuru-image-samples\`（樣本根 `manga-local\`）；mit48px 的腳本在 `manga-local-models\p33-mit48px\run_mit48px.py`。
 - 換模型時：寫一個辨識器類別接骨架，用同一份找字定案的框與參考框各跑一次，先去重，再用 `summary.js` 的算法比；前處理在找字框上調。
