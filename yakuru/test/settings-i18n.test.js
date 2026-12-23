@@ -2069,17 +2069,17 @@ test('網頁／反白思考開關：renderWebpage()／renderSelection() 依伺�
   }
 });
 
-test('網頁／反白思考開關：三語文案寫明預設關、開著照 Claude 的預設、各有快取、切換後重新整理；網頁那則寫明慢很多、額度、字幕變慢與每批等待上限，反白那則寫明變慢較易逾時；不宣稱品質、不寫術語', () => {
+test('網頁／反白思考開關：三語文案寫明預設關、開著照 Claude 的預設、各有快取；網頁那則寫明切換只影響之後翻的段落、慢很多、額度、字幕變慢與每批等待上限，反白那則寫明變慢較易逾時；不宣稱品質、不寫術語', () => {
   const want = {
     webpage: {
-      'zh-TW': [/關（預設）/, /照 Claude 的預設/, /通常/, /慢很多/, /約 2 分鐘/, /額度/, /影片字幕/, /最多等 4 分鐘/, /「伺服器」分頁/, /各有自己的快取/, /重新整理網頁/],
-      en: [/Off \(default\)/, /Claude's default/, /usually/, /much slower/, /about 2 minutes/, /quota/, /subtitles/, /up to 4 minutes/, /Server tab/, /own cache/, /reload the web page/],
-      ja: [/オフ（既定）/, /Claude の既定/, /通常/, /かなり遅く/, /約 2 分/, /使用量/, /動画字幕/, /最大 4 分/, /「サーバー」タブ/, /キャッシュは別々/, /再読み込み/],
+      'zh-TW': [/關（預設）/, /照 Claude 的預設/, /通常/, /慢很多/, /約 2 分鐘/, /額度/, /影片字幕/, /最多等 4 分鐘/, /「伺服器」分頁/, /各有自己的快取/, /只影響之後翻的段落/],
+      en: [/Off \(default\)/, /Claude's default/, /usually/, /much slower/, /about 2 minutes/, /quota/, /subtitles/, /up to 4 minutes/, /Server tab/, /own cache/, /translated afterwards/],
+      ja: [/オフ（既定）/, /Claude の既定/, /通常/, /かなり遅く/, /約 2 分/, /使用量/, /動画字幕/, /最大 4 分/, /「サーバー」タブ/, /キャッシュは別々/, /これから翻訳する/],
     },
     sel: {
-      'zh-TW': [/關（預設）/, /照 Claude 的預設/, /通常/, /變慢/, /逾時/, /「伺服器」分頁/, /各有自己的快取/, /重新整理網頁/],
-      en: [/Off \(default\)/, /Claude's default/, /usually/, /slower/, /time out/, /Server tab/, /own cache/, /reload the web page/],
-      ja: [/オフ（既定）/, /Claude の既定/, /通常/, /遅く/, /タイムアウト/, /「サーバー」タブ/, /キャッシュは別々/, /再読み込み/],
+      'zh-TW': [/關（預設）/, /照 Claude 的預設/, /通常/, /變慢/, /逾時/, /「伺服器」分頁/, /各有自己的快取/],
+      en: [/Off \(default\)/, /Claude's default/, /usually/, /slower/, /time out/, /Server tab/, /own cache/],
+      ja: [/オフ（既定）/, /Claude の既定/, /通常/, /遅く/, /タイムアウト/, /「サーバー」タブ/, /キャッシュは別々/],
     },
   };
   // 網頁那則寫的「最多等 4 分鐘」要與 webpage.js 的期限下限一致
@@ -3766,7 +3766,7 @@ test('直播字幕：側欄項目在「服務與功能」群組、圖片翻譯�
   assert.equal(attrOf(lines, 'aria-labelledby'), 'lbl-live-lines');
 });
 
-test('0.14.1 直播字幕的原文顯示跟「閱讀方式」：直播分頁拿掉「顯示原文」開關（只留說明列、沒有控制項），三語說明寫明依「閱讀方式」與下次開啟生效；「閱讀方式」說明也寫到直播字幕', () => {
+test('0.14.1 直播字幕的原文顯示跟「閱讀方式」：直播分頁拿掉「顯示原文」開關（只留說明列、沒有控制項），三語說明寫明依「閱讀方式」；「閱讀方式」說明也寫到直播字幕', () => {
   assert.doesNotMatch(HTML, /sw-live-bilingual/, '開關拿掉了');
   const T = run({ fns: LIVE_FNS, vars: LIVE_TABLES, env: { tk: tkId } }, '{ LIVE_SWITCHES }');
   assert.ok(T.LIVE_SWITCHES.every((f) => !JSON.stringify(f.patch(true)).includes('bilingual')), '設定頁不再送 live.bilingual');
@@ -3774,13 +3774,11 @@ test('0.14.1 直播字幕的原文顯示跟「閱讀方式」：直播分頁拿�
   const row = HTML.slice(at, HTML.indexOf('id="lbl-live-shortcut"', at));
   assert.ok(row.includes('data-i18n="live.bilingualTitle"') && row.includes('data-i18n="live.bilingualDesc"'));
   assert.doesNotMatch(row, /<button|<input|imt-row-ctl/, '只是說明，沒有控制項');
-  const next = { 'zh-TW': /下次開啟/, en: /next time/, ja: /次に/ };
   for (const lang of LANGS) {
     const d = I18N[lang];
     assert.ok(d['live.bilingualDesc'].includes(d['reading.title']), `${lang} live.bilingualDesc 要寫「${d['reading.title']}」`);
     assert.ok(d['live.bilingualDesc'].includes(d['nav.general']), `${lang} live.bilingualDesc 要寫在哪一頁（${d['nav.general']}）`);
     for (const k of ['reading.dualTitle', 'reading.translationTitle']) assert.ok(d['live.bilingualDesc'].includes(d[k]), `${lang} live.bilingualDesc 要寫 ${d[k]}`);
-    assert.match(d['live.bilingualDesc'], next[lang], `${lang} 下次開啟生效`);
     assert.ok(d['reading.desc'].includes(d['live.title']), `${lang} reading.desc 要寫到${d['live.title']}`);
   }
 });
@@ -6831,16 +6829,16 @@ test('直播字幕外觀（A132）：直播分頁沒有自己的字級列（row-
   assert.ok(HTML.includes('href="#subtitles" data-page="subtitles"'), '#subtitles 是「影片字幕」分頁的路由');
 });
 
-test('直播字幕外觀（A132）：說明三語都有、沒有佔位符、不寫內部代號；說明寫到跟「影片字幕」共用與下次開啟生效；連結文字點名「影片字幕」分頁（和側欄同名）；影片字幕的外觀說明補一句「也套用到直播字幕」', () => {
+test('直播字幕外觀（A132）：說明三語都有、沒有佔位符、不寫內部代號；說明寫到跟「影片字幕」共用；連結文字點名「影片字幕」分頁（和側欄同名）；影片字幕的外觀說明補一句「也套用到直播字幕」', () => {
   for (const k of LIVE_STYLE_KEYS) for (const lang of LANGS) {
     assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
     assert.deepEqual(placeholders(I18N[lang][k]), [], `${lang} ${k} 沒有佔位符`);
     assert.doesNotMatch(I18N[lang][k], /fontPercent|subtitles\.|px\b/, `${lang} ${k} 不寫內部代號`);
   }
   const want = {
-    'zh-TW': { desc: [/字級/, /字色/, /底色/, /共用/, /下次開啟/], sub: /直播字幕/ },
-    en: { desc: [/font size/i, /color/i, /background/i, /shared/i, /next time/i], sub: /live captions/i },
-    ja: { desc: [/文字サイズ/, /文字色/, /背景/, /共通/, /次に/], sub: /ライブ字幕/ },
+    'zh-TW': { desc: [/字級/, /字色/, /底色/, /共用/], sub: /直播字幕/ },
+    en: { desc: [/font size/i, /color/i, /background/i, /shared/i], sub: /live captions/i },
+    ja: { desc: [/文字サイズ/, /文字色/, /背景/, /共通/], sub: /ライブ字幕/ },
   };
   for (const lang of LANGS) {
     const d = I18N[lang];
