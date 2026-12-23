@@ -2015,3 +2015,60 @@ test('換 AI 前的額度提示：面板開著換了 AI → 換成新模式的�
   assert.ok(!q(env, 'status').classList.contains('err'));
   cleanRun(env);
 });
+
+const errorThenSwitch = async (from, to, fail) => {
+  const env = await openVisible(from, 'draft');
+  fail(env);
+  const before = [statusText(env), q(env, 'status').classList.contains('err')];
+  const next = withModel(SETTINGS(), to);
+  saveWrite(env, next);
+  const read = lastLive(env, '/api/settings');
+  assert.ok(read, '換模型後有重讀設定');
+  reply(read, 200, next);
+  cleanRun(env);
+  return { before, after: [statusText(env), q(env, 'status').classList.contains('err')] };
+};
+const byCode = (code, status = 503) => (env) => reply(generate(env), status, { error: { code } });
+
+test('面板開著時換 AI：選用的引擎造成的錯誤換成新模型的說明', async () => {
+  const cases = [
+    ['sonnet', 'gpt-astra', 'CLAUDE_NOT_LOGGED_IN', 'claudeNotLoggedIn', 'wrtHint'],
+    ['sonnet', 'gpt-astra', 'CLAUDE_NOT_FOUND', 'claudeMissing', 'wrtHint'],
+    ['sonnet', 'gpt-astra', 'ISOLATION_CHECK_FAILED', 'isolationFailed', 'wrtHint'],
+    ['gpt-astra', 'gemini-helium', 'AI_FAILED', 'aiFailed', 'wrtHint'],
+    ['gpt-astra', 'sonnet', 'AI_RATE_LIMITED', 'aiRateLimited', 'wrtHint'],
+    ['google', 'gpt-astra', 'GOOGLE_UNAVAILABLE', 'googleUnavailable', 'wrtHint'],
+    ['google', 'gpt-astra', 'GOOGLE_RATE_LIMITED', 'googleRateLimited', 'wrtHint'],
+    ['sonnet', 'google', 'CLAUDE_NOT_LOGGED_IN', 'claudeNotLoggedIn', 'wrtGoogleOnlyTranslate'],
+    ['google', 'gpt-astra', 'WRITE_ACTION_NEEDS_CLAUDE', 'wrtGoogleOnlyTranslate', 'wrtHint'],
+  ];
+  for (const [from, to, code, key, hint] of cases) {
+    const r = await errorThenSwitch(from, to, byCode(code));
+    assert.deepEqual(r.before, [T(key), true], code);
+    assert.deepEqual(r.after, [T(hint), false], `${code}：${from}→${to}`);
+  }
+});
+
+test('面板開著時換 AI：和引擎無關的錯誤留著（換不換得到 Google 都一樣）', async () => {
+  const cases = [
+    ['badToken', byCode('UNAUTHORIZED', 401)],
+    ['serverDown', (env) => generate(env).opts.onerror()],
+    ['wrtTooLong', byCode('PAYLOAD_TOO_LARGE', 413)],
+    ['wrtFailed', byCode('SCHEMA_MISMATCH', 502)],
+    ['wrtEmpty', (env) => { typeIn(env, draft(env), ''); click(env, btn(env, 'wrtGenerate')); }],
+  ];
+  for (const to of ['gemini-helium', 'google']) {
+    for (const [key, fail] of cases) {
+      const r = await errorThenSwitch('gpt-astra', to, fail);
+      assert.deepEqual(r.before, [T(key), true], key);
+      assert.deepEqual(r.after, [T(key), true], `${key}：→${to}`);
+    }
+  }
+});
+
+test('面板開著時存檔但寫作模型沒變：引擎造成的錯誤留著', async () => {
+  for (const [model, code, key] of [['sonnet', 'CLAUDE_NOT_LOGGED_IN', 'claudeNotLoggedIn'], ['gpt-astra', 'AI_FAILED', 'aiFailed']]) {
+    const r = await errorThenSwitch(model, model, byCode(code));
+    assert.deepEqual(r.after, [T(key), true], code);
+  }
+});
