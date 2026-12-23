@@ -55,3 +55,19 @@ childEnv 兩種模式；額度不足三種路（一般、快速／預熱、串�
 
 ## 審查紀錄
 - Codex 審計畫 1 次：5 條。採納：月費要排除其他計費來源（只對存過金鑰的人）、登入狀態閘門、確認框加後付帳單、換期不宣稱額度已進來與帳單日不漂移。max_20x＝200 有使用者帳號的實際截圖為據，保留並寫明依據，金額可改。
+
+## 實作補充（動工前定案）
+- 繼承來的 ANTHROPIC_API_KEY 一律拿掉（使用者派工明寫：沒勾時子行程環境裡沒有它）；報告列為副作用。
+- 錯誤分類是一個函式 classifyApiError(envelope)，在三處的通用分支之前呼叫：interpretExit（結束碼 1）、interpretStreamExit（結束碼 1）、interpretEnvelope（is_error，快速／上網查提早結算與直播走這裡）；每條路各一個測試。只有金鑰模式才換成固定文字的原因，月費模式的訊息照舊逐字不變。
+- 重試上限固定 CLAUDE_CODE_MAX_RETRIES=1（實測值）。
+- 狀態檔路徑用 path.dirname(configPath)。DPAPI 加解密可注入，整套測試只留一個真的 PowerShell 來回。
+- 方案不符只擋「打勾」；取消勾選與清除金鑰永遠可用。
+- X-Yakuru-Notice 只放 ASCII 代碼（credit-exhausted、credit-low），文字由腳本查三語表。
+- 登入狀態只加一個判斷式（勾著且有金鑰 → not-logged-in 當可用），engineFor、gatedIsolation、glossary 共用，網頁翻譯不能因此被換成 Google。
+- 畫面驗收：暫存 config.json 的 claude.command 指向 test-fixtures/fake-claude.js（要過自檢與登入檢查），假程式回實測到的外殼，並只記「有沒有金鑰變數」的布林值；不用真 CLI，免得月費重送扣到真的月費、或打到真的 API。
+- 金鑰模式下上網查（WebSearch）能不能用、費用有沒有算進去，只有真金鑰驗得到：寫進報告「還沒驗」與 T1 步驟。
+
+## 分段（依序，一次一段，實作與複核分開）
+1. claude.js（childEnv、classifyApiError、runAttempts 的 billing、checkLogin 的 plan）＋ claude-credit.js ＋ fake-claude.js 的新情境 ＋ 單元測試 ＋ .gitignore、make-release 檢查。
+2. server.js（路由、billing 接線、登入判斷、通知標頭、關機存檔）＋ live-claude.js ＋ claude-pool.js（flush）＋ 測試。
+3. settings.html（卡片、確認框、三語）＋ translate.user.js（標頭、toast）＋ 測試。
