@@ -518,3 +518,186 @@ test('真的 DPAPI 來回一次（假金鑰）', { skip: process.platform !== 'w
   assert.equal(await dpapi.decrypt(cipher) === KEY, true);
   assert.equal(await dpapi.decrypt('AAAA').then(() => 'ok', () => 'failed'), 'failed');
 });
+
+/* 存檔卡住再失敗的假 write：卡住期間插別的動作 */
+function stuckWrite() {
+  let hold = null;
+  const write = async (f, d) => {
+    if (hold) { const h = hold; hold = null; h.entered(); await h.gate; throw new Error('disk'); }
+    await require('../config').writeJsonAtomic(f, d);
+  };
+  const failNext = () => {
+    let entered;
+    let release;
+    const started = new Promise((r) => { entered = r; });
+    hold = { entered, gate: new Promise((r) => { release = r; }) };
+    return { started, release };
+  };
+  return { write, failNext };
+}
+async function failedPeriod(m, stuck, input, during) {
+  const h = stuck.failNext();
+  const p = codeOf(m.credit.setPeriod(input));
+  await h.started;
+  if (during) during();
+  h.release();
+  assert.equal(await p, 'SAVE_FAILED');
+}
+async function spent(usd, over = {}) {
+  const stuck = stuckWrite();
+  const m = await on({ opts: { write: stuck.write }, ...over });
+  await m.credit.setPeriod({ amountUsd: 100 });
+  if (usd) m.credit.addCost(m.credit.lease().gen, usd);
+  await m.credit.flush();
+  return { m, stuck };
+}
+const periodOf = (v) => [v.usedUsd, v.amountUsd, v.expiresOn, v.periodStart, v.needsConfirm];
+
+test('setPeriod 寫檔失敗：這次改的欄位退回原狀，期間新增的費用不丟（plans/yakuru-api-credit.md「做法」7）', async () => {
+  const { m, stuck } = await spent(30);
+  const before = periodOf(m.credit.view());
+  m.at(2027, 1, 12);
+  await failedPeriod(m, stuck, { amountUsd: 50, expiresOn: '2027-02-01', restart: true });
+  assert.deepEqual(periodOf(m.credit.view()), before);
+  const { gen } = m.credit.lease();
+  await failedPeriod(m, stuck, { restart: true }, () => m.credit.addCost(gen, 2));
+  assert.deepEqual(periodOf(m.credit.view()), [32, ...before.slice(1)]);
+  await m.credit.flush();
+  assert.deepEqual([m.json().usedUsd, m.json().amountUsd, m.json().periodStart], [32, 100, before[3]]);
+});
+
+test('setPeriod 寫檔失敗：用失敗的數字產生的剩一成通知收回，之後真的剩一成照樣提醒', async () => {
+  const { m, stuck } = await spent(30);
+  await failedPeriod(m, stuck, { amountUsd: 31 });
+  assert.equal(m.credit.takeNotice(), null);
+  const { gen } = m.credit.lease();
+  await failedPeriod(m, stuck, { amountUsd: 500 }, () => m.credit.addCost(gen, 62));
+  assert.equal(m.credit.takeNotice(), 'credit-low', '退回 100、已用 92');
+  await failedPeriod(m, stuck, { amountUsd: 93 });
+  assert.equal(m.credit.takeNotice(), null, '提醒過了，不重複');
+});
+
+test('setPeriod 寫檔失敗：期間拿走的通知不放回、用完與換期的結果不被蓋掉', async () => {
+  const taken = await spent(95);
+  await failedPeriod(taken.m, taken.stuck, { restart: true }, () => assert.equal(taken.m.credit.takeNotice(), null));
+  assert.equal(taken.m.credit.takeNotice(), 'credit-low', '沒被拿走的要放回');
+  const again = await spent(95);
+  await failedPeriod(again.m, again.stuck, { amountUsd: 96 }, () => assert.equal(again.m.credit.takeNotice(), 'credit-low'));
+  assert.equal(again.m.credit.takeNotice(), null, '拿走過的不再放');
+
+  const out = await spent(30);
+  const { gen } = out.m.credit.lease();
+  await failedPeriod(out.m, out.stuck, { amountUsd: 31 }, () => assert.equal(out.m.credit.exhausted(gen), true));
+  assert.deepEqual([out.m.credit.active(), out.m.credit.view().amountUsd, out.m.credit.takeNotice()], [false, 100, 'credit-exhausted']);
+
+  const roll = await spent(30);
+  await roll.m.credit.setPeriod({ expiresOn: '2027-01-15' });
+  const g = roll.m.credit.lease().gen;
+  await failedPeriod(roll.m, roll.stuck, { amountUsd: 50 }, () => { roll.m.at(2027, 1, 16); roll.m.credit.addCost(g, 3); });
+  assert.deepEqual(periodOf(roll.m.credit.view()), [3, null, '2027-02-15', '2027-01-16', true]);
+});
+
+test('restart 或改金額：沒送出的剩一成通知用新餘額重算；用完的通知不動（plans/yakuru-api-credit.md「做法」8）', async () => {
+  for (const input of [{ restart: true }, { amountUsd: 500 }]) {
+    const { m } = await spent(95);
+    await m.credit.setPeriod(input);
+    assert.equal(m.credit.takeNotice(), null, JSON.stringify(input));
+    m.credit.addCost(m.credit.lease().gen, input.restart ? 95 : 370);
+    assert.equal(m.credit.takeNotice(), 'credit-low', '之後真的剩一成要再提醒');
+  }
+  const still = await spent(95);
+  await still.m.credit.setPeriod({ amountUsd: 101 });
+  assert.equal(still.m.credit.takeNotice(), 'credit-low', '新餘額仍低，保留一筆');
+  await still.m.credit.setPeriod({ amountUsd: 100 });
+  assert.equal(still.m.credit.takeNotice(), null, '送過了、仍低，不重複');
+
+  const out = await spent(95);
+  out.m.credit.exhausted(out.m.credit.lease().gen);
+  await out.m.credit.setPeriod({ restart: true, amountUsd: 200 });
+  assert.equal(out.m.credit.takeNotice(), 'credit-exhausted');
+});
+
+test('setPeriod 寫檔失敗：期間按了取消勾選，清掉的通知不放回', async () => {
+  const { m, stuck } = await spent(95);
+  let off;
+  await failedPeriod(m, stuck, { restart: true }, () => { off = m.credit.disable(); });
+  await off;
+  assert.equal(m.credit.takeNotice(), null);
+});
+
+/* 用完：spent 只到改金額、重新計算、換期、重新勾過、換或清金鑰為止（plans/yakuru-api-credit.md「做法」7） */
+async function usedUp(over) {
+  const m = await on(over);
+  assert.equal(m.credit.exhausted(m.credit.lease().gen), true);
+  assert.equal(m.credit.view().spent, true);
+  return m;
+}
+
+test('spent：用完設 true、重開還在；改金額、重新計算、重新勾選（之後手動取消）、換或清金鑰都清掉；lastAutoOff 紀錄留著', async () => {
+  const kept = await usedUp();
+  await kept.credit.flush();
+  const again = make({ file: kept.file });
+  await again.credit.load();
+  assert.equal(again.credit.view().spent, true);
+  for (const input of [{ confirm: true }, { amountUsd: null }, { restart: false }, { expiresOn: '2027-02-01' }]) {
+    await again.credit.setPeriod(input);
+    assert.equal(again.credit.view().spent, true, JSON.stringify(input));
+  }
+  const clearing = [
+    ['改金額', (c) => c.setPeriod({ amountUsd: 50 })],
+    ['重新計算', (c) => c.setPeriod({ restart: true })],
+    ['重新勾選再手動取消', async (c) => { await c.enable({ confirmed: true }); await c.disable(); }],
+    ['換金鑰', (c) => c.setKey(KEY)],
+    ['清金鑰', (c) => c.clearKey()],
+  ];
+  for (const [what, act] of clearing) {
+    const m = await usedUp();
+    await act(m.credit);
+    await m.credit.flush();
+    const v = m.credit.view();
+    assert.deepEqual([v.spent, v.lastAutoOff.reason, m.json().spent], [false, 'credit-exhausted', false], what);
+  }
+});
+
+test('spent：換期清掉；過了到期日才回報用完算在新的一期', async () => {
+  const m = await on();
+  await m.credit.setPeriod({ expiresOn: '2027-01-15' });
+  m.credit.exhausted(m.credit.lease().gen);
+  assert.equal(m.credit.view().spent, true);
+  m.at(2027, 1, 16);
+  assert.equal(m.credit.view().spent, false);
+
+  const late = await on();
+  await late.credit.setPeriod({ expiresOn: '2027-01-15' });
+  late.at(2027, 1, 16);
+  late.credit.exhausted(late.credit.lease().gen);
+  assert.deepEqual([late.credit.view().spent, late.credit.view().expiresOn], [true, '2027-02-15']);
+});
+
+test('spent：狀態檔只收 true', async () => {
+  const m = make();
+  fs.mkdirSync(path.dirname(m.file), { recursive: true });
+  fs.writeFileSync(m.file, JSON.stringify({ spent: 'yes' }));
+  await m.credit.load();
+  assert.equal(m.credit.view().spent, false);
+});
+
+test('spent：setPeriod、enable、setKey 寫檔失敗退回；setPeriod 存檔期間用完的不被蓋掉', async () => {
+  const stuck = stuckWrite();
+  const m = await usedUp({ opts: { write: stuck.write } });
+  await m.credit.flush();
+  await failedPeriod(m, stuck, { amountUsd: 50 });
+  assert.equal(m.credit.view().spent, true);
+  for (const act of [() => m.credit.enable({ confirmed: true }), () => m.credit.setKey(KEY)]) {
+    const h = stuck.failNext();
+    const p = codeOf(act());
+    await h.started;
+    h.release();
+    assert.equal(await p, 'SAVE_FAILED');
+    assert.equal(m.credit.view().spent, true);
+  }
+  await m.credit.enable({ confirmed: true });
+  const { gen } = m.credit.lease();
+  await failedPeriod(m, stuck, { restart: true }, () => m.credit.exhausted(gen));
+  assert.equal(m.credit.view().spent, true);
+});

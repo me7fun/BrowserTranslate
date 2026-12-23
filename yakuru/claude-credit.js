@@ -12,7 +12,7 @@
    給設定頁（非同步，失敗丟 CreditError，.status 是 HTTP 狀態碼）：
      setKey(key)、clearKey()、enable({ confirmed:true })、disable()、setPeriod({ amountUsd?, expiresOn?, restart?, confirm? })，都回 view()
      setPlan(plan)                claude.checkLogin 回的 plan；null＝讀不到
-     view()                       可以整份回給設定頁，沒有完整金鑰
+     view()                       可以整份回給設定頁，沒有完整金鑰；spent＝用完後估計剩餘還不能信
    takeNotice()                'credit-exhausted'｜'credit-low'｜'credit-key-invalid'｜null，拿走就清掉（金鑰無效只在記憶體，排在前兩種後面）
    active()                    勾著而且有金鑰
    onChange({ type })          'key'｜'cleared'｜'enabled'｜'disabled'｜'exhausted'：每一種都要把預熱的閒置行程全部收掉
@@ -139,7 +139,7 @@ function nextExpiry(day, anchorDay) {
 function emptyState() {
   return {
     keyCipher: null, last4: null, enabled: false, periodStart: null, expiresOn: null, anchorDay: null, amountUsd: null, usedUsd: 0,
-    lowNotified: false, needsConfirm: false, notice: null, lastAutoOff: null,
+    lowNotified: false, needsConfirm: false, notice: null, spent: false, lastAutoOff: null,
   };
 }
 
@@ -160,6 +160,7 @@ function readState(raw) {
   if (isCost(raw.usedUsd)) s.usedUsd = raw.usedUsd;
   s.lowNotified = raw.lowNotified === true;
   s.needsConfirm = raw.needsConfirm === true;
+  s.spent = raw.spent === true;
   if (NOTICES.includes(raw.notice)) s.notice = raw.notice;
   const off = raw.lastAutoOff;
   if (isObject(off) && AUTO_OFF_REASONS.includes(off.reason) && Number.isFinite(Date.parse(off.at))) {
@@ -183,6 +184,7 @@ function createClaudeCredit({
   let writing = Promise.resolve();
   let ops = Promise.resolve();
   let closed = false;
+  let lowTaken = 0;
 
   const active = () => state.enabled && key !== null;
   const iso = () => new Date(now()).toISOString();
@@ -237,14 +239,18 @@ function createClaudeCredit({
     let last = state.expiresOn;
     let next = nextExpiry(last, state.anchorDay);
     while (next < today) { last = next; next = nextExpiry(last, state.anchorDay); }
-    Object.assign(state, { expiresOn: next, periodStart: nextDay(last), usedUsd: 0, amountUsd: null, lowNotified: false, needsConfirm: true });
+    Object.assign(state, { expiresOn: next, periodStart: nextDay(last), usedUsd: 0, amountUsd: null, lowNotified: false, needsConfirm: true, spent: false });
     if (state.notice === 'credit-low') state.notice = null;
     saveSoon();
   }
 
-  function checkLow() {
+  function isLow() {
     const left = remaining();
-    if (!active() || state.lowNotified || left === null || left > amount().usd * LOW_RATIO) return;
+    return left !== null && left <= amount().usd * LOW_RATIO;
+  }
+
+  function checkLow() {
+    if (!active() || state.lowNotified || !isLow()) return;
     state.lowNotified = true;
     if (state.notice === null) state.notice = 'credit-low';
     saveSoon();
@@ -287,7 +293,9 @@ function createClaudeCredit({
 
   function exhausted(g, reason) {
     if (g !== gen || !active()) return false;
+    rollPeriod();
     state.enabled = false;
+    state.spent = true;
     state.lastAutoOff = { at: iso(), reason: AUTO_OFF_REASONS.includes(reason) ? reason : 'credit-exhausted' };
     state.notice = 'credit-exhausted';
     log.info(`[yakuru] ${ts()} Claude API 額度用完，已取消勾選、改用月費`);
@@ -311,7 +319,7 @@ function createClaudeCredit({
       enabled: active(), hasKey: key !== null, last4: key === null ? null : state.last4,
       usedUsd: state.usedUsd, amountUsd: usd, amountSource: source, remainingUsd: remaining(),
       periodStart: state.periodStart, expiresOn: state.expiresOn, needsConfirm: state.needsConfirm,
-      planStatus: planStatus(), lastAutoOff: state.lastAutoOff && { ...state.lastAutoOff }, lastApiError: lastApiError && { ...lastApiError },
+      planStatus: planStatus(), spent: state.spent, lastAutoOff: state.lastAutoOff && { ...state.lastAutoOff }, lastApiError: lastApiError && { ...lastApiError },
     };
   }
 
@@ -324,9 +332,9 @@ function createClaudeCredit({
         throw new CreditError(e instanceof CreditError ? e.code : 'ENCRYPT_FAILED');
       }
       if (typeof cipher !== 'string' || cipher.length > MAX_CIPHER_CHARS || !CIPHER_RE.test(cipher)) throw new CreditError('ENCRYPT_FAILED');
-      const before = { keyCipher: state.keyCipher, last4: state.last4 };
+      const before = { keyCipher: state.keyCipher, last4: state.last4, spent: state.spent };
       const oldKey = key;
-      Object.assign(state, { keyCipher: cipher, last4: next.slice(-4), enabled: false, notice: null });
+      Object.assign(state, { keyCipher: cipher, last4: next.slice(-4), enabled: false, notice: null, spent: false });
       key = next;
       lastApiError = null;
       changed('key');
@@ -350,7 +358,7 @@ function createClaudeCredit({
   function clearKey() {
     turnOff();
     return serialize(async () => {
-      Object.assign(state, { keyCipher: null, last4: null, enabled: false, notice: null });
+      Object.assign(state, { keyCipher: null, last4: null, enabled: false, notice: null, spent: false });
       key = null;
       lastApiError = null;
       changed('cleared');
@@ -367,13 +375,15 @@ function createClaudeCredit({
       if (active()) return view();
       rollPeriod();
       if (state.periodStart === null) state.periodStart = localDay(now());
+      const wasSpent = state.spent;
       state.enabled = true;
+      state.spent = false;
       state.notice = null;
       lastApiError = null;
       changed('enabled');
       const mine = gen;
       try { await save(); } catch (e) {
-        if (gen === mine) { state.enabled = false; changed('disabled'); }
+        if (gen === mine) { Object.assign(state, { enabled: false, spent: wasSpent }); changed('disabled'); }
         throw e;
       }
       return view();
@@ -403,15 +413,41 @@ function createClaudeCredit({
     if (expiresOn !== undefined && expiresOn !== null && (!expiry || expiresOn < today)) return invalid();
     return serialize(async () => {
       rollPeriod();
+      const before = { ...state };
       if (expiresOn === null) Object.assign(state, { expiresOn: null, anchorDay: null });
       else if (expiry && expiresOn !== state.expiresOn) Object.assign(state, { expiresOn, anchorDay: expiry.d });
       if (amountUsd !== undefined) state.amountUsd = amountUsd;
       if (amountUsd !== undefined || confirm === true) state.needsConfirm = false;
       if (restart === true) Object.assign(state, { usedUsd: 0, periodStart: today, lowNotified: false });
+      if (restart === true || (amountUsd !== undefined && amountUsd !== null)) state.spent = false;
+      if (restart === true || amountUsd !== undefined) {
+        if (state.notice === 'credit-low') Object.assign(state, { notice: null, lowNotified: false });
+        else if (!isLow()) state.lowNotified = false;
+      }
       checkLow();
-      await save();
+      const mine = { ...state };
+      const mineGen = gen;
+      const takenBefore = lowTaken;
+      try { await save(); } catch (e) {
+        restorePeriod(before, mine, mineGen, lowTaken !== takenBefore);
+        throw e;
+      }
       return view();
     });
+  }
+
+  /* 存檔期間可能換期、加費用、拿走通知、用完或取消勾選，那些結果不能蓋掉（plans/yakuru-api-credit.md「做法」7、8） */
+  function restorePeriod(before, mine, mineGen, told) {
+    if (state.expiresOn !== mine.expiresOn) return;
+    const { expiresOn, anchorDay, amountUsd, needsConfirm, periodStart } = before;
+    const usedUsd = roundUsd(before.usedUsd + state.usedUsd - mine.usedUsd);
+    Object.assign(state, { expiresOn, anchorDay, amountUsd, needsConfirm, periodStart, usedUsd });
+    if (state.spent === mine.spent) state.spent = before.spent;
+    state.lowNotified = before.lowNotified || (told && isLow());
+    if (gen === mineGen && (state.notice === mine.notice || state.notice === 'credit-low')) {
+      state.notice = told && before.notice === 'credit-low' ? null : before.notice;
+    }
+    checkLow();
   }
 
   function setPlan(next) {
@@ -421,7 +457,12 @@ function createClaudeCredit({
 
   function takeNotice() {
     const n = state.notice;
-    if (n !== null) { state.notice = null; saveSoon(); return n; }
+    if (n !== null) {
+      if (n === 'credit-low') lowTaken += 1;
+      state.notice = null;
+      saveSoon();
+      return n;
+    }
     if (!keyNoticePending) return null;
     keyNoticePending = false;
     return KEY_INVALID_NOTICE;

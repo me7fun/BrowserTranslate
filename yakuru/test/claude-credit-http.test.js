@@ -188,7 +188,7 @@ test('路由：存金鑰、勾選、填期別、取消、清除的回應；錯�
   assert.deepEqual([noKey.status, noKey.json.error.code], [409, 'NO_KEY']);
   const k = await s.credit('key', { key: KEY });
   assert.deepEqual([k.status, k.json.hasKey, k.json.enabled, k.json.last4, k.json.planStatus, k.json.amountUsd], [200, true, false, LAST4, 'eligible', 200]);
-  assert.deepEqual(Object.keys(k.json).sort(), ['amountSource', 'amountUsd', 'enabled', 'expiresOn', 'hasKey', 'last4', 'lastApiError', 'lastAutoOff', 'needsConfirm', 'periodStart', 'planStatus', 'remainingUsd', 'usedUsd']);
+  assert.deepEqual(Object.keys(k.json).sort(), ['amountSource', 'amountUsd', 'enabled', 'expiresOn', 'hasKey', 'last4', 'lastApiError', 'lastAutoOff', 'needsConfirm', 'periodStart', 'planStatus', 'remainingUsd', 'spent', 'usedUsd']);
   for (const body of [{}, { confirmed: false }, { confirmed: 'true' }]) {
     const r = await s.credit('enable', body);
     assert.deepEqual([r.status, r.json.error.code], [400, 'NOT_CONFIRMED']);

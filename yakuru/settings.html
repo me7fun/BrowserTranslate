@@ -8500,7 +8500,8 @@
     $('credit-key-state').textContent = v.hasKey ? t('credit.keySet', { last4: v.last4 }) : t('credit.keyNone');
     $('credit-clear').hidden = !v.hasKey;
     $('credit-usage-box').hidden = !v.hasKey;
-    var left = v.remainingUsd == null ? '' : creditUsd(v.remainingUsd);
+    // 用完自動取消後的估計值不可信（plans/yakuru-api-credit.md「做法」7）
+    var left = v.spent === true || v.remainingUsd == null ? '' : creditUsd(v.remainingUsd);
     $('credit-usage').textContent = left ? t('credit.usage', { used: creditUsd(v.usedUsd), left: left }) : t('credit.usageOnly', { used: creditUsd(v.usedUsd) });
     creditLine('credit-period', v.expiresOn ? t('credit.until', { date: v.expiresOn }) : v.periodStart ? t('credit.since', { date: v.periodStart }) : '');
     creditSync($('in-credit-left'), left, force === true);
