@@ -1578,7 +1578,7 @@ test('R4 pip download／install 都帶 --no-cache-dir（--isolated 不會關掉�
   await run(comp, 'install', 'image-render');
   const pips = H.toolLog(ctl).filter((l) => l.tool === 'pip-download' || l.tool === 'pip-install');
   assert.deepEqual(pips.map((l) => l.tool).sort(), ['pip-download', 'pip-install']);
-  for (const l of pips) assert.ok(l.args.includes('--no-cache-dir'), `${l.tool} ${JSON.stringify(l.args)}`);
+  for (const l of pips) assert.ok(l.args.includes('--no-cache-dir'), `不加 --no-cache-dir 會在使用者電腦的 pip 快取多留約 1.5 GB：${l.tool} ${JSON.stringify(l.args)}`);
 });
 
 test('R5 LOW_DISK 扣掉已保留的下載：重試時大半已在磁碟上就不擋', async (t) => {
