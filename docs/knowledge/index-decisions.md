@@ -14,7 +14,7 @@
 - [manga-local-pipeline](/decisions/manga-local-pipeline.md) — 漫畫本機翻譯接進產品的決定：常駐 Python 行程、翻譯留在 Node（Google／PLaMo）、選了本機就完全不靠 Claude（一般圖片也走本機、出錯也不改用 Claude）、擦字網路用 LaMa 官方定義內建；附不翻的字、快取鍵、速度、40 頁整條驗收的結果（沒過，毛病最多的是翻譯）與判讀做法、收成一套時翻譯與貼字要怎麼改、一般圖片的品質限制。
 - [manga-local-text-detector](/decisions/manga-local-text-detector.md) — 漫畫本機找字比過兩個模型（找到率都 96.3%），選授權寬鬆、會分框內外、較快的 ogkalu/comic-text-and-bubble-detector，框收緊到墨跡，再切 2×2 塊補框外小字（框外 45 → 53／55，每頁時間約 2–3 倍、多出的框要靠後面擋）；GPL 的 comic-text-detector、降門檻、RapidOCR 補一輪沒採用。
 - [manga-two-stage](/decisions/manga-two-stage.md) — 漫畫頁直接請 Claude 一次給框、讀字、翻譯，框位置偏 40–140 px，約 44 塊裡 19 塊落空；改成本機先找對話框、Claude 只讀字與翻譯、再用本機的框畫回去。本機模型讀字（Qwen3-VL）試過未採用。
-- [other-ai-cli-translation](/decisions/other-ai-cli-translation.md) — 沒有 Claude 的人可用已登入的 codex（GPT）或 agy（Gemini）翻譯，比 Claude 慢也接、預設不啟用；兩支關工具與檢查的方法不同，agy 會留對話紀錄，條款沒寫明；使用者自己貼 API 金鑰先不做。
+- [other-ai-cli-translation](/decisions/other-ai-cli-translation.md) — 沒有 Claude 的人可用已登入的 codex（GPT）或 agy（Gemini）翻譯，比 Claude 慢也接、預設不啟用；兩支關工具與檢查的方法不同，agy 會留對話紀錄、刪了原文仍在，codex 會連全域 AGENTS.md 一起送，條款沒寫明；使用者自己貼 API 金鑰先不做。
 - [plamo-finetune-deferred](/decisions/plamo-finetune-deferred.md) — 訓練（微調）本機翻譯模型 PLaMo 先不做：它出廠就是翻譯專用、再教進步有限，標記放錯位置改從送法下手；附授權、模型、工具、顯示卡、教材來源（不用 Claude 譯文）與現成替代，下次先做「訓幾步、合併、轉 GGUF、載得起來」小實驗。
 - [player-auto-seek-vs-user-seek](/decisions/player-auto-seek-vs-user-seek.md) — Prime Video 在廣告期間會自己發出 seeking，字幕對齊把它當使用者跳轉就藏起譯文約 19.5 秒；改以廣告開始時的正片位置為錨過濾樣本後暫定偏移，通則是靠播放器事件對時間的功能都會被平台自己的自動跳轉騙到。
 - [public-repo-test-images](/decisions/public-repo-test-images.md) — 公開的 repo 只放有公開授權的測試圖（附授權全文）與自製圖；商業網站截圖只放在 repo 外的本機樣本資料夾，且每一類回歸至少要有一張圖抓得到。
