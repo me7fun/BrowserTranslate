@@ -7906,6 +7906,7 @@ function startSettingsPage(diag) {
       if (ok) {
         const ui = settingsView(json.settings).uiLang;
         if (ui) GM_setValue('uiLang', ui);
+        GM_setValue(SETTINGS_STAMP_KEY, `${Date.now()}.${Math.random().toString(36).slice(2)}`);
       }
       diag('settings-cache', { ok, status, why: 'saved' });
     } catch (e) {
@@ -7921,6 +7922,72 @@ function startSettingsPage(diag) {
 }
 
 const SETTINGS_CACHE_KEY = 'settingsCache';
+const SETTINGS_STAMP_KEY = 'settingsStamp';
+const SETTINGS_WATCH_MS = 2000;
+const SETTINGS_RELOAD_MAX = 5;
+const SETTINGS_WATCH = { list: [], mark: '', timer: null };
+
+function settingsStampNow() { return String(safeGet(SETTINGS_STAMP_KEY, '')); }
+
+function settingsMark(stamp, raw) { return `${stamp}\n${raw}`; }
+
+function settingsMarkNow() { return settingsMark(settingsStampNow(), String(safeGet(SETTINGS_CACHE_KEY, ''))); }
+
+function watchSettings(cb) {
+  const w = SETTINGS_WATCH;
+  w.list.push({ cb, again: false });
+  if (w.list.length > 1) return;
+  w.mark = settingsMarkNow();
+  const visible = () => document.visibilityState === 'visible';
+  const check = () => {
+    if (w.timer !== null) clearTimeout(w.timer);
+    w.timer = null;
+    if (!visible()) return;
+    const mark = settingsMarkNow();
+    const changed = mark !== w.mark;
+    w.mark = mark;
+    for (const it of w.list) {
+      if (!changed && !it.again) continue;
+      it.again = false;
+      try { it.again = it.cb(changed) === true; } catch (_) { }
+    }
+    w.timer = setTimeout(check, SETTINGS_WATCH_MS);
+  };
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('focus', check);
+  window.addEventListener('pageshow', check);
+  if (visible()) w.timer = setTimeout(check, SETTINGS_WATCH_MS);
+}
+
+function createSettingsReload({ target, get, use }) {
+  let want = false;
+  let busy = false;
+  let stale = false;
+  let fails = 0;
+  const reload = (changed) => {
+    if (changed) { want = true; fails = 0; stale = busy; }
+    const to = target();
+    if (to === undefined) want = false;
+    if (!want) return false;
+    if (busy || to === null) return true;
+    busy = true;
+    stale = false;
+    get((r) => {
+      busy = false;
+      if (stale) { reload(false); return; }
+      if (target() !== to) return;
+      if (!(r.status === 200 && isObj(r.json) && isObj(r.json.settings))) {
+        fails++;
+        if (fails >= SETTINGS_RELOAD_MAX) want = false;
+        return;
+      }
+      want = false;
+      use(r.json.settings, to);
+    });
+    return want;
+  };
+  return reload;
+}
 
 function storeSettingsCache(settings) {
   try {
