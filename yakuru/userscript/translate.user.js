@@ -16217,7 +16217,11 @@ function startWebpage(diag, loaderHost, live) {
     for (const stack = [u]; stack.length;) {
       const e = stack.pop();
       if (e.nodeType !== 1) continue;
-      if (WEB_FLAT_NO_WRAP.has(tagOf(e)) || /^(button|link)$/i.test(String(attrOfEl(e, 'role') || '').trim()) || ownBox(e)) return false;
+      const role = attrOfEl(e, 'role');
+      const ce = attrOfEl(e, 'contenteditable');
+      if (role !== null && !/^(presentation|none)$/i.test(String(role).trim())) return false;
+      if (attrOfEl(e, 'tabindex') !== null || attrOfEl(e, 'onclick') !== null || (ce !== null && String(ce).toLowerCase() !== 'false')) return false;
+      if (WEB_FLAT_NO_WRAP.has(tagOf(e)) || ownBox(e)) return false;
       if (String(computed(e).display || '').trim() !== 'inline') return false;
       for (const which of ['::before', '::after']) {
         const content = pseudoContent(e, which);
