@@ -463,11 +463,18 @@ function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, hooks })
   return hooks.registerRec(state, rec);
 }
 
-// translateImage 用：這筆請求的本機路線設定（image.manga 開著且 mangaEngine＝'local' 才有；否則 null）
+// 圖片翻譯現在走不走本機路線（image.manga 開著且 mangaEngine＝'local'）。唯一的判斷：localContext（image.js 分流）與
+// server.js（本機模式的圖片交件不確認 Claude 狀態）都用這個
+function isLocalMode(settings) {
+  const block = isPlainObject(settings.image) ? settings.image : {};
+  return block.manga !== false && block.mangaEngine === 'local';
+}
+
+// translateImage 用：這筆請求的本機路線設定（isLocalMode 才有；否則 null）
 //   { host, translator, reader（Node 要求的讀字器）, plamoFp, settings, google, plamo }
 function localContext(settings, deps) {
-  const block = isPlainObject(settings.image) ? settings.image : {};
-  if (block.manga === false || block.mangaEngine !== 'local') return null;
+  if (!isLocalMode(settings)) return null;
+  const block = settings.image;
   const translator = TRANSLATORS.has(block.mangaTranslator) ? block.mangaTranslator : 'google';
   const host = deps.mangaLocal || null;
   let reader = 'manga-ocr';
@@ -493,6 +500,7 @@ module.exports = {
   translateBlocks,
   resultBlocks,
   parseCachedText,
+  isLocalMode,
   localContext,
   runLocalRoute,
 };

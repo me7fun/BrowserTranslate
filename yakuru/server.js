@@ -33,6 +33,7 @@ const { translateInput } = require('./input');
 const { writeText } = require('./write');
 const { createTicketTable, TICKET_ID_RE } = require('./tickets');
 const { translateImage, validateImageRequest, imageStats, MAX_SUBMIT_BODY_BYTES: IMAGE_SUBMIT_BODY_BYTES } = require('./image');
+const { isLocalMode: isLocalImageMode } = require('./image-local');
 const { createWhisperManager } = require('./live-whisper');
 const { createLiveTranslator } = require('./live-claude');
 const { createLiveService } = require('./live');
@@ -594,8 +595,9 @@ async function createServer(options = {}) {
     return engine === configured ? { engine, fallback: null } : { engine, fallback: engine };
   }
   // 功能請求的 Claude 相關資訊：腳本認不認得新錯誤碼與備援提示；順便讓狀態機有機會自動重試（有請求、間隔夠久才會真的探測）
-  function claudeCtx(req) {
-    claudeState.touch();
+  // touch=false：這筆請求確定用不到 Claude（圖片翻譯選「本機」），不去確認它的狀態
+  function claudeCtx(req, { touch = true } = {}) {
+    if (touch) claudeState.touch();
     return { newScript: !scriptTooOld(req.headers['x-imt-script'], CLAUDE_FALLBACK_SCRIPT_VERSION), engineHint: engineHintOf(req) };
   }
   const OLD_SCRIPT_MESSAGE = '隔離自檢不通過，暫停翻譯（原因請看設定頁的「伺服器」分頁）';
@@ -1066,8 +1068,9 @@ async function createServer(options = {}) {
   //   logSuffix：附在交件／取件 log 行尾的標記（字幕為空字串，log 與抽出前逐字相同）
   //   deps：交給 translate 的依賴（預設 subtitleDeps：字幕與網頁不傳，行為不變；圖片傳 imageDeps）
   //   task：Claude 狀態與暫時改用別的引擎用的功能名（runFeature；預設同 kind）
+  //   usesClaude()：這次交件會不會用到 Claude（預設會）；回 false 就不順便確認 Claude 的狀態（圖片翻譯選「本機」時）
   //   bodyLimit：交件的請求本文上限（位元組；沒給＝security.js 的預設 2 MB）。取件一律是預設
-  function makeTicketHandlers({ kind, validate, translate, resultField, logSuffix = '', deps = subtitleDeps, task = kind, bodyLimit }) {
+  function makeTicketHandlers({ kind, validate, translate, resultField, logSuffix = '', deps = subtitleDeps, task = kind, usesClaude = () => true, bodyLimit }) {
     const table = tickets.forKind(kind);
     // 網頁翻譯的結果帶 noInline（這次的引擎或設定不收行內重排）時，原樣放在那一筆結果的最上層；其他種類沒有這個欄位
     const noInlineOf = (value) => (value && value.noInline === true ? { noInline: true } : {});
@@ -1095,7 +1098,7 @@ async function createServer(options = {}) {
       if (disconnected) return;
       if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
       if (shuttingDown) throw shuttingDownError(); // 讀內容期間開始關機
-      const ctx = claudeCtx(req);
+      const ctx = claudeCtx(req, { touch: usesClaude() });
       const { urgent, drop, translateBody } = validateSubmitBody(body, validate);
       table.drop(drop);
       const slot = table.reserve();
@@ -1200,7 +1203,7 @@ async function createServer(options = {}) {
   // 交件可以直接帶圖片內容（base64，最多 3.5 MB 的圖）：只有這一條的本文上限放寬到 6 MB，取件與其他路徑仍是 2 MB
   const imageTickets = makeTicketHandlers({
     kind: 'image', validate: validateImageRequest, translate: translateImage, resultField: 'result', logSuffix: ' task=image', deps: imageDeps,
-    bodyLimit: IMAGE_SUBMIT_BODY_BYTES,
+    usesClaude: () => !isLocalImageMode(store.get()), bodyLimit: IMAGE_SUBMIT_BODY_BYTES,
   });
 
   // 人名對照表：結構與 handleTranslateSubtitles 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）
