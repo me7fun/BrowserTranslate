@@ -2,12 +2,13 @@
 type: Guide
 title: 由程式呼叫 claude -p 要帶整組隔離旗標並自檢
 description: 不隔離的話，使用者平常的 Claude Code 設定（略過權限確認、全部工具、外掛）會被帶進程式啟動的 claude；要整組旗標一起用，並在啟動時驗證工具清單是空的。
-tags: [claude-cli, headless, isolation, security, windows, thinking, effort, haiku, json-schema, output-format, image-input, latency, prompt-cache]
+tags: [claude-cli, headless, isolation, security, windows, thinking, effort, haiku, json-schema, output-format, image-input, latency, prompt-cache, api-key, billing, retry]
 status: stable
 sources:
   - plans/done/imt-lite-m1.md
   - plans/done/imt-lite-speed.md
   - plans/done/imt-lite-m2-fixes.md
+  - plans/yakuru-api-credit.md
 ---
 
 # 由程式呼叫 claude -p 要帶整組隔離旗標並自檢
@@ -88,3 +89,24 @@ sources:
 - **提示快取不一定有**：系統提示太短時根本不會快取。判斷方法是看結果裡 `usage` 的 `cache_read_input_tokens` 與 `cache_creation_input_tokens` 是不是都是 0，不要假設有快取。就算有，省的也只是讀輸入的時間，產生輸出的時間不會變。
 - **要縮短等待，優先縮短輸出**：產生輸出通常是最大的一段，一次要的輸出越少（例如一批的段數少一點），回得越快。
 - **長內容不要一次翻，分段、先翻使用者眼前的**：整段內容一次送，耗時隨輸出長度線性長，離逾時上限很近。分段翻、先翻使用者目前位置附近；使用者跳到別處時，取消離得遠、還在跑的請求，目標段優先；同樣的內容同時只送一次（同鍵共用，不重複啟動行程）。例：整集 351 句字幕一次翻要 135.6 秒，離 180 秒逾時太近。
+
+## 用 API 金鑰跑：計費走哪邊、錯誤與費用怎麼判斷
+
+- **環境裡有 `ANTHROPIC_API_KEY`，`claude -p` 就用它、不扣月費**（`ANTHROPIC_AUTH_TOKEN` 與 `CLAUDE_CODE_USE_BEDROCK`、`VERTEX`、`FOUNDRY` 排在它前面）。子行程會繼承父行程的環境，所以不想用金鑰時要主動拿掉，不能只是「不設定」。
+- **金鑰無效時它會自己一直重試**，超過一分鐘不結束，看起來像逾時。子行程帶 `CLAUDE_CODE_MAX_RETRIES=1`，一兩秒就會結束並回錯誤。
+- **出錯時看外層的 `is_error` 與 `api_error_status`，不看 `subtype`**：API 出錯時 `subtype` 仍是 `success`。
+- **只有額度用完才當成額度用完**，其他各自處理：
+
+| 情況 | `api_error_status` | 怎麼認 |
+|---|---|---|
+| 額度用完 | 400 | `result` 是「Credit balance is too low」 |
+| 自設的花費上限到了 | 400 | `result` 含「You have reached your specified API usage limits」 |
+| 金鑰無效 | 401 | `api_error_type` 是 `authentication_error` |
+| 帳單問題 | 402 | `api_error_type` 是 `billing_error` |
+| 沒有權限 | 403 | `api_error_type` 是 `permission_error` |
+| 限流／過載 | 429／529 | `rate_limit_error`／`overloaded_error` |
+| 連不上 | `null` | `api_error` 是 `connection_failed` |
+
+- **費用看 `total_cost_usd`**：一次性的呼叫就是那一次的費用；常駐行程（`--input-format stream-json` 連續送訊息）回的是**累計**，要減掉上一次的值，直接加總會重複計算。失敗時是 0。
+
+這些外殼是在特定版本的 CLI 上用假伺服器、假金鑰量的，升級後可能改變；判斷要保守，認不出來的錯誤不要當成額度用完。
