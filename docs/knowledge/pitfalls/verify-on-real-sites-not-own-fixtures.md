@@ -2,7 +2,7 @@
 type: Pitfall
 title: 會改別人網頁的功能，自製測試頁全過不能當成驗收通過
 description: 自製測試頁的結構只包含自己想得到的情況，全過也看不出真實網站上的問題；自製頁只用來重現已知問題與回歸測試，驗收一律拿真實網站，並包含語序不同的語言組合；看到怪譯文先讀網站原文再判斷是誰的錯；bug 按問題類型歸類、修法對整類成立，改完每類至少看一頁代表頁。
-tags: [verification, acceptance, userscript, translation, fixtures, regression]
+tags: [verification, acceptance, userscript, translation, fixtures, regression, fullscreen]
 status: stable
 sources:
   - plans/done/imt-lite-web-redesign.md
@@ -38,3 +38,5 @@ sources:
 ## 怎麼驗
 
 每一輪回報分開寫「在哪幾個真實網站截圖看過」和「只有程式或自製頁驗的」。前一項是空的，就不能說通過。
+
+**真正的全螢幕要請使用者看。** 用 Claude in Chrome 遙控的 Edge 分頁呼叫 `requestFullscreen` 會被瀏覽器拒絕（`TypeError: not granted`），這不代表功能壞了。網站自己的放大模式（劇院模式、網頁全螢幕、填滿視窗）可以由 Claude 操作並截圖，但不能拿來代替真正的全螢幕；沒人看過的網站要照實寫沒看過。
