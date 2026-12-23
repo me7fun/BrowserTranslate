@@ -10,10 +10,10 @@
 |---|---|
 | `decisions/manga-local-text-detector.md`〈決定〉〈限制〉 | 沿用：ogkalu、整頁 0.4 → 切 2×2 補漏 0.25 → 收緊；門檻用 `model.safetensors`＋PIL 前處理（試驗時的組合，不換 ONNX，免重定門檻）。避開：補漏去重「包住整頁框 ≥70% 就丟」不照搬（本計畫重定，見第 2 節）。 |
 | `decisions/manga-local-ocr-model.md`〈決定〉〈通用做法〉 | 沿用：讀字前套疊去重、收緊框不留白、整頁一批、PaddleOCR-VL 1.5 與 manga-ocr 的選定設定；信心分數擋不乾淨非字框 → 另寫分類規則。暫定 A7-b，讀字做成可換的一層。 |
-| `decisions/manga-local-inpaint.md`〈決定〉〈限制〉 | 沿用：單色底填色、`ink2` 遮罩、漫畫版權重載進 `big-lama.pt`、補邊不拉伸、灰階轉回、羽化 2 px；驗收逐像素比對與一天停損。 |
+| `decisions/manga-local-inpaint.md`〈決定〉〈限制〉 | 沿用：單色底填色、`ink2` 遮罩、漫畫版權重載進 repo 內建的 LaMa 官方網路（`lama_net.py`）、補邊不拉伸、灰階轉回、羽化 2 px；驗收逐像素比對與一天停損。 |
 | `decisions/manga-two-stage.md` | 沿用：Claude 版兩段式不動；本機版另開一條路線，共用排字函式。避開：不放寬 Claude 版的進入條件。 |
 | `decisions/image-translation-claude-not-local-ocr.md` | 範圍限制：一般圖片（商品圖等）仍只用 Claude，本機模式只管漫畫頁；這頁的結論不被推翻（它講的是商業網站圖）。 |
-| `decisions/managed-components-install.md`、`pitfalls/gpu-binary-first-run-compile-cache.md` | 沿用：只走清單網址、sha256、`--no-cache-dir`、暖機在提交後且失敗不算安裝失敗；**來源不是官方的元件要先問使用者並在確認列標明來源與授權**（`big-lama.pt` 是第三方重新打包、漫畫版權重來自個人帳號 → 報告列待決策，使用者不在先照建議做）。 |
+| `decisions/managed-components-install.md`、`pitfalls/gpu-binary-first-run-compile-cache.md` | 沿用：只走清單網址、sha256、`--no-cache-dir`、暖機在提交後且失敗不算安裝失敗；**來源不是官方的元件要先問使用者並在確認列標明來源與授權**（漫畫版權重來自個人帳號，確認列已標明；第三方重新打包的 `big-lama.pt` 不用）。 |
 | `pitfalls/userscript-pairs-with-last-opened-settings-page.md` | 驗收：測試埠固定一個；驗完再開一次 8787 的設定頁；這次不改油猴腳本，所以不用加高腳本版號。 |
 | `pitfalls/tests-that-always-skip-a-step-never-run-it.md`、`verify-on-real-sites-not-own-fixtures.md` | 測試：假 worker 要會拒絕；驗收用真實漫畫站，自製圖只做回歸。 |
 | `pitfalls/background-python-stdin-repl.md` | 程式先寫成檔再執行，不用 heredoc。 |
@@ -21,7 +21,7 @@
 
 ## 目標
 
-1. 設定頁可選漫畫翻譯用 Claude（預設、行為不變）或本機。
+1. 設定頁可選漫畫翻譯用 Claude（預設、行為不變）或本機；選了本機就完全不靠 Claude，一般圖片也走本機。
 2. 本機元件在設定頁按安裝能裝起來（使用者按了才下載）。
 3. 本機模式整條通：找字 → 讀字 → 翻譯（Google 或 PLaMo）→ 擦字 → 貼譯文，回應形狀與現在相同（油猴腳本不改）。
 4. 現有測試全過；Claude 模式行為不變。
@@ -40,9 +40,9 @@
 
 ```
 image.js runImageJob
-  └ image.mangaEngine==='local' 且本機元件可用 → runLocalRoute（新，image-local.js）
-       1. worker.analyze(圖)          → { manga, blocks[], reader, ms }      （找字＋分塊＋讀字＋分類）
-       2. manga:false → 照舊（Claude 版漫畫路線 → 一段式）；manga:true 繼續
+  └ image.manga 開著且 image.mangaEngine==='local' → runLocalRoute（新，image-local.js）
+       1. worker.analyze(圖)          → { blocks[], why, reader, ms }        （找字＋分塊＋讀字＋分類）
+       2. 沒有要翻的字 → 回空的 blocks，畫面顯示「這張圖沒有需要翻譯的文字」；任何情況都不交給 Claude
        3. 翻譯：要翻的 blocks 照閱讀順序 → Google（translatePlain 一批）或 PLaMo（逐塊、帶前文）
        4. worker.render(圖, analyze 回的 blocks（Node 驗過的）, [{id, dst}]) → { mediaType, base64, stats }   （擦字＋貼字）
        5. 組回應 {width,height,blocks:[{box,dir,src,dst}],rendered,partial?}、寫快取（blocks 要有非空的 src：既有的讀快取驗證要求）
@@ -50,7 +50,7 @@ image.js runImageJob
 
 - **常駐 worker**（新 `yakuru/render/manga_local_worker.py`，由新 `yakuru/manga-local-host.js` 管）：torch 匯入要十幾秒以上，不能每次開行程。協定：stdin／stdout 一行一個 JSON（請求帶 `rid`，回應帶同一個 `rid`；stdout 只放協定、stderr 丟掉；不印圖、原文、譯文、例外訊息，`reason` 只放固定短標記）。指令：`hello`（回版本、裝置、可用的讀字器）、`analyze`、`render`、`shutdown`。**worker 不存狀態**：`render` 自己帶圖與 blocks，不重找字、不重讀字，只重算遮罩與排字。worker 一次只處理一個請求（Node 端排隊，沿用 `MAX_RENDERS=1` 的名額）。worker 啟動後把 `sys.stdout` 換成 stderr、協定另用原本的 stdout 檔案描述元（照 `live/whisper_worker.py`），第三方套件亂印不會污染協定；Node 端略過不是 JSON 或 `rid` 對不上的行、設單行上限，stderr 要讀掉（或 ignore）以免塞住。
 - **啟動與收掉**：第一次本機請求才啟動；**閒置 5 分鐘由 Node 計時**收掉（釋放顯存；worker 只在 stdin 結束或收到 `shutdown` 時退出）；崩潰下一次請求重啟一次；伺服器關機、元件維護（`inUse('venv')`／`stopIdle`）時收掉。命令列帶 `--imt-instance=<marker>`（照 `live-whisper.js`，伺服器異常結束後 `instance.js` 才清得到）。啟動＋載模型的期限 180 秒（第一次用顯示卡要編譯運算核心；安裝後暖機這次不做，所以第一次的寬鬆期限留在啟動這一步，不放寬每個指令的期限），平常每個指令 60 秒（CPU 模式 180 秒）。逾時＝殺行程、這次回錯。**取消**：只把這一件標成「結果丟掉」，名額等 worker 回覆或期限到才放（不因取消殺 worker，否則每次翻頁都要重載模型）。推論中顯存不足（OOM）：清顯存後這一件改用 CPU 重跑一次，回應寫實際用的裝置。
-- **直譯器與模型路徑**：和 `image-render.js` 一樣由元件根目錄推得（`<根>\whisper-venv\Scripts\python.exe`）；測試模式（`IMT_TEST_MODE=1`）下本機路線**跟著 `IMT_TEST_COMPONENTS_ROOT`** 走（測試埠伺服器才能用測試根目錄裝的元件）。worker 用明確的參數收每個路徑（`--detector-dir --ocr-dir --lama-pt --lama-ckpt [--vl-dir]`），Node 由 `component-paths.js` 算出來給；另外只在測試模式認 `IMT_TEST_MANGA_LOCAL_JSON`（一個 JSON 檔：`{python, detectorDir, ocrDir, lamaPt, lamaCkpt, vlDir}`），開發時可直接指到 repo 外的試驗 venv 與模型，不必等元件裝好。`python -I -B`、`cwd=os.tmpdir()`、環境變數 `HF_HUB_OFFLINE=1`、`TRANSFORMERS_OFFLINE=1`。
+- **直譯器與模型路徑**：和 `image-render.js` 一樣由元件根目錄推得（`<根>\whisper-venv\Scripts\python.exe`）；測試模式（`IMT_TEST_MODE=1`）下本機路線**跟著 `IMT_TEST_COMPONENTS_ROOT`** 走（測試埠伺服器才能用測試根目錄裝的元件）。worker 用明確的參數收每個路徑（`--detector-dir --ocr-dir --lama-ckpt [--vl-dir]`），Node 由 `component-paths.js` 算出來給；另外只在測試模式認 `IMT_TEST_MANGA_LOCAL_JSON`（一個 JSON 檔：`{python, detectorDir, ocrDir, lamaCkpt, vlDir}`），開發時可直接指到 repo 外的試驗 venv 與模型，不必等元件裝好。`python -I -B`、`cwd=os.tmpdir()`、環境變數 `HF_HUB_OFFLINE=1`、`TRANSFORMERS_OFFLINE=1`。
 - **裝置與讀字器**：worker 啟動時決定。有 CUDA 且空的顯存夠 → cuda，否則 cpu。讀字器（可換的一層，`Reader` 介面：`read_batch(crops) -> [{text, raw, conf, hitLimit}]`）：Node 依「PaddleOCR-VL 元件裝了沒＋有沒有顯示卡」傳 `reader: 'paddle'|'manga-ocr'`；worker 在 paddle 載不起來（顯存不夠、檔不齊）時自己退到 manga-ocr 並在回應寫實際用的。之後使用者改選只用其中一個＝改這一個選擇函式。
 
 ### 2. worker 的影像步驟（全部重寫進產品，不 import `tools/` 的試驗腳本；GPL 程式一行不進 repo）
@@ -63,7 +63,7 @@ Python 模組放 `yakuru/render/mangalocal/`（套件；worker 用檔案路徑�
 | `boxes.py` | 純幾何與影像規則：補漏去重、收緊到墨跡（照 `tighten.py` 的做法重寫）、套疊去重、分塊、方向與字級估計、閱讀順序 | numpy、cv2 |
 | `ocr.py` | `Reader` 介面＋`MangaOcrReader`（`pytorch_model.bin` 用 `weights_only=True` 載；**不建 `BertJapaneseTokenizer`，用 `vocab.txt` 自己把 id 轉回字**；影像前處理照 PIL 版 224×224）＋`PaddleVLReader`（第二階段；1.5、原生類別、bf16、`OCR:`、貪婪、128 記號、短邊放大到 96、白邊 8、整頁一批；振假名只留括號讀音那條規則，字典規則關掉）；全形轉換自己寫（不加 jaconv）。**不依賴 fugashi／unidic-lite**（unidic-lite 在 PyPI 只有原始碼包，現有安裝流程 `--only-binary` 裝不了）。信心：manga-ocr 把生成序列餵回 decoder 算（成批生成的 `output_logits` 第 2 列起不對，不能用）；PaddleOCR-VL 用 `generate(output_logits=True)`；兩者尺度不同，只有分類的「大字而且讀不準」那條共用 0.6（見第 2 節「分類」） | torch、transformers |
 | `classify.py` | 哪些塊不翻（見下） | 無 |
-| `erase.py` | 單色底判斷與填色（照 `boxed_check.py` 的做法）、`ink2` 遮罩（照 `masks.py`）、crop 分群／補邊／貼回／灰階轉回（照 `crops.py`）、LaMa 載入（`big-lama.pt` 是 TorchScript，只能 `torch.jit.load`，完整性靠清單的 sha256；漫畫版 ckpt 用 `weights_only=True` 載、key 加 `model.generator.`；fp32） | torch、numpy、cv2 |
+| `erase.py` | 單色底判斷與填色（照 `boxed_check.py` 的做法）、`ink2` 遮罩（照 `masks.py`）、crop 分群／補邊／貼回／灰階轉回（照 `crops.py`）、LaMa 載入（網路定義在 `lama_net.py`，改自 advimman/lama，Apache-2.0；漫畫版 ckpt 用 `weights_only=True` 載、strict 對 key；fp32） | torch、numpy、cv2 |
 | `draw.py` | 貼譯文：重用 `manga_render.py` 的排字（`fit_text`／`layout_one`／`draw_fit`／`FontSet`，用 importlib 載入），自己算可排字範圍、字色、描邊（見第 4 節） | numpy、cv2、PIL |
 
 **補漏去重（重定）**：切塊候選依序——①和整頁框交集 ≥ 自身 30% → 丟；②把整頁框 ≥70% 包在裡面的候選：**只包 1 個而且面積超過那個整頁框 3 倍 → 丟候選**（過了①還包得住，代表它比整頁框大很多，多半連眼睛、速度線一起框）；包 2 個以上、或不到 3 倍的留下，交給後面的套疊去重（大框裡最外層小框 ≥2 個 → 拿掉大框；只有 1 個 → 拿掉小框）；③候選之間 NMS 0.5；④候選之間套疊（任一方向 ≥70%）留大的。和試驗腳本的差別只在②（原本一律丟）。驗收：56 頁上框外該翻字不少於 53／55、全部不少於 434／438（試驗 `p32-free-best` 的數字），多出的框數量另報；**②在 56 頁觸發幾次、每次的圖另報，0 次就在報告寫「這條沒驗到」**。
@@ -94,7 +94,7 @@ Python 模組放 `yakuru/render/mangalocal/`（套件；worker 用檔案路徑�
 
 **閱讀順序**：日漫右上到左下——照 `manga_detect.py` 現有的排法（由上而下分帶、帶內由右而左；跨頁先右頁）重寫在 `boxes.py`。
 
-**`analyze` 回應**：`{ok, version, manga, why, reader, device, jobId, blocks:[{id, box:[x1,y1,x2,y2], kind:'bubble'|'free', dir:'v'|'h', font, src, conf, skip:null|原因, neighbors:[id…]}], ms:{detect, ocr, total}}`。id 照閱讀順序 1..N。`manga:false` 的條件（不是漫畫 → 交回原路線）：整頁找不到任何 `text_bubble` 字框，也沒有任何 `bubble` 框（只有零星框外字的一般圖片不走本機）。`manga:false` 寫路線快取（鍵含 `LOCAL_VERSION`），同一張圖不重跑。非漫畫圖（repo 外 `yakuru-image-samples` 的商業圖樣本）跑一批報誤判數。
+**`analyze` 回應**：`{ok, version, why, reader, device, jobId, blocks:[{id, box:[x1,y1,x2,y2], kind:'bubble'|'free', dir:'v'|'h', font, src, conf, skip:null|原因, neighbors:[id…]}], ms:{detect, ocr, total}}`。id 照閱讀順序 1..N。不判斷「是不是漫畫」：每張圖都分塊讀字，`why` 只供紀錄（有沒有對話框）。一般圖片的品質限制見報告「要留意的」。
 
 ### 3. 翻譯（Node，`image-local.js`）
 
@@ -124,8 +124,8 @@ Python 模組放 `yakuru/render/mangalocal/`（套件；worker 用檔案路徑�
 
 - 新 `yakuru/manga-local-host.js`：worker 生命週期與指令排隊（仿 `plamo-host.js`／`live-whisper.js` 的寫法與測試替身注入）。
 - 新 `yakuru/image-local.js`：版本常數（`LOCAL_VERSION='manga-local-v2'`）、`analyze`／`render` 輸出驗證（白名單、框在圖內、id 連號、字數上限）、翻譯、快取鍵、組回應。
-- `image.js`：`translateImage` 取設定快照多讀 `image.mangaEngine`、`image.mangaTranslator`；`runImageJob` 在 `ctx.manga` 之前先試本機路線；`jobKey` 與快取鍵含引擎。快取：文字 `{task:'image', model:'local', promptVersion:LOCAL_VERSION, input:{imageHash, targetLang, translator, reader, plamo?}}`（`reader`＝Node 要求的那個；worker 實際退到別的讀字器或裝置出狀況時這次不寫快取；translator 是 plamo 時加 `glossaryFingerprint(設定快照)`）、譯圖再加 `renderVersion`；路線 `{task:'image-route', model:'local', promptVersion:LOCAL_VERSION…}` 只記 `{manga:false}`。
-- **失敗時**：本機元件沒裝 → 設定頁把「本機」選項擋住（見下），真的送到時回 `IMAGE_RENDER_UNAVAILABLE`；worker 啟動失敗、逾時、輸出不合 → 回既有的 `IMAGE_RENDER_FAILED`／`IMAGE_RENDER_UNAVAILABLE`（**不退回 Claude**：使用者選本機可能就是沒登入或不想用額度）；`manga:false` → 照舊走原路線；取消、關機、維護照舊。本機路線不寫 `state.mangaFailed`。
+- `image.js`：`translateImage` 取設定快照多讀 `image.mangaEngine`、`image.mangaTranslator`；`runImageJob` 在選了本機時只走本機路線、不往下走；`jobKey` 與快取鍵含引擎。快取：文字 `{task:'image', model:'local', promptVersion:LOCAL_VERSION, input:{imageHash, targetLang, translator, reader, plamo?}}`（`reader`＝Node 要求的那個；worker 實際退到別的讀字器或裝置出狀況時這次不寫快取；translator 是 plamo 時加 `glossaryFingerprint(設定快照)`）、譯圖再加 `renderVersion`；本機路線沒有路線快取。
+- **失敗時**：本機元件沒裝 → 設定頁把「本機」選項擋住（見下），真的送到時回 `IMAGE_RENDER_UNAVAILABLE`；worker 啟動失敗、逾時、輸出不合 → 回既有的 `IMAGE_RENDER_FAILED`／`IMAGE_RENDER_UNAVAILABLE`（**不退回 Claude**：使用者選本機可能就是沒登入或不想用額度）；沒字可翻不算失敗；取消、關機、維護照舊。本機路線不寫 `state.mangaFailed`。
 - `config.js`：`image.mangaEngine`（`'claude'|'local'`，預設 `claude`）、`image.mangaTranslator`（`'google'|'plamo'`，預設 `google`）；`validateSettings`、保守退回表。
 - `settings.html`（圖片翻譯頁）：在「漫畫頁」開關下面加「漫畫翻譯用」（Claude／本機）與「本機模式的翻譯」（Google／PLaMo）；本機元件沒裝時選項旁顯示「要先安裝本機元件」並連到環境頁；三語字典、`GATE_NEEDS`、`COMP_NAMES` 等同步。只有 `image.manga` 開著時這兩個選項才有作用（關著＝灰掉）。給使用者看的字用白話。
 - `server.js`：`imageDeps` 帶入 host 與 google／plamo；元件維護鉤子把 worker 算進 `venv` 的使用者；`/api/settings` 的 `meta` 加 `mangaLocal:{installed}`（只看安裝紀錄與檔案，不跑 Python；`security-and-api.test.js` 對 meta 做完整比對，要同步改）。
@@ -137,7 +137,7 @@ Python 模組放 `yakuru/render/mangalocal/`（套件；worker 用檔案路徑�
 
 | 代號 | 內容 | 依賴 |
 |---|---|---|
-| `manga-local` | pip：torch 2.11.0+cu128（**所有人都裝這一版**：沒有 NVIDIA 顯示卡時照樣用 CPU 跑，代價是多下載；CPU 精簡版延後）、transformers 5.27.1、safetensors 與完整相依閉包（`--no-deps`；PaddleOCR-VL 實測需要 torchvision／accelerate 的話一起釘）；模型放 `<根>\models\manga-local\{detector,manga-ocr,lama}\`：ogkalu（`config.json`、`preprocessor_config.json`、`model.safetensors`）、manga-ocr（設定檔、`vocab.txt`、`pytorch_model.bin`）、`big-lama.pt`、`lama_large_512px.ckpt` | `python-env`、`image-render` |
+| `manga-local` | pip：torch 2.11.0+cu128（**所有人都裝這一版**：沒有 NVIDIA 顯示卡時照樣用 CPU 跑，代價是多下載；CPU 精簡版延後）、transformers 5.27.1、safetensors 與完整相依閉包（`--no-deps`；PaddleOCR-VL 實測需要 torchvision／accelerate 的話一起釘）；模型放 `<根>\models\manga-local\{detector,manga-ocr,lama}\`：ogkalu（`config.json`、`preprocessor_config.json`、`model.safetensors`）、manga-ocr（設定檔、`vocab.txt`、`pytorch_model.bin`）、`lama_large_512px.ckpt` | `python-env`、`image-render` |
 | `manga-ocr-vl` | PaddleOCR-VL 1.5 載入需要的檔（約 1.93 GB；不抓遠端 `*.py`），放 `<根>\models\manga-ocr-vl\`；沒有 NVIDIA 顯示卡時擋住不給裝 | `manga-local` |
 
 - **一份鎖定檔** `requirements-manga.txt`。CUDA 版 torch 讓 pip 自己抓：這個元件的 `pip download` 多帶 `--extra-index-url https://download.pytorch.org/whl/cu128`（雜湊照樣釘在鎖定檔，`--require-hashes --only-binary=:all: --no-deps`；pip 的連線本來就不經 `ALLOWED_HOSTS`）；`pip install` 維持 `--no-index --find-links`。`gen-pylock.js` 加「手動釘選」項（不在 PyPI 的 wheel：檔名、大小、sha256 從 pytorch.org 索引頁取）。
@@ -146,7 +146,7 @@ Python 模組放 `yakuru/render/mangalocal/`（套件；worker 用檔案路徑�
 - **自檢分兩種**：狀態查詢（設定頁每次查都會跑）只做輕量檢查——`importlib.util.find_spec`／`importlib.metadata.version` 確認套件在＋模型資料夾的 `installed.json` 與檔案大小，不真的 import torch；真的 `import torch, transformers` 與 `torch.cuda.is_available()` 只在安裝的 selftest 階段做，用獨立的寬鬆期限（300 秒；冷啟動匯入 torch 要十幾到五十秒，剛裝完防毒第一次掃更慢）。
 - 安裝後暖機這次不做（現有暖機是 llama-server 專用流程）；第一次使用的寬鬆期限放在 worker 啟動那一步（見第 1 節）。
 - 每個檔案的網址釘 commit、sha256 與大小以實際檔為準（見 `C:\Users\micke\.claude\jobs\6cefc519\tmp\compfacts\`）。
-- 清單 `extraSources` 列出每個模型的來源與授權（ogkalu Apache-2.0、manga-ocr Apache-2.0、PaddleOCR-VL Apache-2.0、big-lama.pt Apache-2.0〔第三方重新打包〕、漫畫版權重 模型卡 MIT〔個人帳號發佈〕、PyTorch BSD-3、transformers Apache-2.0、NVIDIA 執行庫）；`THIRD-PARTY.md` 加列與相依小表；`make-release.js` 的 `REQUIRED_FILES` 與測試加新 `.py` 與鎖定檔。
+- 清單 `extraSources` 列出每個模型的來源與授權（ogkalu Apache-2.0、manga-ocr Apache-2.0、PaddleOCR-VL Apache-2.0、LaMa 網路程式 Apache-2.0〔內建在 repo，不下載〕、漫畫版權重 模型卡 MIT〔個人帳號發佈〕、PyTorch BSD-3、transformers Apache-2.0、NVIDIA 執行庫）；`THIRD-PARTY.md` 加列與相依小表；`make-release.js` 的 `REQUIRED_FILES` 與測試加新 `.py` 與鎖定檔。
 - 設定頁：`COMP_NAMES`／`COMP_MANUAL`／`COMP_BLOCKERS`（`NEEDS_MANGA_LOCAL` 等）與三語字典要和 `COMPONENT_IDS` 一致（`settings-i18n.test.js` 強制）。
 - 大小（以實際為準）：torch 約 3 GB＋模型約 1 GB；加 PaddleOCR-VL 再約 2 GB。
 
@@ -181,7 +181,7 @@ Python 模組放 `yakuru/render/mangalocal/`（套件；worker 用檔案路徑�
 ## 不做什麼
 
 - 不改油猴腳本、不改 Claude 版漫畫路線與一段式的行為、不發版（不改版號、不開 tag／Release、不 push）。
-- 一般圖片（非漫畫）不走本機。
+- 不為一般圖片另做規則或設定（選本機時照漫畫的做法處理）。
 - 條漫（P3-7）、40 頁整條驗收與授權確認（P3-6）。
 - 不做 ONNX、不做 bf16 擦字、不做 PLaMo 以外的本機翻譯模型、不做讀字器的設定頁選項（自動選）。
 - 窄對話框的兩處個別尺寸退步（todo.md）不在這包修。
@@ -196,7 +196,8 @@ Python 模組放 `yakuru/render/mangalocal/`（套件；worker 用檔案路徑�
 - **貼字**：放大填滿與六成下限是新規則，Claude 版沒有，排字函式重用時要注意別改到 Claude 版輸出。
 - **速度**：有顯示卡估 3–5 秒／頁（找字 0.6＋讀字 1.5＋擦字 0.5＋翻譯＋排字）；只用 CPU 估 10–15 秒（manga-ocr 3.9＋找字 4.5＋擦字 4），超過 10 秒目標——照實量、寫進報告。
 - **擦字停損**：比對沒過做滿一天就停，報告給使用者決定；不自己改回 LaMa。
-- **來源不是官方的模型檔**（`big-lama.pt` 第三方打包、漫畫版權重個人帳號）：使用者不在，先照建議做並在確認列標明，報告列待決策。
+- **來源不是官方的模型檔**：只剩漫畫版權重（個人帳號發佈），確認列已標明。
+- **已裝舊版元件的**：引擎不比對清單版本，舊的 `big-lama.pt` 留著不用、照常能翻；要清掉就移除再安裝。
 - 截止 2026-12-18 15:00：做不完的部分寫交接。
 
 ## 審查紀錄
