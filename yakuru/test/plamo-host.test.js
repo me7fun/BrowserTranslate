@@ -249,3 +249,13 @@ test('close：清掉倒數並關掉 llama-server；之後 sync 不再載入', as
   s.set({ engine: 'plamo' });
   assert.equal(s.plamo.getStatus().state, 'stopped');
 });
+
+test('plamoWanted：YouTube 聊天室看 chat.engine＝plamo，不看開關；google、沒有 chat 區塊都不算（plans/yakuru-youtube-chat.md）', () => {
+  const w = (patch) => [...plamoWanted(deepMerge(defaultConfig(), patch))];
+  assert.deepEqual(w({ chat: { engine: 'plamo' } }), ['chat']);
+  assert.deepEqual(w({ chat: { engine: 'plamo', enabled: false } }), ['chat']);
+  assert.deepEqual(w({ chat: { engine: 'google' } }), []);
+  const old = defaultConfig();
+  delete old.chat;
+  assert.deepEqual([...plamoWanted(old)], []);
+});

@@ -3881,7 +3881,7 @@ const {
   FRAME_SESS_PREFIX, FRAME_MAX, FRAME_MIN_PX, FRAME_STALE_MS, FRAME_RESIZE_MS, FRAME_SID_RE, FRAME_CAPS,
   FRAME_LARGE_RATIO, FRAME_NULL_SID,
   isFrameSid, isFrameSlot, frameSessKey, frameSizeOk, frameAreaOk, frameCapsOf, frameCapsHas, frameMsg, frameMsgOf,
-  parseFrameSession, frameSessionLive, frameTopOrigin,
+  parseFrameSession, frameSessionLive, frameTopOrigin, isChatPath,
 } = frameProto();
 const FRAME_STAT_PREFIX = 'webFrameStat:';
 const FRAME_INDEX_KEY = 'webFrameIdx';
@@ -3992,6 +3992,10 @@ function frameProto() {
       && now - sess.ts <= FRAME_STALE_MS && sess.ts - now <= FRAME_STALE_MS;
   }
 
+  function isChatPath(host, pathname) {
+    return host === 'www.youtube.com' && (pathname === '/live_chat' || pathname === '/live_chat_replay');
+  }
+
   function frameTopOrigin(ancestors, msgOrigin) {
     if (!isWebOrigin(msgOrigin)) return '';
     let last = null;
@@ -4003,7 +4007,7 @@ function frameProto() {
     FRAME_SESS_PREFIX, FRAME_MAX, FRAME_MIN_PX, FRAME_STALE_MS, FRAME_RESIZE_MS, FRAME_SID_RE, FRAME_CAPS,
     FRAME_LARGE_RATIO, FRAME_NULL_SID,
     isFrameSid, isFrameSlot, frameSessKey, frameSizeOk, frameAreaOk, frameCapsOf, frameCapsHas, frameMsg, frameMsgOf,
-    parseFrameSession, frameSessionLive, frameTopOrigin, isWebOrigin,
+    parseFrameSession, frameSessionLive, frameTopOrigin, isWebOrigin, isChatPath,
   };
 }
 
@@ -4181,6 +4185,7 @@ function settingsCacheFrom(settings) {
     write: writeBlockOf(settings),
     image: imageBlockOf(settings),
     live: liveBlockOf(settings),
+    chat: chatBlockOf(settings),
   };
 }
 
@@ -4200,6 +4205,52 @@ function webSiteDecision(hostname, view) {
 
 function webAutoWanted(hostname, w) {
   return isObj(w) && (w.autoTranslate === true || siteDisabled(hostname, w.autoTranslateSites));
+}
+
+// ---- YouTube 聊天室翻譯（plans/yakuru-youtube-chat.md） ----
+const CHAT_PATH = '/translate/chat';
+const CHAT_BATCH_MAX = 20;
+const CHAT_MEMO_MAX = 500;
+const CHAT_BACKOFF_MAX_MS = 60 * 1000;
+const CHAT_REQUEST_MS = 120 * 1000;
+const CHAT_SETTINGS_GAP_MS = 60 * 1000;
+const CHAT_STICK_PX = 15;
+const CHAT_ZERO_WIDTH_RE = /[\u200b\u2060\ufeff\u00ad]/g;
+const CHAT_MENTION_RE = /^@[\p{L}\p{N}_.-]+[,，、:：]*\s*/u;
+const CHAT_LAUGH_ONLY_RE = /^[wｗ草\s]+$/i;
+const CHAT_LAUGH_TAIL_RE = /(?:\s*[wｗ])+$/;
+const CHAT_LINK_RE = /^(?:https?:\/\/|www\.)\S+$/i;
+
+function chatBlockOf(settings) {
+  const x = isObj(settings) && isObj(settings.chat) ? settings.chat : null;
+  return x && { enabled: x.enabled === true, engine: x.engine === 'plamo' ? 'plamo' : 'google' };
+}
+
+function chatCacheView(raw) {
+  const v = storedObjectOf(raw);
+  const b = settingsCacheView(raw);
+  const blk = chatBlockOf(v && v.schema === SETTINGS_CACHE_SCHEMA ? v : null);
+  return { known: !!blk, targetLang: b.targetLang, disabledSites: b.disabledSites, ...(blk || { enabled: false, engine: 'google' }) };
+}
+
+function chatTextPlan(raw, targetLang) {
+  let s = typeof raw === 'string' ? raw.replace(CHAT_ZERO_WIDTH_RE, '').replace(/\s+/g, ' ').trim() : '';
+  while (CHAT_MENTION_RE.test(s)) s = s.replace(CHAT_MENTION_RE, '');
+  if (s === '' || CHAT_LAUGH_ONLY_RE.test(s)) return null;
+  const words = s.split(' ');
+  if (words.every((w) => CHAT_LINK_RE.test(w))) return null;
+  let tail = '';
+  const m = CHAT_LINK_RE.test(words[words.length - 1]) ? null : CHAT_LAUGH_TAIL_RE.exec(s);
+  if (m && !/[a-z]$/i.test(s.slice(0, m.index))) {
+    tail = m[0];
+    s = s.slice(0, m.index);
+  }
+  if (!HAS_LETTER_RE.test(s.replace(EMOJI_PARTS_RE, '')) || isTargetLanguageText(s, targetLang)) return null;
+  return { text: s, tail };
+}
+
+function chatBackoffMs(fails) {
+  return Math.min(CHAT_BACKOFF_MAX_MS, 1000 * 2 ** Math.min(fails, 10));
 }
 
 // ---- 懸浮球小面板（plans/imt-lite-ball-panel.md「審查後修訂」B） ----
@@ -6135,6 +6186,10 @@ const pure = {
   webSettingsView,
   webModelsOf,
   settingsCacheFrom,
+  isChatPath,
+  chatCacheView,
+  chatTextPlan,
+  chatBackoffMs,
   uiLangToStore,
   settingsCacheView,
   webSiteDecision,
@@ -6395,7 +6450,7 @@ const IMAGE_HOST_ID = 'yakuru-image';
 //
 function frameBootMain(host, proto) {
   const { frameMsg, frameMsgOf, frameSizeOk, frameTopOrigin, parseFrameSession, frameSessionLive, frameSessKey, FRAME_RESIZE_MS } = proto;
-  const { frameAreaOk, isWebOrigin, FRAME_NULL_SID } = proto;
+  const { frameAreaOk, isWebOrigin, FRAME_NULL_SID, isChatPath } = proto;
   const top = window.top;
   const realTop = host.realTop || null;
   const sameTop = () => {
@@ -6442,7 +6497,16 @@ function frameBootMain(host, proto) {
     booted = true;
     host.boot({ sid: FRAME_NULL_SID, n: 1, origin: t.origin, large: true, caps: peerCaps.slice() });
   };
+  const tryChat = () => {
+    let chat = false;
+    try { chat = isChatPath(location.hostname, location.pathname) && !!window.parent && (window.parent === top || window.parent === realTop); } catch (_) { chat = false; }
+    const t = chat ? sameTop() : null;
+    if (!t) return;
+    booted = true;
+    host.boot({ sid: FRAME_NULL_SID, n: 1, origin: t.origin, chat: true, caps: peerCaps.slice() });
+  };
   hello();
+  tryChat();
   tryLarge();
   let ready = 'complete';
   try { ready = document.readyState; } catch (_) { ready = 'complete'; }
@@ -7100,6 +7164,11 @@ function startBrowser(loaderHost) {
     } catch (e) {
       fdiag('web-error', { where: 'frame-extras', message: errMsg(e) });
     }
+    try {
+      if (f.chat === true) startChat(fdiag);
+    } catch (e) {
+      fdiag('chat-error', { where: 'start', name: errName(e) });
+    }
     callHost(host, 'bootOk', VERSION);
     return;
   }
@@ -7218,6 +7287,327 @@ function frameTopIdOf(t) {
     const v = t && t.win ? t.win.document.documentElement.getAttribute(FRAME_TOP_ATTR) : '';
     return isFrameSid(v) ? v : '';
   } catch (_) { return ''; }
+}
+
+// YouTube 聊天室翻譯（plans/yakuru-youtube-chat.md）
+function startChat(diag) {
+  const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
+  const toJson = JSON.stringify;
+  const fromJson = JSON.parse;
+  const doc = document;
+  const read = () => chatCacheView(safeGet(SETTINGS_CACHE_KEY, ''));
+  const langKey = (v) => `${v.targetLang}|${v.engine}`;
+  const guarded = (fn, where) => (...args) => {
+    try { return fn(...args); } catch (e) { diag('chat-error', { where, name: errName(e) }); return undefined; }
+  };
+  const isOwn = (n) => n.nodeType === 1 && attrOfEl(n, 'data-imt-tr') !== null;
+
+  let view = read();
+  let on = false;
+  let dead = false;
+  let gen = 0;
+  let flight = null;
+  let timer = null;
+  let fails = 0;
+  let list = null;
+  let mo = null;
+  let io = null;
+  let recs = new WeakMap();
+  let asking = false;
+  let askedAt = -Infinity;
+  const visible = new Set();
+  const dirty = new Set();
+  const memo = new Map();
+
+  function request(method, path, body, timeoutMs, cb) {
+    let finished = false;
+    const done = guarded((status, text) => {
+      if (finished) return;
+      finished = true;
+      let json;
+      try { json = fromJson(text); } catch (_) { json = undefined; }
+      cb(status, json);
+    }, 'reply');
+    const headers = Object.create(null);
+    headers['X-Token'] = readCredential();
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const opts = Object.create(null);
+    opts.method = method;
+    opts.url = pairedOrigin() + path;
+    opts.headers = headers;
+    if (body !== undefined) opts.data = toJson(body);
+    opts.timeout = timeoutMs;
+    opts.anonymous = true;
+    opts.onload = (r) => done(r && r.status, r && r.responseText);
+    opts.onerror = () => done(0);
+    opts.ontimeout = () => done(0);
+    opts.onabort = () => done(0);
+    try { return sendXhr(opts); } catch (_) { done(0); return null; }
+  }
+
+  function remember(text, value) {
+    memo.delete(text);
+    memo.set(text, value);
+    if (memo.size > CHAT_MEMO_MAX) memo.delete(memo.keys().next().value);
+  }
+
+  function dropWork() {
+    gen++;
+    const f = flight;
+    flight = null;
+    if (f && f.req) { try { f.req.abort(); } catch (_) { } }
+    if (timer !== null) { clearTimeout(timer); timer = null; }
+    fails = 0;
+    recs = new WeakMap();
+    const old = Array.from(doc.querySelectorAll('[data-imt-tr="chat"]'));
+    if (old.length > 0) keepScroll(() => { for (const el of old) el.remove(); });
+  }
+
+  function stop(why) {
+    if (!on) return;
+    on = false;
+    if (mo) mo.disconnect();
+    if (io) io.disconnect();
+    mo = null;
+    io = null;
+    dropWork();
+    visible.clear();
+    dirty.clear();
+    list = null;
+    diag('chat-off', { why });
+  }
+
+  function refresh() {
+    const next = read();
+    const changed = langKey(next) !== langKey(view);
+    view = next;
+    if (changed) {
+      memo.clear();
+      if (on) dropWork();
+    }
+    const paired = pairedOrigin() !== '' && readCredential() !== '';
+    if (dead || !paired || !view.enabled || siteDisabled(location.hostname, view.disabledSites)) {
+      stop('settings');
+      if (!dead && paired && !view.known) askSettings();
+      return false;
+    }
+    if (!on) start();
+    return on;
+  }
+
+  function askSettings() {
+    if (asking || Date.now() - askedAt < CHAT_SETTINGS_GAP_MS) return;
+    asking = true;
+    askedAt = Date.now();
+    request('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, (status, json) => {
+      asking = false;
+      const settings = status === 200 && isObj(json) && isObj(json.settings) ? json.settings : null;
+      if (!settings) return;
+      if (!chatBlockOf(settings)) { dead = true; return; }
+      try { GM_setValue(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings))); } catch (_) { }
+      refresh();
+    });
+  }
+
+  function start() {
+    if (!doc.body) return;
+    on = true;
+    mo = new MutationObserver(guarded(onMutations, 'mutation'));
+    io = new IntersectionObserver(guarded(onSeen, 'seen'));
+    mo.observe(doc.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['is-deleted', 'id'] });
+    adoptList();
+    diag('chat-on', { engine: view.engine, list: !!list });
+  }
+
+  function adoptList() {
+    const found = doc.querySelector('#items.yt-live-chat-item-list-renderer');
+    if (found === list) return;
+    list = found;
+    io.disconnect();
+    visible.clear();
+    if (list) for (const row of Array.from(list.children)) watchRow(row);
+  }
+
+  function watchRow(row) {
+    if (row.nodeType !== 1 || tagOf(row) === 'YT-LIVE-CHAT-VIEWER-ENGAGEMENT-MESSAGE-RENDERER') return;
+    io.observe(row);
+  }
+
+  function rowOf(node) {
+    let n = node;
+    while (n && n.parentNode !== list) n = n.parentNode;
+    return n || null;
+  }
+
+  function onSeen(entries) {
+    for (const e of entries) {
+      if (e.isIntersecting && e.target.parentNode === list) visible.add(e.target);
+      else visible.delete(e.target);
+    }
+    work();
+  }
+
+  function onMutations(records) {
+    if (!on) return;
+    let outside = false;
+    for (const r of records) {
+      const nodes = r.type === 'childList' ? [...Array.from(r.addedNodes), ...Array.from(r.removedNodes)] : [];
+      if (isOwn(r.target) || (nodes.length > 0 && nodes.every(isOwn))) continue;
+      if (list && r.target === list) {
+        for (const n of nodes) {
+          if (n.nodeType !== 1) continue;
+          if (n.parentNode === list) watchRow(n);
+          else { io.unobserve(n); visible.delete(n); dirty.delete(n); }
+        }
+        continue;
+      }
+      const row = list ? rowOf(r.target) : null;
+      if (row) dirty.add(row);
+      else if (r.type === 'childList') outside = true;
+    }
+    if (outside) adoptList();
+    if (dirty.size > 0) work();
+  }
+
+  function messageText(node) {
+    let out = '';
+    for (const c of Array.from(node.childNodes)) {
+      if (c.nodeType === 3) out += c.nodeValue;
+      else if (c.nodeType === 1 && !isOwn(c)) out += tagOf(c) === 'IMG' ? ' ' : messageText(c);
+    }
+    return out;
+  }
+
+  function inspect(row, drops) {
+    const old = recs.get(row);
+    const msg = row.querySelector('#message');
+    const gone = !msg || attrOfEl(row, 'is-deleted') !== null;
+    const raw = gone ? '' : messageText(msg);
+    if (old && !gone && old.id === row.id && old.raw === raw && old.msg === msg) {
+      if (old.tr && !old.tr.isConnected) old.tr = null;
+      return old;
+    }
+    if (old && old.tr) drops.push(old.tr);
+    const rec = { id: row.id, raw, msg, tr: null, plan: gone ? null : chatTextPlan(raw, view.targetLang) };
+    recs.set(row, rec);
+    return rec;
+  }
+
+  function work() {
+    if (!on || !list) return;
+    const drops = [];
+    const adds = [];
+    const wanted = new Set();
+    for (const row of dirty) if (recs.has(row)) inspect(row, drops);
+    dirty.clear();
+    const rows = visible.size > 0 ? Array.from(list.children).filter((r) => visible.has(r)).reverse() : [];
+    for (const row of rows) {
+      const rec = inspect(row, drops);
+      if (!rec.plan || rec.tr) continue;
+      const text = rec.plan.text;
+      if (!memo.has(text)) { if (wanted.size < CHAT_BATCH_MAX) wanted.add(text); continue; }
+      const value = memo.get(text);
+      remember(text, value);
+      if (value) adds.push({ rec, text: value + rec.plan.tail, color: ownColor(rec.msg) });
+    }
+    if (drops.length > 0 || adds.length > 0) {
+      keepScroll(() => {
+        for (const el of drops) el.remove();
+        for (const a of adds) insert(a);
+      });
+    }
+    if (wanted.size === 0 || flight || timer !== null || doc.hidden) return;
+    const before = gen;
+    if (!refresh()) return;
+    if (gen !== before) { work(); return; }
+    send([...wanted]);
+  }
+
+  function ownColor(msg) {
+    try {
+      const color = getComputedStyle(msg).color;
+      return color !== getComputedStyle(msg.parentNode).color ? color : '';
+    } catch (_) { return ''; }
+  }
+
+  function insert({ rec, text, color }) {
+    const el = doc.createElement('span');
+    el.setAttribute('data-imt-tr', 'chat');
+    el.setAttribute('lang', view.targetLang);
+    el.style.setProperty('margin-left', '.5em');
+    el.style.setProperty('opacity', '.8');
+    el.style.setProperty('overflow-wrap', 'anywhere');
+    if (color) el.style.setProperty('color', color);
+    el.textContent = text;
+    rec.msg.parentNode.insertBefore(el, rec.msg.nextSibling);
+    rec.tr = el;
+  }
+
+  function keepScroll(change) {
+    let off = null;
+    let box = null;
+    for (let n = list ? list.parentNode : null; n && n.nodeType === 1 && !box; n = n.parentNode) {
+      if (n.id === 'item-offset') off = n;
+      else if (n.id === 'item-scroller') box = n;
+    }
+    if (!off || !box || !(list.offsetHeight > 0)) { change(); return; }
+    const stick = box.scrollHeight - box.clientHeight - box.scrollTop <= CHAT_STICK_PX;
+    const edge = box.getBoundingClientRect().top;
+    const anchor = stick ? null : Array.from(list.children).find((r) => r.getBoundingClientRect().bottom > edge);
+    const top = anchor ? anchor.getBoundingClientRect().top : 0;
+    change();
+    off.style.height = `${list.offsetHeight}px`;
+    if (stick) box.scrollTop = box.scrollHeight;
+    else if (anchor) box.scrollTop += anchor.getBoundingClientRect().top - top;
+  }
+
+  function send(texts) {
+    const f = { req: null };
+    const sentGen = gen;
+    flight = f;
+    const items = texts.map((text, i) => ({ id: String(i), text }));
+    f.req = request('POST', CHAT_PATH, { items, targetLang: view.targetLang }, CHAT_REQUEST_MS, (status, json) => {
+      if (flight !== f) return;
+      flight = null;
+      if (!refresh()) return;
+      if (gen === sentGen) settle(texts, status, json);
+      work();
+    });
+  }
+
+  function settle(texts, status, json) {
+    if (status === 200 && isObj(json) && Array.isArray(json.items)) {
+      const got = new Map(json.items.filter(isObj).map((it) => [it.id, it]));
+      texts.forEach((text, i) => {
+        const it = got.get(String(i));
+        const value = it && !it.fallback && typeof it.text === 'string' ? it.text.trim() : '';
+        remember(text, value === text ? '' : value);
+      });
+      fails = 0;
+      return;
+    }
+    diag('chat-fail', { status, count: texts.length });
+    if (status === 400 || status === 413) {
+      for (const text of texts) remember(text, '');
+    } else if (status === 401 || status === 403) {
+      stop(String(status));
+    } else if (status === 404 || status === 426) {
+      dead = true;
+      stop(String(status));
+    } else {
+      fails++;
+      timer = setTimeout(guarded(() => { timer = null; work(); }, 'retry'), chatBackoffMs(fails));
+    }
+  }
+
+  const wake = guarded(() => {
+    if (doc.hidden) return;
+    refresh();
+    work();
+  }, 'wake');
+  doc.addEventListener('visibilitychange', wake);
+  if (doc.body) refresh();
+  else doc.addEventListener('DOMContentLoaded', guarded(refresh, 'ready'), { once: true });
 }
 
 function startFrameExtras(diag, host, web) {
@@ -14813,6 +15203,10 @@ function attrOfEl(el, name) {
   try { return el.getAttribute(name); } catch (_) { return null; }
 }
 
+function isChatList(n) {
+  return !!n && n.nodeType === 1 && n.id === 'items' && !!n.classList && n.classList.contains('yt-live-chat-item-list-renderer');
+}
+
 function startWebpage(diag, loaderHost, live) {
   let imageOf = null;
   const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
@@ -14853,6 +15247,7 @@ function startWebpage(diag, loaderHost, live) {
   try { realWin = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : null; } catch (_) { realWin = null; }
   try { topWin = win.top; } catch (_) { topWin = null; }
   try { realTop = realWin ? realWin.top : null; } catch (_) { realTop = null; }
+  const chatFrame = !!frame && isChatPath(location.hostname, location.pathname);
   const cryptoObj = typeof crypto === 'object' && crypto ? crypto : null;
   const decide = (v) => {
     const d = webSiteDecision(location.hostname, v);
@@ -15495,6 +15890,7 @@ function startWebpage(diag, loaderHost, live) {
     if (WEB_SKIP_FORM.has(tag) && !(WEB_FORM_TEXT.has(tag) && inPlace())) return 'form';
     const id = el.id;
     if (attrOfEl(el, 'data-imt-tr') !== null || id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === IMAGE_HOST_ID || id === LIVE_HOST_ID || id === 'dv-web-player') return 'own';
+    if (chatFrame && isChatList(el.parentNode)) return 'chat';
     if (docLocked(el)) return 'editable';
     const ce = attrOfEl(el, 'contenteditable');
     if (ce !== null && String(ce).toLowerCase() !== 'false') return 'editable';
@@ -16970,20 +17366,20 @@ function startWebpage(diag, loaderHost, live) {
       if (String(node.nodeValue || '') === r.written) { try { node.nodeValue = r.orig; } catch (_) { } }
     }
     try {
-      for (const el of Array.from(doc.querySelectorAll('[data-imt-tr]'))) { el.remove(); removed++; }
+      for (const el of Array.from(doc.querySelectorAll('[data-imt-tr]'))) { if (attrOfEl(el, 'data-imt-tr') === 'chat') continue; el.remove(); removed++; }
     } catch (_) { }
     const st = doc.getElementById(WEB_STYLE_ID);
     if (st) st.remove();
     for (const [sr, rst] of [...rootStyles]) {
       try {
-        for (const el of Array.from(sr.querySelectorAll('[data-imt-tr]'))) { el.remove(); removed++; }
+        for (const el of Array.from(sr.querySelectorAll('[data-imt-tr]'))) { if (attrOfEl(el, 'data-imt-tr') === 'chat') continue; el.remove(); removed++; }
         rst.remove();
       } catch (_) { }
     }
     rootStyles.clear();
     for (const rec of frameDocs.values()) {
       try {
-        for (const el of Array.from(rec.doc.querySelectorAll('[data-imt-tr]'))) { el.remove(); removed++; }
+        for (const el of Array.from(rec.doc.querySelectorAll('[data-imt-tr]'))) { if (attrOfEl(el, 'data-imt-tr') === 'chat') continue; el.remove(); removed++; }
         for (const st of Array.from(rec.doc.querySelectorAll(`#${WEB_STYLE_ID}`))) st.remove();
       } catch (_) { }
     }

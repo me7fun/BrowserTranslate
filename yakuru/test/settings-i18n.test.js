@@ -1448,6 +1448,7 @@ test('存檔事件：PUT /api/settings 成功後對 document 發 yakuru:settings
       renderAll: () => {}, renderWebpage: () => finish(),
       renderWrite() {}, // 寫作輔助分頁另有測試（見檔尾）
       renderImage() {}, // 圖片翻譯分頁另有測試（見檔尾）
+      renderChat() {},
       renderLive() {}, // 直播字幕分頁另有測試（見檔尾）
     };
     run({ fns: ['save', 'plamoPage'], env }, 'save')('prefs', patch, (ok) => afterCalls.push(ok));
@@ -3124,7 +3125,7 @@ test('總是自動翻譯的網站：save() 會等「執行當下才組的部分�
       },
       document: { dispatchEvent: (e) => { events.push(e); return true; } },
       CustomEvent: class { constructor(type) { this.type = type; } },
-      renderAll: () => {}, renderWebpage: () => finish(), renderWrite() {}, renderImage() {}, renderLive() {},
+      renderAll: () => {}, renderWebpage: () => finish(), renderWrite() {}, renderImage() {}, renderLive() {}, renderChat() {},
     };
     run({ fns: ['save', 'plamoPage'], env }, 'save')('wp-sites', patchFn, (ok) => calls.after.push(ok));
     await finished;
@@ -3223,7 +3224,7 @@ test('save()：「執行當下才組的部分更新」回傳 false ＝ 它自己
       hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
       api: async (method) => { if (method === 'PUT') calls.put++; return { settings: { general: {} }, meta: {} }; },
       document: { dispatchEvent() { return true; } }, CustomEvent: class {},
-      renderAll: () => {}, renderWebpage: () => finish(), renderWrite() {}, renderImage() {}, renderLive() {},
+      renderAll: () => {}, renderWebpage: () => finish(), renderWrite() {}, renderImage() {}, renderLive() {}, renderChat() {},
     };
     run({ fns: ['save', 'plamoPage'], env }, 'save')('wp-sites', patchFn, (ok) => calls.after.push(ok));
     await finished;
@@ -4434,7 +4435,7 @@ test('Codex#1 模型（或直播）分頁開著時存設定成功後重讀一次
         if (m === 'PUT') return { ok: true, settings: state.settings, restartRequired: false };
         return { live: { pythonFound: true }, plamo: after };
       },
-      renderAll() {}, renderWebpage() {}, renderWrite() {}, renderImage() {}, renderLive() { finish(); },
+      renderAll() {}, renderWebpage() {}, renderWrite() {}, renderImage() {}, renderLive() { finish(); }, renderChat() {},
       renderLivePython() {}, renderLiveFast() {}, renderLiveModel() {}, renderModelOptions() {}, renderLiveAsr() {}, renderLiveWhisper() {},
       setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {}, plamoPollTimer: null,
     };
@@ -7099,7 +7100,7 @@ test('A128 renderCompGates：缺元件的功能變灰（class＋inert，不改�
     const redraw = [];
     const env = {
       state: { comp, settings, meta: { plamoTasks }, haasStatus: null }, $: node, hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
-      renderModelOptions: () => redraw.push('models'), renderLiveModel: () => redraw.push('liveModel'), renderLiveAsr: () => redraw.push('liveAsr'),
+      renderModelOptions: () => redraw.push('models'), renderLiveModel: () => redraw.push('liveModel'), renderLiveAsr: () => redraw.push('liveAsr'), renderChat: () => {},
     };
     run({ fns: ['compAvailable', 'gateMissing', 'haasGateOff', 'setGated', 'setGatedRows', 'renderCompGates', 'plamoTaskList'], vars: GATE_VARS, env }, 'renderCompGates()');
     const gated = (id) => [nodes[id]._cls.has('imt-gated'), nodes[id].inert];
@@ -7140,7 +7141,7 @@ test('元件壓灰保守版：總開關永遠能按；直播卡只有 Python 環
     }
     const env = {
       state: { comp, settings: {}, meta: { plamoTasks: ['webpage'] }, haasStatus: null }, $: node, hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
-      renderModelOptions: () => {}, renderLiveModel: () => {}, renderLiveAsr: () => {},
+      renderModelOptions: () => {}, renderLiveModel: () => {}, renderLiveAsr: () => {}, renderChat: () => {},
     };
     const helpers = ['setGated', 'setGatedRows'].filter((n) => mainCode.includes(`\n  function ${n}(`));
     run({ fns: ['compAvailable', 'gateMissing', 'haasGateOff', ...helpers, 'renderCompGates', 'plamoTaskList'], vars: GATE_VARS, env }, 'renderCompGates()');
@@ -7192,6 +7193,8 @@ test('A131 顯示卡記憶體：設定頁的估計（vramEstimate）和伺服器
     { live: { enabled: true, asrEngine: 'haas' } },
     { live: { enabled: true, asrEngine: 'haas', engine: 'plamo' }, plamo: { size: '2b', parallel: 2 } },
     { live: { enabled: false, asrEngine: 'haas' }, models: { input: 'plamo' } },
+    { chat: { engine: 'plamo' } },
+    { chat: { enabled: false, engine: 'plamo' }, plamo: { size: '8b', parallel: 2 } },
   ];
   for (const c of cases) {
     const s = config.toPublicSettings(config.deepMerge(config.defaultConfig(), c));
@@ -7313,4 +7316,42 @@ test('圖片翻譯（分頁畫面＋翻頁後自動翻譯）：用法寫明開�
     for (const re of want[lang]) assert.match(d, re, `${lang} img.howDesc`);
     assert.ok(d.includes(I18N[lang]['img.followTitle']), `${lang} 開關名稱和標題一致`);
   }
+});
+
+test('YouTube 聊天室翻譯（plans/yakuru-youtube-chat.md）：卡片在網頁翻譯下面、預設隱藏；三語齊全、寫明選 Google 會送到 Google；開關與引擎送得過伺服器驗證', () => {
+  const sec = markupTag('sec-chat');
+  assert.match(sec, /\shidden[\s>]/);
+  const general = HTML.slice(HTML.indexOf('id="page-general"'), HTML.indexOf('id="page-floating-ball"'));
+  const at = ['sec-webpage', 'sec-chat', 'sw-chat-enabled', 'slot-chat-engine', 'st-chat', 'sec-wp-sites'].map((id) => general.indexOf(`id="${id}"`));
+  assert.ok(at.every((x, i) => x >= 0 && (i === 0 || x > at[i - 1])), JSON.stringify(at));
+  assert.equal(attrOf(markupTag('sw-chat-enabled'), 'aria-labelledby'), 'lbl-chat-enabled');
+  for (const lang of LANGS) {
+    for (const k of ['chat.title', 'chat.desc', 'chat.enabledTitle', 'chat.enabledDesc', 'chat.engineTitle', 'chat.engineDesc']) assert.ok(I18N[lang][k] && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
+    for (const p of leafPaths(config.defaultConfig().chat, 'chat')) for (const kind of ['field', 'detail']) assert.ok(I18N[lang][`${kind}.${p}`], `${lang} 缺 ${kind}.${p}`);
+    assert.match(I18N[lang]['chat.engineDesc'], /Google/);
+  }
+  assert.match(I18N['zh-TW']['chat.engineDesc'], /留言會送到 Google/);
+  const sw = run({ fns: ['chatAvailable', 'chatOf'], vars: ['CHAT_SWITCH'], env: { tk: tkId } }, 'CHAT_SWITCH');
+  assert.deepEqual(sw.patch(false), { chat: { enabled: false } });
+  assert.ok(serverAccepts(sw.patch(true)) && serverAccepts({ chat: { engine: 'google' } }) && serverAccepts({ chat: { engine: 'plamo' } }));
+  assert.match(extractFn('save'), /renderLive\(\); renderChat\(\);/);
+  assert.match(loadSrc(), /renderChat\(\);/);
+  assert.match(extractFn('applyUiLang'), /renderChat\(\);/);
+});
+
+test('YouTube 聊天室翻譯：renderChat() 依伺服器有沒有 settings.chat 藏／顯整張卡片；引擎只有 Google 與 PLaMo，本機模型確定不在時 PLaMo 變灰', () => {
+  function scenario(settings, usable = null) {
+    const nodes = { 'sec-chat': { hidden: null } };
+    const seen = { opts: null, value: null, on: null };
+    const env = {
+      tk: tkId, t: tkId, state: { settings }, $: (id) => nodes[id] || { id }, setSwitch: (b, on) => { seen.on = on; }, plamoUsable: () => usable,
+      ddChatEngine: { setOptions: (o) => { seen.opts = o.map((x) => [x.value, !!x.disabled]); }, setValue: (v) => { seen.value = v; } },
+    };
+    run({ fns: ['chatAvailable', 'chatOf', 'renderChat'], vars: ['CHAT_SWITCH'], env }, 'renderChat()');
+    return { hidden: nodes['sec-chat'].hidden, ...seen };
+  }
+  assert.deepEqual(scenario({ general: {} }), { hidden: true, opts: null, value: null, on: null });
+  assert.deepEqual(scenario({ chat: { enabled: true, engine: 'google' } }), { hidden: false, opts: [['google', false], ['plamo', false]], value: 'google', on: true });
+  assert.deepEqual(scenario({ chat: { enabled: false, engine: 'plamo' } }, false), { hidden: false, opts: [['google', false], ['plamo', true]], value: 'plamo', on: false });
+  assert.doesNotThrow(() => scenario(null));
 });

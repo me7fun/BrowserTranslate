@@ -47,6 +47,7 @@ function plamoWanted(config) {
   for (const k of ['webpage', 'selection', 'input', 'subtitles']) if (isPlamo(m[k])) out.add(k);
   const lv = config.live;
   if (lv && lv.engine === 'plamo') out.add('live');
+  if (config.chat && config.chat.engine === 'plamo') out.add('chat');
   return out;
 }
 

@@ -2223,7 +2223,7 @@ test('S1：沒有給 preserved 的 store（舊的呼叫法）照舊寫記憶體�
 test('S2：「關掉／排除」性質的鍵值不合 → 退到保守的那一邊（開關＝false、快捷鍵＝off、清單＝只留合格的項目），紀錄標明 conservative', async () => {
   const { CONSERVATIVE_KEYS } = require('../config');
   assert.deepEqual(Object.keys(CONSERVATIVE_KEYS).sort(), [
-    'floatingBall.enabled', 'image.enabled', 'image.follow', 'input.enabled', 'input.shortcut', 'live.enabled', 'live.interim', 'live.shortcut',
+    'chat.enabled', 'floatingBall.enabled', 'image.enabled', 'image.follow', 'input.enabled', 'input.shortcut', 'live.enabled', 'live.interim', 'live.shortcut',
     'selection.enabled', 'subtitles.primeVideo', 'userscriptAutoUpdate', 'webpage.autoTranslate', 'webpage.continuous', 'webpage.inlineReorder',
     'write.enabled', 'write.shortcut',
   ]);
@@ -2358,4 +2358,28 @@ test('放寬：已退役的鍵（google、input.triggerSpaces）照舊安靜丟�
   assert.deepEqual(warnings, []);
   assert.equal(config.google, undefined);
   assert.equal(config.input.triggerSpaces, undefined);
+});
+
+test('chat（YouTube 聊天室翻譯，plans/yakuru-youtube-chat.md）：預設開＋google；引擎只收 google、plamo；設定頁送得出；壞值退到關／google；舊設定檔沒有這個區塊 → 補預設、不記警告', async () => {
+  assert.deepEqual(defaultConfig().chat, { enabled: true, engine: 'google' });
+  assert.deepEqual(toPublicSettings(defaultConfig()).chat, { enabled: true, engine: 'google' });
+  for (const engine of ['google', 'plamo']) {
+    assert.deepEqual(checkPatch({ chat: { engine } }).paths, [], engine);
+    assert.deepEqual(sanitizePatch({ chat: { engine } }), { errors: [], patch: { chat: { engine } } });
+  }
+  for (const engine of ['claude', 'haiku', 'sonnet', 'opus', '', null, 1]) assert.deepEqual(checkPatch({ chat: { engine } }).paths, ['chat.engine'], String(engine));
+  for (const v of ['true', 1, 0, null, {}]) assert.deepEqual(checkPatch({ chat: { enabled: v } }).paths, ['chat.enabled'], JSON.stringify(v));
+  assert.ok(sanitizePatch({ chat: { model: 'haiku' } }).errors.length, '不認得的欄位');
+  const load = async (name, chat) => {
+    const p = freshPath(name);
+    const c = defaultConfig();
+    c.token = 'x'.repeat(64);
+    if (chat === undefined) delete c.chat; else c.chat = chat;
+    fs.writeFileSync(p, JSON.stringify(c));
+    const { config, warnings } = await loadOrCreateConfig(p);
+    return [config.chat, warnings.map((w) => [w.path, w.fallback])];
+  };
+  assert.deepEqual(await load('chat-missing'), [{ enabled: true, engine: 'google' }, []]);
+  assert.deepEqual(await load('chat-off', { enabled: false, engine: 'plamo' }), [{ enabled: false, engine: 'plamo' }, []]);
+  assert.deepEqual(await load('chat-bad', { enabled: 'yes', engine: 'haiku' }), [{ enabled: false, engine: 'google' }, [['chat.enabled', 'conservative'], ['chat.engine', 'default']]]);
 });
