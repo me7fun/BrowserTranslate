@@ -1,7 +1,7 @@
 ---
 type: Decision
 title: 漫畫本機擦字：用漫畫版 LaMa 權重配 Apache 的 LaMa 網路，補邊不拉伸，遮罩只蓋筆畫
-description: 壓在網點、線條、彩色上的字，現行 OpenCV 補會留模糊補丁；比過 LaMa、LaMa 的 512 ONNX 版、manga-image-translator 的漫畫版權重後，用漫畫版權重（模型卡 MIT）載進 repo 內建的 LaMa 官方網路定義（Apache-2.0；結構完全相同、輸出逐像素一致），不用它的 GPL 程式，也不下載第三方重新打包的模型檔；前處理補邊到 8 的倍數不拉伸，遮罩只蓋筆畫，單色底與對話框裡的字直接填底色。
+description: 壓在網點、線條、彩色上的字，現行 OpenCV 補會留模糊補丁；比過 LaMa、LaMa 的 512 ONNX 版、manga-image-translator 的漫畫版權重後，用漫畫版權重（模型卡寫 MIT、作者另說 Apache-2.0）載進 repo 內建的 LaMa 官方網路定義（Apache-2.0；結構完全相同、輸出逐像素一致），不用它的 GPL 程式，也不下載第三方重新打包的模型檔；前處理補邊到 8 的倍數不拉伸，遮罩只蓋筆畫，單色底與對話框裡的字直接填底色。
 tags: [manga, local-model, inpainting, lama, license, mask, benchmark]
 status: stable
 sources:
@@ -12,6 +12,11 @@ sources:
   - branch dispatch/p3-4-inpaint 0c3e27c（第二輪：漫畫版補邊不拉伸、ink2 遮罩、集合 C、灰階後處理、小殘留量法）
   - branch dispatch/p3-4-inpaint 7ab14c5（arch_diff.py、swap_check.py：漫畫版權重與 big-lama 結構比對與黑盒比對）
   - branch dispatch/p3-manga-local 72a7022（LaMa 官方網路定義寫進 repo，和舊做法逐像素比對）
+  - 授權查證全文（repo 外 yakuru-image-samples\manga-p36\LICENSES.md，含每項的網址與查證日期）
+  - https://huggingface.co/dreMaz/AnimeMangaInpainting（模型卡 MIT）
+  - https://github.com/dmMaze/BallonsTranslator/issues/1295#issuecomment-5420765467（作者回覆 Apache-2.0）
+  - https://github.com/advimman/lama/issues/230#issuecomment-1817604197（LaMa 協作者談權重授權）
+  - https://manga109.github.io/manga109-project-website/en/（Manga109 與 Manga109-s 條款）
   - 實測：56 頁漫畫樣本與參考答案（repo 外 yakuru-image-samples\manga-local\，不進版控）
 ---
 
@@ -70,6 +75,25 @@ sources:
 - **驗收**：自己的載入方式對它原程式（repo 外的 clone 當黑盒），同一批 crop、同樣補邊、fp32，逐像素比對，8 位元輸出要完全相同。
 - **停損（使用者定的）**：重寫做滿一天比對還沒過，就停下來把當時成果（差多少、差在哪幾類圖、並排圖、估計還要多久）給使用者看，由使用者決定繼續或改用 LaMa；不自己改回 LaMa。
 
+### 模型授權分三層查
+
+- **程式、權重、訓練資料是三件事，要分開查**：程式寬鬆不代表權重寬鬆，權重寬鬆也不代表訓練資料沒有限制。微調的權重還要往上查底模。
+- **只看模型卡不夠，要翻作者在討論區的回覆**：授權的補充說明、有人問過而作者沒答的事，常常只在那裡。各處說法不一致就並列並附連結，不自己挑一個；沒寫的就記「沒寫」，不推定可以用。
+- **資料集名稱要一字不差**：同一系列的不同版本，條款可能差很多（Manga109 與 Manga109-s 就是）。
+
+這套用到的模型查到的事實（不是法律意見；沒查到禁止發佈的條文）：
+
+| 模型 | 程式 | 權重 | 訓練資料 |
+|---|---|---|---|
+| 擦字：漫畫版 LaMa | repo 內建的 LaMa 網路，Apache-2.0 | 模型卡寫 MIT，作者在討論區說是 Apache-2.0；都寬鬆但不一致，也沒有授權檔 | 只說「30 萬張漫畫與動畫風格」；有人問來源，作者沒答 |
+| 它的底模：LaMa 官方（不下載） | Apache-2.0 | 沒有正式文件；協作者被問時只說 repo 是 Apache-2.0 | Places 的子集，圖片條款限非商業的研究與教育；對訓練出的模型有沒有效力，沒寫 |
+| 讀字：manga-ocr | Apache-2.0 | 模型卡寫 Apache-2.0 | Manga109-s 加合成圖 |
+| 讀字加強：PaddleOCR-VL | — | Apache-2.0，有授權檔 | 模型卡沒寫 |
+| 找字：ogkalu | — | 模型卡寫 Apache-2.0 | 只說約 1.1 萬張漫畫類圖片；有人問來源，作者沒答 |
+
+- **Manga109-s 允許把機器學習的結果用於商業，公開模型時要標明用了它**；Manga109 才是限學術。
+- 漫畫版權重的發佈帳號（dreMaz）和在討論區回覆的作者（dmMaze）應是同一人：該作者自稱是模型作者，帳號資料也對得上。照這樣看，它是作者自己發佈的，不是第三人轉放（這是推論，模型頁沒明寫）。
+
 ## 限制與還沒驗的
 
 - 字被格框切掉的半個字、超出找字框的長破折號擦不到，要靠收緊／擴框的規則補。
@@ -78,7 +102,7 @@ sources:
 - 執行環境要 PyTorch（或另找可變尺寸的 ONNX）；沒有顯示卡時 CPU 每頁約 4 秒，只有有框外字的頁才要跑。
 - 速度是顯示卡被別的程式佔著時量的，空機與別台電腦沒量。
 - 只驗過 fp32 完全相同；用 bf16 省顯存會差多少沒量，要先量再定容許值。
-- 發佈前要再確認漫畫版權重檔的授權（目前只有模型卡寫 MIT）。
+- 漫畫版權重的授權名稱不一致、訓練圖來源沒公開，查不到更多，發佈時只能照實寫明（見〈模型授權分三層查〉）。
 - 比較沒跑 manga-image-translator 流程裡擦字前的遮罩調整與擦字後清對話框殘渣那兩步（遮罩是比較的變數，各做法吃同一份）。
 
 ## 踩到的坑（通則）
