@@ -115,7 +115,7 @@ function createPidWatch({
     if (!exists(pid)) return false;
     const snap = await sharedList();
     const row = snap.byPid.get(pid);
-    if (!row || !Number.isFinite(row.createdAt) || isReused(pid, snap)) return false;
+    if (!row || !Number.isFinite(row.createdAt) || row.createdAt > aliveAtOf(pid)) return false;
     try { kill(pid); return true; } catch { return false; }
   }
 

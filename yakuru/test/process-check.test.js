@@ -62,6 +62,15 @@ test('編號還在、建立時間晚於 aliveAt → 編號被重用、原行程�
   assert.deepEqual(f.killed, []);
 });
 
+test('killIfSame：建立時間落在時鐘誤差內（分不清是不是同一個）→ 不殺；不晚於 aliveAt 才殺', async () => {
+  for (const [late, kills] of [[1, []], [CLOCK_SLACK_MS, []], [0, [PID]], [-5, [PID]]]) {
+    const f = fakeWatch({ rows: [row(ALIVE_AT + late)] });
+    f.watch.add(PID, ALIVE_AT);
+    assert.equal(await f.watch.killIfSame(PID), kills.length === 1, `晚 ${late} ms`);
+    assert.deepEqual(f.killed, kills, `晚 ${late} ms`);
+  }
+});
+
 test('同一個編號登記多次：以最晚的 aliveAt 為準', async () => {
   const f = fakeWatch({ rows: [row(ALIVE_AT + 5000)] });
   f.watch.addRows([{ pid: PID, aliveAt: ALIVE_AT + 9000 }, { pid: PID, aliveAt: ALIVE_AT }]);
