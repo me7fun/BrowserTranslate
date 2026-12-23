@@ -83,5 +83,5 @@ sources:
 ## 下次從哪接
 
 - 要改漫畫翻譯，從 [manga-local-pipeline](manga-local-pipeline.md) 接，不要從這裡接。
-- 收成一套時拿掉 `yakuru/image-manga.js` 與它的提示詞；`yakuru/render/manga_render.py`（本機貼字在用）與 `yakuru/render/manga_detect.py`（前者載入它，比對工具也用）留著，不要當成沒人用的檔刪掉。當時的計畫是 plans/yakuru-manga-two-stage.md；試驗程式 tools/twostage-trial 留在本機分支 yakuru-image-twostage，本機 VLM 試驗在 yakuru-image-vlm-trial（兩個都沒推上遠端）。
+- 收成一套時（分支 `dispatch/p3-8b-lettering`）拿掉 `yakuru/image-manga.js` 與它的提示詞；`yakuru/render/manga_render.py`（本機貼字在用）與 `yakuru/render/manga_detect.py`（前者載入它，比對工具也用）留著，不要當成沒人用的檔刪掉。當時的計畫是 plans/yakuru-manga-two-stage.md；試驗程式 tools/twostage-trial 留在本機分支 yakuru-image-twostage，本機 VLM 試驗在 yakuru-image-vlm-trial（兩個都沒推上遠端）。
 - 本機管線的找字與擦字見 [manga-local-text-detector](manga-local-text-detector.md)、[manga-local-inpaint](manga-local-inpaint.md)。
