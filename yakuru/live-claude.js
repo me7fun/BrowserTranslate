@@ -91,7 +91,7 @@ function buildLivePrompt({ text, targetLang, recent }) {
 
 function createLiveTranslator({
   getConfig, resolveCommand = claude.resolveClaudeCommand, killTree = claude.killTree,
-  log = defaultLog, env, track, cwd, limits = {}, onNotLoggedIn,
+  log = defaultLog, env, track, cwd, limits = {}, onNotLoggedIn, billing,
 } = {}) {
   const L = { ...DEFAULT_LIMITS, ...limits };
   const procs = new Set();
@@ -104,6 +104,16 @@ function createLiveTranslator({
 
   const info = (msg) => log.info(`[yakuru] ${ts()} 直播字幕 task=live ${msg}`);
   const warn = (msg) => log.warn(`[yakuru] ${ts()} 直播字幕 task=live ${msg}`);
+
+  const billingId = (lease) => (lease ? `${lease.source}:${lease.gen}` : '');
+  const onCredit = (p) => Boolean(p.lease && p.lease.source === 'credit');
+
+  // total_cost_usd 是這個行程的累計、失敗的那次回 0：只算比看過的最大值多出來的（plans/yakuru-api-credit.md「實測」）
+  function noteCost(p, total) {
+    if (!onCredit(p) || !Number.isFinite(total) || total <= p.costSeen) return;
+    billing.addCost(p.lease.gen, total - p.costSeen);
+    p.costSeen = total;
+  }
 
   function settle(p, outcome) {
     const f = p.inflight;
@@ -154,18 +164,19 @@ function createLiveTranslator({
     }
     if (msg.type !== 'result') return;
     if (!p.initOk) { isolationFail(p, '沒有讀到合格的初始化訊息就出現結果'); return; }
+    noteCost(p, msg.total_cost_usd);
     if (!p.inflight) { kill(p, 'unexpected-result'); return; }
     const o = claude.interpretEnvelope(msg, validateLiveOutput);
     const usage = isPlainObject(msg.usage) ? msg.usage : {};
     if (!o.ok) {
       if (o.code === 'CLAUDE_NOT_LOGGED_IN' && typeof onNotLoggedIn === 'function') { try { onNotLoggedIn(); } catch { } }
-      settle(p, { ok: false, code: o.code, usage });
+      settle(p, { ok: false, code: o.code, usage, apiError: o.apiError, quotesCli: o.quotesCli });
       return;
     }
     settle(p, { ok: true, data: validateLiveOutput(o.data), usage });
   }
 
-  function spawnProc(cfg, model, targetLang) {
+  function spawnProc(cfg, model, targetLang, lease) {
     let resolved;
     try { resolved = resolveCommand(cfg); } catch { throw new LiveClaudeError('SPAWN_ERROR'); }
     let args;
@@ -179,7 +190,7 @@ function createLiveTranslator({
       fs.mkdirSync(workDir, { recursive: true });
       child = spawn(resolved.command, [...resolved.prefixArgs, ...args], {
         cwd: workDir,
-        env: claude.childEnv({ ...(env || {}), MAX_THINKING_TOKENS: '0' }),
+        env: claude.childEnv({ ...(lease ? lease.env : {}), ...(env || {}), MAX_THINKING_TOKENS: '0' }),
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
         detached: process.platform !== 'win32',
@@ -190,7 +201,7 @@ function createLiveTranslator({
     }
     spawnCount += 1;
     const p = {
-      child, spawnedAt, model, targetLang, initOk: false, sentences: 0, inputTokens: 0, lastInputTokens: 0, formatErrors: 0, skipStreak: 0,
+      child, spawnedAt, model, targetLang, lease, costSeen: 0, initOk: false, sentences: 0, inputTokens: 0, lastInputTokens: 0, formatErrors: 0, skipStreak: 0,
       inflight: null, dead: false, retiring: false, closed: false, idleTimer: null, graceTimer: null,
     };
     procs.add(p);
@@ -238,26 +249,31 @@ function createLiveTranslator({
     return p;
   }
 
-  async function runOne(text, targetLang, isValid, warm = false, srcLang = null) {
+  async function runOne(text, targetLang, isValid, warm = false, srcLang = null, resend = null) {
     if (closed) throw new LiveClaudeError('SHUTTING_DOWN');
     if (typeof isValid === 'function' && !isValid()) throw new LiveClaudeError('CANCELLED');
     const cfg = getConfig();
     const model = cfg.models.live;
+    if (resend && Date.now() >= resend.deadline) throw new LiveClaudeError('TIMEOUT');
+    const lease = billing ? billing.lease({ subscriptionOnly: resend !== null }) : null;
     if (proc) {
       let why = null;
       if (proc.model !== model) why = 'model';
       else if (proc.targetLang !== targetLang) why = 'target-lang';
+      else if (billingId(proc.lease) !== billingId(lease)) why = 'billing';
       else if (proc.sentences >= L.rotateSentences) why = 'sentences';
       else if (proc.lastInputTokens >= L.rotateInputTokens) why = 'tokens';
       if (why) retire(proc, why);
     }
-    if (!proc) proc = spawnProc(cfg, model, targetLang);
+    if (!proc) proc = spawnProc(cfg, model, targetLang, lease);
     const p = proc;
     clearTimeout(p.idleTimer);
     const prompt = buildLivePrompt({ text, targetLang, recent: !warm && p.sentences === 0 ? recent : null });
     const line = `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: prompt }] } })}\n`;
-    const timeoutMs = Math.max(1, Math.min(cfg.timeouts.live * 1000, L.maxSentenceMs));
-    const started = Date.now();
+    const limitMs = Math.max(1, Math.min(cfg.timeouts.live * 1000, L.maxSentenceMs));
+    const started = resend ? resend.started : Date.now();
+    const deadline = resend ? resend.deadline : started + limitMs;
+    const timeoutMs = resend ? Math.max(1, deadline - Date.now()) : limitMs;
     const outcome = await new Promise((resolve) => {
       p.inflight = { resolve, timer: null };
       p.inflight.timer = setTimeout(() => {
@@ -277,6 +293,14 @@ function createLiveTranslator({
       p.idleTimer = setTimeout(() => retire(p, 'idle'), L.idleMs);
       if (p.idleTimer.unref) p.idleTimer.unref();
     };
+    if (!outcome.ok && outcome.apiError && onCredit(p)) {
+      if (outcome.apiError === 'credit-exhausted') {
+        billing.exhausted(p.lease.gen, outcome.apiError);
+        retire(p, 'credit-exhausted');
+        return runOne(text, targetLang, isValid, warm, srcLang, { started, deadline });
+      }
+      billing.noteApiError(p.lease.gen, outcome.apiError);
+    }
     if (!outcome.ok) {
       if (!warm && (outcome.code === 'INVALID_MODEL_JSON' || outcome.code === 'SCHEMA_MISMATCH' || outcome.code === 'CLAUDE_EXIT_ERROR')) {
         if (!p.dead) {
@@ -288,6 +312,7 @@ function createLiveTranslator({
       }
       armIdle();
       const err = new LiveClaudeError(outcome.code);
+      if (outcome.quotesCli && onCredit(p)) err.message = claude.CREDIT_ERROR_MESSAGES[outcome.apiError || 'unknown'];
       err.ms = ms;
       throw err;
     }

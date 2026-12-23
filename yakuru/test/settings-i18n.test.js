@@ -1012,8 +1012,9 @@ test('裝完腳本回來：hasUnsavedEdits() 的選擇器對得上頁面上真�
   const colors = inputs.filter((tag) => hasClass(tag, 'imt-color'));
   assert.equal(colors.length, 2);
   for (const tag of colors) { assert.equal(attrOf(tag, 'type'), 'color', tag); assert.ok(covered(tag), tag); }
-  // 選擇器沒選到的只有快取搜尋框，它另外用 $('ce-q') 檢查
-  assert.deepEqual(inputs.filter((tag) => !covered(tag)).map((tag) => attrOf(tag, 'id')), ['ce-q']);
+  // 選擇器沒選到的是 API 金鑰欄與快取搜尋框，另外用 $('in-credit-key')、$('ce-q') 檢查
+  assert.deepEqual(inputs.filter((tag) => !covered(tag)).map((tag) => attrOf(tag, 'id')), ['in-credit-key', 'ce-q']);
+  assert.match(src, /\$\('in-credit-key'\)/);
   assert.equal(attrOf(markupTag('ce-q'), 'type'), 'search');
   assert.match(src, /\$\('ce-q'\)/);
   // 頁面上固定的文字框只有詞彙表（快取編輯器的文字框是動態產生的，由 ce.editing 判斷）
@@ -5794,7 +5795,7 @@ test('讀 Claude 狀態：隔離自檢還在跑（ok 是 null）就隔一會再�
   const env = {
     state, LOAD_TIMEOUT_MS: 8000, CLAUDE_STATUS_RETRY_MS: 3000, CLAUDE_STATUS_TRIES: 2, claudeStatusTimer: null, claudeStatusTries: 0,
     api: async () => { const r = replies.shift(); if (r instanceof Error) throw r; return r; },
-    renderClaudeMarks() {}, renderEnvInfo() {}, renderGuide() {},
+    renderClaudeMarks() {}, renderEnvInfo() {}, renderGuide() {}, refreshCredit() {},
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {},
   };
   const src = [extractFn('noteIsolation'), extractAsyncFn('refreshClaudeStatus')].join('\n');
@@ -5930,7 +5931,7 @@ test('讀 Claude 狀態：noteIsolation 記下 /api/status 的 claude（舊伺�
   const env = {
     state, LOAD_TIMEOUT_MS: 8000, CLAUDE_STATUS_RETRY_MS: 3000, CLAUDE_STATUS_TRIES: 3, claudeStatusTimer: null, claudeStatusTries: 0,
     api: async () => replies.shift(),
-    renderClaudeMarks() {}, renderEnvInfo() {}, renderGuide() {},
+    renderClaudeMarks() {}, renderEnvInfo() {}, renderGuide() {}, refreshCredit() {},
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {},
   };
   const src = [extractFn('noteIsolation'), extractAsyncFn('refreshClaudeStatus')].join('\n');
@@ -6395,11 +6396,11 @@ test('開始使用：guideEngineState()——找不到／檢查中／可以用�
   assert.equal(f({ ok: false, reasonCode: 'CLAUDE_UNUSABLE' }, false), 'unusable');
   assert.equal(f({ ok: false, reasonCode: 'NO_INIT' }, false), 'failed');
   const table = run({ vars: ['GS_ENGINE'], env: { tk: tkId } }, 'GS_ENGINE');
-  assert.deepEqual(Object.keys(table).sort(), ['checking', 'failed', 'login', 'missing', 'notFound', 'ok', 'unusable']);
+  assert.deepEqual(Object.keys(table).sort(), ['checking', 'credit', 'failed', 'login', 'missing', 'notFound', 'ok', 'unusable']);
   assert.equal(table.missing.env, true, '找不到時帶到「環境」分頁');
   assert.equal(table.ok.env, false);
   assert.deepEqual(Object.keys(table).filter((k) => table[k].install).sort(), ['missing', 'notFound'], '只有沒裝時給官方安裝說明');
-  assert.deepEqual(Object.keys(table).filter((k) => table[k].badge === 'is-ok'), ['ok'], '只有可以用是綠的');
+  assert.deepEqual(Object.keys(table).filter((k) => table[k].badge === 'is-ok'), ['ok', 'credit'], '只有可以用（含用 API 額度）是綠的');
   for (const k of ['missing', 'notFound', 'login', 'unusable', 'failed']) assert.equal(table[k].badge, 'is-warn', `${k} 是橘的`);
   assert.equal(table.checking.badge, 'is-wait');
 });

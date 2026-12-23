@@ -2799,3 +2799,22 @@ test('反白送 pageTitle（plans/yakuru-work-terms.md）：頁面標題整理�
   none.dom.document.title = '   ';
   assert.ok(!('pageTitle' in (await sendBank(none)).body));
 });
+
+test('API 額度提示：反白的回應帶 X-Yakuru-Notice → 網頁上跳一次提示；頁面不可見時不領（plans/yakuru-api-credit.md）', async () => {
+  const noticeTexts = (env) => {
+    const n = env.dom.document.getElementById('yakuru-notice');
+    return n ? findAll(n._shadow, 'toast').map((e) => e.textContent) : [];
+  };
+  const env = makeEnv({ gmStore: paired() });
+  env.dom.document.visibilityState = 'visible';
+  const r = await sendBank(env);
+  assert.equal(r.opts.headers['X-Yakuru-Caps'], 'credit-notice');
+  reply(r, 200, WORD, 'X-Yakuru-Notice: credit-exhausted\r\n');
+  await settle(env);
+  assert.deepEqual(noticeTexts(env), [us.t('creditExhausted', 'en')]);
+  assert.equal(panelShown(env), true, '反白結果照常');
+
+  const hidden = makeEnv({ gmStore: paired() });
+  hidden.dom.document.visibilityState = 'hidden';
+  assert.equal('X-Yakuru-Caps' in (await sendBank(hidden)).opts.headers, false);
+});

@@ -37,6 +37,7 @@ function fakeRepo({ version = '1.2.3', productVersion = version, pkg, docs = tru
   if (!docs) for (const d of rel.DOCS_3C) fs.rmSync(path.join(repo, d), { force: true });
   // 不該進 zip 的
   write(repo, 'yakuru/config.json', '{"token":"secret-token"}');
+  write(repo, 'yakuru/claude-credit.json', '{"keyCipher":"AAAA"}');
   write(repo, 'yakuru/cache/x.json', '{}');
   write(repo, 'yakuru/test/a.test.js', '');
   write(repo, 'yakuru/test-fixtures/f.js', '');
@@ -255,6 +256,17 @@ test('打包時暫存區多了不該有的檔（config.json、白名單外的檔
   assert.match([err.message, ...(err.problems || [])].join('\n'), /stray\.txt/);
   assert.equal(fs.existsSync(path.join(out, 'yakuru-1.2.3.zip')), false);
   assert.equal(fs.existsSync(path.join(out, 'SHA256SUMS.txt')), false);
+});
+
+test('打包時混進 claude-credit.json（或它的暫存檔）→ 明確報錯、不留下 zip（plans/yakuru-api-credit.md）', { skip: !win, timeout: 120000 }, () => {
+  for (const [i, name] of ['claude-credit.json', 'claude-credit.json.12.ab.tmp'].entries()) {
+    const out = path.join(root, `out-credit-${i}`);
+    expectProblem(() => rel.buildRelease({
+      repoRoot: fakeRepo(), outDir: out, allowDirty: true,
+      hooks: { beforeZip(dir) { fs.writeFileSync(path.join(dir, name), '{}'); } },
+    }), /zip 裡不可以有 claude-credit\.json/);
+    assert.equal(fs.existsSync(path.join(out, 'yakuru-1.2.3.zip')), false);
+  }
 });
 
 // V2：zip 先寫暫時檔名，全部檢查通過才改名；任何失敗都不留新的 zip、暫時檔與雜湊檔，原本就有的同名舊檔維持原狀

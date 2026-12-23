@@ -171,6 +171,11 @@ function createWarmPool({
     if (!enabled) dropAll();
   }
 
+  // 計費來源變了就叫這個（plans/yakuru-api-credit.md「做法」5）：連組一起丟，因為補行程用的是建組時留下的環境，分組的鍵又看不出「值是 undefined」的差別
+  function dropIdle() {
+    dropAll();
+  }
+
   async function close() {
     closed = true;
     enabled = false;
@@ -182,6 +187,7 @@ function createWarmPool({
   return {
     take,
     setEnabled,
+    dropIdle,
     enabled: () => enabled && !closed,
     close,
     idleCount: () => allIdle().length,

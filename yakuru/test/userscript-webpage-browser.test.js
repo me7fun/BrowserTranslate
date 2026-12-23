@@ -11384,3 +11384,30 @@ test('YouTube 聊天室框架（plans/yakuru-youtube-chat.md）：整頁翻譯�
   assert.match(other.sent, /Hello from/);
   assert.match(other.sent, /Another message/);
 });
+
+frameTest('API 額度提示：跨網域框架領到的通知交給最上層顯示一次，框架裡不畫、紀錄用完就清掉（plans/yakuru-api-credit.md）', async () => {
+  const clk = frameClock();
+  const top = makeTop(clk, [[760, 125]]);
+  const frame = makeFrame(top, clk, 0, { href: 'https://other.example.net/x' });
+  for (const e of [top, frame]) e.dom.document.visibilityState = 'visible';
+  const shown = (e) => {
+    const n = e.dom.document.getElementById('yakuru-notice');
+    return n ? [...n._shadow.descendants()].filter((x) => x.classList.contains('toast')).map((x) => x.textContent) : [];
+  };
+  await trigger(top);
+  await answerAll(top);
+  for (let i = 0; i < 10 && !frame.live().length; i++) {
+    await settleAll([top, frame]);
+    for (const r of settingsReqs(frame).filter((x) => !x.replied && !x.aborted)) reply(r, 200, SETTINGS());
+  }
+  const [r] = frame.live();
+  assert.equal(r.opts.headers['X-Yakuru-Caps'], 'credit-notice');
+  reply(r, 200, echo(r), 'X-Yakuru-Notice: credit-low\r\n');
+  await settleAll([top, frame]);
+  await topBeat(top, [frame]);
+  assert.deepEqual([shown(top), shown(frame)], [[us.t('creditLow', 'en')], []]);
+  const key = Object.keys(top.gmStore).find((k) => k.startsWith('webFrameNotice:'));
+  assert.equal(top.gmStore[key], '');
+  assert.ok(nextTr(byId(frame, 'fp1')), '翻譯照常');
+  msgsClean(top);
+});

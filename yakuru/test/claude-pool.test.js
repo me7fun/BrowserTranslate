@@ -320,6 +320,27 @@ test('onText／onReset 丟例外不影響結果', async () => {
   await pool.close();
 });
 
+test('dropIdle（plans/yakuru-api-credit.md）：閒置的全部收掉、池子照樣開著；正在用的不動；之後補的行程用新環境，不會用清空前那組留下的', async () => {
+  const specs = [];
+  const { pool } = makePool({ getSize: () => 1, spawnChild: (spec) => { specs.push(spec.env); return claude.spawnChild(spec); } });
+  const logFile = newLog();
+  const want = (env) => ({ resolved: RESOLVED, args: claude.buildArgs({ model: 'haiku', systemPrompt: 'S', outputFormat: 'stream-json', partial: true, inputFormat: 'stream-json' }), env: { FAKE_CLAUDE_LOG: logFile, ...env }, cwd: cwd() });
+  assert.equal(pool.take(want({})), null);
+  const used = pool.take(want({}));
+  assert.ok(used, '第二次拿到預熱行程');
+  const idle = pool.idlePids();
+  assert.equal(idle.length, 1);
+  pool.dropIdle();
+  assert.deepEqual([pool.idleCount(), pool.groupCount(), pool.enabled()], [0, 0, true]);
+  assert.equal(await waitGone(idle[0]), true);
+  assert.equal(isPidAlive(used.child.pid), true, '已經拿走的照跑');
+  assert.equal(pool.take(want({ ANTHROPIC_AUTH_TOKEN: undefined })), null);
+  assert.equal('ANTHROPIC_AUTH_TOKEN' in specs.at(-1), true, '補進來的是新環境（分組的鍵看不出這個差別）');
+  await fastKill(used.child);
+  await pool.close();
+  assert.doesNotThrow(() => pool.dropIdle());
+});
+
 test('收尾：所有假替身都已結束', async () => {
   for (const f of allLogs) rows(f);
   assert.ok(procs.size() > 5);

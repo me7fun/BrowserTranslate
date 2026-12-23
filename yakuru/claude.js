@@ -88,13 +88,30 @@ const defaultLog = {
 
 const delay = (ms) => new Promise((r) => { const t = setTimeout(r, ms); if (t.unref) t.unref(); });
 
-function childEnv(extra) {
+const API_KEY_VAR = 'ANTHROPIC_API_KEY';
+const OTHER_BILLING_VARS = Object.freeze(['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_PROFILE']);
+const KEY_REDIRECT_VARS = new Set([...OTHER_BILLING_VARS, 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_OAUTH_TOKEN']);
+const PROVIDER_VAR_RE = /^CLAUDE_CODE_USE_/i;
+
+// 繼承來的 API 金鑰一律不給子行程；extra 帶金鑰時連會改送別處的變數也拿掉；extra 的值是 undefined＝刪掉那個變數（plans/yakuru-api-credit.md「做法」4）
+function childEnv(extra, source = process.env) {
+  const added = Object.entries(extra || {});
+  const usesKey = added.some(([k, v]) => k === API_KEY_VAR && v);
+  const removed = new Set([API_KEY_VAR, ...added.filter(([, v]) => v === undefined).map(([k]) => k.toUpperCase())]);
   const env = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (!SESSION_ENV_VARS.has(k.toUpperCase())) env[k] = v;
+  for (const [k, v] of Object.entries(source)) {
+    const name = k.toUpperCase();
+    if (SESSION_ENV_VARS.has(name) || removed.has(name)) continue;
+    if (usesKey && (KEY_REDIRECT_VARS.has(name) || PROVIDER_VAR_RE.test(name))) continue;
+    env[k] = v;
   }
-  if (extra) Object.assign(env, extra);
+  for (const [k, v] of added) if (v !== undefined) env[k] = v;
   return env;
+}
+
+function subscriptionEnv(source = process.env) {
+  const names = [...OTHER_BILLING_VARS, ...Object.keys(source).filter((k) => PROVIDER_VAR_RE.test(k))];
+  return Object.fromEntries(names.map((k) => [k, undefined]));
 }
 
 function ensureWorkDir(dir) {
@@ -599,6 +616,48 @@ function notLoggedIn(envelope) {
   return { ok: false, retryable: false, code: 'CLAUDE_NOT_LOGGED_IN', envelope, message: NOT_LOGGED_IN_MESSAGE };
 }
 
+const CREDIT_ERROR_MESSAGES = Object.freeze({
+  'credit-exhausted': 'Claude API 額度已用完',
+  'spend-limit': 'Claude API 拒絕：已到你在 Console 自己設的花費上限（不是額度用完）',
+  auth: 'Claude API 金鑰無效或已停用：請到設定頁重新貼一把，或取消勾選使用 API 額度',
+  billing: 'Claude API 拒絕：帳單有問題，請到 Console 的帳單頁查看',
+  permission: 'Claude API 拒絕：這把金鑰沒有權限',
+  'rate-limit': 'Claude API 請求太頻繁，請稍後再試',
+  overloaded: 'Claude API 目前過載，請稍後再試',
+  server: 'Claude API 伺服器錯誤，請稍後再試',
+  connection: '連不上 Claude API，請檢查網路',
+  other: 'Claude API 回報錯誤',
+  unknown: '使用 API 額度呼叫 claude 失敗',
+});
+
+const EXHAUSTED_RE = /^Credit balance (?:is )?too low/;
+const EXHAUSTED_OFFICIAL = 'Your credit balance is too low to access the Anthropic API';
+const SPEND_LIMIT_TEXT = 'You have reached your specified API usage limits';
+const API_ERROR_BY_TYPE = Object.freeze({
+  billing_error: 'billing', authentication_error: 'auth', permission_error: 'permission', rate_limit_error: 'rate-limit', overloaded_error: 'overloaded',
+});
+const API_ERROR_BY_STATUS = Object.freeze({ 401: 'auth', 402: 'billing', 403: 'permission', 429: 'rate-limit', 529: 'overloaded' });
+
+// 判斷依據是實測的外殼（plans/yakuru-api-credit.md「實測」、「做法」6）
+function classifyApiError(envelope) {
+  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope) || envelope.is_error !== true) return null;
+  const text = typeof envelope.result === 'string' ? envelope.result : '';
+  if (EXHAUSTED_RE.test(text) || text.includes(EXHAUSTED_OFFICIAL)) return 'credit-exhausted';
+  if (text.includes(SPEND_LIMIT_TEXT)) return 'spend-limit';
+  const status = envelope.api_error_status;
+  const known = (map, key) => (Object.hasOwn(map, key) ? map[key] : null);
+  const code = known(API_ERROR_BY_TYPE, envelope.api_error_type) || known(API_ERROR_BY_STATUS, status);
+  if (code) return code;
+  if (envelope.api_error === 'connection_failed') return 'connection';
+  if (typeof status !== 'number') return null;
+  return status >= 500 ? 'server' : 'other';
+}
+
+function cliFailure(code, message, envelope) {
+  const apiError = classifyApiError(envelope);
+  return { ok: false, retryable: false, code, message, quotesCli: true, ...(envelope ? { envelope } : {}), ...(apiError ? { apiError } : {}) };
+}
+
 function interpretExit(r, validate) {
   let envelope = null;
   try { envelope = JSON.parse(r.stdout); } catch { envelope = null; }
@@ -607,12 +666,11 @@ function interpretExit(r, validate) {
   if (r.code !== 0) {
     if (isEnvelope && isNotLoggedIn(envelope)) return notLoggedIn(envelope);
     const detail = isEnvelope && envelope.result ? envelope.result : (r.stderr || r.stdout);
-    return { ok: false, retryable: false, code: 'CLAUDE_EXIT_ERROR',
-      message: `claude 結束碼 ${r.code === null ? r.signal : r.code}：${snippet(detail) || '（沒有輸出）'}` };
+    return cliFailure('CLAUDE_EXIT_ERROR',
+      `claude 結束碼 ${r.code === null ? r.signal : r.code}：${snippet(detail) || '（沒有輸出）'}`, isEnvelope ? envelope : null);
   }
   if (!isEnvelope) {
-    return { ok: false, retryable: false, code: 'CLAUDE_ENVELOPE_ERROR',
-      message: `claude 的輸出不是預期的 JSON 外殼：${snippet(r.stdout, 200) || '（空白）'}` };
+    return cliFailure('CLAUDE_ENVELOPE_ERROR', `claude 的輸出不是預期的 JSON 外殼：${snippet(r.stdout, 200) || '（空白）'}`, null);
   }
   return interpretEnvelope(envelope, validate);
 }
@@ -620,8 +678,7 @@ function interpretExit(r, validate) {
 function interpretEnvelope(envelope, validate) {
   if (isNotLoggedIn(envelope)) return notLoggedIn(envelope);
   if (envelope.is_error === true || envelope.subtype !== 'success') {
-    return { ok: false, retryable: false, code: 'CLAUDE_EXIT_ERROR', envelope,
-      message: `claude 回報錯誤（${envelope.subtype}）：${snippet(envelope.result)}` };
+    return cliFailure('CLAUDE_EXIT_ERROR', `claude 回報錯誤（${envelope.subtype}）：${snippet(envelope.result)}`, envelope);
   }
 
   let data = envelope.structured_output;
@@ -740,8 +797,8 @@ function interpretStreamExit(r, resultLine, validate) {
   if (r.code !== 0) {
     if (isNotLoggedIn(envelope)) return notLoggedIn(envelope);
     const detail = envelope && envelope.result ? envelope.result : r.stderr;
-    return { ok: false, retryable: false, code: 'CLAUDE_EXIT_ERROR',
-      message: `claude 結束碼 ${r.code === null ? r.signal : r.code}：${snippet(detail) || '（沒有輸出）'}` };
+    return cliFailure('CLAUDE_EXIT_ERROR',
+      `claude 結束碼 ${r.code === null ? r.signal : r.code}：${snippet(detail) || '（沒有輸出）'}`, envelope);
   }
   if (!envelope) {
     return { ok: false, retryable: false, code: 'CLAUDE_ENVELOPE_ERROR', message: 'claude 的串流輸出沒有結果行（type:"result"）' };
@@ -912,7 +969,7 @@ async function runAttempts({
   prompt, timeoutMs, config,
   resolveCommand = resolveClaudeCommand,
   killTree: killFn = killTree, log = defaultLog, signal, env, track,
-  maxOutputBytes, closeWaitMs, cwd, lingerMs, maxLingering, onNotLoggedIn,
+  maxOutputBytes, closeWaitMs, cwd, lingerMs, maxLingering, onNotLoggedIn, billing,
 }, { makeArgs, newAttempt, makeInput, keepStdinOpen = false, takeWarm }) {
   const started = Date.now();
   const deadline = started + timeoutMs;
@@ -928,7 +985,9 @@ async function runAttempts({
   let currentPrompt = prompt;
   let lastFailure = null;
   const jsonDiags = [];
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  let subscriptionOnly = false;
+  let attempt = 1;
+  while (attempt <= 2) {
     const retried = attempt === 2;
     const remaining = deadline - Date.now();
     if (retried && remaining < MIN_RETRY_MS) {
@@ -936,11 +995,14 @@ async function runAttempts({
     }
     if (remaining <= 0) throw new ClaudeError('TIMEOUT', `翻譯超過時限 ${timeoutSec} 秒`, { retried });
 
+    const lease = billing ? billing.lease({ subscriptionOnly }) : null;
+    const credit = Boolean(lease && lease.source === 'credit');
+    const attemptEnv = lease && lease.env ? { ...lease.env, ...env } : env;
     const run = newAttempt();
-    const warm = takeWarm && !(signal && signal.aborted) ? takeWarm({ resolved, args, env, cwd }) : null;
+    const warm = takeWarm && !(signal && signal.aborted) ? takeWarm({ resolved, args, env: attemptEnv, cwd }) : null;
     const r = await spawnOnce({
       resolved, args, input: makeInput ? makeInput(currentPrompt) : currentPrompt, timeoutMs: remaining,
-      killTree: killFn, log, signal, env, track, maxOutputBytes, closeWaitMs, cwd, onLine: run.onLine, keepStdinOpen, lingerMs, maxLingering,
+      killTree: killFn, log, signal, env: attemptEnv, track, maxOutputBytes, closeWaitMs, cwd, onLine: run.onLine, keepStdinOpen, lingerMs, maxLingering,
       warm: warm || undefined,
     });
 
@@ -958,6 +1020,16 @@ async function runAttempts({
     }
 
     const outcome = run.interpret(r);
+    if (credit) {
+      if (outcome.envelope) billing.addCost(lease.gen, outcome.envelope.total_cost_usd);
+      if (outcome.apiError === 'credit-exhausted' && !subscriptionOnly) {
+        billing.exhausted(lease.gen, outcome.apiError);
+        subscriptionOnly = true;
+        continue;
+      }
+      if (outcome.apiError) billing.noteApiError(lease.gen, outcome.apiError);
+      if (outcome.quotesCli) outcome.message = CREDIT_ERROR_MESSAGES[outcome.apiError || 'unknown'];
+    }
     if (outcome.ok) {
       const ok = { data: outcome.data, rawEnvelope: outcome.envelope, retried, durationMs: Date.now() - started };
       if (jsonDiags.length) ok.jsonDiags = jsonDiags;
@@ -972,6 +1044,7 @@ async function runAttempts({
     lastFailure = outcome;
     if (outcome.code === 'INVALID_MODEL_JSON') jsonDiags.push(outcome.jsonDiag);
     currentPrompt = retryPrompt(prompt, outcome.retryHint);
+    attempt += 1;
   }
   const extra = { retried: true };
   if (lastFailure.code === 'INVALID_MODEL_JSON') Object.assign(extra, { jsonDiag: lastFailure.jsonDiag, jsonDiags });
@@ -1070,6 +1143,14 @@ async function checkIsolation({
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 
+const PLAN_FIELD_RE = /^[\w.-]{1,40}$/;
+
+function planOf(status) {
+  const field = (v) => (typeof v === 'string' && PLAN_FIELD_RE.test(v) ? v : null);
+  const plan = { subscriptionType: field(status.subscriptionType), planTier: field(status.planTier) };
+  return plan.subscriptionType || plan.planTier ? plan : null;
+}
+
 async function checkLogin({
   config, resolveCommand = resolveClaudeCommand, killTree: killFn = killTree, log = defaultLog,
   env, track, signal, cwd, timeoutMs = LOGIN_CHECK_TIMEOUT_MS,
@@ -1083,7 +1164,7 @@ async function checkLogin({
   let obj = null;
   try { obj = JSON.parse(String(r.stdout || '').trim()); } catch { obj = null; }
   if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
-    if (obj.loggedIn === true && r.code === 0) return { state: 'ok', reason: null };
+    if (obj.loggedIn === true && r.code === 0) return { state: 'ok', reason: null, plan: planOf(obj) };
     if (obj.loggedIn === false) return { state: 'not-logged-in', reason: null };
   }
   return { state: 'unknown', reason: `exit=${r.code}` };
@@ -1100,6 +1181,9 @@ module.exports = {
   HTTP_STATUS,
   ClaudeError,
   childEnv,
+  subscriptionEnv,
+  classifyApiError,
+  CREDIT_ERROR_MESSAGES,
   resolveClaudeCommand,
   buildArgs,
   killTree,

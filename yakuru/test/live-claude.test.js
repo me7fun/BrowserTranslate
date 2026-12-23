@@ -33,7 +33,7 @@ async function fastKill(child) {
   return { clean: true };
 }
 
-function setup(t, { env = {}, limits = {}, cfgPatch = {}, killTree = fastKill } = {}) {
+function setup(t, { env = {}, limits = {}, cfgPatch = {}, killTree = fastKill, billing, onNotLoggedIn } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'c-'));
   const logFile = path.join(dir, 'fake.log');
   const cfg = { current: deepMerge(defaultConfig(), cfgPatch) };
@@ -48,6 +48,7 @@ function setup(t, { env = {}, limits = {}, cfgPatch = {}, killTree = fastKill } 
     track: children,
     cwd: path.join(dir, 'cwd'),
     limits: { closeGraceMs: 1000, ...limits },
+    billing, onNotLoggedIn,
   });
   t.after(() => tr.close(3000));
   const rows = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
@@ -324,4 +325,112 @@ test('close：殺掉所有行程、children 清空；之後的 translate 回 SHU
   await s.tr.close(3000);
   assert.equal(s.children.size, 0);
   assert.equal(await codeOf(s.say('b')), 'SHUTTING_DOWN');
+});
+
+const LIVE_KEY = 'sk-ant-api03-FAKEQZKEY-0000-wxyz';
+function liveBilling({ source = 'credit', gen = 1 } = {}) {
+  const b = { source, gen, cost: [], exhaustedCalls: [], errors: [] };
+  b.lease = ({ subscriptionOnly = false } = {}) => {
+    if (b.source === null) return null;
+    if (b.source === 'subscription' || subscriptionOnly) return { source: 'subscription', gen: null, env: { ANTHROPIC_AUTH_TOKEN: undefined } };
+    return { source: 'credit', gen: b.gen, env: { ANTHROPIC_API_KEY: LIVE_KEY, CLAUDE_CODE_MAX_RETRIES: '1' } };
+  };
+  b.addCost = (g, usd) => b.cost.push([g, Math.round(usd * 1e6) / 1e6]);
+  b.exhausted = (g, reason) => { b.exhaustedCalls.push([g, reason]); if (g === b.gen) b.source = 'subscription'; return true; };
+  b.noteApiError = (g, code) => b.errors.push([g, code]);
+  return b;
+}
+function billed(t, billing, { keyResult = 'ok', env = {}, ...rest } = {}) {
+  const file = path.join(fs.mkdtempSync(path.join(root, 'k-')), 'key.flag');
+  fs.writeFileSync(file, keyResult);
+  const s = setup(t, { env: { FAKE_CLAUDE_KEY_RESULT_FILE: file, FAKE_CLAUDE_COST: '0.01', ...env }, billing, ...rest });
+  s.setKeyResult = (v) => fs.writeFileSync(file, v);
+  s.keys = () => s.launches().map((r) => r.apiKey);
+  return s;
+}
+
+test('計費（plans/yakuru-api-credit.md）：勾選帶金鑰；同一行程的費用只記差額，暖機也算；失敗那次回 0 不會讓下一句重算', async (t) => {
+  const billing = liveBilling();
+  const s = billed(t, billing);
+  await s.tr.warmup({ targetLang: 'zh-TW' });
+  await s.say('一');
+  s.setKeyResult('auth');
+  const err = await s.say('二').then(() => null, (e) => e);
+  assert.deepEqual([err.code, err.message], ['CLAUDE_EXIT_ERROR', claude.CREDIT_ERROR_MESSAGES.auth]);
+  s.setKeyResult('ok');
+  await s.say('三');
+  assert.deepEqual(s.keys(), [true]);
+  assert.deepEqual(billing.cost, [[1, 0.01], [1, 0.01], [1, 0.02]]);
+  assert.deepEqual([billing.errors, billing.exhaustedCalls], [[[1, 'auth']], []]);
+  assert.deepEqual(s.logs.map((l) => /QZKEY|QZCLITEXT/.test(l)).filter(Boolean), []);
+});
+
+test('計費：換一代或換來源就換行程，新行程的費用從 0 起算；月費不記費用', async (t) => {
+  const billing = liveBilling({ source: null });
+  const s = billed(t, billing);
+  await s.say('一');
+  await s.say('二');
+  billing.source = 'subscription';
+  await s.say('三');
+  billing.source = 'credit';
+  await s.say('四');
+  await s.say('五');
+  billing.gen = 2;
+  await s.say('六');
+  billing.source = 'subscription';
+  await s.say('七');
+  assert.deepEqual(s.keys(), [false, false, true, true, false]);
+  assert.deepEqual(billing.cost, [[1, 0.01], [1, 0.01], [2, 0.01]]);
+  assert.equal(s.turns().at(-1).recent, 3, '換行程照樣帶語境');
+});
+
+test('計費：額度用完 → 換月費行程重送那一句一次（帶語境、同一句只送兩次）；下一句沿用月費行程', async (t) => {
+  const billing = liveBilling();
+  const s = billed(t, billing);
+  await s.say('一');
+  s.setKeyResult('exhausted');
+  assert.equal((await s.say('二')).dst, '譯:二');
+  assert.equal((await s.say('三')).dst, '譯:三');
+  assert.deepEqual(s.keys(), [true, false]);
+  assert.deepEqual(s.turns().map((r) => [r.text, r.recent, r.apiKey]), [['一', 0, true], ['二', 0, true], ['二', 1, false], ['三', 0, false]]);
+  assert.deepEqual([billing.exhaustedCalls, billing.errors], [[[1, 'credit-exhausted']], []]);
+  assert.deepEqual(billing.cost, [[1, 0.01]]);
+});
+
+test('計費：使用者在用完的同時又勾選，重送的那一句仍用月費；之後才換回金鑰', async (t) => {
+  const billing = liveBilling();
+  billing.exhausted = (...a) => { billing.exhaustedCalls.push(a); billing.gen = 2; s.setKeyResult('ok'); return false; };
+  const s = billed(t, billing, { keyResult: 'exhausted' });
+  await s.say('一');
+  await s.say('二');
+  assert.deepEqual(s.keys(), [true, false, true]);
+  assert.equal(billing.exhaustedCalls.length, 1);
+});
+
+test('計費：重送時會話已結束 → CANCELLED、不再啟動；月費沒登入 → CLAUDE_NOT_LOGGED_IN 並回報一次', async (t) => {
+  const billing = liveBilling();
+  const s = billed(t, billing, { keyResult: 'exhausted' });
+  assert.equal(await codeOf(s.say('一', 'zh-TW', { isValid: () => billing.exhaustedCalls.length === 0 })), 'CANCELLED');
+  assert.deepEqual(s.keys(), [true]);
+  let told = 0;
+  const n = billed(t, liveBilling(), { keyResult: 'exhausted', env: { FAKE_CLAUDE_AUTH: 'not-logged-in' }, onNotLoggedIn: () => { told += 1; } });
+  assert.equal(await codeOf(n.say('一')), 'CLAUDE_NOT_LOGGED_IN');
+  assert.deepEqual([n.keys(), told], [[true, false], 1]);
+});
+
+test('計費：重送沿用同一句的期限', async (t) => {
+  const billing = liveBilling();
+  const s = billed(t, billing, { keyResult: 'exhausted', limits: { maxSentenceMs: 3000 } });
+  const real = billing.exhausted;
+  billing.exhausted = (...a) => { const end = Date.now() + 3100; while (Date.now() < end); return real(...a); };
+  assert.equal(await codeOf(s.say('一')), 'TIMEOUT');
+  assert.deepEqual(s.keys(), [true]);
+});
+
+test('計費：月費行程回同樣的錯誤外殼時不當成額度用完，訊息照舊', async (t) => {
+  const billing = liveBilling({ source: 'subscription' });
+  const s = billed(t, billing, { keyResult: 'exhausted', env: { ANTHROPIC_API_KEY: LIVE_KEY } });
+  const err = await s.say('一').then(() => null, (e) => e);
+  assert.deepEqual([err.code, err.message], ['CLAUDE_EXIT_ERROR', 'claude 執行失敗']);
+  assert.deepEqual([billing.cost, billing.errors, billing.exhaustedCalls], [[], [], []]);
 });
