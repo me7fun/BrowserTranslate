@@ -66,7 +66,7 @@ function handle(req) {
   if (cmd === 'hello') {
     if (has('hello-hang')) return;
     if (has('hello-fail')) { out({ rid, ok: false, code: 'RENDER_UNAVAILABLE', reason: 'load:detector' }); return; }
-    out({ rid, ok: true, version: 'manga-local-v1', device: process.env.FAKE_ML_DEVICE || 'cuda', readers: ['manga-ocr', 'paddle'], reader: process.env.FAKE_ML_READER || wantReader });
+    out({ rid, ok: true, version: 'manga-local-v2', device: process.env.FAKE_ML_DEVICE || 'cuda', readers: ['manga-ocr', 'paddle'], reader: process.env.FAKE_ML_READER || wantReader });
     return;
   }
   if (cmd === 'analyze') {
@@ -78,7 +78,7 @@ function handle(req) {
     const reply = () => {
       const err = modeArg('analyze-error:');
       if (err) { out({ rid, ok: false, code: err, reason: 'fake' }); return; }
-      const version = has('bad-version') ? 'manga-local-v0' : 'manga-local-v1';
+      const version = has('bad-version') ? 'manga-local-v0' : 'manga-local-v2';
       if (has('not-manga')) { out({ rid, ok: true, version, manga: false, why: 'no-bubble' }); return; }
       const blocks = blocksFor(Number(process.env.FAKE_ML_BLOCKS || 3), req.width, req.height);
       if (has('bad-analyze') && blocks.length) blocks[0].box = [0, 0, req.width + 5, 10];

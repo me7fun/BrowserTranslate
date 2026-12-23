@@ -224,21 +224,31 @@ class Spy:
         return self
 
 
-def lama_args():
-    d = tempfile.mkdtemp()
+def lama_args(d):
+    """在 d（呼叫端的 TemporaryDirectory，用完就刪）放假的模型檔，回 worker 參數。"""
     pt, ck = os.path.join(d, 'big-lama.pt'), os.path.join(d, 'lama.ckpt')
     for p in (pt, ck):
         with open(p, 'wb') as f:
             f.write(b'x')
-    return d, {'detector_dir': d, 'ocr_dir': d, 'lama_pt': pt, 'lama_ckpt': ck, 'vl_dir': None,
-               'reader': 'manga-ocr', 'device': 'cuda'}
+    return {'detector_dir': d, 'ocr_dir': d, 'lama_pt': pt, 'lama_ckpt': ck, 'vl_dir': None,
+            'reader': 'manga-ocr', 'device': 'cuda'}
 
 
-def case_inpainter_errors():
+def with_tmp(fn):
+    """給案例一個暫存資料夾，跑完（含案例丟例外）就刪。"""
+    def run():
+        with tempfile.TemporaryDirectory() as d:
+            return fn(d)
+    run.__doc__ = fn.__doc__
+    return run
+
+
+@with_tmp
+def case_inpainter_errors(tmp):
     """#7：擦字模型檔壞 → RENDER_UNAVAILABLE/load:inpainter（不是 RENDER_FAILED exc:…）；檔不在 → hello 直接回錯。"""
     out = {}
     Spy().install(inp_broken=True)
-    _, args = lama_args()
+    args = lama_args(tmp)
     m = W.Models(args, 'cpu', 'manga-ocr', eager=False)
     try:
         m.inpainter()
@@ -255,7 +265,7 @@ def case_inpainter_errors():
     except W.WorkerError as e:
         out['renderBroken'] = [e.code, e.reason]
     Spy().install()
-    d, args2 = lama_args()
+    args2 = lama_args(tmp)
     os.remove(args2['lama_ckpt'])
     try:
         W.State(args2).hello()
@@ -265,12 +275,13 @@ def case_inpainter_errors():
     return out
 
 
-def case_oom():
+@with_tmp
+def case_oom(tmp):
     """#8：(a) hello 時 cuda 建模型 OOM → 退 CPU；清顯存一律在 except 區塊外。
     (c) render 時擦字模型 OOM → 退 CPU 那組只建擦字模型（不建找字、讀字），回應 device cpu、degraded。"""
     out = {}
     spy = Spy().install(det_oom=True)
-    _, args = lama_args()
+    args = lama_args(tmp)
     st = W.State(args)
     rep = st.hello()
     out['hello'] = {'device': rep['device'], 'reader': rep['reader'], 'calls': spy.calls, 'clearsInExcept': spy.clears}

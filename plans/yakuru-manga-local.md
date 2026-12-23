@@ -61,7 +61,7 @@ Python 模組放 `yakuru/render/mangalocal/`（套件；worker 用檔案路徑�
 |---|---|---|
 | `detect.py` | ogkalu（`RTDetrV2ForObjectDetection`＋自己寫的 PIL 前處理：RGB、雙線性縮 640×640、÷255）；整頁（≥0.4，`text_bubble`＋`text_free`，不分類別 NMS 0.5）＋切 2×2（重疊 12%，一批 4 張，≥0.25，碰內側切線 3 px 丟）；另留 `bubble` 類別框（≥0.4）給分塊用 | torch、transformers |
 | `boxes.py` | 純幾何與影像規則：補漏去重、收緊到墨跡（照 `tighten.py` 的做法重寫）、套疊去重、分塊、方向與字級估計、閱讀順序 | numpy、cv2 |
-| `ocr.py` | `Reader` 介面＋`MangaOcrReader`（`pytorch_model.bin` 用 `weights_only=True` 載；**不建 `BertJapaneseTokenizer`，用 `vocab.txt` 自己把 id 轉回字**；影像前處理照 PIL 版 224×224）＋`PaddleVLReader`（第二階段；1.5、原生類別、bf16、`OCR:`、貪婪、128 記號、短邊放大到 96、白邊 8、整頁一批；振假名只留括號讀音那條規則，字典規則關掉）；全形轉換自己寫（不加 jaconv）。**不依賴 fugashi／unidic-lite**（unidic-lite 在 PyPI 只有原始碼包，現有安裝流程 `--only-binary` 裝不了）。信心：manga-ocr 把生成序列餵回 decoder 算（成批生成的 `output_logits` 第 2 列起不對，不能用）；PaddleOCR-VL 用 `generate(output_logits=True)`；兩者尺度不同，不共用門檻 | torch、transformers |
+| `ocr.py` | `Reader` 介面＋`MangaOcrReader`（`pytorch_model.bin` 用 `weights_only=True` 載；**不建 `BertJapaneseTokenizer`，用 `vocab.txt` 自己把 id 轉回字**；影像前處理照 PIL 版 224×224）＋`PaddleVLReader`（第二階段；1.5、原生類別、bf16、`OCR:`、貪婪、128 記號、短邊放大到 96、白邊 8、整頁一批；振假名只留括號讀音那條規則，字典規則關掉）；全形轉換自己寫（不加 jaconv）。**不依賴 fugashi／unidic-lite**（unidic-lite 在 PyPI 只有原始碼包，現有安裝流程 `--only-binary` 裝不了）。信心：manga-ocr 把生成序列餵回 decoder 算（成批生成的 `output_logits` 第 2 列起不對，不能用）；PaddleOCR-VL 用 `generate(output_logits=True)`；兩者尺度不同，只有分類的「大字而且讀不準」那條共用 0.6（見第 2 節「分類」） | torch、transformers |
 | `classify.py` | 哪些塊不翻（見下） | 無 |
 | `erase.py` | 單色底判斷與填色（照 `boxed_check.py` 的做法）、`ink2` 遮罩（照 `masks.py`）、crop 分群／補邊／貼回／灰階轉回（照 `crops.py`）、LaMa 載入（`big-lama.pt` 是 TorchScript，只能 `torch.jit.load`，完整性靠清單的 sha256；漫畫版 ckpt 用 `weights_only=True` 載、key 加 `model.generator.`；fp32） | torch、numpy、cv2 |
 | `draw.py` | 貼譯文：重用 `manga_render.py` 的排字（`fit_text`／`layout_one`／`draw_fit`／`FontSet`，用 importlib 載入），自己算可排字範圍、字色、描邊（見第 4 節） | numpy、cv2、PIL |
@@ -80,12 +80,15 @@ Python 模組放 `yakuru/render/mangalocal/`（套件；worker 用檔案路徑�
 6–8. 擬聲、招牌、頁邊小註、頁碼：見分類。
 
 **分類（不翻的；`skip` 帶原因，全部不擦不寫）**——第一版用規則，P3-6 看實際效果再調：
-- `empty`：讀出空字串、或去掉標點空白後沒有字（只有「……」「！？」這類符號的塊也算，原樣留著）。
-- `runaway`：生成到上限（`hitLimit`）或同一小段重複 ≥4 次。
+- `empty`：讀出空字串、或去掉標點空白後沒有字（只有「……」「！？」這類符號的塊也算，原樣留著）；或有字，但假名、漢字、英文字母、數字一個都沒有。
+- `runaway`：生成到上限（`hitLimit`），或 2～10 字的同一小段連續重複 ≥8 次；整段都是同一個字的，只在連續 ≥8 次而且整串 ≥20 字時算。
 - `pageno`：框外、只有數字（≤4 位）且在頁面外緣 8% 內。
 - `margin`：框外、字級 < 頁面字級中位數的 0.6 倍、且在頁面外緣 5% 內。
-- `sfx`：框外、全是假名（含長音、促音、濁點、驚嘆問號）、字數 ≤8，而且（字級 ≥ 頁面對話字級中位數 1.5 倍，或同一個假名連續 ≥3 個）。
-- 信心分數第一版**不拿來擋**（兩個讀字器尺度不同、試驗裡擋不乾淨還會誤擋）；`conf` 照樣回、記進結果，P3-6 有各讀字器的數字再定門檻。
+- `sfx`：框外，下面任一條（另有「大字而且讀不準」一條，見下一點）。ⓑⓒ 的字數不算符號：
+  - ⓐ 全是假名（含長音、促音、濁點、驚嘆問號）、字數 ≤8，而且（字級 ≥ 頁面對話字級中位數 1.5 倍，或同一個假名連續 ≥3 個）。
+  - ⓑ 短的手寫小擬聲：全是片假名、≤3 個字，而且字級是頁面對話字級中位數的 ≥1.2 倍或 ≤0.91 倍；或促音結尾：全是片假名 ≤4 個字，有平假名的 ≤2 個字。
+  - ⓒ 全是假名、整串是同一個單位重複：1 個假名重複 ≥3 次，或 2～3 個假名重複 ≥2 次且整串 ≥4 個假名；常見應答詞與疊字副詞（「はいはい」等，清單見 `classify.py` 的 `SFX_REPLIES`）放行。
+- 信心分數**不單獨拿來擋**（兩個讀字器尺度不同、單獨用擋不乾淨還會誤擋），只用在一條 `sfx`：框外、字級 ≥ 頁面對話字級中位數 1.5 倍、去掉符號後 ≤4 個字、`conf` < 0.6、沒有刪節號，五項全中才擋（手寫擬聲被讀成別的字）。兩個讀字器共用這個門檻；它是用同一批 56 頁定的，沒有另一批頁驗過。`conf` 照樣回、記進結果。
 - 招牌、書名、手機畫面：第一版不另判，讀得出就翻（等同規則 7 的「讀得清楚就翻」）。
 - 框內字（`kind:'bubble'`）只會被 `empty`、`runaway` 擋。
 
@@ -120,7 +123,7 @@ Python 模組放 `yakuru/render/mangalocal/`（套件；worker 用檔案路徑�
 ### 5. Node 端接線
 
 - 新 `yakuru/manga-local-host.js`：worker 生命週期與指令排隊（仿 `plamo-host.js`／`live-whisper.js` 的寫法與測試替身注入）。
-- 新 `yakuru/image-local.js`：版本常數（`LOCAL_VERSION='manga-local-v1'`）、`analyze`／`render` 輸出驗證（白名單、框在圖內、id 連號、字數上限）、翻譯、快取鍵、組回應。
+- 新 `yakuru/image-local.js`：版本常數（`LOCAL_VERSION='manga-local-v2'`）、`analyze`／`render` 輸出驗證（白名單、框在圖內、id 連號、字數上限）、翻譯、快取鍵、組回應。
 - `image.js`：`translateImage` 取設定快照多讀 `image.mangaEngine`、`image.mangaTranslator`；`runImageJob` 在 `ctx.manga` 之前先試本機路線；`jobKey` 與快取鍵含引擎。快取：文字 `{task:'image', model:'local', promptVersion:LOCAL_VERSION, input:{imageHash, targetLang, translator, reader, plamo?}}`（`reader`＝Node 要求的那個；worker 實際退到別的讀字器或裝置出狀況時這次不寫快取；translator 是 plamo 時加 `glossaryFingerprint(設定快照)`）、譯圖再加 `renderVersion`；路線 `{task:'image-route', model:'local', promptVersion:LOCAL_VERSION…}` 只記 `{manga:false}`。
 - **失敗時**：本機元件沒裝 → 設定頁把「本機」選項擋住（見下），真的送到時回 `IMAGE_RENDER_UNAVAILABLE`；worker 啟動失敗、逾時、輸出不合 → 回既有的 `IMAGE_RENDER_FAILED`／`IMAGE_RENDER_UNAVAILABLE`（**不退回 Claude**：使用者選本機可能就是沒登入或不想用額度）；`manga:false` → 照舊走原路線；取消、關機、維護照舊。本機路線不寫 `state.mangaFailed`。
 - `config.js`：`image.mangaEngine`（`'claude'|'local'`，預設 `claude`）、`image.mangaTranslator`（`'google'|'plamo'`，預設 `google`）；`validateSettings`、保守退回表。

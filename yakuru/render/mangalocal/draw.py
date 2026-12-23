@@ -32,13 +32,15 @@
 #   3. 可排字範圍（window 座標的 bool 遮罩，見 _Ranges）：
 #      第一級＝原文範圍 block['box'] 四周各放寬 L1_PAD 個字；bubble 再限在「框內底色區」往內 INNER_SHRINK px（框線反鋸齒）
 #        ——底不是單色時一樣限，但底色區太碎（蓋不到原文框的 L1_REGION_MIN）就退回原文框本身（不放寬，有對話框的框
-#        再交集框往內縮 INNER_SHRINK）；free 扣掉旁邊的畫面（見第二級）。
+#        再交集框往內縮 INNER_SHRINK，也扣掉細框線）；free 扣掉旁邊的畫面（見第二級）。
 #      第二級＝bubble：在 block['bubble']（沒有就 box 四周外擴 BUBBLE_PAD_NONE 個字）裡，和原字框重疊、「和底色接近」
 #        （probe['bg']；非單色時改用字框外圈中位數色、容差放寬）的像素連通區域（原字筆畫的洞補回，見 _bg_region），
 #        往內縮 INNER_SHRINK＋邊距（字級×BUBBLE_MARGIN、至少 3px）；底不是單色時另用框四角的色當「框外」，
-#        比較接近框外色的像素不算（放寬的容差會吃到框外的淺色背景）；free：box 四周外擴 FREE_PAD 個字的長方形，
+#        比較接近框外色的像素不算（放寬的容差會吃到框外的淺色背景），細框線另外找出來扣掉（見 _thin_lines；兩級同一個來源）；
+#        free：box 四周外擴 FREE_PAD 個字的長方形，
 #        扣掉旁邊的畫面（自己字框外擴 FREE_OWN_PAD 字以外、和底色差 > BG_TOL_SOLID 的非雜點元件，外擴 FREE_ART_GROW px）；
-#        畫面太多（> FREE_ART_MAX，網點不均、扣下去很碎）時第二級退回 box 外擴 FREE_FALLBACK_PAD 個字。
+#        畫面太多（> FREE_ART_MAX，網點不均、扣下去很碎）時第二級退回 box 外擴 FREE_FALLBACK_PAD 個字，
+#        兩級只扣掉細框線（見 _cut_lines），字停在框線這一側。
 #        第二級一定包含第一級。
 #      兩級都扣掉別塊（blocks 裡其他全部，含 skip 的）的字框 parts 外擴 GUARD 個字（跟著字級算），且夾在圖內。
 #      字（含描邊）整塊落在範圍裡；寫字時範圍外的像素一律不寫——寧可 tooLong 也不畫出框。
@@ -78,6 +80,10 @@ CORNER = 0.08           # 非單色底：取框四角邊長 8% 的小塊當「�
 HOLE_IN = 0.85          # 底色區的洞有 85% 以上在自己字框（外擴 0.3 字）裡＝原字筆畫或光暈，補回來
 SPECK = 0.25          # 底色區裡比 0.25 字見方還小的雜點（網點、JPEG 殘影）當成底色，不在範圍裡挖洞
 L1_REGION_MIN = 0.6     # bubble 非單色底：第一級∩底色區蓋得到原文框 60% 以上才用；否則退回原文框本身（本包 Fix3 自訂）
+LINE_K = 5              # 非單色底找細框線：比 5px 細的線（同底色區 5×5 多數決的大小；更粗的線多數決抹不掉，不用另外找）
+LINE_TONE = 9            # 框外字的退路：線之間補滿 LINE_K 後還有 9px 見方以上的實心處＝密網點、排線，不是線（線最粗 4px）
+LINE_TONE_RING = 0.1     # 字框外 2px 那圈有 10% 以上是密網點＝字就壓在網點上，網點不當框線（56 頁：壓在網點上的 0.13～0.89、其餘 ≤ 0.05）
+LINE_LEN = 1.0          # 細線在自己字框外的部分長或寬 ≥ 1 個字才算框線（網點、雜點、字露出框的筆畫都比這短）
 FREE_OWN_PAD = 0.1      # 框外字找旁邊的畫面時，自己字框外擴 0.1 字（至少 1px）不算（原字的白邊、殘點）
 FREE_ART_GROW = 2       # 畫面外擴 2px 不寫（描邊、反鋸齒不貼上線條）
 FREE_ART_MAX = 0.25     # 畫面佔 window（扣自己字框）超過 25%＝底色不均、扣下去太碎 → 第二級退回小範圍（本包 Fix3 自訂）
@@ -230,6 +236,7 @@ class _Ranges:
         own = _rect_mask(shape, win, parts)
         if self.kind == 'bubble':
             self.lim = lim
+            self.lines = None
             region = self._bg_region(rgb, probe, own)
             self.region = region
             inner = cv2.erode(region.astype(np.uint8), _disk(INNER_SHRINK), borderType=cv2.BORDER_CONSTANT,
@@ -249,17 +256,24 @@ class _Ranges:
                     cand = boxm
                     if bb:
                         cand = cand & _rect_mask(shape, win, [_expand(lim, -INNER_SHRINK)])
+                    cand = self._cut_lines(cand)
             self.L1 = cand
         else:
             self.region = None
             # 框外字：自己字框（外擴 FREE_OWN_PAD）以外、和外圈底色差很多的像素＝畫面（人物輪廓、背景線），
             #   外擴 FREE_ART_GROW 後兩級都扣掉（複核：輪廓線在字框旁 4–8px，長譯文與描邊蓋掉線條）。
             #   比 SPECK 字見方小的元件（網點、雜點）不算。畫面佔 window（扣自己字框）超過 FREE_ART_MAX＝底色不均、
-            #   扣下去範圍很碎：第二級退回自己的字框外擴 FREE_FALLBACK_PAD 個字（寧可字小或 tooLong），第一級照舊。
+            #   扣下去範圍很碎：第二級退回自己的字框外擴 FREE_FALLBACK_PAD 個字（寧可字小或 tooLong），第一級照舊；
+            #   兩級仍扣掉細框線、只留字框那一側——字在窄框裡（頁邊的廣告欄）時，外擴的那一圈會跨過框線（cw-kingyo-p09）。
             art = self._free_art(rgb, probe, parts)
             if art is None:
-                self.L1 = rect1
-                self.L2free = _rect_mask(shape, win, [_expand(box, max(2, int(round(FREE_FALLBACK_PAD * f))))])
+                self.lines = self._drop_tone(
+                    self._thin_lines(rgb[win[1]:win[3], win[0]:win[2]], own, bool(probe.get('light'))), own)
+                rect2 = _rect_mask(shape, win, [_expand(box, max(2, int(round(FREE_FALLBACK_PAD * f))))])
+                self.L2free = self._cut_lines(rect2, own)
+                if self.L2free is not rect2:
+                    self.L2free = self.L2free & self._line_sides()
+                self.L1 = rect1 & self.L2free
             else:
                 self.L1 = rect1 & ~art
                 self.L2free = ~art
@@ -298,6 +312,8 @@ class _Ranges:
             # 漸層、水彩的底逐像素判會變成椒鹽狀（cw-harebare-p00：原文範圍只剩四成多、字排不進第一級）：
             #   5×5 多數決抹平（只對非單色底做；單色底的細框線 2px 會被抹掉、框會漏）
             like = cv2.medianBlur(like.astype(np.uint8) * 255, 5) > 127
+            # 多數決會把 1～2px 的框線一起抹成底色、範圍跨過框線：細線在抹平前的原圖上另外找，抹平後再扣掉
+            self.lines = self._thin_lines(rgb[y1:y2, x1:x2], own, bool(probe.get('light')))
         # 底色區裡的小雜點（網點、殘影）不挖洞：比 SPECK 字見方小的非底色元件當成底色
         nb = (~like & ~own).astype(np.uint8)
         n, lab, st, _ = cv2.connectedComponentsWithStats(nb, connectivity=8)
@@ -306,12 +322,18 @@ class _Ranges:
         for i in range(1, n):
             small[i] = st[i][2] <= lim and st[i][3] <= lim
         like |= small[lab]
+        if self.lines is not None:
+            # 分區時線先加粗 1px：壓縮、縮圖後的細線常有 1～2px 的斷口，不加粗會從斷口漏到框外；分完再長回來（見最後）
+            free = like & ~self.lines
+            like = like & ~cv2.dilate(self.lines.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
         n, lab = cv2.connectedComponents(like.astype(np.uint8), connectivity=4)
         ov = np.bincount(lab[own], minlength=n)
         ov[0] = 0
         if ov.max() == 0:
             return np.zeros(self.shape, bool)
         region = (ov >= max(1, 0.1 * ov.max()))[lab]
+        if self.lines is not None:
+            region |= cv2.dilate(region.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) & free
         # 洞：region 以外、至少 HOLE_IN 落在自己字框外擴 GUARD 字裡的連通元件（原字筆畫、標音、字的白邊光暈），
         #   補回在字框外擴範圍裡的那部分。框外的畫（頭髮、樹）大半在字框外，不補
         g = max(2, int(round(GUARD * self.f)))
@@ -320,7 +342,81 @@ class _Ranges:
         inside = np.bincount(lab2[ownx], minlength=n2)
         fill = inside >= HOLE_IN * st2[:, 4]
         fill[0] = False
-        return region | (fill[lab2] & ownx)
+        fill = fill[lab2] & ownx
+        if self.lines is not None:
+            fill &= ~self.lines
+        return region | fill
+
+    def _thin_lines(self, sub, own, light):
+        """細框線（非單色底的對話框、框外字放棄避開畫面時用；window 座標 bool；線旁的反鋸齒由後面的往內縮 INNER_SHRINK 避開）。
+        細線＝比四周 LINE_K 見方的底深很多的像素（各通道最大差 > BG_TOL_LOOSE，同底色區的容差：網點之間的淡暈不會連起來）；
+        看的是和旁邊的差，不靠外圈底色——漸層底、外圈量到框外色的窄框都找得到。淺色字（light：黑底白字）時反過來找淺線；
+        不兩種都找：網點之間的白縫也比 LINE_K 細，會整片當成線。連成一片（8 連通）、在自己字框外的部分長或寬 ≥ LINE_LEN 個字
+        才算框線，其餘是網點、雜點、字的筆畫。
+        大半在自己字框裡的那片＝字的筆畫碰到框線：只扣字框外的部分。"""
+        hat = cv2.morphologyEx(np.ascontiguousarray(sub), cv2.MORPH_TOPHAT if light else cv2.MORPH_BLACKHAT,
+                               np.ones((LINE_K, LINE_K), np.uint8))
+        n, lab, st, _ = cv2.connectedComponentsWithStats((hat.max(axis=2) > BG_TOL_LOOSE).astype(np.uint8), connectivity=8)
+        lab_out = np.where(own, 0, lab)
+        ys, xs = np.nonzero(lab_out)
+        k = lab_out[ys, xs]
+        long = np.zeros(n, bool)
+        for v in (ys, xs):
+            lo, hi = np.full(n, v.max(initial=0) + 1), np.full(n, -1)
+            np.minimum.at(lo, k, v)
+            np.maximum.at(hi, k, v)
+            long |= hi - lo + 1 >= LINE_LEN * self.f
+        long[0] = False
+        mostly_out = 2 * np.bincount(k, minlength=n) > st[:, 4]
+        return long[lab_out] | (long & mostly_out)[lab]
+
+    def _cut_lines(self, cand, ref=None):
+        """退回原文框（bubble 第一級、框外字放棄避開時的兩級）時扣掉細框線（往外 INNER_SHRINK 也不碰），
+        只留蓋到 ref（預設＝cand）最多的一塊——字框的角可能在框線另一邊。
+        扣完蓋不到 ref 的 L1_REGION_MIN＝整片都是線（密網點、排線），分不出哪條是框線：不扣。"""
+        if self.lines is None or not (cand & self.lines).any():
+            return cand
+        cut = cand & ~cv2.dilate(self.lines.astype(np.uint8), _disk(INNER_SHRINK)).astype(bool)
+        n, lab = cv2.connectedComponents(cut.astype(np.uint8), connectivity=4)
+        if n < 2:
+            return cand
+        ref = cand if ref is None else ref
+        area = np.bincount(lab[ref], minlength=n)
+        k = 1 + int(np.argmax(area[1:]))
+        return lab == k if int(area[k]) >= L1_REGION_MIN * int(ref.sum()) else cand
+
+    def _drop_tone(self, lines, own):
+        """框外字常直接壓在密網點上：網點斜著連成一片，會被當成線、把範圍扣到只剩字框（cw-heian-p09）。
+        字框緊鄰的一圈就是網點（LINE_TONE_RING）→ 網點的部分（連同剩下的碎段）不算線；網點只在框線外側時照舊全部擋。"""
+        pad = LINE_TONE
+        m = cv2.copyMakeBorder(lines.astype(np.uint8), pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((LINE_K, LINE_K), np.uint8))
+        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((LINE_TONE, LINE_TONE), np.uint8))
+        tone = m[pad:-pad, pad:-pad].astype(bool)
+        ring = cv2.dilate(own.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool) & ~own
+        if int((tone & ring).sum()) < LINE_TONE_RING * max(1, int(ring.sum())):
+            return lines
+        rest = lines & ~cv2.dilate(tone.astype(np.uint8), np.ones((LINE_K, LINE_K), np.uint8)).astype(bool)
+        n, lab, st, _ = cv2.connectedComponentsWithStats(rest.astype(np.uint8), connectivity=8)
+        long = np.maximum(st[:, 2], st[:, 3]) >= LINE_LEN * self.f
+        long[0] = False
+        return long[lab]
+
+    def _line_sides(self):
+        """框外字的字框四邊外，有直的細線（同一行或同一列的線像素 ≥ LINE_LEN 個字）的那一邊，整邊擋在最靠近字框的那條線內。
+        框線常被框外的黑塊蓋住幾段（那幾段比 LINE_K 粗、找不到），只扣線本身會從斷口漏到框外。"""
+        ox, oy = self.win[0], self.win[1]
+        n = LINE_LEN * self.f
+        m = np.ones(self.shape, bool)
+        for view, cnt, a, b in ((m.T, self.lines.sum(axis=0), self.box[0] - ox, self.box[2] - ox),
+                                (m, self.lines.sum(axis=1), self.box[1] - oy, self.box[3] - oy)):
+            at = np.flatnonzero(cnt >= n)
+            lo, hi = at[at < a], at[at >= b]
+            if len(lo):
+                view[:lo[-1] + INNER_SHRINK + 1] = False
+            if len(hi):
+                view[hi[0] - INNER_SHRINK:] = False
+        return m
 
     def _free_art(self, rgb, probe, parts):
         """框外字旁邊的畫面（window 座標 bool，已外擴 FREE_ART_GROW）；底色不均、扣下去太碎時回 None。

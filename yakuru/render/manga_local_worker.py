@@ -11,7 +11,7 @@
 #   協定用「原本的 stdout 檔案描述元」的複本；fd 1 與 sys.stdout 改指到 stderr（第三方套件與原生程式庫亂印都不會混進協定）。
 #   錯誤一律 {rid, ok:false, code, reason}：code＝IMAGE_TOO_LARGE｜IMAGE_UNSUPPORTED｜RENDER_UNAVAILABLE｜RENDER_FAILED；
 #   reason 只放固定短標記或例外類別名。不印圖、原文、譯文、例外訊息（stderr 也一樣）。
-#   - {cmd:'hello'} → {ok, version:'manga-local-v1', device:'cuda'|'cpu', readers:[…], reader}
+#   - {cmd:'hello'} → {ok, version:'manga-local-v2', device:'cuda'|'cpu', readers:[…], reader}
 #       這時才載入找字與讀字模型（擦字模型延後到第一次需要，但兩個擦字模型檔在不在這時就看：缺檔＝元件壞了，
 #       hello 直接回 RENDER_UNAVAILABLE/missing:inpainter，讓使用者早點看到；擦字模型檔在但載不起來＝第一次需要時
 #       回 RENDER_UNAVAILABLE/load:inpainter）。
@@ -45,7 +45,7 @@ import os
 import sys
 import time
 
-VERSION = 'manga-local-v1'
+VERSION = 'manga-local-v2'
 # 一行請求的上限：圖片 base64 上限（manga_render.MAX_INPUT_BYTES＝24 MB）＋blocks／items 的 JSON，留餘裕
 MAX_LINE_BYTES = 40 * 1024 * 1024
 MAX_BLOCKS = 200                 # 同 image.js 的 MAX_BLOCKS、manga_detect.MAX_REGIONS

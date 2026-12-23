@@ -147,12 +147,12 @@ def alpha_mask(shape, plans):
     return M
 
 
-def tone_frame_case(name, dst):
+def tone_frame_case(name, dst, th=4, bub=True, invert=False):
     Hh, Ww = 700, 500
     img = np.full((Hh, Ww, 3), 235, np.uint8)            # 框外：淺灰
-    X1, Y1, X2, Y2 = 200, 150, 254, 480                   # 框外緣；框線 4px → 內部 204..250
+    X1, Y1, X2, Y2 = 204 - th, 154 - th, 250 + th, 476 + th     # 框外緣；框線 th px，內部固定 204..250 × 154..476
     inner = np.zeros((Hh, Ww), bool)
-    inner[Y1 + 4:Y2 - 4, X1 + 4:X2 - 4] = True
+    inner[Y1 + th:Y2 - th, X1 + th:X2 - th] = True
     tone = np.full((Hh, Ww, 3), 255, np.uint8)
     for y in range(2, Hh, 5):
         for x in range(2 + (y // 5 % 2) * 2, Ww, 5):
@@ -166,14 +166,23 @@ def tone_frame_case(name, dst):
     for k in range(5):
         y = 200 + 44 * k
         cv2.rectangle(img, (209, y + 2), (245, y + 38), (0, 0, 0), 3)
+    if invert:                                           # 黑底白字、白框線
+        img, erased = 255 - img, 255 - erased
     box = [204, 197, 250, 419]
-    plans, st = D.plan(img, [block(1, box, 'bubble', [X1, Y1, X2, Y2], 'v', 40)], [{'id': 1, 'dst': dst}], 'zh-TW',
-                       {1: probe(1, solid=False, bg=None, box=box)})
+    blk = block(1, box, 'bubble', [X1, Y1, X2, Y2] if bub else None, 'v', 40)
+    pr = probe(1, solid=False, bg=None, ink=(255, 255, 255) if invert else (0, 0, 0), light=invert, box=box)
+    plans, st = D.plan(img, [blk], [{'id': 1, 'dst': dst}], 'zh-TW', {1: pr})
+    # 兩級的可排字範圍本身也不可以碰到框線、跨到框外（字剛好沒畫到那裡不算數）
+    rg = D._Ranges(img, blk, pr, [])
+    wx1, wy1, wx2, wy2 = rg.win
+    U = np.zeros((Hh, Ww), bool)
+    U[wy1:wy2, wx1:wx2] = rg.U(1, 40) | rg.U(2, 40)
     out, st2, info = D.paint(erased, plans)
     A = alpha_mask(img.shape, plans)
     return {'name': name, 'stats': D.merge_stats(st, st2), 'statsPlan': st, 'statsPaint': st2, 'info': info, 'report': [],
             'changed': int(np.any(out != erased, axis=2).sum()), 'same': True, 'inputUntouched': True,
-            'alphaOnFrame': int((A & frame).sum()), 'alphaOutside': int((A & ~frame & ~inner).sum()), 'alphaPx': int(A.sum())}
+            'alphaOnFrame': int((A & frame).sum()), 'alphaOutside': int((A & ~frame & ~inner).sum()), 'alphaPx': int(A.sum()),
+            'rangeBad': int((U & ~inner).sum()), 'rangePx': int((U & inner).sum())}
 
 
 def free_line_case(name, solid, f2, gap):
@@ -198,6 +207,62 @@ def free_line_case(name, solid, f2, gap):
     return {'name': name, 'stats': D.merge_stats(st, st2), 'statsPlan': st, 'statsPaint': st2, 'info': info, 'report': [],
             'changed': int(np.any(out != erased, axis=2).sum()), 'same': True, 'inputUntouched': True,
             'alphaOnLine': int((A & line).sum()), 'linePx': int(line.sum())}
+
+
+def free_frame_case(name, dst, th=2, invert=False, tone_only=False, halo=False, dense=False):
+    """框外字在窄長方框裡（頁邊的廣告欄）、框外的畫面很碎（網點加雜線）：_free_art 放棄避開、走退路。
+    tone_only＝沒有框、整頁都是連成片的密網點：分不出哪條是框線，退路的範圍不該被扣碎。
+    halo＝字有白邊（字框裡是白的，網點從字框邊開始；cw-heian-p09 的金字塔圖）。
+    dense＝有框，框外換成同樣的密網點（貼著框線）：網點在框線外側，照舊要擋。"""
+    Hh, Ww, f2 = 700, 500, 40
+    rs = np.random.RandomState(11)
+    img = np.full((Hh, Ww, 3), 255, np.uint8)
+    for y in range(2, Hh, 5):
+        for x in range(2 + (y // 5 % 2) * 2, Ww, 5):
+            cv2.circle(img, (x, y), 1, (60, 60, 60), -1, cv2.LINE_AA)
+    for _ in range(900):                                 # 雜線：長 20～60px、粗 1～3px、方向不定
+        x, y, a, n = rs.randint(0, Ww), rs.randint(0, Hh), rs.uniform(0, np.pi), rs.randint(20, 61)
+        cv2.line(img, (int(x), int(y)), (int(x + n * np.cos(a)), int(y + n * np.sin(a))), (0, 0, 0), int(rs.randint(1, 4)))
+    X1, Y1, X2, Y2 = 200 - th, 170 - th, 254 + th, 460 + th     # 框外緣；內部固定 200..254 × 170..460
+    box = [204, 197, 250, 419]                           # 直排一欄 5 字，離左右框線 4px
+    inner = np.zeros((Hh, Ww), bool)
+    frame = np.zeros((Hh, Ww), bool)
+    if tone_only or dense:
+        yy, xx = np.mgrid[0:Hh, 0:Ww]
+        img[:] = np.where(((xx // 2 + yy // 2) % 2 == 0)[..., None], 0, 255)    # 2px 棋盤格：斜著全連在一起
+    if tone_only:
+        if halo:
+            img[box[1]:box[3], box[0]:box[2]] = 255
+        inner[:] = True
+    else:
+        inner[Y1 + th:Y2 - th, X1 + th:X2 - th] = True
+        frame[Y1:Y2, X1:X2] = True
+        frame &= ~inner
+        img[inner] = 255
+        img[frame] = 0
+    erased = img.copy()
+    for k in range(5):
+        y = 200 + 44 * k
+        cv2.rectangle(img, (209, y + 2), (245, y + 38), (0, 0, 0), 3)
+    if invert:                                           # 黑底白字、白框線
+        img, erased = 255 - img, 255 - erased
+    blk = block(1, box, 'free', None, 'v', f2)
+    pr = probe(1, solid=False, bg=None, ink=(255, 255, 255) if invert else (0, 0, 0), light=invert, box=box)
+    plans, st = D.plan(img, [blk], [{'id': 1, 'dst': dst}], 'zh-TW', {1: pr})
+    rg = D._Ranges(img, blk, pr, [])
+    wx1, wy1, wx2, wy2 = rg.win
+    U = np.zeros((Hh, Ww), bool)
+    U[wy1:wy2, wx1:wx2] = rg.U(1, f2) | rg.U(2, f2)
+    pad = int(round(D.FREE_FALLBACK_PAD * f2))
+    out, st2, info = D.paint(erased, plans)
+    A = alpha_mask(img.shape, plans)
+    return {'name': name, 'stats': D.merge_stats(st, st2), 'statsPlan': st, 'statsPaint': st2, 'info': info, 'report': [],
+            'changed': int(np.any(out != erased, axis=2).sum()), 'same': True, 'inputUntouched': True,
+            'gaveUp': rg._free_art(img, pr, [box]) is None,
+            'alphaOnFrame': int((A & frame).sum()), 'alphaOutside': int((A & ~frame & ~inner).sum()), 'alphaPx': int(A.sum()),
+            'rangeBad': int((U & ~inner).sum()), 'rangePx': int((U & inner).sum()),
+            'fallbackPx': (box[2] - box[0] + 2 * pad) * (box[3] - box[1] + 2 * pad),
+            'l1InL2': bool(not (rg.U(1, f2) & ~rg.U(2, f2)).any())}
 
 
 def huge_case():
@@ -341,9 +406,24 @@ def main():
     for name, dst in (('toneFrame', '好啊你'), ('toneFrameLong', '今天天氣很好我們一起去公園散步')):
         cases.append(tone_frame_case(name, dst))
 
+    # 同一個框、框線只有 1／2 px（5×5 多數決會把它抹成底色）：有／沒有 bubble、短／長譯文；invert＝黑底白字、白框線
+    for th in (1, 2):
+        for bub in (True, False):
+            for ln, dst in (('Short', '好啊你'), ('Long', '今天天氣很好我們一起去公園散步')):
+                cases.append(tone_frame_case('thin%d%s%s' % (th, 'Bub' if bub else 'NoBub', ln), dst, th, bub))
+    cases.append(tone_frame_case('thinInvert', '今天天氣很好我們一起去公園散步', 1, False, invert=True))
+
     # 規則 3（複核 #3）：框外字旁邊 4～8px 有 3px 的輪廓線（單色白底、網點底各一）、長譯文 → 譯文與描邊不蓋到線
     for name, solid, f2, gap in (('freeLine', True, 40, 6), ('freeLineTone', False, 24, 4)):
         cases.append(free_line_case(name, solid, f2, gap))
+
+    # 規則 3：框外字在窄長方框裡（頁邊廣告欄，cw-kingyo-p09）、框外畫面很碎（_free_art 放棄避開）、譯文比原文長
+    #   → 退路的範圍也停在框線內；整片密網點（沒有框）→ 範圍不扣碎
+    LONG = '今天天氣很好我們一起去公園散步'
+    for name, kw in (('freeFrame2', {'th': 2}), ('freeFrame4', {'th': 4}), ('freeFrameInvert', {'th': 2, 'invert': True}),
+                     ('freeFrameDense', {'th': 2, 'dense': True}),
+                     ('freeToneOnly', {'tone_only': True}), ('freeToneHalo', {'tone_only': True, 'halo': True})):
+        cases.append(free_frame_case(name, LONG, **kw))
 
     # 規則 1（複核 #9）：字級估得很大（640×900 雜訊頁、字級 705）時 plan 不能跑很久
     cases.append(huge_case())

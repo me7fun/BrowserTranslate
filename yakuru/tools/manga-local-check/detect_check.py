@@ -268,20 +268,23 @@ def cmd_found(a, root):
 # ---------------------------------------------------------------- blocks
 
 def ocr_text_for(block, ocr_blocks):
-    """block 的每個成員字框找 IoU ≥ 0.5 最好的讀字框，照閱讀順序接起來；回 (文字, 對到幾個成員, hitLimit)。"""
+    """block 的每個成員字框找 IoU ≥ 0.5 最好的讀字框，照閱讀順序接起來；回 (文字, 對到幾個成員, hitLimit, conf)。
+    conf＝對到的成員裡最低的（產品是整塊讀一次、只有一個信心）；都沒對到，或讀字結果沒記信心 → None（不套擬聲 ⓓ）。"""
     parts = list(block['parts'])
     if block['dir'] == 'v':
         parts.sort(key=lambda b: (-(b[0] + b[2]) / 2, b[1]))
     else:
         parts.sort(key=lambda b: ((b[1] + b[3]) / 2, b[0]))
-    texts, hit, lim = [], 0, False
+    texts, hit, lim, confs = [], 0, False, []
     for pb in parts:
         best = max(ocr_blocks, key=lambda o: B.iou(o['box'], pb), default=None)
         if best is not None and B.iou(best['box'], pb) >= 0.5:
             texts.append(best.get('text') or '')
             hit += 1
             lim = lim or bool(best.get('hitLimit'))
-    return ''.join(texts), hit, lim
+            if best.get('conf') is not None:
+                confs.append(best['conf'])
+    return ''.join(texts), hit, lim, min(confs, default=None)
 
 
 def primary_ref(box, refs):
@@ -354,7 +357,7 @@ def cmd_blocks(a, root):
         of = ocr_dir / f'{p["id"]}.json'
         ocr_blocks = load_json(of)['blocks'] if of.is_file() else []
         for b in blocks:
-            b['src'], hit, b['hitLimit'] = ocr_text_for(b, ocr_blocks)
+            b['src'], hit, b['hitLimit'], b['conf'] = ocr_text_for(b, ocr_blocks)
             nparts += len(b['parts'])
             part_hit += hit
         C.classify(blocks, W, H)

@@ -228,6 +228,22 @@ test('規則 3：網點底（不是單色）的窄對話框、字貼框線——
   assert.equal(o.by.toneFrameLong.info[0].level, 2, '長譯文用到第二級（框內空白處）');
 });
 
+test('規則 3：網點底、框線只有 1／2 px 的窄對話框（有／沒有 bubble、短／長譯文、黑底白框）——譯文與兩級範圍都不碰框線、不跨到框外', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  const names = ['thinInvert'];
+  for (const th of [1, 2]) for (const b of ['Bub', 'NoBub']) for (const l of ['Short', 'Long']) names.push(`thin${th}${b}${l}`);
+  for (const name of names) {
+    const c = o.by[name];
+    drawn(c);
+    assert.ok(c.alphaPx > 300, `${name} 有畫出字：${c.alphaPx}`);
+    assert.equal(c.alphaOnFrame, 0, `${name} 譯文落在框線上的像素`);
+    assert.equal(c.alphaOutside, 0, `${name} 譯文落在框外的像素`);
+    assert.equal(c.rangeBad, 0, `${name} 可排字範圍落在框線上與框外的像素`);
+    assert.ok(c.rangePx > 3000, `${name} 框內仍有可排字範圍：${c.rangePx}`);
+  }
+});
+
 test('規則 3：框外字旁邊幾 px 有輪廓線（單色底、網點底描邊）——譯文與描邊不蓋到線', { skip: SKIP, timeout: 300000 }, async (t) => {
   const o = await load(t);
   if (!o) return;
@@ -237,6 +253,29 @@ test('規則 3：框外字旁邊幾 px 有輪廓線（單色底、網點底描�
     assert.equal(c.alphaOnLine, 0, `${name} 蓋到線條的像素（線 ${c.linePx} px）`);
   }
   assert.ok(o.by.freeLineTone.info[0].stroke >= 2, '網點底有描邊');
+});
+
+test('規則 3：框外字在窄長方框裡、框外畫面很碎（避開畫面的做法放棄、走退路）——譯文、描邊與兩級範圍都停在 2／4 px 框線內', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  for (const name of ['freeFrame2', 'freeFrame4', 'freeFrameInvert', 'freeFrameDense']) {
+    const c = o.by[name];
+    assert.equal(c.gaveUp, true, `${name} 真的走到放棄避開的退路`);
+    const q = drawn(c);
+    assert.ok(q.stroke >= 2, `${name} 有描邊：${q.stroke}`);
+    assert.ok(c.alphaPx > 300, `${name} 有畫出字：${c.alphaPx}`);
+    assert.equal(c.alphaOnFrame, 0, `${name} 譯文與描邊落在框線上的像素`);
+    assert.equal(c.alphaOutside, 0, `${name} 譯文與描邊落在框外的像素`);
+    assert.equal(c.rangeBad, 0, `${name} 可排字範圍落在框線上與框外的像素`);
+    assert.ok(c.l1InL2, `${name} 第二級包含第一級`);
+  }
+  // 沒有框、整片連在一起的密網點：分不出哪條是框線，退路的範圍照舊（字框外擴 0.25 字），不扣碎
+  for (const name of ['freeToneOnly', 'freeToneHalo']) {
+    const n = o.by[name];
+    assert.equal(n.gaveUp, true, `${name} 真的走到放棄避開的退路`);
+    drawn(n);
+    assert.equal(n.rangePx, n.fallbackPx, `${name} 範圍沒被扣`);
+  }
 });
 
 test('規則 1：字級估得很大（雜訊頁、字級 705）時 plan 在 3 秒內（框內、框外各一次）', { skip: SKIP, timeout: 300000 }, async (t) => {

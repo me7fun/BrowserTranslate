@@ -377,6 +377,16 @@ def cls_empty_neg():
     return {'skip': run_classify(blk(src='え…！'))}
 
 
+def cls_empty_script():
+    # 有字但假名、漢字、英文字母、數字一個都沒有 → empty（框內框外都算）；有一個就照翻
+    drop = {'tibetan': 'སྐྱོང་བཅོ', 'tibetan2': 'ཀུ་མཱ་ར་ནི་ནཱན།་སརྦ', 'thai': 'สวัสดี'}
+    keep = {'hira': 'あ', 'halfKata': 'ｱ', 'choon': 'ー', 'kanji': '頭', 'noma': '々', 'zero': '〇', 'latin': 'OK', 'fullLatin': 'Ａ',
+            'digit': '12', 'fullDigit': '１２', 'mixed': 'སྐྱ頭'}
+    return {'drop': {k: run_classify(blk(kind='free', src=v)) for k, v in drop.items()},
+            'dropBubble': run_classify(blk(src=drop['tibetan'])),
+            'keep': {k: run_classify(blk(src=v)) for k, v in keep.items()}}
+
+
 def cls_runaway_pos():
     return {'skip': run_classify(blk(src='そうです' * 8)),
             'hit': run_classify(blk(src='普通の文', hitLimit=True))}
@@ -390,12 +400,18 @@ def cls_runaway_neg():
             'iya5': run_classify(blk(src='イヤだ' * 5)),
             'unit7': run_classify(blk(src='そうです' * 7)),
             'haha8': run_classify(blk(src='ハハハハハハハハ')),
-            'haha12': run_classify(blk(src='ハハハハハハハハハハハハ！！'))}
+            'haha12': run_classify(blk(src='ハハハハハハハハハハハハ！！')),
+            # 16～19 個也不算：不可以因為「ハハ」重複 8 次被單位重複那條擋掉
+            'haha16': run_classify(blk(src='ハ' * 16)),
+            'haha19': run_classify(blk(src='ハ' * 19))}
 
 
 def cls_runaway_single():
     # 同一個字連續 ≥8 次、整串 ≥20 字 → 失控
-    return {'skip': run_classify(blk(src='え' + 'あ' * 24))}
+    return {'skip': run_classify(blk(src='え' + 'あ' * 24)),
+            'haha20': run_classify(blk(src='ハ' * 20)),
+            # 前面接一長串同一個字，後面真的有單位重複 → 照樣是失控（單位重複那條）
+            'mixed': run_classify(blk(src='ハ' * 7 + 'ヒフ' * 8))}
 
 
 def cls_pageno_pos():
@@ -437,6 +453,31 @@ def cls_sfx_pos():
             'acceptDame': run_classify(blk(kind='free', src='ダメ', font=14))}
 
 
+def cls_sfx_unsure_pos():
+    # ⓓ 大字、短、信心低：56 頁實例（字級比 3.06、2.15、1.62，信心照量到的）
+    return {'kohon': run_classify(blk(kind='free', src='山はい', font=61, conf=0.231)),
+            'ka': run_classify(blk(kind='free', src='中心', font=43, conf=0.513)),
+            'kaLatin': run_classify(blk(kind='free', src='ｍｗ', font=43, conf=0.56)),
+            'digits': run_classify(blk(kind='free', src='9999', font=32, conf=0.292)),
+            'edge': run_classify(blk(kind='free', src='山はい', font=30, conf=0.599))}
+
+
+def cls_sfx_unsure_neg():
+    # 標題、旁白、框外台詞：讀得準、不夠大、比較長、有刪節號、在對話框裡、沒給信心，都照翻
+    return {'title': run_classify(blk(kind='free', src='第1話', font=48, conf=0.925)),
+            'titleMisread': run_classify(blk(kind='free', src='第七話', font=48, conf=0.662)),
+            'line': run_classify(blk(kind='free', src='黒い小人', font=31, conf=0.915)),
+            'confEdge': run_classify(blk(kind='free', src='出でよ！', font=40, conf=0.6)),
+            'small': run_classify(blk(kind='free', src='田姊', font=22, conf=0.33)),
+            'long': run_classify(blk(kind='free', src='使っておきたい！！', font=61, conf=0.439)),
+            'dots': run_classify(blk(kind='free', src='くそ．．．．．', font=40, conf=0.335)),
+            'dotsKanji': run_classify(blk(kind='free', src='哀れね……', font=40, conf=0.372)),
+            'bubble': run_classify(blk(kind='bubble', src='山はい', font=61, conf=0.231)),
+            'noConf': run_classify(blk(kind='free', src='山はい', font=61, conf=None)),
+            # 整頁沒有對話框：中位數改用全部的字，單獨一塊大字的比值是 1，不擋
+            'alone': run_classify(blk(kind='free', src='山はい', font=61, conf=0.231), others=[])}
+
+
 def cls_sfx_neg():
     return {'normal': run_classify(blk(kind='free', src='そうでしょうか', font=20)),
             'mixed': run_classify(blk(kind='free', src='バチか！？', font=20)),
@@ -454,6 +495,22 @@ def cls_sfx_neg_words():
     words = ['パパ', 'ママ', 'はいはい', 'そうそう', 'いい', 'ああ', 'うんうん', 'コーヒー', 'ストップ!', 'アリス', 'サンキュー',
              'テスト', 'ダメ', 'バカ', 'ハイハイ', 'まあまあ', 'もしもし']
     return {'words': {w: run_classify(blk(kind='free', src=w, font=20)) for w in words}}
+
+
+def cls_sfx_adverbs():
+    # 一般疊字副詞（和對話一樣大）放行，片假名寫法也是；「どんどん」本身也是擬聲，照擋
+    words = ['そろそろ', 'まだまだ', 'いよいよ', 'なかなか', 'いろいろ', 'わざわざ', 'たまたま', 'ますます', 'そもそも', 'ぼちぼち',
+             'そろそろ…', 'イロイロ']
+    return {'words': {w: run_classify(blk(kind='free', src=w, font=20)) for w in words},
+            'dondon': run_classify(blk(kind='free', src='どんどん', font=20))}
+
+
+def cls_sfx_tsu():
+    # 促音結尾（字級和對話相同）：片假名 ≤4 個字、平假名 ≤2 個字算擬聲；3 個字以上的平假名是喊出來的話
+    def run(ws):
+        return {w: run_classify(blk(kind='free', src=w, font=20)) for w in ws}
+    return {'pos': run(['ザッ', 'ガシャッ', 'バタッ！', 'はっ', 'すっ', 'えっ', 'あっ']),
+            'neg': run(['うそっ', 'やめてっ', 'だめっ', 'いやっ', 'ちょっ', 'まさかっ', 'だめっ！！', 'ガタガタッ'])}
 
 
 CASES = {
@@ -485,6 +542,7 @@ CASES = {
     'order_spread': order_spread,
     'cls_empty_pos': cls_empty_pos,
     'cls_empty_neg': cls_empty_neg,
+    'cls_empty_script': cls_empty_script,
     'cls_runaway_pos': cls_runaway_pos,
     'cls_runaway_neg': cls_runaway_neg,
     'cls_pageno_pos': cls_pageno_pos,
@@ -493,7 +551,11 @@ CASES = {
     'cls_margin_neg': cls_margin_neg,
     'cls_sfx_pos': cls_sfx_pos,
     'cls_sfx_neg': cls_sfx_neg,
+    'cls_sfx_unsure_pos': cls_sfx_unsure_pos,
+    'cls_sfx_unsure_neg': cls_sfx_unsure_neg,
     'cls_sfx_neg_words': cls_sfx_neg_words,
+    'cls_sfx_adverbs': cls_sfx_adverbs,
+    'cls_sfx_tsu': cls_sfx_tsu,
     'cls_runaway_single': cls_runaway_single,
 }
 

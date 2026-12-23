@@ -41,7 +41,7 @@ const { isFatal, publicCode, glossaryFingerprint, plamoGlossaryOf } = require('.
 const { renderError } = imageRender;
 
 // 改了 worker 的找字／讀字／分塊／分類規則加一（文字與路線快取都失效）；只改擦字貼字加 LOCAL_RENDER_VERSION（只重畫）
-const LOCAL_VERSION = 'manga-local-v1';
+const LOCAL_VERSION = 'manga-local-v2';
 const LOCAL_RENDER_VERSION = 'manga-local-render-v1';
 const LOCAL_MODEL = 'local';
 const ROUTE_TASK = 'image-route';

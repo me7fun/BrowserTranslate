@@ -136,11 +136,16 @@ check('order_spread', (r) => { assert.deepEqual(r.order, ['R-top', 'R-low', 'L-t
 // ---------------------------------------------------------------- 分類（每種 skip 一正一反）
 check('cls_empty_pos', (r) => { assert.equal(r.skip, 'empty'); });
 check('cls_empty_neg', (r) => { assert.equal(r.skip, null); });
+check('cls_empty_script', (r) => {
+  for (const [k, skip] of Object.entries(r.drop)) assert.equal(skip, 'empty', k);
+  assert.equal(r.dropBubble, 'empty');
+  for (const [k, skip] of Object.entries(r.keep)) assert.equal(skip, null, k);
+});
 check('cls_runaway_pos', (r) => { assert.equal(r.skip, 'runaway'); assert.equal(r.hit, 'runaway'); });
 check('cls_runaway_neg', (r) => {
-  for (const k of ['skip', 'unit5', 'iya5', 'unit7', 'haha8', 'haha12']) assert.equal(r[k], null, k);
+  for (const k of ['skip', 'unit5', 'iya5', 'unit7', 'haha8', 'haha12', 'haha16', 'haha19']) assert.equal(r[k], null, k);
 });
-check('cls_runaway_single', (r) => { assert.equal(r.skip, 'runaway'); });
+check('cls_runaway_single', (r) => { for (const k of ['skip', 'haha20', 'mixed']) assert.equal(r[k], 'runaway', k); });
 check('cls_pageno_pos', (r) => { assert.equal(r.skip, 'pageno'); });
 check('cls_pageno_neg', (r) => { assert.equal(r.center, null); assert.equal(r.bubble, null); });
 check('cls_margin_pos', (r) => { assert.equal(r.skip, 'margin'); });
@@ -152,8 +157,22 @@ check('cls_sfx_pos', (r) => {
   // 第一版接受：和對話字級差很多的 3 字以內片假名一般詞仍會擋
   for (const k of ['acceptAlice', 'acceptDame']) assert.equal(r[k], 'sfx', k);
 });
+check('cls_sfx_unsure_pos', (r) => { for (const k of ['kohon', 'ka', 'kaLatin', 'digits', 'edge']) assert.equal(r[k], 'sfx', k); });
+check('cls_sfx_unsure_neg', (r) => {
+  for (const k of ['title', 'titleMisread', 'line', 'confEdge', 'small', 'long', 'dots', 'dotsKanji', 'bubble', 'noConf', 'alone']) {
+    assert.equal(r[k], null, k);
+  }
+});
 check('cls_sfx_neg_words', (r) => {
   for (const [w, skip] of Object.entries(r.words)) assert.equal(skip, null, `框外一般詞「${w}」不該被擋`);
+});
+check('cls_sfx_adverbs', (r) => {
+  for (const [w, skip] of Object.entries(r.words)) assert.equal(skip, null, `疊字副詞「${w}」不該被擋`);
+  assert.equal(r.dondon, 'sfx');
+});
+check('cls_sfx_tsu', (r) => {
+  for (const [w, skip] of Object.entries(r.pos)) assert.equal(skip, 'sfx', `「${w}」算擬聲`);
+  for (const [w, skip] of Object.entries(r.neg)) assert.equal(skip, null, `「${w}」不該被擋`);
 });
 check('cls_sfx_neg', (r) => {
   for (const k of ['normal', 'mixed', 'kanji', 'kataKanji', 'bubble', 'bubbleKata', 'kataLong', 'notUnit', 'long']) {
