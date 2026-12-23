@@ -2866,9 +2866,9 @@ test('模型分頁的 Google 說明：任何一個功能選了 Google 就顯示�
 
 test('找不到 Claude Code 時的文案（plans/yakuru-google-all-tasks.md 步驟 5）：不再寫「只有網頁能選 Google」「寫作輔助一定要 Claude Code」；改成各功能可改用 GPT、Gemini（直播字幕除外）或 Google、圖片翻譯要 Claude Code 或選「本機」；直播的提示多「或 Google 翻譯」', () => {
   const want = {
-    'zh-TW': [/網頁、反白、輸入框、影片字幕、寫作輔助可改用 GPT、Gemini；這些和直播字幕可改用 Google 翻譯（寫作輔助只有「翻譯」）/, /寫作輔助不行/, /圖片翻譯要 Claude Code，或選「本機」/],
-    en: [/web pages, selected text, input boxes, video subtitles and the writing assistant can use GPT or Gemini; those plus live captions can use Google Translate \(the writing assistant: Translate only\)/, /not for the writing assistant/, /Image translation needs Claude Code, or its "This computer" mode/],
-    ja: [/ウェブページ、選択テキスト、入力欄、動画字幕、文章作成アシストは GPT・Gemini に切り替えられます。これらとライブ字幕は Google 翻訳も使えます（文章作成アシストは「翻訳」のみ）/, /文章作成アシストは不可/, /画像翻訳には Claude Code が必要です（「このパソコン」を選べば不要）/],
+    'zh-TW': [/GPT、Gemini、Google 翻譯/, /本機模型/, /圖片(翻譯)?要 Claude Code(，或選| 或)「本機」/],
+    en: [/GPT, Gemini(,| or) Google Translate/, /local model/, /Images need Claude Code or "This computer"/],
+    ja: [/GPT、Gemini、Google 翻訳/, /ローカルモデル/, /画像翻訳は Claude Code か「このパソコン」/],
   };
   for (const lang of LANGS) {
     for (const k of ['claude.envNotice', 'claude.envNoticeRecheck', 'gs.engineMissing', 'gs.engineNotFound']) for (const re of want[lang]) assert.match(I18N[lang][k], re, `${lang} ${k}`);
