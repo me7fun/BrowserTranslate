@@ -178,7 +178,7 @@ test('程式版本和腳本版本分開：程式版本（release.json／package.
     const st = await s.req({ path: '/api/status', headers: s.auth() });
     assert.equal(st.json.appVersion, c.release || c.pkg, label);
     assert.equal(st.json.userscriptVersion, '0.15.46', label);
-    for (const p of ['/translate/subtitles', '/write']) {
+    for (const p of ['/translate/subtitles', '/translate/chat', '/write']) {
       const low = await featurePost(s, p, s.auth({ 'X-Imt-Script': '0.15.45' }));
       assert.equal(low.status, 426, `${label} ${p}`);
       assert.equal(low.json.error.minVersion, MIN_SCRIPT_VERSION, label);

@@ -1144,7 +1144,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
     const plain = !e.units && !e.marks && e.frag !== true;
     const fixed = plain ? lookupUiWord(e.text, e.kind, req.targetLang) : null;
     if (fixed !== null) { uiFixed.set(u, fixed); continue; }
-    const kept = plain ? keepCapsWord(e.text, req.targetLang) : null;
+    const kept = plain && deps.keepCaps !== false ? keepCapsWord(e.text, req.targetLang) : null;
     if (kept !== null) { uiFixed.set(u, kept); caps += 1; }
   }
   const ui = uiFixed.size - caps;

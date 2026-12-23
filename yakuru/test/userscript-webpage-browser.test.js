@@ -11344,3 +11344,44 @@ test('0.15.61 新錯誤碼：網頁翻譯收到 CLAUDE_NOT_LOGGED_IN／CLAUDE_NO
     assert.equal(bubbleText(env), us.MESSAGES.en[key], code);
   }
 });
+
+test('YouTube 聊天室框架（plans/yakuru-youtube-chat.md）：整頁翻譯不送留言列（聊天翻譯關著、開著都一樣，新留言也不送），其他文字照翻；還原時不刪聊天室的譯文；一般網站同樣結構照舊會翻', async () => {
+  const run = async (href, topHref, chat) => {
+    const clk = frameClock();
+    const top = makeEnv({ href: topHref, gmStore: paired({ settingsCache: JSON.stringify(us.settingsCacheFrom({ ...SETTINGS().settings, chat })) }), page: frameHost([[400, 600]]), now: clk.now });
+    let items = null;
+    let build = null;
+    const line = (id, text, ...rest) => build('yt-live-chat-text-message-renderer', { id }, build('span', { id: `${id}-name` }, 'Alice Wonder'), build('span', { id: `${id}-msg` }, text), ...rest);
+    const frame = makeEnv({
+      href, gmStore: top.gmStore, now: clk.now, size: { w: 400, h: 600 }, parent: { env: top, el: top.dom.refs.frames[0] },
+      page: (h, dom) => {
+        build = h;
+        dom.html.setAttribute('lang', 'en');
+        items = h('div', { id: 'items', class: 'style-scope yt-live-chat-item-list-renderer' });
+        items.appendChild(line('r1', 'Hello from the chat', h('span', { id: 'mine', 'data-imt-tr': 'chat' }, '聊天室的譯文')));
+        dom.body.appendChild(h('main', {}, h('p', { id: 'other' }, 'Top chat replay settings'), items));
+      },
+    });
+    await settleAll([top, frame]);
+    await trigger(top);
+    await answerAll(top);
+    await serveFrames(top, [frame]);
+    items.appendChild(line('r2', 'Another message arrives'));
+    for (let i = 0; i < 5; i++) { frame.clock.runTimers(1000); await serveFrames(top, [frame]); }
+    const sent = JSON.stringify(frame.syncs().map((r) => r.body.items));
+    await trigger(top);
+    await frameTicks(top, [frame]);
+    assert.deepEqual(frame.by('web-error'), []);
+    return { sent, mine: !!byId(frame, 'mine').parentNode, left: frame.dom.document.querySelectorAll('[data-imt-tr]').length };
+  };
+  const YT = 'https://www.youtube.com';
+  for (const chat of [{ enabled: false, engine: 'google' }, { enabled: true, engine: 'google' }]) {
+    const r = await run(`${YT}/live_chat?v=x`, `${YT}/watch?v=x`, chat);
+    assert.match(r.sent, /Top chat replay settings/);
+    assert.doesNotMatch(r.sent, /Hello from|Another message|Alice/);
+    assert.deepEqual([r.mine, r.left], [true, 1], '只剩聊天室自己的譯文');
+  }
+  const other = await run('https://example.org/live_chat', 'https://example.org/', { enabled: true, engine: 'google' });
+  assert.match(other.sent, /Hello from/);
+  assert.match(other.sent, /Another message/);
+});

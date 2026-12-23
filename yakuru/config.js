@@ -18,6 +18,7 @@ const PLAMO_TASKS = Object.freeze(['webpage', 'selection', 'input', 'subtitles']
 // 圖片翻譯（要讀圖）不提供；直播字幕另用 live.engine 選（models.live 仍是 Claude 模型）
 const GOOGLE_MODEL = 'google';
 const GOOGLE_TASKS = Object.freeze(['webpage', 'selection', 'input', 'subtitles', 'write']);
+const CHAT_ENGINES = Object.freeze([GOOGLE_MODEL, PLAMO_MODEL]); // plans/yakuru-youtube-chat.md
 const TARGET_LANGS = Object.freeze(['zh-TW', 'zh-CN', 'en', 'ja', 'ko']);
 const THEMES = Object.freeze(['auto', 'light', 'dark']);
 const DISPLAY_MODES = Object.freeze(['dual', 'translation']);
@@ -156,6 +157,8 @@ function defaultConfig() {
       follow: true,              // 按 Alt+P 翻了畫面上的圖之後，換頁自動翻新的一頁（腳本讀；每一頁用掉一次圖片翻譯）
       manga: true,               // 黑白漫畫頁先在本機找對話框再請 Claude 讀字翻譯（plans/yakuru-manga-two-stage.md）；false＝全部照一段式
     },
+    // YouTube 聊天室翻譯（plans/yakuru-youtube-chat.md）：engine＝CHAT_ENGINES 其中之一，刻意沒有 Claude
+    chat: { enabled: true, engine: 'google' },
     // 直播字幕（Twitch 即時語音翻譯；模型與時限沿用 models.live、timeouts.live）。
     // pythonPath 只能手動改 config.json：/api/settings 不回傳也不接受它（不讓持有通行碼的程式指定伺服器要執行的檔案）。
     // 空字串＝%LOCALAPPDATA%\Yakuru\whisper-venv\Scripts\python.exe
@@ -523,6 +526,14 @@ function validateSettings(input) {
     checkBool(errors, 'image.manga', img.manga);
   }
 
+  const ch = value.chat;
+  if (!isPlainObject(ch)) {
+    errors.push({ path: 'chat', message: '必須是物件' });
+  } else {
+    checkBool(errors, 'chat.enabled', ch.enabled);
+    checkEnum(errors, 'chat.engine', ch.engine, CHAT_ENGINES);
+  }
+
   const lv = value.live;
   if (!isPlainObject(lv)) {
     errors.push({ path: 'live', message: '必須是物件' });
@@ -693,6 +704,7 @@ const CONSERVATIVE_KEYS = Object.freeze({
   'write.enabled': false,
   'image.enabled': false,
   'image.follow': false,           // 翻頁後自動翻譯（每一頁都用掉一次圖片翻譯：壞值不該自己打開）
+  'chat.enabled': false,
   'live.enabled': false,
   'live.interim': false,           // 暫定字幕（預設開，但壞值不該把顯示卡負擔較重的功能打開）
   'subtitles.primeVideo': false,
@@ -1014,6 +1026,7 @@ module.exports = {
   LIVE_SHORTCUTS,
   WHISPER_MODELS,
   LIVE_ENGINES,
+  CHAT_ENGINES,
   LIVE_ASR_ENGINES,
   PLAMO_SIZES,
   PLAMO_PARALLEL_MIN,

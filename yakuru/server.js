@@ -31,6 +31,7 @@ const {
 } = require('./selection');
 const { translateInput } = require('./input');
 const { writeText } = require('./write');
+const { translateChat } = require('./chat');
 const { createTicketTable, TICKET_ID_RE } = require('./tickets');
 const { translateImage, validateImageRequest, imageStats, MAX_SUBMIT_BODY_BYTES: IMAGE_SUBMIT_BODY_BYTES } = require('./image');
 const { createWhisperManager } = require('./live-whisper');
@@ -121,6 +122,7 @@ const FEATURE_PATHS = Object.freeze([
   '/translate/image/submit', '/translate/image/poll',
   '/translate/live/start', '/translate/live/chunk', '/translate/live/poll', '/translate/live/stop',
   '/translate/input', '/translate/glossary', '/write',
+  '/translate/chat',
 ]);
 const FEATURE_PATH_SET = new Set(FEATURE_PATHS);
 const SCRIPT_VERSION_RE = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})$/;
@@ -816,6 +818,27 @@ async function createServer(options = {}) {
     // noInline：這次的引擎或設定不收行內重排（webpage.js refuseInline），腳本看到就整頁改回現行格式；
     // fallback：Claude Code 沒裝／沒登入、這一批暫時改用的引擎（腳本提示一次）
     sendJson(res, 200, { items: out.items, ...(out.noInline === true ? { noInline: true } : {}), ...fallbackOf(out) }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
+  }
+
+  // YouTube 聊天室（plans/yakuru-youtube-chat.md）：不經 runFeature，那條會走到 Claude
+  async function handleTranslateChat(req, res) {
+    security.requireToken(req, store.get().token);
+    if (shuttingDown) throw new ClaudeError('SHUTTING_DOWN', '伺服器正在關閉，不再接受翻譯');
+    security.requireJsonContentType(req);
+    let job = null;
+    let disconnected = false;
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        disconnected = true;
+        if (job) job.cancel();
+      }
+    });
+    const body = await security.readJsonBody(req);
+    if (disconnected) return;
+    if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
+    job = translateChat(body, { store, log, plamo: plamoTranslator, google: googleTranslator });
+    const out = await job.promise;
+    sendJson(res, 200, { items: out.items });
   }
 
   // 反白翻譯：結構與 handleTranslateWebpage 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）。
@@ -1753,6 +1776,7 @@ async function createServer(options = {}) {
     '/translate/live/poll': { POST: handleLivePoll },
     '/translate/live/stop': { POST: handleLiveStop },
     '/translate/input': { POST: handleTranslateInput },
+    '/translate/chat': { POST: handleTranslateChat },
     '/translate/glossary': { POST: handleTranslateGlossary },
     '/write': { POST: handleWrite },
     '/settings': { GET: handleSettingsPage },
