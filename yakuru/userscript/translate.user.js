@@ -16532,17 +16532,27 @@ function startWebpage(diag, loaderHost, live) {
     } catch (_) { }
   }
 
+  function listenFrameLoad(el) {
+    const h = g(() => onFrameLoad(el), 'web-frame-load');
+    try { el.addEventListener('load', h); } catch (_) { return null; }
+    return h;
+  }
+
   function frameAdopt(el, d) {
     if (!mo) return;
     let rec = frameDocs.get(el);
     if (rec && (rec.doc !== d || rec.body !== d.body)) { frameSync(el); rec = frameDocs.get(el); }
-    if (rec) { rec.miss = false; return; }
+    if (rec) {
+      rec.miss = false;
+      watchDoc(d);
+      if (!rec.onLoad) rec.onLoad = listenFrameLoad(el);
+      return;
+    }
     let h = frameCands.get(el);
     if (h !== undefined) {
       frameCands.delete(el);
     } else {
-      h = g(() => onFrameLoad(el), 'web-frame-load');
-      try { el.addEventListener('load', h); } catch (_) { h = null; }
+      h = listenFrameLoad(el);
     }
     frameDocs.set(el, { doc: d, body: d.body, onLoad: h, miss: false });
     docFrames.set(d, el);
@@ -18998,9 +19008,9 @@ function startWebpage(diag, loaderHost, live) {
 
   function halt(reason, parts) {
     halted = reason;
-    for (const P of paras.values()) if (P.provisional) dropProvisional(P);
     haltCut = [...paras.values()].filter((P) => P.state === 'sending' || P.state === 'queued' || P.state === 'waiting');
     abortInflight();
+    for (const P of paras.values()) if (P.provisional) dropProvisional(P);
     clearQueues();
     disconnectObservers();
     unlistenAll(activeListeners);
@@ -19838,9 +19848,6 @@ function startWebpage(diag, loaderHost, live) {
       mo.observe(doc.documentElement, { childList: true, attributes: true, attributeFilter: WEB_REVEAL_ATTRS });
     }
     titleSeen = webTitleNow();
-    titleRounds = 0;
-    titleCapped = false;
-    titleDiagLen = -1;
     if (!frame && typeof MutationObserver === 'function' && doc.head) {
       tmo = new MutationObserver(g(onTitleMutation, 'web-title-mo'));
       tmo.observe(doc.head, { childList: true, characterData: true, subtree: true });
@@ -19867,6 +19874,9 @@ function startWebpage(diag, loaderHost, live) {
       if (isUserTrigger(trigger)) addActiveSite();
       else if (trigger === 'continuous') extendActiveSite();
     }
+    titleRounds = 0;
+    titleCapped = false;
+    titleDiagLen = -1;
     watchPage();
     diag('web-start', { trigger, scope: w.scope, mode: view().displayMode, memo: memo.size });
     sessBegin();

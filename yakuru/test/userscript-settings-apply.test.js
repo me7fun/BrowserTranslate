@@ -306,7 +306,7 @@ test('圖片跟讀：存檔關掉跟讀或停用圖片翻譯 → 結束跟讀，
 
 const WEB = toolsOf('userscript-webpage-browser.test.js', ['makeEnv', 'reply', 'settle', 'echo', 'markEcho', 'SETTINGS', 'paired', 'cacheOf', 'ballHost', 'ballEl', 'panelOf', 'inPanel', 'ballClick', 'altA',
   'settingsReqs', 'nextTr', 'pageSnap', 'trigger', 'answerAll', 'articlePage', 'byId', 'sentTexts', 'manyPage', 'fieldPage', 'tooManyPage', 'avogadroPage', 'pieceEcho', 'quickReqs', 'lastQuick', 'quickOk', 'seg',
-  'tap', 'pickLang', 'pickModel', 'modelOpts', 'MS', 'openReady', 'ballLabel', 'closePanelEsc', 'frameClock', 'makeTop', 'makeFrame', 'settleAll', 'frameTicks', 'topBeat', 'serveFrames', 'pollTimers', 'shown', 'ph']);
+  'tap', 'pickLang', 'pickModel', 'modelOpts', 'MS', 'openReady', 'ballLabel', 'closePanelEsc', 'frameClock', 'makeTop', 'makeFrame', 'settleAll', 'frameTicks', 'topBeat', 'serveFrames', 'pollTimers', 'shown', 'ph', 'blankFrame', 'framePage', 'wireFrame']);
 const BASE = (patch = {}) => WEB.SETTINGS({ models: { webpage: 'haiku' }, meta: { webpageModels: ['opus', 'sonnet', 'haiku', 'plamo', 'google'] }, ...patch,
   webpage: { immediateChars: 50000, ...(patch.webpage || {}) } });
 const TR = (patch = {}) => BASE({ ...patch, general: { displayMode: 'translation', ...(patch.general || {}) } });
@@ -1165,6 +1165,67 @@ test('網頁翻譯：舊 AI 的請求還在路上就換了 AI、回來才說額�
   await WEB.settle(env);
   assert.equal(env.by('web-stop').length, 1);
   assert.equal(env.syncs().length, 2);
+  noErr(env);
+});
+
+for (const [name, mode, page, answer] of PAGES) {
+  test(`網頁翻譯：翻到一半因 AI 停止、換 AI 後接著翻（${name}）→ 畫面和一次翻完相同、翻好的不重送；還原後和原本相同`, async () => {
+    const whole = WEB.pageSnap(await onPage(mode, page, answer));
+    const env = webEnv({ page, cache: patched(mode) });
+    const orig = WEB.pageSnap(env);
+    await WEB.trigger(env, patched(mode), 'key');
+    const live = env.live();
+    const done = live.length > 1 ? live[0] : null;
+    if (done) { WEB.reply(done, 200, answer(done)); await WEB.settle(env); }
+    const f = FAIL('AI_QUOTA');
+    WEB.reply(env.live()[0], f.status, f.json);
+    await WEB.settle(env);
+    assert.equal(env.by('web-stop').length, 1);
+    const n = WEB.sentTexts(env).length;
+    await webSave(env, patched(mode, { models: { webpage: 'gpt-luna' } }));
+    await WEB.settle(env);
+    await WEB.answerAll(env, answer);
+    const again = since(env, n);
+    assert.ok(again.length > 0);
+    assert.equal(new Set(again).size, again.length, '每段一次');
+    if (done) for (const it of done.body.items) assert.ok(!again.includes(it.text), it.text);
+    assert.equal(WEB.pageSnap(env), whole);
+    noErr(env);
+    WEB.altA(env);
+    assert.equal(WEB.pageSnap(env), orig);
+  });
+}
+
+test('網頁翻譯：沒有網址的內嵌框架——停止、換 AI 後，框架裡的新段落照翻、翻好的不重送；load 監聽也接回', async () => {
+  let fr;
+  const env = webEnv({ page: WEB.framePage((h, dom) => {
+    fr = WEB.blankFrame(dom, h);
+    fr.doc.body.appendChild(fr.doc.h('p', {}, 'Inside the blank frame here'));
+    return { fr };
+  }) });
+  WEB.wireFrame(env, fr);
+  const add = async (text) => {
+    fr.doc.body.appendChild(fr.doc.h('p', {}, text));
+    for (let i = 0; i < 3; i++) await WEB.settle(env);
+    env.ioFire();
+    await WEB.settle(env);
+  };
+  await WEB.trigger(env, BASE(), 'key');
+  await WEB.answerAll(env, WEB.markEcho);
+  assert.ok(WEB.sentTexts(env).includes('Inside the blank frame here'), '前提：框架有翻');
+  await add('First new line in the frame');
+  const f = FAIL('AI_QUOTA');
+  WEB.reply(env.live()[0], f.status, f.json);
+  await WEB.settle(env);
+  let n = WEB.sentTexts(env).length;
+  await webSave(env, BASE({ models: { webpage: 'gpt-luna' } }));
+  await WEB.settle(env);
+  await WEB.answerAll(env, WEB.markEcho);
+  assert.deepEqual(since(env, n), ['First new line in the frame']);
+  n = WEB.sentTexts(env).length;
+  await add('Second new line in the frame');
+  assert.deepEqual(since(env, n), ['Second new line in the frame']);
+  assert.equal((fr.el.listeners.load || []).length, 1, '框架重新載入仍有人聽');
   noErr(env);
 });
 
