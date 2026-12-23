@@ -1,6 +1,8 @@
 'use strict';
-// 開發用（不在伺服器執行）：產生可選元件的 pip 鎖定檔 components/requirements-image.txt、requirements-asr.txt
-// （plans/imt-lite-dist-stage2.md 第 3 包「2c」）。
+// 開發用（不在伺服器執行）：產生可選元件的 pip 鎖定檔 components/requirements-image.txt、requirements-asr.txt、
+// requirements-manga.txt（plans/imt-lite-dist-stage2.md 第 3 包「2c」；漫畫本機翻譯見 plans/yakuru-manga-local.md 第 6 節）。
+// - 不在 PyPI 的 wheel（CUDA 版 torch、torchvision）寫在 DIRECT（手動釘選：檔名、大小、SHA-256），不查 PyPI；
+//   產生與 --check 時都抓 pytorch.org 的索引頁核對雜湊、HEAD 核對大小。下載合計照樣算進去。
 //
 // - 輸入是下面寫死的 PINS（套件名＝版本）與 SETS（每份鎖定檔有哪些套件）。版本以實際驗過的 whisper-venv 為準
 //   （`whisper-venv\Scripts\python.exe -I -m pip freeze`）；兩份檔共用的套件只在 PINS 寫一次，所以版本一定相同
@@ -51,12 +53,76 @@ const PINS = Object.freeze({
   'nvidia-cublas-cu12': '12.9.2.10',
   'nvidia-cuda-nvrtc-cu12': '12.9.86',
   'nvidia-cudnn-cu12': '9.29.0.40',
+  // 漫畫本機翻譯（plans/yakuru-manga-local.md 第 6 節）：torch／torchvision 是 CUDA 12.8 版（不在 PyPI，見 DIRECT）；
+  // transformers 與 torch、torchvision 宣告的必要相依全部釘上（pip check 要乾淨；kernels 是 transformers 5.27 的必要相依，
+  // worker 另設 USE_HUB_KERNELS=NO 不讓它連網抓 kernel）。和上面共用的套件（huggingface-hub、tokenizers、numpy…）沿用同一版。
+  // 版本＝漫畫試驗用的 venv（manga-local-venv-ocr-paddle）實際跑過的版本
+  torch: '2.11.0+cu128',
+  torchvision: '0.26.0+cu128',
+  transformers: '5.27.1',
+  safetensors: '0.8.0',
+  regex: '2026.12.10',
+  kernels: '0.19.3',
+  tomlkit: '0.15.3',
+  typer: '0.29.4',
+  pydantic: '2.14.4',
+  'pydantic-core': '2.50.5',
+  'annotated-types': '0.8.0',
+  'typing-inspection': '0.4.5',
+  shellingham: '1.5.4',
+  rich: '15.0.0',
+  'markdown-it-py': '4.4.0',
+  mdurl: '0.1.2',
+  pygments: '2.21.0',
+  'annotated-doc': '0.0.7',
+  sympy: '1.14.0',
+  mpmath: '1.3.0',
+  networkx: '3.7',
+  jinja2: '3.1.6',
+  markupsafe: '3.0.3',
+  setuptools: '78.1.0',
+});
+
+// 不在 PyPI 的 wheel（手動釘選）：檔名、大小、SHA-256 取自 download.pytorch.org/whl/cu128/<套件>/ 索引頁（連結的 #sha256=）與
+// 檔案的 Content-Length。產生與 --check 時都會再抓索引頁核對雜湊、HEAD 核對大小（對不上就報錯結束）。
+// components.js 對這份鎖定檔的 pip download 另帶 --extra-index-url（MANGA_EXTRA_INDEX），pip 照樣用 --require-hashes 驗雜湊
+const MANGA_EXTRA_INDEX = 'https://download.pytorch.org/whl/cu128';
+const DIRECT = Object.freeze({
+  torch: {
+    filename: 'torch-2.11.0+cu128-cp313-cp313-win_amd64.whl',
+    url: 'https://download.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp313-cp313-win_amd64.whl',
+    index: 'https://download.pytorch.org/whl/cu128/torch/',
+    size: 2753196039,
+    sha256: '6f367e62fd81b75cdf23ca4b75ced834d2db2cf98d1588ac935bde345de9de23',
+  },
+  torchvision: {
+    filename: 'torchvision-0.26.0+cu128-cp313-cp313-win_amd64.whl',
+    url: 'https://download.pytorch.org/whl/cu128/torchvision-0.26.0%2Bcu128-cp313-cp313-win_amd64.whl',
+    index: 'https://download.pytorch.org/whl/cu128/torchvision/',
+    size: 9649962,
+    sha256: '0232cb219927a52d6c98ff202f32d1cdf4802c2195a85fc1f1a0c1b0b4983a4d',
+  },
 });
 
 const IMAGE = ['numpy', 'opencv-python-headless', 'pillow'];
+// 語音辨識：faster-whisper 的相依閉包（明列，不從 PINS 推：PINS 另有漫畫用的套件）
+const ASR = ['numpy', 'faster-whisper', 'av', 'ctranslate2', 'onnxruntime', 'tokenizers', 'tqdm', 'colorama', 'huggingface-hub', 'click',
+  'filelock', 'fsspec', 'hf-xet', 'httpx2', 'httpcore2', 'anyio', 'h11', 'idna', 'truststore', 'packaging', 'pyyaml', 'typing-extensions',
+  'flatbuffers', 'protobuf', 'nvidia-cublas-cu12', 'nvidia-cuda-nvrtc-cu12', 'nvidia-cudnn-cu12'];
+// 漫畫本機翻譯：torch、torchvision、transformers、safetensors 的必要相依閉包（numpy、pillow 雖然 image-render 已裝，照樣列上，
+// 這份鎖定檔自己就是完整的閉包）
+const MANGA = ['torch', 'torchvision', 'transformers', 'safetensors', 'regex', 'kernels', 'tomlkit', 'typer', 'pydantic', 'pydantic-core',
+  'annotated-types', 'typing-inspection', 'shellingham', 'rich', 'markdown-it-py', 'mdurl', 'pygments', 'annotated-doc', 'sympy', 'mpmath',
+  'networkx', 'jinja2', 'markupsafe', 'setuptools', 'filelock', 'typing-extensions', 'fsspec', 'numpy', 'pillow', 'huggingface-hub', 'click',
+  'hf-xet', 'httpx2', 'httpcore2', 'anyio', 'h11', 'idna', 'truststore', 'packaging', 'pyyaml', 'tqdm', 'colorama', 'tokenizers'];
 const SETS = Object.freeze({
   'requirements-image.txt': IMAGE,
-  'requirements-asr.txt': Object.keys(PINS).filter((n) => !IMAGE.includes(n) || n === 'numpy'),
+  'requirements-asr.txt': ASR,
+  'requirements-manga.txt': MANGA,
+});
+// 各份鎖定檔另加的說明行（放在固定的檔頭之後）
+const NOTES = Object.freeze({
+  'requirements-manga.txt': [`# torch、torchvision 是 CUDA 12.8 版、不在 PyPI：pip download 另帶 --extra-index-url ${MANGA_EXTRA_INDEX}（雜湊照樣釘在這裡）。`],
 });
 
 const OUT_DIR = path.join(__dirname, '..', 'components');
@@ -116,13 +182,14 @@ function selectWheels(name, version, meta) {
   return got;
 }
 
-// 一份鎖定檔的文字。entries：[{ name, version, wheels }]
-function render(entries) {
+// 一份鎖定檔的文字。entries：[{ name, version, wheels }]；notes：檔頭之後另加的註解行（選填）
+function render(entries, notes = []) {
   const sorted = [...entries].sort((a, b) => (normName(a.name) < normName(b.name) ? -1 : normName(a.name) > normName(b.name) ? 1 : 0));
   const total = sorted.reduce((s, e) => s + e.wheels[0].size, 0);
   const lines = [
     '# 由 tools/gen-pylock.js 產生，不要手改（改那個檔裡的版本清單後重跑）。',
     '# 目標環境：CPython 3.13、Windows x64。安裝方式見 components.js（pip download --require-hashes --only-binary=:all: --no-deps）。',
+    ...notes,
     `# 下載合計：${total} bytes`,
   ];
   for (const e of sorted) {
@@ -148,17 +215,55 @@ async function fetchMeta(name, version) {
   return res.json();
 }
 
+// 手動釘選的 wheel：索引頁（HTML）裡指到這個檔名的連結 → #sha256= 的值；找不到回 null
+function indexSha256(html, filename) {
+  const enc = filename.replace(/\+/g, '%2B');
+  const re = /href="([^"]+)"/g;
+  let m;
+  while ((m = re.exec(String(html)))) {
+    const href = m[1].replace(/&amp;/g, '&');
+    const [p, frag] = href.split('#');
+    const base = p.split('/').pop();
+    if ((base === filename || base === enc) && frag && /^sha256=[0-9a-f]{64}$/.test(frag)) return frag.slice(7);
+  }
+  return null;
+}
+
+// DIRECT 的一項 → selectWheels 同格式的 wheel 清單（只一個）。版本要和 PINS 相同、檔名的套件名與版本要對得上
+function directWheels(name, version, d) {
+  const t = wheelTags(d && d.filename);
+  if (!t || normName(t.name) !== normName(name) || t.version !== version) throw new Error(`${name}==${version}：手動釘選的檔名對不上（${d && d.filename}）`);
+  if (wheelRank(d.filename) === null) throw new Error(`${name}==${version}：手動釘選的 wheel 不是 CPython 3.13／Windows x64 裝得起來的`);
+  if (!/^[0-9a-f]{64}$/.test(d.sha256) || !Number.isSafeInteger(d.size) || d.size <= 0) throw new Error(`${name}==${version}：手動釘選缺雜湊或大小`);
+  return [{ filename: d.filename, sha256: d.sha256, size: d.size, rank: wheelRank(d.filename), yanked: false }];
+}
+
+async function verifyDirect(name, d) {
+  const res = await fetch(d.index, { headers: { 'User-Agent': 'yakuru-gen-pylock' }, signal: AbortSignal.timeout(60000) });
+  if (!res.ok) throw new Error(`${name}：索引頁回 ${res.status}`);
+  const sha = indexSha256(await res.text(), d.filename);
+  if (sha !== d.sha256) throw new Error(`${name}：索引頁的雜湊（${sha || '找不到這個檔'}）和手動釘選的不同`);
+  const head = await fetch(d.url, { method: 'HEAD', headers: { 'User-Agent': 'yakuru-gen-pylock' }, signal: AbortSignal.timeout(60000) });
+  const len = Number(head.headers.get('content-length'));
+  if (!head.ok || len !== d.size) throw new Error(`${name}：檔案大小（${head.status} ${len}）和手動釘選的不同`);
+}
+
 async function main(argv) {
   const check = argv.includes('--check');
   const wheels = {};
   for (const [name, version] of Object.entries(PINS)) {
+    if (DIRECT[name]) {
+      wheels[name] = directWheels(name, version, DIRECT[name]);
+      await verifyDirect(name, DIRECT[name]);
+      continue;
+    }
     const w = selectWheels(name, version, await fetchMeta(name, version));
     if (w.some((x) => x.yanked)) console.warn(`警告：${name}==${version} 有被撤回（yanked）的 wheel`);
     wheels[name] = w;
   }
   let differ = false;
   for (const [file, names] of Object.entries(SETS)) {
-    const text = render(names.map((n) => ({ name: n, version: PINS[n], wheels: wheels[n] })));
+    const text = render(names.map((n) => ({ name: n, version: PINS[n], wheels: wheels[n] })), NOTES[file] || []);
     const dest = path.join(OUT_DIR, file);
     let old = null;
     try { old = fs.readFileSync(dest, 'utf8'); } catch { old = null; }
@@ -180,4 +285,6 @@ if (require.main === module) {
   });
 }
 
-module.exports = { PINS, SETS, wheelTags, wheelRank, selectWheels, render, declaredTotal };
+module.exports = {
+  PINS, SETS, DIRECT, NOTES, MANGA_EXTRA_INDEX, wheelTags, wheelRank, selectWheels, render, declaredTotal, indexSha256, directWheels,
+};

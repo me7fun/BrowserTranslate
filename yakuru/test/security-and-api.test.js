@@ -324,6 +324,7 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
       inlineMinUnits: 1, // 行內重排最少收幾個單位（腳本看到 1 才把單一連結段落送成 units）
       imageContent: true, // 圖片交件收畫面內容（腳本看到才挑 canvas／blob 圖／blob 背景）
       webpageEngine: 'haiku', // 網頁翻譯現在實際會用的引擎（Claude 可用 → 設定值）
+      mangaLocal: { installed: false }, // 漫畫本機元件（測試伺服器沒有元件根目錄 → 沒裝）
     });
     assert.deepEqual(r.json.settings.subtitles, defaultConfig().subtitles);
     // 網頁與反白的思考開關：預設關，公開設定看得到（設定頁靠它決定要不要顯示開關）

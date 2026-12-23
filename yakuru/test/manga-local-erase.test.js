@@ -1,0 +1,226 @@
+'use strict';
+// render/mangalocal/erase.py：漫畫本機翻譯的擦字（plans/yakuru-manga-local.md 第 4 節）。真 Python、只要 numpy／cv2／PIL
+//   （不用 torch、不用模型）；本機沒有 venv 就跳過（同 image-manga-render.test.js；IMT_TEST_PYTHON 可指定直譯器）。
+//   案例在 test-fixtures/manga_local_erase_cases.py（合成圖），它只印一行 JSON，斷言在這裡做。
+//   擦字模型本身（漫畫版 LaMa 權重）對原程式的逐像素比對不在這裡跑：要 torch 與 repo 外的模型，見 tools/manga-local-check/erase_check.py。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const ir = require('../image-render');
+
+const VENV = process.env.IMT_TEST_PYTHON || ir.defaultInterpreterPath(process.env);
+const HAS_VENV = !!VENV && fs.existsSync(VENV);
+const SKIP = !HAS_VENV && '本機沒有 venv';
+const ROOT = path.join(__dirname, '..');
+const CASES = path.join(ROOT, 'test-fixtures', 'manga_local_erase_cases.py');
+const RENDER = path.join(ROOT, 'render');
+
+let tmp;
+let result = null;
+test.before(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-manga-erase-')); });
+test.after(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+function runPy(args, { timeout = 120000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(VENV, ['-I', '-B', ...args], { cwd: tmp, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const out = [];
+    const err = [];
+    const timer = setTimeout(() => { child.kill(); reject(new Error('python 逾時')); }, timeout);
+    child.stdout.on('data', (d) => out.push(d));
+    child.stderr.on('data', (d) => err.push(d));
+    child.on('error', (e) => { clearTimeout(timer); reject(e); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') });
+    });
+  });
+}
+
+async function cases() {
+  if (result) return result;
+  const r = await runPy([CASES, RENDER]);
+  assert.equal(r.code, 0, r.stderr.slice(-800));
+  const lines = r.stdout.split('\n').filter((l) => l.trim() !== '');
+  assert.equal(lines.length, 1, '模組匯入與案例都不印東西：stdout 只有案例檔自己印的一行');
+  result = JSON.parse(lines[0]);
+  assert.equal(result.ok, true);
+  return result;
+}
+
+function get(o, name) {
+  const c = o.cases[name];
+  assert.ok(c && !c.error, `案例 ${name}：${c && c.error}`);
+  return c;
+}
+
+test('匯入 erase.py 與建 Inpainter 不會匯入 torch（延後載入；純影像的環境也能用）', { skip: SKIP }, async () => {
+  const o = await cases();
+  const c = get(o, 'noTorch');
+  assert.equal(c.torchImported, false);
+  assert.equal(c.loaded, null, '建構時不載模型');
+  assert.equal(o.torchImported, false, '跑完全部純影像案例也沒匯入 torch');
+});
+
+test('probe 的單色判斷：白底泡、黑底白字、平的彩色底 → solid（底色、字色、深底淺字對）；有紋理的彩色底、網點底 → 不是 solid', { skip: SKIP }, async () => {
+  const o = await cases();
+  const w = get(o, 'whiteBubble');
+  assert.equal(w.solid, true);
+  assert.deepEqual(w.bg, [255, 255, 255]);
+  assert.equal(w.light, false);
+  assert.ok(Math.max(...w.ink) < 60, `白底黑字的字色 ${w.ink}`);
+  const b = get(o, 'blackBg');
+  assert.equal(b.solid, true);
+  assert.deepEqual(b.bg, [0, 0, 0]);
+  assert.equal(b.light, true, '黑底白字');
+  assert.ok(Math.min(...b.ink) > 200, `黑底白字的字色 ${b.ink}`);
+  const cf = get(o, 'colorFlat');
+  assert.equal(cf.solid, true, '平的彩色底填色');
+  assert.deepEqual(cf.bg, [232, 160, 175]);
+  const ct = get(o, 'colorTexture');
+  assert.equal(ct.solid, false, '彩色半透明底（紋理標準差 12 ≥ 8）不填色');
+  assert.equal(ct.bg, null);
+  const t = get(o, 'tone');
+  assert.equal(t.solid, false, '網點底的框外字不填色');
+  assert.equal(t.bg, null);
+  for (const [k, c] of Object.entries({ w, b, cf, ct, t })) assert.equal(c.textCovered, 1, `${k}：遮罩蓋住全部字（${c.textCovered}）`);
+});
+
+test('框外字、框收緊到筆畫、字周圍一圈淡光再往外才是細網點：緊貼框外那圈標準差 < 8 也不填色（另量的第二圈量到網點），走 ink2', { skip: SKIP }, async () => {
+  const o = await cases();
+  const c = get(o, 'haloTone');
+  assert.ok(c.nearSpread !== null && c.nearSpread < 8, `緊貼框外那圈本來會判成單色（標準差 ${c.nearSpread}），測得到第二圈`);
+  assert.equal(c.status, 'nofill');
+  assert.equal(c.solid, false);
+  assert.equal(c.covered, 1, 'ink2 遮罩蓋住筆畫');
+});
+
+test('字色（不是單色的塊）：深字白光暈 → 深色；白字黑邊 → 白；字裡的小洞是底色時不另判；白邊只在一側也取深字', { skip: SKIP }, async () => {
+  const o = await cases();
+  const s = get(o, 'strokePixels');
+  assert.equal(s.halo, 30, '整圈白邊包住的深字：回字（30），不是白邊（240）');
+  assert.equal(s.outline, 250, '黑邊包住的白字：回白字');
+  assert.equal(s.counters, null, '沒有白邊的粗黑字：小洞是底色 → 不另判（照試驗判法）');
+  assert.equal(s.sideHalo, 22, '白邊沒整圈包住：取和底差得多的深字');
+  const h = get(o, 'inkHalo');
+  assert.equal(h.solid, false);
+  assert.equal(h.light, false);
+  assert.ok(Math.max(...h.ink) < 90, `深字白光暈的字色要深：${h.ink}`);
+  const e = get(o, 'inkOutline');
+  assert.equal(e.solid, false);
+  assert.equal(e.light, true);
+  assert.ok(Math.min(...e.ink) > 170, `白字黑邊的字色要白：${e.ink}`);
+});
+
+test('solid 的填色範圍不碰對話框框線：填完字不見、框線一個像素都沒動、遮罩外不變', { skip: SKIP }, async () => {
+  const o = await cases();
+  const w = get(o, 'whiteBubble');
+  assert.equal(w.outlineTouched, 0, '遮罩碰到框線（外擴 1px）');
+  assert.equal(w.outlineKept, true);
+  assert.equal(w.leftDark, 0, '字的位置沒有深色殘留');
+  assert.equal(w.outsideChanged, 0);
+  assert.equal(w.stats.filled, 1);
+  assert.equal(w.stats.inpainted + w.stats.fallback, 0);
+});
+
+test('填色時貼框線的標音：被淡線連到框線、舊規則留著的標音這次擦掉；框線、淡線不動；淡灰的小記號（不是同一種墨）不加擦', { skip: SKIP }, async () => {
+  const o = await cases();
+  const c = get(o, 'rubyOutline');
+  for (const k of ['on', 'off', 'gray']) {
+    assert.equal(c[k].solid, true, `${k}：白底泡填色`);
+    assert.equal(c[k].mainLeft, 0, `${k}：正文擦乾淨`);
+    assert.equal(c[k].outlineKept, true, `${k}：框線一個像素都沒動`);
+    assert.equal(c[k].bridgeKept, true, `${k}：淡線（畫面）沒動`);
+    assert.equal(c[k].outsideChanged, 0, `${k}：遮罩外不變`);
+  }
+  assert.ok(c.off.rubyLeft > 0, `案例要重現舊規則的殘留（關掉規則時標音留 ${c.off.rubyLeft} px）`);
+  assert.equal(c.on.rubyLeft, 0, '標音沒有深色殘留');
+  assert.equal(c.on.rubyChanged, c.rubyPx, '標音每個像素都擦了');
+  assert.ok(c.gray.rubyChanged < c.rubyPx, '淡灰的小記號：靠近淡線的那幾 px 照舊留著');
+});
+
+test('ink2 遮罩（網點底）：蓋住字與白邊、面積不到字的 5 倍；不吃別塊的字框（兩塊只隔幾 px：不給 others 會吃進去，給了 0 px）', { skip: SKIP }, async () => {
+  const o = await cases();
+  const t = get(o, 'tone');
+  assert.ok(t.coreCovered >= 0.99, `字的筆畫 ${t.coreCovered}`);
+  assert.ok(t.areaRatio < 5, `遮罩面積是字（含白邊）的 ${t.areaRatio} 倍`);
+  const c = get(o, 'others');
+  assert.equal(c.tone.solid, false);
+  assert.ok(c.tone.inOtherWithout > 0, `這個案例不給 others 時本來會吃進別塊（${c.tone.inOtherWithout}），測得到`);
+  assert.equal(c.tone.inOther, 0, '給了 others 就一個像素都不進別塊的框');
+  assert.equal(c.tone.covered, 1);
+  assert.equal(c.white.solid, true);
+  assert.equal(c.white.inOther, 0, '填色也不進別塊的框');
+  assert.equal(c.white.covered, 1);
+});
+
+test('這次不畫的塊（keep）是硬禁區：兩塊字框重疊、第 2 塊不畫 → 擦第 1 塊時第 2 塊框內 0 像素被改（只當 others 會改到重疊區）', { skip: SKIP }, async () => {
+  const o = await cases();
+  const c = get(o, 'keep');
+  assert.equal(c.tone.keep.solid, false);
+  assert.ok(c.tone.noKeep.inOther > 0, `案例重現得到：只當 others 時第 2 塊框內被改 ${c.tone.noKeep.inOther} px`);
+  for (const k of ['tone', 'white']) {
+    assert.equal(c[k].keep.inOther, 0, `${k}：不畫的塊框內被改的像素`);
+    assert.ok(c[k].keep.covered > 0.95, `${k}：第 1 塊不重疊的部分照樣擦掉（${c[k].keep.covered}）`);
+  }
+});
+
+test('erase：inpainter=None → 不是單色的塊走 TELEA（stats.fallback）、單色的照填；遮罩外一個像素都不變；有 inpainter 時呼叫一次 run、記 inpainted', { skip: SKIP }, async () => {
+  const o = await cases();
+  const c = get(o, 'fallback');
+  assert.deepEqual(c.solid, [false, true]);
+  assert.equal(c.stats.fallback, 1);
+  assert.equal(c.stats.filled, 1);
+  assert.equal(c.stats.inpainted, 0);
+  for (const k of ['fill', 'lama']) assert.ok(Number.isInteger(c.stats.ms[k]) && c.stats.ms[k] >= 0, `ms.${k}`);
+  assert.equal(c.outsideChanged, 0);
+  assert.ok(c.textChanged > 0.95, `字被改掉 ${c.textChanged}`);
+  assert.equal(c.fake.calls, 1);
+  assert.deepEqual([c.fake.stats.filled, c.fake.stats.inpainted, c.fake.stats.fallback], [1, 1, 0]);
+  assert.equal(c.fake.outsideChanged, 0);
+});
+
+test('羽化與貼回（純函式、假的模型輸出）：最外一圈 alpha 0.5、往內 1、遮罩外 0；只貼遮罩內、混合四捨五入', { skip: SKIP }, async () => {
+  const o = await cases();
+  const c = get(o, 'featherPaste');
+  assert.equal(c.alphaEdge, 0.5);
+  assert.equal(c.alphaInner, 1);
+  assert.equal(c.alphaOut, 0);
+  assert.equal(c.alphaMaxOutside, 0);
+  assert.equal(c.pasted, 100);
+  assert.deepEqual(c.inner, [255, 255, 255]);
+  assert.deepEqual(c.edge, [148, 148, 148], 'round(0.5×255＋0.5×40)');
+  assert.equal(c.outsideChanged, 0);
+});
+
+test('crop 流程（假的模型）：補邊到 8 的倍數、不拉伸（左上原樣、補的是 reflect）、洞＝crop 裡全部遮罩、只貼回這一群、長邊 > 1280 才縮、灰階頁轉回灰階', { skip: SKIP }, async () => {
+  const o = await cases();
+  const c = get(o, 'crops');
+  assert.equal(c.crops, 2);
+  assert.equal(c.mult8, true);
+  assert.deepEqual(c.sameAsCrop, [true, true], '模型看到的左上部分和原 crop 逐像素相同（沒有重取樣）');
+  assert.deepEqual(c.reflectPad, [true, true]);
+  assert.deepEqual(c.holesAllMask, [true, true]);
+  assert.deepEqual(c.scales, [1, 1]);
+  assert.equal(c.outsideChanged, 0);
+  assert.deepEqual(c.grayFlags, [true, true]);
+  assert.equal(c.maskGray, true, '假模型回彩色，灰階頁貼回的是灰階');
+  assert.ok(Math.abs(c.bigScale - 1280 / 1700) < 1e-9, `大 crop 縮到長邊 1280：${c.bigScale}`);
+  assert.deepEqual(c.bigInferShape, [1136, 1280, 3], '縮完 1129×1280 → 往下補到 1136');
+  assert.deepEqual(c.groups_near.crops, 1, '相距 60px 的兩個洞是同一群');
+  assert.deepEqual(c.groups_far.crops, 2);
+  assert.ok(c.groups_far.holes.every((h) => h > 800), `crop 包到別群時模型看到的洞含別群：${c.groups_far.holes}`);
+  assert.deepEqual(c.groups_far.changed, c.groups_far.groupPx, '每次只貼回自己這群');
+});
+
+test('pad_reflect：往右下 reflect（不含邊界像素）；邊長比補的量小時改 symmetric 也補得出來', { skip: SKIP }, async () => {
+  const o = await cases();
+  const c = get(o, 'padReflect');
+  assert.deepEqual(c.shapeA, [5, 7]);
+  assert.deepEqual(c.rowA, [0, 1, 2, 3, 4, 3, 2]);
+  assert.deepEqual(c.colA, [0, 5, 10, 5, 0]);
+  assert.deepEqual(c.shapeB, [8, 8]);
+});

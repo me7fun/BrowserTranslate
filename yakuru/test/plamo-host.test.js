@@ -66,6 +66,16 @@ test('plamoWanted 擴到所有翻譯功能：models.webpage／selection／input�
   assert.deepEqual(w({ models: { write: 'plamo', image: 'plamo' } }), [], '寫作、圖片就算被寫進去也不算（config 驗證本來就擋）');
 });
 
+test('plamoWanted：圖片翻譯的漫畫本機路線——image.enabled、image.manga 開著、mangaEngine＝local、mangaTranslator＝plamo 四個都成立才算 image', () => {
+  const w = (image) => [...plamoWanted(deepMerge(defaultConfig(), { image }))];
+  assert.deepEqual(w({ mangaEngine: 'local', mangaTranslator: 'plamo' }), ['image']);
+  assert.deepEqual(w({ mangaEngine: 'local', mangaTranslator: 'google' }), []);
+  assert.deepEqual(w({ mangaEngine: 'claude', mangaTranslator: 'plamo' }), [], '用 Claude 時翻譯器的選擇沒有作用');
+  assert.deepEqual(w({ mangaEngine: 'local', mangaTranslator: 'plamo', manga: false }), []);
+  assert.deepEqual(w({ mangaEngine: 'local', mangaTranslator: 'plamo', enabled: false }), [], '圖片翻譯關著不佔顯示卡');
+  assert.deepEqual([...plamoWanted(deepMerge(defaultConfig(), { models: { webpage: 'plamo' }, image: { mangaEngine: 'local', mangaTranslator: 'plamo' } }))], ['webpage', 'image']);
+});
+
 test('修訂 1 任一功能選 PLaMo 就常駐：直播字幕改 claude 時，網頁還選著 PLaMo → 不倒數、不停', async (t) => {
   const s = setup(t, { engine: 'plamo', releaseMs: 30 });
   s.cfg.current = deepMerge(s.cfg.current, { models: { webpage: 'plamo' } });

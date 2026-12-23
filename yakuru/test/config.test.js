@@ -1753,7 +1753,7 @@ test('store.mutate：fn 丟錯、回傳的不是物件、或混了無效欄位 �
 // 圖片翻譯（image 區塊；模型與時限沿用 models.image、timeouts.image）
 // ---------------------------------------------------------------------------
 
-const IMAGE_DEFAULT = { enabled: true, minSize: 100, thinking: false, follow: true, manga: true };
+const IMAGE_DEFAULT = { enabled: true, minSize: 100, thinking: false, follow: true, manga: true, mangaEngine: 'claude', mangaTranslator: 'google' };
 
 test('image：預設值（enabled=true、minSize=100、thinking=false）；models.image=opus、timeouts.image=120 不變；新建檔與公開設定都有', async () => {
   const d = defaultConfig();
@@ -1869,6 +1869,47 @@ test('image.manga（漫畫頁先找對話框再翻，plans/yakuru-manga-two-stag
   const { store } = await makeStore('image-manga-update');
   await store.update({ image: { manga: false } });
   assert.deepEqual(store.get().image, { ...IMAGE_DEFAULT, manga: false });
+});
+
+test('image.mangaEngine／mangaTranslator（漫畫本機翻譯，plans/yakuru-manga-local.md）：預設 claude／google；只收清單裡的值；設定頁送得出；檔案裡的值不合 → 退回預設並記一筆；舊設定檔沒有這兩個鍵 → 補預設、不記警告', async () => {
+  const { MANGA_ENGINES, MANGA_TRANSLATORS, CONSERVATIVE_KEYS } = require('../config');
+  assert.deepEqual([...MANGA_ENGINES], ['claude', 'local']);
+  assert.deepEqual([...MANGA_TRANSLATORS], ['google', 'plamo']);
+  assert.equal(defaultConfig().image.mangaEngine, 'claude');
+  assert.equal(defaultConfig().image.mangaTranslator, 'google');
+  for (const [k, list] of [['mangaEngine', MANGA_ENGINES], ['mangaTranslator', MANGA_TRANSLATORS]]) {
+    for (const v of list) {
+      assert.deepEqual(checkPatch({ image: { [k]: v } }).paths, [], `${k}=${v}`);
+      assert.deepEqual(sanitizePatch({ image: { [k]: v } }), { errors: [], patch: { image: { [k]: v } } });
+    }
+    for (const v of ['Local', '', 1, null, true, {}, 'bing']) {
+      assert.deepEqual(checkPatch({ image: { [k]: v } }).paths, [`image.${k}`], `${k}=${JSON.stringify(v)}`);
+    }
+    assert.ok(!Object.prototype.hasOwnProperty.call(CONSERVATIVE_KEYS, `image.${k}`), '同 image.manga：壞值退回預設');
+  }
+  const p = freshPath('image-manga-engine-bad');
+  const c = defaultConfig();
+  c.token = 'x'.repeat(64);
+  c.image.mangaEngine = 'gpu';
+  c.image.mangaTranslator = 'deepl';
+  fs.writeFileSync(p, JSON.stringify(c));
+  const { config, warnings } = await loadOrCreateConfig(p);
+  assert.equal(config.image.mangaEngine, 'claude');
+  assert.equal(config.image.mangaTranslator, 'google');
+  assert.deepEqual(warnings.map((w) => w.path).sort(), ['image.mangaEngine', 'image.mangaTranslator']);
+  const p2 = freshPath('image-manga-engine-missing');
+  const c2 = defaultConfig();
+  c2.token = 'x'.repeat(64);
+  delete c2.image.mangaEngine;
+  delete c2.image.mangaTranslator;
+  fs.writeFileSync(p2, JSON.stringify(c2));
+  const r2 = await loadOrCreateConfig(p2);
+  assert.deepEqual(r2.config.image, IMAGE_DEFAULT);
+  assert.deepEqual(r2.warnings, []);
+  const { store } = await makeStore('image-manga-engine-update');
+  await store.update({ image: { mangaEngine: 'local', mangaTranslator: 'plamo' } });
+  assert.deepEqual(store.get().image, { ...IMAGE_DEFAULT, mangaEngine: 'local', mangaTranslator: 'plamo' });
+  await assert.rejects(store.update({ image: { mangaEngine: 'cloud' } }), (err) => err.code === 'INVALID_SETTINGS');
 });
 
 test('image：sanitizePatch 放行已知欄位、拒絕未知欄位（例如網站清單）與型別錯的區塊；store.update 部分更新、非法值不落盤', async () => {

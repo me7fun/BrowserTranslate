@@ -7,7 +7,9 @@
 //   speech.exe         --version → 印 speech.cpp <版本>（FAKE_SPEECH_VERSION，預設 0.17.0）、結束碼 0
 //   whisper-venv 裡的 python.exe：
 //     -I [-X imt_instance=…] -m pip list --format=json｜download -r <req> -d <dir>｜install … -r <req>｜uninstall -y <名稱…>
-//     -I -c "import a, b; from c.d import e"（照 venv 裡的 fake-site.json 判斷套件在不在）
+//     -I -c "import a, b; from c.d import e"（照 venv 裡的 fake-site.json 判斷套件在不在）；
+//     -I -c "…all(u.find_spec(m) for m in ('a', 'b'))…"（漫畫的輕量檢查：只看套件在不在）；
+//     -I -c "import torch, …; print(torch.__version__, torch.cuda.is_available())"（漫畫的安裝 selftest：印「torch 版本 True」）
 //   其他 python.exe（受管的 Python）：-I -m venv <dir> → 建 <dir>\Scripts\python.exe、pyvenv.cfg（home＝這個 python 的資料夾）、fake-site.json
 // 環境變數：
 //   FAKE_TOOL_FAIL＝逗號分隔的失敗點：venv、pip-list、pip-download、pip-install（先裝一個新套件再失敗）、
@@ -27,6 +29,8 @@ const delays = Object.fromEntries(String(process.env.FAKE_TOOL_DELAY || '').spli
 const base = path.basename(cmd).toLowerCase();
 const MODULES = {
   numpy: 'numpy', cv2: 'opencv-python-headless', PIL: 'pillow', faster_whisper: 'faster-whisper', onnxruntime: 'onnxruntime', ctranslate2: 'ctranslate2', sys: null,
+  torch: 'torch', torchvision: 'torchvision', transformers: 'transformers', safetensors: 'safetensors', tokenizers: 'tokenizers', huggingface_hub: 'huggingface-hub',
+  importlib: null,
 };
 
 function log(tool) {
@@ -114,16 +118,25 @@ async function main() {
     if (a[0] === '-c') {
       log('selftest');
       if (await step('selftest')) return 1;
-      // 「import a, b」與「from a.b import c」（模組看最上層的套件名），以 ; 分隔
+      const has = (m) => MODULES[m] === null || Boolean(MODULES[m] && site[MODULES[m]]);
+      // 輕量檢查「all(u.find_spec(m) for m in ('a', 'b'))」：只看套件在不在（不算匯入，import-<模組> 的失敗點不影響）
+      const spec = /find_spec\(m\) for m in \(([^)]*)\)/.exec(a[1]);
+      if (spec) return [...spec[1].matchAll(/'([A-Za-z0-9_]+)'/g)].map((x) => x[1]).every(has) ? 0 : 1;
+      // 「import a, b」與「from a.b import c」（模組看最上層的套件名），以 ; 分隔；
+      // 「print(torch.__version__, torch.cuda.is_available())」→ 印 venv 裡 torch 的版本與 FAKE_TOOL_CUDA（預設 True）
       const mods = [];
+      const prints = [];
       for (const stmt of a[1].split(';').map((s) => s.trim()).filter(Boolean)) {
         const from = /^from\s+([A-Za-z0-9_.]+)\s+import\s+/.exec(stmt);
         if (from) mods.push(from[1].split('.')[0]);
         else if (/^import\s+/.test(stmt)) for (const m of stmt.replace(/^import\s+/, '').split(',')) mods.push(m.trim().split('.')[0]);
+        else if (stmt === 'print(torch.__version__, torch.cuda.is_available())') prints.push(`${site.torch || ''} ${process.env.FAKE_TOOL_CUDA || 'True'}`);
         else return 1;
       }
       if (mods.some((m) => fail.has(`import-${m}`))) return 1;
-      return mods.every((m) => MODULES[m] === null || (MODULES[m] && site[MODULES[m]])) ? 0 : 1;
+      if (!mods.every(has)) return 1;
+      for (const p of prints) process.stdout.write(`${p}\n`);
+      return 0;
     }
     if (a[0] === '-m' && a[1] === 'pip') {
       const sub = a[2];

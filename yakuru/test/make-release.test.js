@@ -157,6 +157,19 @@ test('白名單裡有階段 2、3a 的檔與 zip 根目錄的安裝腳本：comp
   for (const f of ['register.ps1', 'uninstall-entry.ps1']) assert.equal(rel.REQUIRED_FILES.find((x) => x.to === f).from, `yakuru/${f}`, `${f} 從 yakuru 資料夾來、放在 zip 根目錄`);
 });
 
+test('漫畫本機翻譯（plans/yakuru-manga-local.md）：白名單有常駐 worker 與 mangalocal 套件的 7 個檔（從 yakuru 資料夾來、同樣的相對路徑）；worker 匯入的每個 mangalocal 模組都在白名單裡', () => {
+  const mods = ['__init__', 'detect', 'boxes', 'classify', 'ocr', 'erase', 'draw'];
+  for (const f of ['render/manga_local_worker.py', ...mods.map((m) => `render/mangalocal/${m}.py`)]) {
+    const w = rel.REQUIRED_FILES.find((x) => x.to === f);
+    assert.ok(w, `白名單缺 ${f}`);
+    assert.equal(w.from, `yakuru/${f}`);
+  }
+  const worker = fs.readFileSync(path.join(__dirname, '..', 'render', 'manga_local_worker.py'), 'utf8');
+  const used = new Set([...worker.matchAll(/\bmod\('(\w+)'\)/g)].map((m) => m[1]));
+  for (const name of ['detect', 'boxes', 'classify', 'ocr', 'erase', 'draw']) assert.ok(used.has(name), `worker 沒用到 ${name}（清單與 worker 不一致）`);
+  for (const name of used) assert.ok(mods.includes(name), `worker 匯入 mangalocal.${name}，白名單沒有`);
+});
+
 test('真的 repo：伺服器啟動會載入的每個 .js（從 server.js、instance.js 順著 require 找）與每份提示詞都在白名單展開的結果裡；缺的只會是 3c 的三份文件', () => {
   const repo = path.resolve(__dirname, '..', '..');
   const { files, missing } = rel.expandWhitelist(repo);
@@ -530,4 +543,14 @@ test('installer/yakuru.iss：有 GetCustomSetupExitCode，failed 回 20、沒有
   assert.match(fn[1], /Result := 0;/);
   assert.match(fn[1], /if not GotResult then Result := ExitNoResult/);
   assert.match(fn[1], /else if Outcome = 'failed' then Result := ExitInstallFailed;/);
+});
+
+test('漫畫本機翻譯：清單 requirements 指到的每一份鎖定檔都在白名單（components/requirements-manga.txt 也在），從 yakuru 資料夾來', () => {
+  const to = new Set(rel.REQUIRED_FILES.map((f) => f.to));
+  assert.ok(to.has('components/requirements-manga.txt'));
+  assert.equal(rel.REQUIRED_FILES.find((f) => f.to === 'components/requirements-manga.txt').from, 'yakuru/components/requirements-manga.txt');
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'components-manifest.json'), 'utf8'));
+  const reqs = [...new Set(Object.values(manifest.components).map((c) => c.requirements).filter(Boolean))];
+  assert.ok(reqs.includes('requirements-manga.txt'));
+  for (const r of reqs) assert.ok(to.has(`components/${r}`), `白名單缺 components/${r}`);
 });

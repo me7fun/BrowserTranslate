@@ -203,6 +203,192 @@
           "name": "Haas-616M-ja-v1.0-Q8_0.gguf"
         }
       ]
+    },
+    "manga-local": {
+      "available": true,
+      "version": "torch-2.11.0+cu128",
+      "sourcePage": "https://pytorch.org/",
+      "licensePage": "https://github.com/pytorch/pytorch/blob/main/LICENSE",
+      "license": "BSD-3-Clause",
+      "extraSources": [
+        {
+          "name": "NVIDIA CUDA / cuDNN runtime (bundled in PyTorch CUDA 12.8 build)",
+          "url": "https://download.pytorch.org/whl/cu128/torch/",
+          "license": "NVIDIA Proprietary",
+          "licenseUrl": "https://docs.nvidia.com/cuda/eula/index.html"
+        },
+        {
+          "name": "torchvision 0.26.0",
+          "url": "https://github.com/pytorch/vision",
+          "license": "BSD-3-Clause",
+          "licenseUrl": "https://github.com/pytorch/vision/blob/main/LICENSE"
+        },
+        {
+          "name": "Transformers 5.27.1",
+          "url": "https://github.com/huggingface/transformers",
+          "license": "Apache-2.0",
+          "licenseUrl": "https://github.com/huggingface/transformers/blob/main/LICENSE"
+        },
+        {
+          "name": "ogkalu/comic-text-and-bubble-detector",
+          "url": "https://huggingface.co/ogkalu/comic-text-and-bubble-detector",
+          "license": "Apache-2.0",
+          "licenseUrl": "https://huggingface.co/ogkalu/comic-text-and-bubble-detector"
+        },
+        {
+          "name": "kha-white/manga-ocr-base",
+          "url": "https://huggingface.co/kha-white/manga-ocr-base",
+          "license": "Apache-2.0",
+          "licenseUrl": "https://huggingface.co/kha-white/manga-ocr-base"
+        },
+        {
+          "name": "big-lama.pt: unofficial repack (enesmsahin/simple-lama-inpainting)",
+          "url": "https://github.com/enesmsahin/simple-lama-inpainting",
+          "license": "Apache-2.0",
+          "licenseUrl": "https://github.com/advimman/lama/blob/main/LICENSE"
+        },
+        {
+          "name": "lama_large_512px.ckpt: personal upload (dreMaz/AnimeMangaInpainting)",
+          "url": "https://huggingface.co/dreMaz/AnimeMangaInpainting",
+          "license": "MIT (model card)",
+          "licenseUrl": "https://huggingface.co/dreMaz/AnimeMangaInpainting"
+        }
+      ],
+      "downloadSize": 2824389608,
+      "installedSize": 5900000000,
+      "requirements": "requirements-manga.txt",
+      "files": [
+        {
+          "url": "https://huggingface.co/ogkalu/comic-text-and-bubble-detector/resolve/16e8a622f91fabc6b5b65c96d32d1183f8843546/config.json",
+          "sha256": "b6d707933e12e9593a7025604be1c95add70a6db371fdd1532e8854e2256e072",
+          "size": 2320,
+          "name": "detector-config.json",
+          "target": "detector/config.json"
+        },
+        {
+          "url": "https://huggingface.co/ogkalu/comic-text-and-bubble-detector/resolve/16e8a622f91fabc6b5b65c96d32d1183f8843546/preprocessor_config.json",
+          "sha256": "7e9e2245806aa3ef068a5321f5eebee3116fa4cec560173231954ffaca930eca",
+          "size": 470,
+          "name": "detector-preprocessor_config.json",
+          "target": "detector/preprocessor_config.json"
+        },
+        {
+          "url": "https://huggingface.co/ogkalu/comic-text-and-bubble-detector/resolve/16e8a622f91fabc6b5b65c96d32d1183f8843546/model.safetensors",
+          "sha256": "037930a861e67870eb345be01b28cc70d7e2b7956528e48ee0ebdb0c093df80d",
+          "size": 171543900,
+          "name": "detector-model.safetensors",
+          "target": "detector/model.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/kha-white/manga-ocr-base/resolve/aa6573bd10b0d446cbf622e29c3e084914df9741/config.json",
+          "sha256": "8c0e395de8fa699daaac21aee33a4ba9bd1309cfbff03147813d2a025f39f349",
+          "size": 77546,
+          "name": "ocr-config.json",
+          "target": "manga-ocr/config.json"
+        },
+        {
+          "url": "https://huggingface.co/kha-white/manga-ocr-base/resolve/aa6573bd10b0d446cbf622e29c3e084914df9741/preprocessor_config.json",
+          "sha256": "af4eb4d79cf61b47010fc0bc9352ee967579c417423b4917188d809b7e048948",
+          "size": 228,
+          "name": "ocr-preprocessor_config.json",
+          "target": "manga-ocr/preprocessor_config.json"
+        },
+        {
+          "url": "https://huggingface.co/kha-white/manga-ocr-base/resolve/aa6573bd10b0d446cbf622e29c3e084914df9741/pytorch_model.bin",
+          "sha256": "c63e0bb5b3ff798c5991de18a8e0956c7ee6d1563aca6729029815eda6f5c2eb",
+          "size": 444135475,
+          "name": "ocr-pytorch_model.bin",
+          "target": "manga-ocr/pytorch_model.bin"
+        },
+        {
+          "url": "https://huggingface.co/kha-white/manga-ocr-base/resolve/aa6573bd10b0d446cbf622e29c3e084914df9741/vocab.txt",
+          "sha256": "344fbb6b8bf18c57839e924e2c9365434697e0227fac00b88bb4899b78aa594d",
+          "size": 24072,
+          "name": "ocr-vocab.txt",
+          "target": "manga-ocr/vocab.txt"
+        },
+        {
+          "url": "https://huggingface.co/kha-white/manga-ocr-base/resolve/aa6573bd10b0d446cbf622e29c3e084914df9741/tokenizer_config.json",
+          "sha256": "d775ad1deac162dc56b84e9b8638f95ed8a1f263d0f56f4f40834e26e205e266",
+          "size": 486,
+          "name": "ocr-tokenizer_config.json",
+          "target": "manga-ocr/tokenizer_config.json"
+        },
+        {
+          "url": "https://github.com/enesmsahin/simple-lama-inpainting/releases/download/v0.1.0/big-lama.pt",
+          "sha256": "7ba7aa7ac37a4d41fdbbeba3a2af7ead18058552997e3a3cd1a3b2210c9e6b4c",
+          "size": 205803670,
+          "name": "big-lama.pt",
+          "target": "lama/big-lama.pt"
+        },
+        {
+          "url": "https://huggingface.co/dreMaz/AnimeMangaInpainting/resolve/2953a4e935bf01ad1471f6cbfd26ab81abeeb92d/lama_large_512px.ckpt",
+          "sha256": "11d30fbb3000fb2eceae318b75d9ced9229d99ae990a7f8b3ac35c8d31f2c935",
+          "size": 204544673,
+          "name": "lama_large_512px.ckpt",
+          "target": "lama/lama_large_512px.ckpt"
+        }
+      ]
+    },
+    "manga-ocr-vl": {
+      "available": true,
+      "version": "1.5-c58f4eb",
+      "sourcePage": "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.5",
+      "licensePage": "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.5",
+      "license": "Apache-2.0",
+      "installedSize": 1928636378,
+      "minVramMb": 8000,
+      "files": [
+        {
+          "url": "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.5/resolve/c58f4eb0888f3eef2be7a5e9b093476b27f4af51/config.json",
+          "sha256": "84821ebfdaf43b9ecf3d0839546dcc03f9dbbac655ad5700b67c7accf6179e02",
+          "size": 2155,
+          "name": "config.json",
+          "target": "config.json"
+        },
+        {
+          "url": "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.5/resolve/c58f4eb0888f3eef2be7a5e9b093476b27f4af51/generation_config.json",
+          "sha256": "a6701d78ab3b4d972307cdec3b69d4c13f46e0d5140514f50ab7d84259324b94",
+          "size": 133,
+          "name": "generation_config.json",
+          "target": "generation_config.json"
+        },
+        {
+          "url": "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.5/resolve/c58f4eb0888f3eef2be7a5e9b093476b27f4af51/preprocessor_config.json",
+          "sha256": "111872ab1e8bb7fd040ac5087bfced7ab8f011f02139b088cba294964c3b1d0e",
+          "size": 641,
+          "name": "preprocessor_config.json",
+          "target": "preprocessor_config.json"
+        },
+        {
+          "url": "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.5/resolve/c58f4eb0888f3eef2be7a5e9b093476b27f4af51/chat_template.jinja",
+          "sha256": "2f27812dab7f333e471884e0c803d807f11953d5453140dfb1aaba234f872bc8",
+          "size": 1474,
+          "name": "chat_template.jinja",
+          "target": "chat_template.jinja"
+        },
+        {
+          "url": "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.5/resolve/c58f4eb0888f3eef2be7a5e9b093476b27f4af51/tokenizer.json",
+          "sha256": "c8a215a59183d0d0781adc33bacd3ce6162716f7fd568fb30234a74d69803a7d",
+          "size": 11189060,
+          "name": "tokenizer.json",
+          "target": "tokenizer.json"
+        },
+        {
+          "url": "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.5/resolve/c58f4eb0888f3eef2be7a5e9b093476b27f4af51/tokenizer_config.json",
+          "sha256": "1f979337347cc0cb72a6282d8a23ed183539aa81a87a906f022aee2bab83c7c5",
+          "size": 186947,
+          "name": "tokenizer_config.json",
+          "target": "tokenizer_config.json"
+        },
+        {
+          "url": "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.5/resolve/c58f4eb0888f3eef2be7a5e9b093476b27f4af51/model.safetensors",
+          "sha256": "d557c9d8997ae57ed3b1b33bdf347be878cc335687f32ca105341c16973f8958",
+          "size": 1917255968,
+          "name": "model.safetensors",
+          "target": "model.safetensors"
+        }
+      ]
     }
   }
 }

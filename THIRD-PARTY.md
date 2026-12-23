@@ -2,7 +2,7 @@
 
 Yakuru 本身以 [MIT 授權](LICENSE)釋出。本頁列出 Yakuru 會用到、但**不屬於本專案**的軟體與模型。
 
-**本專案不散佈下列元件**：它們不在原始碼裡，也不在 Release 的 zip 裡。Yakuru 只提供下載按鈕（設定頁「環境」分頁）或由安裝腳本下載，一律從官方來源取得，並核對寫死在本專案裡的 SHA-256（可選元件見 `yakuru/components-manifest.json`）。各元件的授權由各自的權利人訂定，下表只是方便查閱的摘要；確切條件以各元件的授權全文為準，使用前請自行閱讀。
+**本專案不散佈下列元件**：它們不在原始碼裡，也不在 Release 的 zip 裡。Yakuru 只提供下載按鈕（設定頁「環境」分頁）或由安裝腳本下載，從各元件的發佈來源取得（不是原作者官方來源的，下表會註明），並核對寫死在本專案裡的 SHA-256（可選元件見 `yakuru/components-manifest.json`）。各元件的授權由各自的權利人訂定，下表只是方便查閱的摘要；確切條件以各元件的授權全文為準，使用前請自行閱讀。
 
 ## 安裝腳本可能下載的
 
@@ -27,6 +27,15 @@ Yakuru 本身以 [MIT 授權](LICENSE)釋出。本頁列出 Yakuru 會用到、�
 | numpy 2.5.5 | 圖片翻譯（產生譯圖）與語音辨識 | <https://pypi.org/project/numpy/2.5.5/> | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | 否 |
 | opencv-python-headless 5.1.0.95 | 圖片翻譯（產生譯圖） | <https://pypi.org/project/opencv-python-headless/5.1.0.95/> | Apache 2.0（OpenCV）；打包專案為 MIT（<https://github.com/opencv/opencv-python/blob/4.x/LICENSE.txt>）。套件內附 FFmpeg 等第三方程式庫，授權見套件內的 `LICENSE-3RD-PARTY.txt` | 否 |
 | pillow 13.0.0 | 圖片翻譯（產生譯圖） | <https://pypi.org/project/pillow/13.0.0/> | MIT-CMU | 否 |
+| PyTorch 2.11.0（CUDA 12.8 版，`torch==2.11.0+cu128`） | 漫畫本機翻譯（找字、讀字、擦字的模型執行環境）。從 PyTorch 官方的套件索引下載 | <https://download.pytorch.org/whl/cu128/torch/> | BSD-3-Clause（<https://github.com/pytorch/pytorch/blob/main/LICENSE>） | 否 |
+| NVIDIA CUDA／cuDNN 等執行階段（包在上面的 PyTorch CUDA 版 wheel 裡） | PyTorch 使用顯示卡所需的程式庫 | <https://download.pytorch.org/whl/cu128/torch/> | NVIDIA 專有授權（CUDA Toolkit EULA：<https://docs.nvidia.com/cuda/eula/index.html>；cuDNN 等依各自的 NVIDIA 授權） | 否 |
+| torchvision 0.26.0（CUDA 12.8 版） | 漫畫本機翻譯（找字模型的影像處理） | <https://github.com/pytorch/vision> | BSD-3-Clause（<https://github.com/pytorch/vision/blob/main/LICENSE>） | 否 |
+| Transformers 5.27.1 | 漫畫本機翻譯（載入找字、讀字模型） | <https://github.com/huggingface/transformers> | Apache-2.0 | 否 |
+| ogkalu/comic-text-and-bubble-detector | 漫畫本機翻譯的找字模型（對話框與框外的字） | <https://huggingface.co/ogkalu/comic-text-and-bubble-detector> | Apache-2.0 | 否 |
+| kha-white/manga-ocr-base | 漫畫本機翻譯的讀字模型 | <https://huggingface.co/kha-white/manga-ocr-base> | Apache-2.0（訓練資料的授權見下方「漫畫本機翻譯的模型」，**發佈前確認中**） | 否 |
+| `big-lama.pt`（LaMa 擦字模型的 TorchScript 檔） | 漫畫本機翻譯的擦字模型。**不是原作者的官方來源**：是第三方專案 enesmsahin/simple-lama-inpainting 重新打包的檔，權重源自 advimman/lama | <https://github.com/enesmsahin/simple-lama-inpainting/releases/tag/v0.1.0> | Apache-2.0（LaMa：<https://github.com/advimman/lama/blob/main/LICENSE>） | 否 |
+| `lama_large_512px.ckpt`（漫畫版 LaMa 擦字權重） | 漫畫本機翻譯的擦字權重（載進上面那個檔的網路）。**不是原作者的官方來源**：由個人帳號 dreMaz 發佈 | <https://huggingface.co/dreMaz/AnimeMangaInpainting> | 模型卡寫 MIT（**發佈前確認中**，見下方） | 否 |
+| PaddleOCR-VL 1.5 | 漫畫讀字加強（可選，要 NVIDIA 顯示卡） | <https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.5> | Apache-2.0 | 否 |
 
 ### PLaMo Community License
 
@@ -64,6 +73,45 @@ PLaMo 3 Translate 模型由 Preferred Networks（PFN）發佈，採用 PLaMo Com
 | typing-extensions | 4.16.0 | PSF-2.0 |
 
 （numpy 與三個 NVIDIA 程式庫也在這份清單裡，見上表。）
+
+### 漫畫本機翻譯的模型
+
+模型檔一律釘在固定版本下載（Hugging Face 的網址釘 commit、GitHub 的釘 Release），並核對 SHA-256。其中兩項的來源與授權還沒確認完，**發佈前確認中**：
+
+- **kha-white/manga-ocr-base**：模型本身是 Apache-2.0；它的訓練資料用了 Manga109，Manga109 的使用條件對這個模型的散佈與使用有沒有影響，發佈前確認中。
+- **`lama_large_512px.ckpt`**：由個人帳號 dreMaz 在 Hugging Face 發佈，授權只見於模型卡（MIT），沒有獨立的授權檔，也不是 LaMa 原作者發佈的；發佈前確認中。
+
+另外，`big-lama.pt` 不是 LaMa 原作者（advimman/lama）發佈的檔，而是第三方專案 enesmsahin/simple-lama-inpainting 把原版權重轉成 TorchScript 後放在它的 Release 裡；授權照原版 LaMa 的 Apache-2.0。設定頁安裝這個元件的確認框也會寫明這兩個檔不是官方來源。
+
+### 漫畫本機翻譯套件的其他相依套件
+
+裝「漫畫本機翻譯」時，pip 會照 `yakuru/components/requirements-manga.txt`（鎖定版本與雜湊）一併安裝下列套件（`torch` 與 `torchvision` 從 PyTorch 官方索引 <https://download.pytorch.org/whl/cu128>，其餘從 PyPI）。授權取自各套件發佈的中繼資料：
+
+| 套件 | 版本 | 授權 |
+| --- | --- | --- |
+| safetensors | 0.8.0 | Apache-2.0 |
+| regex | 2026.12.10 | Apache-2.0 AND CNRI-Python |
+| kernels | 0.19.3 | Apache-2.0 |
+| tomlkit | 0.15.3 | MIT |
+| typer | 0.29.4 | MIT |
+| pydantic | 2.14.4 | MIT |
+| pydantic-core | 2.50.5 | MIT |
+| annotated-types | 0.8.0 | MIT |
+| annotated-doc | 0.0.7 | MIT |
+| typing-inspection | 0.4.5 | MIT |
+| shellingham | 1.5.4 | ISC |
+| rich | 15.0.0 | MIT |
+| markdown-it-py | 4.4.0 | MIT |
+| mdurl | 0.1.2 | MIT |
+| pygments | 2.21.0 | BSD-2-Clause |
+| sympy | 1.14.0 | BSD-3-Clause |
+| mpmath | 1.3.0 | BSD-3-Clause |
+| networkx | 3.7 | BSD-3-Clause |
+| jinja2 | 3.1.6 | BSD-3-Clause |
+| markupsafe | 3.0.3 | BSD-3-Clause |
+| setuptools | 78.1.0 | MIT |
+
+（numpy、pillow，以及 tokenizers、huggingface-hub、hf-xet 等語音辨識也用到的套件同一版本，見上面兩張表。）
 
 ## 需要你自己安裝的軟體與使用的線上服務
 

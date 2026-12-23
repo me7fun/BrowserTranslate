@@ -41,12 +41,15 @@ const DOCS_3C = Object.freeze(['LICENSE', 'README.md', 'THIRD-PARTY.md']);
 const REQUIRED_FILES = Object.freeze([
   ...['server.js', 'instance.js', 'config.js', 'security.js', 'data-dir.js', 'component-paths.js', 'components.js',
     'settings.html', 'components-manifest.json',
-    'components/requirements-asr.txt', 'components/requirements-image.txt',
+    'components/requirements-asr.txt', 'components/requirements-image.txt', 'components/requirements-manga.txt',
     'tray/ImtTray.cs', 'tray/imt-tray.ps1', 'tray/imt-tray.vbs', 'tray/tray-icon.ps1',
     // 圖示（tools/make-icon.ps1 產生）：yakuru.ico 給開始功能表捷徑與「設定 → 應用程式」（register.ps1 複製到 app\），
     // 四張 PNG 是系統匣的底圖（tray-icon.ps1 依系統小圖示尺寸挑一張）；設定頁的標誌直接寫在 settings.html 裡，不用另外帶
     'assets/yakuru.ico', 'assets/icon-16.png', 'assets/icon-20.png', 'assets/icon-24.png', 'assets/icon-32.png',
     'render/image_render.py', 'render/manga_detect.py', 'render/manga_render.py', 'live/whisper_worker.py',
+    // 漫畫本機翻譯（plans/yakuru-manga-local.md）：常駐 worker 與它的套件（worker 把 render\ 加進匯入路徑再 import mangalocal.*）
+    'render/manga_local_worker.py',
+    ...['__init__', 'detect', 'boxes', 'classify', 'ocr', 'erase', 'draw'].map((m) => `render/mangalocal/${m}.py`),
     'install.ps1', 'uninstall.ps1', 'install.cmd', 'uninstall.cmd', 'launch.vbs', 'register.ps1', 'uninstall-entry.ps1', 'uninstall.vbs',
   ].map((f) => ({ to: f, from: `yakuru/${f}` })),
   ...DOCS_3C.map((f) => ({ to: f, from: f })),

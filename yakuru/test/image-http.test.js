@@ -217,7 +217,7 @@ test('image.enabled=false → 403 FEATURE_DISABLED（不下載、不佔號碼牌
   assert.equal(s.fetcher.calls.length, 0);
   const put = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { image: { enabled: true } } });
   assert.equal(put.status, 200, put.text);
-  assert.deepEqual(put.json.settings.image, { enabled: true, minSize: 100, thinking: false, follow: true, manga: false });
+  assert.deepEqual(put.json.settings.image, { enabled: true, minSize: 100, thinking: false, follow: true, manga: false, mangaEngine: 'claude', mangaTranslator: 'google' });
   assert.equal((await s.submit(req(imgUrl()))).status, 200);
 });
 

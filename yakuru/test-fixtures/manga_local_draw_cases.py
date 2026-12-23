@@ -1,0 +1,372 @@
+# yakuru/test/manga-local-draw.test.js 用的案例：程式畫合成漫畫圖（對話框、框外字、黑底、網點底），
+#   對 render/mangalocal/draw.py 跑 plan＋paint，量畫出來的像素與 info，一行 JSON 印到 stdout（Node 端斷言）。
+# 用法：python -I -B manga_local_draw_cases.py   （只依賴 numpy、cv2、PIL；沒有畫字用的字型 → {"ok":true,"nofont":true}）
+# 每個案例對應一條貼字規則（brief-E「要做的」第 2 點）；量法：
+#   changed＝paint 前後不同的像素（paint 的輸入是「擦完」的圖：原字框填回底色）；
+#   inside＝對話框內部（畫框前的白色連通區域）往內 2px；L1＝原文範圍 box 四周放寬 round(0.15×font)；
+#   runs＝直排字塊裡，沿欄方向用空白列切開的墨跡段（看縱中橫／轉向）。
+
+import json
+import os
+import sys
+
+import numpy as np
+import cv2
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', 'render'))
+
+from mangalocal import draw as D  # noqa: E402
+
+W, H = 640, 640
+
+
+def page(bg=255):
+    return np.full((H, W, 3), bg, np.uint8)
+
+
+def bubble(img, c, axes, fill=255, line=0, th=3):
+    cv2.ellipse(img, c, axes, 0, 0, 360, (fill, fill, fill), -1)
+    cv2.ellipse(img, c, axes, 0, 0, 360, (line, line, line), th)
+
+
+def inside_mask(c, axes, th=3):
+    m = np.zeros((H, W), np.uint8)
+    cv2.ellipse(m, c, (axes[0] - th, axes[1] - th), 0, 0, 360, 1, -1)
+    return cv2.erode(m, np.ones((5, 5), np.uint8)).astype(bool)   # 再往內 2px（框線反鋸齒不碰）
+
+
+def fake_glyphs(img, box, f, vertical, color=(0, 0, 0)):
+    """在 box 裡畫假的原字（每格一個方框加十字），直排由右往左一欄欄排。"""
+    x1, y1, x2, y2 = box
+    g = int(round(0.8 * f))
+    step = int(round(1.1 * f))
+    if vertical:
+        x = x2 - f
+        while x >= x1:
+            y = y1
+            while y + g <= y2:
+                cv2.rectangle(img, (x, y), (x + g, y + g), color, 2)
+                cv2.line(img, (x, y + g // 2), (x + g, y + g // 2), color, 2)
+                y += step
+            x -= int(round(1.25 * f))
+    else:
+        y = y1
+        while y + g <= y2:
+            x = x1
+            while x + g <= x2:
+                cv2.rectangle(img, (x, y), (x + g, y + g), color, 2)
+                cv2.line(img, (x + g // 2, y), (x + g // 2, y + g), color, 2)
+                x += step
+            y += int(round(1.3 * f))
+
+
+def block(i, box, kind='bubble', bub=None, d='v', f=24, parts=None, skip=None):
+    return {'id': i, 'box': list(box), 'parts': [list(p) for p in (parts or [box])], 'kind': kind, 'bubble': bub,
+            'dir': d, 'font': f, 'score': 0.9, 'neighbors': [], 'src': 'x', 'conf': 1.0, 'hitLimit': False, 'skip': skip}
+
+
+def probe(i, solid=True, bg=(255, 255, 255), ink=(0, 0, 0), light=False, box=None):
+    return {'id': i, 'solid': solid, 'bg': list(bg) if bg is not None else None, 'ink': list(ink), 'light': light,
+            'win': list(box or [0, 0, 1, 1]), 'mask': np.zeros((1, 1), bool)}
+
+
+def erase_boxes(img, boxes, color):
+    out = img.copy()
+    for b in boxes:
+        out[b[1]:b[3], b[0]:b[2]] = color
+    return out
+
+
+def runs(flags):
+    idx = np.flatnonzero(np.diff(np.concatenate([[0], flags.astype(np.int8), [0]])))
+    return [[int(idx[k]), int(idx[k + 1])] for k in range(0, len(idx), 2)]
+
+
+def measure(name, rgb, erased, blocks, items, lang, probes, extra=None):
+    report = []
+    rgb0, erased0 = rgb.copy(), erased.copy()
+    plans, st1 = D.plan(rgb, blocks, items, lang, probes, report=report)
+    out, st2, info = D.paint(erased, plans)
+    st = D.merge_stats(st1, st2)
+    # 同輸入再跑一次：結果相同
+    plans2, _ = D.plan(rgb, blocks, items, lang, probes)
+    out2, _, info2 = D.paint(erased, plans2)
+    changed = (out != erased).any(axis=2)
+    g0 = cv2.cvtColor(erased, cv2.COLOR_RGB2GRAY).astype(np.int16)
+    g1 = cv2.cvtColor(out, cv2.COLOR_RGB2GRAY).astype(np.int16)
+    res = {'name': name, 'stats': st, 'statsPlan': st1, 'statsPaint': st2, 'info': info, 'report': report,
+           'changed': int(changed.sum()), 'same': bool(out.tobytes() == out2.tobytes() and info == info2),
+           'inputUntouched': bool((rgb == rgb0).all() and (erased == erased0).all()),
+           'newDark': int((changed & (g1 < 100) & (g0 >= 100)).sum()),
+           'newLight': int((changed & (g1 > 180) & (g0 <= 180)).sum()),
+           'newWhite': int((changed & (g1 >= 240) & (g0 < 240)).sum())}
+    ys, xs = np.nonzero(changed)
+    res['changedBox'] = [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1] if len(xs) else None
+    if extra:
+        extra(res, out, changed, g1)
+    return res
+
+
+def outside(changed, box, pad):
+    m = np.zeros(changed.shape, bool)
+    x1, y1, x2, y2 = box
+    m[max(0, y1 - pad):y2 + pad, max(0, x1 - pad):x2 + pad] = True
+    return int((changed & ~m).sum())
+
+
+def ink_wh(ink):
+    ys = np.flatnonzero(ink.any(axis=1))
+    xs = np.flatnonzero(ink.any(axis=0))
+    if len(xs) == 0:
+        return {'w': 0, 'h': 0, 'gap': 0}
+    rs = runs(ink[ys[0]:ys[-1] + 1].any(axis=1))
+    gap = max([rs[k + 1][0] - rs[k][1] for k in range(len(rs) - 1)] or [0])
+    return {'w': int(xs[-1] - xs[0] + 1), 'h': int(ys[-1] - ys[0] + 1), 'gap': int(gap)}
+
+
+def col_parts(res, g1):
+    # 直排一欄：字塊（rect）去掉頭尾各一格後，中間那段墨跡的寬高與最大空白列（縱中橫／轉向的字在這段）
+    q = res['info'][0]
+    x1, y1, x2, y2 = q['rect']
+    s = q['size']
+    ink = g1[y1:y2, x1:x2] < 128
+    t = max(2, int(round(0.15 * s)))     # 頭尾兩格的字形可能貼到格線：中間那段兩端各去掉 0.15 格
+    return {'mid': ink_wh(ink[s + t:(y2 - y1) - s - t]), 'first': ink_wh(ink[:s]), 'last': ink_wh(ink[(y2 - y1) - s:])}
+
+
+def alpha_mask(shape, plans):
+    """譯文（含描邊）alpha > 0 的像素（整頁）。框線、線條是黑的，畫黑字改不到像素，要看 alpha。"""
+    M = np.zeros(shape[:2], bool)
+    for p in plans:
+        x1, y1, x2, y2 = p['win']
+        a = p['alpha'] > 0
+        if p['oalpha'] is not None:
+            a = a | (p['oalpha'] > 0)
+        M[y1:y2, x1:x2] |= a
+    return M
+
+
+def tone_frame_case(name, dst):
+    Hh, Ww = 700, 500
+    img = np.full((Hh, Ww, 3), 235, np.uint8)            # 框外：淺灰
+    X1, Y1, X2, Y2 = 200, 150, 254, 480                   # 框外緣；框線 4px → 內部 204..250
+    inner = np.zeros((Hh, Ww), bool)
+    inner[Y1 + 4:Y2 - 4, X1 + 4:X2 - 4] = True
+    tone = np.full((Hh, Ww, 3), 255, np.uint8)
+    for y in range(2, Hh, 5):
+        for x in range(2 + (y // 5 % 2) * 2, Ww, 5):
+            cv2.circle(tone, (x, y), 1, (60, 60, 60), -1, cv2.LINE_AA)
+    img[inner] = tone[inner]
+    frame = np.zeros((Hh, Ww), bool)
+    frame[Y1:Y2, X1:X2] = True
+    frame &= ~inner
+    img[frame] = 0
+    erased = img.copy()
+    for k in range(5):
+        y = 200 + 44 * k
+        cv2.rectangle(img, (209, y + 2), (245, y + 38), (0, 0, 0), 3)
+    box = [204, 197, 250, 419]
+    plans, st = D.plan(img, [block(1, box, 'bubble', [X1, Y1, X2, Y2], 'v', 40)], [{'id': 1, 'dst': dst}], 'zh-TW',
+                       {1: probe(1, solid=False, bg=None, box=box)})
+    out, st2, info = D.paint(erased, plans)
+    A = alpha_mask(img.shape, plans)
+    return {'name': name, 'stats': D.merge_stats(st, st2), 'statsPlan': st, 'statsPaint': st2, 'info': info, 'report': [],
+            'changed': int(np.any(out != erased, axis=2).sum()), 'same': True, 'inputUntouched': True,
+            'alphaOnFrame': int((A & frame).sum()), 'alphaOutside': int((A & ~frame & ~inner).sum()), 'alphaPx': int(A.sum())}
+
+
+def free_line_case(name, solid, f2, gap):
+    img = page()
+    box = [280, 200, 280 + f2 + 6, 200 + 4 * (f2 + 4) + 6]       # 直排一欄 4 字
+    for k in range(4):
+        y = box[1] + 3 + (f2 + 4) * k
+        cv2.rectangle(img, (box[0] + 4, y + 2), (box[0] + f2, y + f2 - 2), (0, 0, 0), 2)
+    erased = img.copy()
+    erased[box[1]:box[3], box[0]:box[2]] = 255
+    line = np.zeros((H, W), bool)
+    lx = box[2] + gap
+    line[box[1] - 60:box[3] + 60, lx:lx + 3] = True              # 3px 直線（人物輪廓）
+    line[box[1] - 60:box[1] - 57, box[0] - 60:lx + 3] = True     # 上面一條橫線
+    img[line] = 0
+    erased[line] = 0
+    pr = probe(1, solid=solid, bg=(255, 255, 255) if solid else None, box=box)
+    plans, st = D.plan(img, [block(1, box, 'free', None, 'v', f2)], [{'id': 1, 'dst': '今天天氣很好我們一起去公園'}], 'zh-TW',
+                       {1: pr})
+    out, st2, info = D.paint(erased, plans)
+    A = alpha_mask(img.shape, plans)
+    return {'name': name, 'stats': D.merge_stats(st, st2), 'statsPlan': st, 'statsPaint': st2, 'info': info, 'report': [],
+            'changed': int(np.any(out != erased, axis=2).sum()), 'same': True, 'inputUntouched': True,
+            'alphaOnLine': int((A & line).sum()), 'linePx': int(line.sum())}
+
+
+def huge_case():
+    import time
+    rs = np.random.RandomState(5)
+    Hh, Ww = 900, 640
+    img = rs.randint(0, 256, (Hh, Ww, 3)).astype(np.uint8)
+    box = [40, 60, 600, 840]
+    out = {'name': 'huge', 'ms': {}}
+    for kind, bub in (('bubble', [0, 0, Ww, Hh]), ('free', None)):
+        t0 = time.perf_counter()
+        plans, st = D.plan(img, [block(1, box, kind, bub, 'v', 705)], [{'id': 1, 'dst': '今天天氣很好我們一起去公園散步'}],
+                           'zh-TW', {1: probe(1, solid=False, bg=None, box=box)})
+        out['ms'][kind] = int(round((time.perf_counter() - t0) * 1000))
+        out['planned_' + kind] = st['planned']
+    out.update(stats=D._empty_stats(), statsPlan=D._empty_stats(), statsPaint=D._empty_stats(), info=[], report=[],
+               changed=0, same=True, inputUntouched=True)
+    return out
+
+
+def main():
+    if D._m().font_paths('zh-TW', '中')[0] is None:
+        print(json.dumps({'ok': True, 'nofont': True}))
+        return
+    cases = []
+    C, AX = (320, 320), (150, 210)          # 大對話框
+    CS, AXS = (320, 320), (62, 112)         # 小對話框（剛好包住原字）
+    VBOX = [293, 242, 347, 398]              # 直排兩欄、每欄 6 字（font 24）
+    f = 24
+    l1pad = int(round(D.L1_PAD * f))
+
+    def bubble_case(name, dst, axes=AX, lang='zh-TW', d='v', box=VBOX, check_l1=False):
+        rgb = page()
+        bubble(rgb, C, axes)
+        inside = inside_mask(C, axes)
+        fake_glyphs(rgb, box, f, d == 'v')
+        erased = erase_boxes(rgb, [box], (255, 255, 255))
+        bub = [C[0] - axes[0], C[1] - axes[1], C[0] + axes[0], C[1] + axes[1]]
+        blocks = [block(1, box, 'bubble', bub, d, f)]
+
+        def extra(res, out, changed, g1):
+            res['outsideBubble'] = int((changed & ~inside).sum())
+            res['outsideL1'] = outside(changed, box, l1pad + 1)
+        return measure(name, rgb, erased, blocks, [{'id': 1, 'dst': dst}], lang, {1: probe(1, box=box)}, extra)
+
+    # 規則 1：字少放大（≤1.5 倍、不出原文範圍）
+    cases.append(bubble_case('enlarge', '好啊'))
+    # 規則 1／3：字多縮小，六成內排得下就停在第一級
+    cases.append(bubble_case('shrinkL1', '今天天氣很好我們一起去公園散步'))
+    # 規則 3：六成還不下 → 第二級（框內空白處），字級回到比六成大
+    cases.append(bubble_case('level2', '今天天氣很好我們一起去公園散步然後再去吃飯晚上一起看電影回家之前買點水果明天見'))
+    # 規則 3：小對話框，第二級也要縮到六成以下（不低於 MIN_FONT）
+    cases.append(bubble_case('minFont', '今天天氣很好我們一起去公園散步然後再去吃飯晚上一起看電影回家之前買點水果'
+                             '明天見後天也見大後天也見', axes=AXS))
+    # 規則 3：真的放不下＝tooLong（不寫任何像素）
+    cases.append(bubble_case('tooLong', '今天天氣很好我們一起去公園散步' * 30, axes=AXS))
+    # 規則 2：直排保持直排、橫排保持橫排、目標語英文時直排框改橫書
+    cases.append(bubble_case('keepV', '今天天氣很好我們一起去'))
+    HBOX = [230, 296, 410, 344]
+    cases.append(bubble_case('keepH', '今天天氣很好我們一起去', d='h', box=HBOX))
+    cases.append(bubble_case('enH', 'Good morning, see you later', lang='en'))
+
+    # 規則 5：黑底白字 → 淺色字
+    rgb = page()
+    bubble(rgb, C, AX, fill=0, line=255)
+    fake_glyphs(rgb, VBOX, f, True, color=(255, 255, 255))
+    erased = erase_boxes(rgb, [VBOX], (0, 0, 0))
+    bub = [C[0] - AX[0], C[1] - AX[1], C[0] + AX[0], C[1] + AX[1]]
+    cases.append(measure('light', rgb, erased, [block(1, VBOX, 'bubble', bub, 'v', f)],
+                         [{'id': 1, 'dst': '今天天氣很好我們一起去'}], 'zh-TW',
+                         {1: probe(1, bg=(0, 0, 0), ink=(250, 250, 250), light=True, box=VBOX)}))
+
+    # 規則 5：框外字在非單色底（雜訊網點）→ 反差描邊；單色底 → 不描邊
+    rs = np.random.RandomState(7)
+    tone = np.clip(128 + rs.randint(-40, 41, (H, W)), 0, 255).astype(np.uint8)
+    rgb = np.dstack([tone] * 3)
+    FBOX = [300, 220, 340, 420]
+    fake_glyphs(rgb, FBOX, f, True)
+    erased = erase_boxes(rgb, [FBOX], (128, 128, 128))
+    cases.append(measure('freeTone', rgb, erased, [block(1, FBOX, 'free', None, 'v', f)],
+                         [{'id': 1, 'dst': '今天天氣很好我們'}], 'zh-TW', {1: probe(1, solid=False, bg=None, box=FBOX)},
+                         lambda res, out, ch, g1: res.update(outsideL2=outside(ch, FBOX, int(round(D.FREE_PAD * f)) + 1))))
+    rgb = page(200)
+    fake_glyphs(rgb, FBOX, f, True)
+    erased = erase_boxes(rgb, [FBOX], (200, 200, 200))
+    cases.append(measure('freeSolid', rgb, erased, [block(1, FBOX, 'free', None, 'v', f)],
+                         [{'id': 1, 'dst': '今天天氣很好我們'}], 'zh-TW', {1: probe(1, bg=(200, 200, 200), box=FBOX)}))
+
+    # 規則 4：縱中橫（兩位數字、兩個英文字母）與長英文轉 90 度
+    OBOX = [308, 200, 332, 440]              # 直排一欄
+    for name, dst in (('tcyDigits', '第12話'), ('tcyLetters', '第AB話'), ('rotWord', '第Hello話'),
+                      ('rotPhrase', '我說Hello World吧')):
+        rgb = page()
+        bubble(rgb, C, AX)
+        fake_glyphs(rgb, OBOX, f, True)
+        erased = erase_boxes(rgb, [OBOX], (255, 255, 255))
+        bub = [C[0] - AX[0], C[1] - AX[1], C[0] + AX[0], C[1] + AX[1]]
+        cases.append(measure(name, rgb, erased, [block(1, OBOX, 'bubble', bub, 'v', f)], [{'id': 1, 'dst': dst}],
+                             'zh-TW', {1: probe(1, box=OBOX)},
+                             lambda res, out, ch, g1: res.update(col=col_parts(res, g1))))
+
+    # 規則 3：不畫到別塊的字區（同一個對話框裡左右兩塊；只畫右邊那塊、譯文長到要用第二級）
+    rgb = page()
+    bubble(rgb, C, AX)
+    RB, LB = [330, 242, 384, 398], [230, 242, 284, 398]
+    fake_glyphs(rgb, RB, f, True)
+    fake_glyphs(rgb, LB, f, True)
+    erased = erase_boxes(rgb, [RB], (255, 255, 255))
+    bub = [C[0] - AX[0], C[1] - AX[1], C[0] + AX[0], C[1] + AX[1]]
+    inside = inside_mask(C, AX)
+
+    def ex_guard(res, out, changed, g1):
+        x1, y1, x2, y2 = LB
+        res['inOther'] = int(changed[max(0, y1 - 2):y2 + 2, max(0, x1 - 2):x2 + 2].sum())
+        res['otherSame'] = bool((out[y1:y2, x1:x2] == rgb[y1:y2, x1:x2]).all())
+        res['outsideBubble'] = int((changed & ~inside).sum())
+    cases.append(measure('guard', rgb, erased, [block(1, RB, 'bubble', bub, 'v', f), block(2, LB, 'bubble', bub, 'v', f)],
+                         [{'id': 1, 'dst': '今天天氣很好我們一起去公園散步然後再去吃飯晚上一起看電影回家之前買點水果明天見'}],
+                         'zh-TW', {1: probe(1, box=RB), 2: probe(2, box=LB)}, ex_guard))
+
+    # 規則 3：彩色漸層的菱形旁白框（底不是單色、框外是淺色背景，放寬的顏色容差分不出框裡框外）→ 第二級也不出框
+    rgb = page(235)
+    hexp = np.array([[320, 170], [470, 320], [320, 470], [170, 320]], np.int32)
+    hexm = np.zeros((H, W), np.uint8)
+    cv2.fillPoly(hexm, [hexp], 1)
+    xs = np.arange(W, dtype=np.float32)
+    grad = np.stack([190 - 40 * xs / W, np.full(W, 170.0), 215 - 20 * xs / W], axis=1)
+    rgb[hexm.astype(bool)] = np.broadcast_to(grad[None], (H, W, 3))[hexm.astype(bool)].astype(np.uint8)
+    fake_glyphs(rgb, VBOX, f, True)
+    erased = rgb.copy()
+    erased[VBOX[1]:VBOX[3], VBOX[0]:VBOX[2]] = np.broadcast_to(grad[None, VBOX[0]:VBOX[2]],
+                                                                (VBOX[3] - VBOX[1], VBOX[2] - VBOX[0], 3)).astype(np.uint8)
+    hin = cv2.erode(hexm, np.ones((5, 5), np.uint8)).astype(bool)
+    cases.append(measure('tintHex', rgb, erased, [block(1, VBOX, "bubble", [170, 170, 471, 471], "v", f)],
+                         [{'id': 1, 'dst': '今天天氣很好我們一起去公園散步然後再去吃飯晚上一起看電影回家之前買點水果明天見'}],
+                         'zh-TW', {1: probe(1, solid=False, bg=None, box=VBOX)},
+                         lambda res, out, ch, g1: res.update(outsideBubble=int((ch & ~hin).sum()))))
+
+    # 規則 3（複核 #1）：窄長方形對話框（框線 4px）、網點底（probe solid=False）、字離左右框線 3px、字級 40：
+    #   短譯文放大、長譯文用第二級，譯文（含描邊）的 alpha 都不落在框線上與框外
+    for name, dst in (('toneFrame', '好啊你'), ('toneFrameLong', '今天天氣很好我們一起去公園散步')):
+        cases.append(tone_frame_case(name, dst))
+
+    # 規則 3（複核 #3）：框外字旁邊 4～8px 有 3px 的輪廓線（單色白底、網點底各一）、長譯文 → 譯文與描邊不蓋到線
+    for name, solid, f2, gap in (('freeLine', True, 40, 6), ('freeLineTone', False, 24, 4)):
+        cases.append(free_line_case(name, solid, f2, gap))
+
+    # 規則 1（複核 #9）：字級估得很大（640×900 雜訊頁、字級 705）時 plan 不能跑很久
+    cases.append(huge_case())
+
+    # 對不上／畫不出來／skip 的塊
+    rgb = page()
+    bubble(rgb, C, AX)
+    cases.append(measure('misc', rgb, rgb.copy(),
+                         [block(1, VBOX, 'bubble', bub, 'v', f), block(2, LB, 'bubble', bub, 'v', f, skip='sfx')],
+                         [{'id': 1, 'dst': '\u200b\u200b'}, {'id': 2, 'dst': '好'}, {'id': 99, 'dst': '好'}], 'zh-TW',
+                         {1: probe(1, box=VBOX), 2: probe(2, box=LB)}))
+
+    # Claude 版不受影響：另外載入一份 manga_render，它的 v_cells 照舊（「AB」轉向、不是打橫）
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('mr_fresh', os.path.join(HERE, '..', 'render', 'manga_render.py'))
+    mr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mr)
+    fsx = mr.FontSet(mr.font_paths('zh-TW', '中')[0], True)
+    claude = [[c['k'], c['t']] for c in mr.v_cells('第AB話', fsx)]
+    local = [[c['k'], c['t']] for c in D.v_cells('第AB話', fsx)]
+    print(json.dumps({'ok': True, 'cases': cases, 'claudeCells': claude, 'localCells': local,
+                      'minFont': D._m().MIN_FONT, 'l1pad': l1pad, 'font': f}, ensure_ascii=False))
+
+
+if __name__ == '__main__':
+    main()
