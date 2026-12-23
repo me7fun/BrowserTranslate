@@ -2971,3 +2971,50 @@ test('退回原量法：cloneRange 丟例外、沒有文字節點、往回超過
     assert.deepEqual(measured(range, c.p1, env), noText);
   }
 });
+
+test('輸入框提示、寫作、圖片的宿主搬進搬出小視窗時，網頁翻譯不把它們當新內容（plans/yakuru-hosts-in-dialogs.md 步驟 5）', async () => {
+  const env = makeEnv({ gmStore: paired(), page: (h, dom) => { dialogPage(h, dom); dom.document.querySelector('main').appendChild(dom.document.getElementById('dlg')); } });
+  env.ctx.IntersectionObserver = class {
+    constructor(cb) { this.cb = cb; }
+    observe(el) { queueMicrotask(() => this.cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: el.getBoundingClientRect() }], this)); }
+    unobserve() {}
+    disconnect() {}
+  };
+  const ball = byId(env, 'yakuru-ball');
+  dispatch(env, ball._shadow.children.find((c) => c.classList.contains('ball')), 'click');
+  dispatch(env, find(ball._shadow, 'main'), 'click');
+  reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+  const web = () => env.requests.filter((r) => /\/translate\/webpage/.test(r.path));
+  const answer = async () => {
+    for (let i = 0; i < 12; i++) {
+      await settle(env);
+      env.clock.runTimers(1000);
+      await settle(env, 1);
+      for (const r of web().filter((x) => !x.replied && !x.aborted)) {
+        if (/\/(?:submit|poll)$/.test(r.path)) reply(r, 404, { error: { code: 'NOT_FOUND', message: 'x' } });
+        else reply(r, 200, { items: r.body.items.map((it) => ({ id: it.id, text: `譯:${it.text}` })) });
+      }
+    }
+  };
+  await answer();
+  assert.ok(env.dom.document.querySelectorAll('[data-imt-tr]').length > 1, '整頁翻譯做完了');
+  assert.ok([...byId(env, 'dlg').descendants()].some((e) => e.getAttribute('data-imt-tr') !== null), '小視窗裡的字也翻了');
+  const before = web().length;
+  for (const id of ['yakuru-input', 'yakuru-write', 'yakuru-image']) {
+    const hEl = env.h('div', { id }, 'Words inside our own panel.');
+    env.dom.html.appendChild(hEl);
+    byId(env, 'dp').appendChild(hEl);
+    hEl.setAttribute('popover', 'manual');
+    hEl.showPopover();
+    await answer();
+    env.dom.html.appendChild(hEl);
+    await answer();
+    assert.equal(web().length, before, `${id}：沒有多送`);
+    assert.equal(hEl.querySelectorAll('[data-imt-tr]').length, 0, id);
+  }
+  const other = env.h('div', { id: 'site-new' }, env.h('p', {}, 'Fresh words from the site itself.'));
+  byId(env, 'dlg').appendChild(other);
+  await answer();
+  assert.ok(web().length > before, '對照：網站自己加的內容會送');
+  assert.deepEqual(env.by('web-error'), []);
+});

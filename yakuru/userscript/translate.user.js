@@ -21836,6 +21836,9 @@ function startInput(diag, loaderHost) {
   const setInputValue = setterOf(typeof HTMLInputElement === 'function' ? HTMLInputElement.prototype : null);
   const setAreaValue = setterOf(typeof HTMLTextAreaElement === 'function' ? HTMLTextAreaElement.prototype : null);
   const nowMs = () => performance.now();
+  const computed = (el) => {
+    try { return el && typeof getComputedStyle === 'function' ? getComputedStyle(el) : null; } catch (_) { return null; }
+  };
 
   let cacheView = inputCacheView(readStored(SETTINGS_CACHE_KEY, ''));
   let dead = false;
@@ -21852,6 +21855,7 @@ function startInput(diag, loaderHost) {
   let msgEl = null;
   let undoBtn = null;
   let hostReadds = 0;
+  const home = createDialogHome({ doc, computed, host: () => host, diag, name: 'inp' });
 
   function uiLang() { return pickUiLang(cacheView.uiLang || readStored('uiLang', ''), navigatorLang()); }
 
@@ -21997,6 +22001,7 @@ function startInput(diag, loaderHost) {
   function ensureHost() {
     if (host) {
       if (host.isConnected === false && doc.documentElement) {
+        if (home.evicted()) return true;
         if (hostReadds >= INP_HOST_READD_MAX) return false;
         hostReadds++;
         doc.documentElement.appendChild(host);
@@ -22030,6 +22035,7 @@ function startInput(diag, loaderHost) {
     undo.addEventListener('pointerdown', g(keepFocus, 'inp-keep'));
     undo.addEventListener('mousedown', g(keepFocus, 'inp-keep'));
     undo.addEventListener('click', g(onUndoClick, 'inp-undo-click'));
+    for (const type of SEL_HOST_STOP_EVENTS) listen(h, type, home.keepClickInside);
     host = h;
     tipEl = tip;
     msgEl = msg;
@@ -22051,10 +22057,12 @@ function startInput(diag, loaderHost) {
   function hideTip() {
     clearTipTimer();
     if (tipEl) tipEl.className = 'tip';
+    home.back();
   }
 
   function showTip(el, key, ms, withUndo, note) {
     if (!ensureHost()) return;
+    home.homeFor(el);
     clearTipTimer();
     const lang = uiLang();
     msgEl.textContent = note ? `${t(key, lang)}\n${t(note, lang)}` : t(key, lang);
@@ -22075,6 +22083,7 @@ function startInput(diag, loaderHost) {
       tipTimer = setTimeout(g(() => {
         tipTimer = null;
         if (tipEl) tipEl.className = 'tip';
+        home.back();
         if (withUndo) undoRec = null;
       }, 'inp-tip'), ms);
     }
