@@ -213,7 +213,7 @@ function notLoggedInAssistant() {
 
 function authStatusMain() {
   const mode = authMode();
-  if (env.FAKE_CLAUDE_AUTH_LOG) fs.appendFileSync(env.FAKE_CLAUDE_AUTH_LOG, JSON.stringify({ kind: 'auth', state: mode, at: Date.now() }) + '\n');
+  if (env.FAKE_CLAUDE_AUTH_LOG) fs.appendFileSync(env.FAKE_CLAUDE_AUTH_LOG, JSON.stringify({ kind: 'auth', state: mode, at: Date.now(), ...(KEY_SCENARIO ? { apiKey: HAS_KEY, authToken: Boolean(env.ANTHROPIC_AUTH_TOKEN) } : {}) }) + '\n');
   if (mode === 'hang') { hangForever(); return; }
   if (mode === 'unknown') { process.stdout.write('error: unknown command auth\n'); process.exit(1); }
   const loggedIn = mode !== 'not-logged-in';

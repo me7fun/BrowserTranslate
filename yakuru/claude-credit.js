@@ -259,7 +259,7 @@ function createClaudeCredit({
     if (state.keyCipher === null) return;
     let plain = null;
     try { plain = await crypt.decrypt(state.keyCipher); } catch { plain = null; }
-    if (isKey(plain)) { key = plain; gen += 1; return; }
+    if (isKey(plain)) { key = plain; state.last4 = plain.slice(-4); gen += 1; return; }
     log.warn(`[yakuru] ${ts()} 存著的 API 金鑰解不開（換過電腦或 Windows 帳號？），當成沒有金鑰`);
     if (!state.enabled) return;
     state.enabled = false;

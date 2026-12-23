@@ -21,6 +21,7 @@ const { TaskQueue, DEFAULT_MAX_PENDING } = require('./queue');
 const { TranslationHistory } = require('./history');
 const claude = require('./claude');
 const { createWarmPool } = require('./claude-pool');
+const { createClaudeCredit } = require('./claude-credit');
 const { ClaudeError } = claude;
 const { translateSubtitles, validateRequest } = require('./subtitles');
 const { translateGlossary, validateGlossaryRequest, GLOSSARY_FALLBACK_MODEL } = require('./glossary');
@@ -67,17 +68,24 @@ const defaultLog = {
   warn: (...a) => console.warn(...a),
 };
 
+// 功能請求帶 X-Yakuru-Caps: credit-notice 時，回應用 X-Yakuru-Notice 帶一次額度通知（plans/yakuru-api-credit.md「做法」8）
+const TAKE_NOTICE = Symbol('yakuru.takeNotice');
+const NOTICE_CAP = 'credit-notice';
+const wantsNotice = (req) => String(req.headers['x-yakuru-caps'] || '').split(',').some((c) => c.trim().toLowerCase() === NOTICE_CAP);
+
 const ts = () => new Date().toISOString();
 const delay = (ms) => new Promise((r) => { const t = setTimeout(r, ms); if (t.unref) t.unref(); });
 
 function sendJson(res, status, body, headers = {}) {
   if (res.headersSent || res.destroyed || res.writableEnded) return;
   const text = JSON.stringify(body);
+  const notice = typeof res[TAKE_NOTICE] === 'function' ? res[TAKE_NOTICE]() : null;
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(text),
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
+    ...(notice ? { 'X-Yakuru-Notice': notice } : {}),
     ...headers,
   });
   res.end(text);
@@ -323,6 +331,7 @@ async function createServer(options = {}) {
     haas: haasOptions = {},           // 只供測試：伺服器自己開的 Haas-ja（haas-host.js）的 { command, limits, probe, portBusy, health }
     gpuQuery,                         // 只供測試：GET /api/gpu 的 nvidia-smi 查詢替身（預設 vram.js 的 queryGpuUsage）
     warmPool: warmPoolOptions = {},   // 只供測試：預熱池 { disabled, idleMs }（見 claude-pool.js）
+    claudeCredit: creditOptions = {}, // 只供測試：API 額度的 { crypt, now, write, saveDelayMs }（見 claude-credit.js）
     googleFetch,                      // 只供測試：Google 翻譯的 fetch 替身（見 google-translate.js）
     childMarker,                      // 直接執行本檔時給：instance.js 的實例 marker（llama-server、Whisper 命令列帶它；回空值＝不啟動它們）
     instanceStatus,                   // 直接執行本檔時給：() → { ok, reasonCode, reason }，原樣放進 /api/status 的 instance（ok=false＝本機模型與語音辨識不會啟動）
@@ -376,9 +385,15 @@ async function createServer(options = {}) {
     return resolved;
   };
 
+  // Claude 的計費來源（plans/yakuru-api-credit.md）：狀態檔放在 config.json 旁邊；load 完才往下走，之後的每次呼叫才知道有沒有金鑰
+  const credit = createClaudeCredit({
+    ...creditOptions, file: path.join(path.dirname(configPath), 'claude-credit.json'), log, onChange: ({ type }) => onCreditChange(type),
+  });
+  await credit.load();
+
   const claudeOptions = {
     resolveCommand, killTree: killFn, log, env: extraChildEnv, track: children, signal: shutdownCtl.signal,
-    cwd: claudeCwd,
+    cwd: claudeCwd, billing: credit,
     // 任何 Claude 路線讀到「沒登入」的外殼（claude.js 的 isNotLoggedIn）→ Claude 狀態立刻改成 not-logged-in（claudeState 在下面建立）
     onNotLoggedIn: () => { if (claudeState) claudeState.markNotLoggedIn(); },
   };
@@ -542,7 +557,10 @@ async function createServer(options = {}) {
     let iso = await currentIsolation();
     if (iso.ok === null) iso = await startIsolation();
     if (!iso.ok) return iso.reasonCode === 'CLAUDE_NOT_FOUND' ? 'missing' : 'unusable';
-    const login = await claude.checkLogin({ ...claudeOptions, config: store.get() });
+    // 存過金鑰的人：檢查的環境和實際的月費呼叫一致（plans/yakuru-api-credit.md「做法」4）；沒存過的 lease 是 null，照舊
+    const lease = credit.lease({ subscriptionOnly: true });
+    const login = await claude.checkLogin({ ...claudeOptions, config: store.get(), ...(lease ? { env: { ...lease.env, ...extraChildEnv } } : {}) });
+    credit.setPlan(login.plan || null);
     if (login.state === 'ok' || login.state === 'unknown') return 'ok';
     if (login.state === 'not-logged-in') return 'not-logged-in';
     log.warn(`[yakuru] ${ts()} 無法確認 Claude Code 的登入狀態（${login.reason}）`);
@@ -557,6 +575,19 @@ async function createServer(options = {}) {
       if (next === 'ok' && plamoFallbackTasks.size) { plamoFallbackTasks.clear(); plamoHost.sync('claude-ok'); }
     },
   });
+
+  // 判斷「能不能用 Claude」一律看這個：勾著用 API 額度而且有金鑰時，月費沒登入也能用（plans/yakuru-api-credit.md「做法」4）
+  function usableState() {
+    const st = claudeState.get().state;
+    return st === 'not-logged-in' && credit.active() ? 'ok' : st;
+  }
+  function onCreditChange(type) {
+    warmPool.dropIdle();
+    if (shuttingDown) return;
+    if (type === 'enabled' && plamoFallbackTasks.size && usableState() === 'ok') { plamoFallbackTasks.clear(); plamoHost.sync('claude-ok'); }
+    // 有沒有存過金鑰會改變月費呼叫的環境：重新確認登入（等進行中的那次結束，它用的可能是舊環境）
+    if (type === 'key' || type === 'cleared') Promise.resolve(claudeState.pending()).then(() => claudeState.recheck()).catch(() => { });
+  }
 
   // 本機 PLaMo 現在能不能接備援：執行檔與模型都在、有實例、沒在維護、不是停在錯誤
   function plamoReady() {
@@ -585,7 +616,7 @@ async function createServer(options = {}) {
   function engineFor(task, newScript) {
     const configured = configuredEngine(task, store.get());
     if (!newScript || !FALLBACK_TASKS.includes(task)) return { engine: configured, fallback: null };
-    const st = claudeState.get().state;
+    const st = usableState();
     const ready = claudeUnavailable(st) && isClaude(configured) && PLAMO_FALLBACK_TASKS.includes(task) ? plamoReady() : false;
     const engine = effectiveEngine(task, configured, st, ready);
     return engine === configured ? { engine, fallback: null } : { engine, fallback: engine };
@@ -606,7 +637,7 @@ async function createServer(options = {}) {
   // ISOLATION_CHECK_FAILED）；其他（含 unusable、還沒確認）照舊 ensureIsolation
   function gatedIsolation(newScript) {
     return async () => {
-      const st = claudeState.get().state;
+      const st = usableState();
       if (claudeUnavailable(st)) throw claudeBlockedError(st, newScript);
       return ensureIsolation();
     };
@@ -699,7 +730,7 @@ async function createServer(options = {}) {
   });
   const liveTranslator = createLiveTranslator({
     getConfig: () => store.get(), resolveCommand, killTree: killFn, log, env: extraChildEnv, track: children,
-    cwd: claudeCwd, limits: liveLimits.claude, onNotLoggedIn: claudeOptions.onNotLoggedIn,
+    cwd: claudeCwd, limits: liveLimits.claude, onNotLoggedIn: claudeOptions.onNotLoggedIn, billing: credit,
   });
   const liveService = createLiveService({
     store, log, ensureIsolation, whisper: liveWhisper, translator: liveTranslator, plamo: livePlamo, plamoHost, google: googleTranslator, limits: liveLimits.session,
@@ -1213,7 +1244,7 @@ async function createServer(options = {}) {
       validateGlossaryRequest(body);
       return skip();
     }
-    if (ctx.newScript && claudeUnavailable(claudeState.get().state)) {
+    if (ctx.newScript && claudeUnavailable(usableState())) {
       validateGlossaryRequest(body); // 不合法照舊 400
       return skip();
     }
@@ -1242,7 +1273,7 @@ async function createServer(options = {}) {
     // ?claude=fresh：腳本重新翻譯「頁內對照表是暫時改用的引擎翻的」頁之前才帶（plans/yakuru-claude-onboarding.md）。這種頁的段落
     // 全在對照表裡、不會送功能請求，不先確認的話 webpageEngine 永遠是舊的。Claude 沒裝／沒登入時照功能請求的規則（60 秒間隔、
     // 合併探測、30 秒上限）確認一次再回；一般的讀設定（設定頁、各分頁）不帶，不確認也不多等
-    if (new URL(req.url, 'http://127.0.0.1').searchParams.get('claude') === 'fresh' && claudeUnavailable(claudeState.get().state)) {
+    if (new URL(req.url, 'http://127.0.0.1').searchParams.get('claude') === 'fresh' && claudeUnavailable(usableState())) {
       const probing = claudeState.touch();
       if (probing) await probing;
     }
@@ -1652,6 +1683,29 @@ async function createServer(options = {}) {
     sendJson(res, 202, await components.request(action, body));
   };
 
+  // ---- Claude 用贈送的 API 額度或月費（plans/yakuru-api-credit.md「做法」3）----
+  // GET /api/claude-credit、POST /api/claude-credit/key { key }、/clear {}、/enable { confirmed: true }、/disable {}、/period { amountUsd?, expiresOn?, restart?, confirm? }
+  // 成功都回同一份 claude-credit.js 的 view()。只收設定頁同源的請求：網頁與瀏覽器腳本拿得到通行碼，所以帶通行碼也不行
+  function requireSettingsPage(req) {
+    if (!security.isSameOriginPage(req, listeningPort)) throw new HttpError(403, 'FORBIDDEN', '只有設定頁可以讀取或修改 API 額度的設定');
+  }
+  async function handleCreditGet(req, res) {
+    requireSettingsPage(req);
+    sendJson(res, 200, credit.view());
+  }
+  const creditAction = (action) => async (req, res) => {
+    requireSettingsPage(req);
+    security.requireJsonContentType(req);
+    const body = await security.readJsonBody(req);
+    if (shuttingDown) throw shuttingDownError();
+    if (!isPlainObject(body)) throw invalid('請求內容必須是 JSON 物件（例如 {}）');
+    sendJson(res, 200, await action(body));
+  };
+  function setCreditKey(body) {
+    if (Object.keys(body).length !== 1 || !Object.hasOwn(body, 'key')) throw invalid('請求內容必須是 { key: 金鑰 }');
+    return credit.setKey(body.key);
+  }
+
   const CACHE_ENTRY_RE = /^\/api\/cache\/webpage\/([0-9a-f]{64})$/;
   const cacheEntryRoute = { PUT: handleCacheEdit, DELETE: handleCacheDelete };
 
@@ -1777,6 +1831,12 @@ async function createServer(options = {}) {
     '/api/components/remove': { POST: componentsAction('remove') },
     '/api/components/cancel': { POST: componentsAction('cancel') },
     '/api/update/check': { POST: handleUpdateCheck },
+    '/api/claude-credit': { GET: handleCreditGet },
+    '/api/claude-credit/key': { POST: creditAction(setCreditKey) },
+    '/api/claude-credit/clear': { POST: creditAction(() => credit.clearKey()) },
+    '/api/claude-credit/enable': { POST: creditAction((body) => credit.enable(body)) },
+    '/api/claude-credit/disable': { POST: creditAction(() => credit.disable()) },
+    '/api/claude-credit/period': { POST: creditAction((body) => credit.setPeriod(body)) },
   };
 
   const activeHandlers = new Set();
@@ -1804,6 +1864,7 @@ async function createServer(options = {}) {
           : `拒絕的 Host 標頭：請改用 http://127.0.0.1:${listeningPort}`;
         throw new HttpError(403, 'FORBIDDEN', hint);
       }
+      if (FEATURE_PATH_SET.has(pathname) && wantsNotice(req) && security.verifyToken(req, store.get().token)) res[TAKE_NOTICE] = () => credit.takeNotice();
       let route = routes[pathname];
       let param;
       // 單筆快取（/api/cache/webpage/<64 個十六進位字元>）：查表失敗才比對；格式不符照舊 404
@@ -1899,6 +1960,8 @@ async function createServer(options = {}) {
       if (!drainedChildren) {
         log.warn(`[yakuru] ${ts()} 關機時仍未清掉的子行程 pid：${[...children].map((c) => c.pid).join(', ')}`);
       }
+      // claude 工作都結束了才寫最後的用量（plans/yakuru-api-credit.md）；寫不完也不超過關機時限
+      await Promise.race([credit.close(), delay(Math.max(0, deadline - Date.now()))]);
       // 讓已寫出的回應送完，最後才關掉所有連線
       await new Promise((resolve) => {
         server.close(() => resolve());

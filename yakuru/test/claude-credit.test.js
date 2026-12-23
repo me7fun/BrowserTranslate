@@ -70,6 +70,7 @@ test('存金鑰：不會自動勾；狀態檔、log、view 都沒有完整金鑰
   const again = make({ file: m.file });
   await again.credit.load();
   assert.equal(again.credit.active(), true);
+  assert.equal(again.credit.view().last4, 'wxyz');
   assert.equal(again.credit.lease().env.ANTHROPIC_API_KEY === KEY, true);
 });
 
