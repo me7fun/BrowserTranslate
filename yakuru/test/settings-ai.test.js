@@ -179,8 +179,8 @@ test('選 GPT／Gemini：選單只列那一家＋PLaMo、Google；寫作沒有 P
 
 test('停用的用途顯示「請重新選擇」、不能選它；沒同意的 AI 不列模型、AI 下拉也要重選；讀到之前不當成別的模型', async () => {
   const p = await opened({ view: GPT_ON, models: { ...allTo('gpt-astra'), webpage: 'ai-disabled', selection: 'haiku' } });
-  assert.deepEqual(p.menu('webpage').at(-1), { value: 'ai-disabled', label: '請重新選擇', disabled: true });
-  assert.deepEqual(p.menu('selection').at(-1), { value: 'haiku', label: '請重新選擇', disabled: true }, '和目前的 AI 不合');
+  assert.deepEqual(p.menu('webpage').at(-1), { value: 'ai-disabled', label: '請重新選擇', disabled: true, noDot: true });
+  assert.deepEqual(p.menu('selection').at(-1), { value: 'haiku', label: '請重新選擇', disabled: true, noDot: true }, '和目前的 AI 不合');
   assert.equal(p.menu('input').some((o) => o.label === '請重新選擇'), false);
   const q = await opened({ view: { ...GPT_ON, accepted: { gpt: false, gemini: false } }, models: allTo('ai-disabled') });
   assert.deepEqual(q.menu('webpage').map((o) => o.value), ['plamo', 'google', 'ai-disabled']);
@@ -318,4 +318,32 @@ test('只有目前的 AI 是 Gemini 才寫「不會自動查作品譯名」', as
   for (const o of [{}, { view: GPT_ON }, { old: true }]) assert.equal((await opened(o)).$('ai-gemini-note').hidden, true);
   assert.match(HTML, /id="ai-gemini-note" data-i18n="ai\.geminiNote" hidden/);
   assert.deepEqual(['zh-TW', 'en', 'ja'].map((l) => I18N[l]['ai.geminiNote']), ['不會自動查作品譯名。', "Doesn't look up title-specific names.", '作品の訳名は自動で調べません。']);
+});
+
+test('會依所選模型而不同的說明不指名 Claude，但仍寫明送給誰（三語一致）', () => {
+  const to = { 'zh-TW': /送給選用的 AI 或翻譯服務/, en: /the AI or translation service you chose/, ja: /選んだ AI か翻訳サービス/ };
+  for (const lang of Object.keys(to)) {
+    for (const k of ['sel.clickDesc', 'sel.hoverDesc', 'sel.directDesc', 'inp.enabledDesc', 'wrt.enabledDesc']) {
+      assert.match(I18N[lang][k], to[lang], `${lang} ${k}`);
+      assert.doesNotMatch(I18N[lang][k], /Claude/, `${lang} ${k}`);
+    }
+    for (const k of ['wrt.desc', 'webpage.autoDesc', 'webpage.bottomDesc', 'cache.desc', 'wrt.googleOnly', 'models.googleLimitWrite', 'err.PLAMO_MISSING', 'err.PLAMO_LOAD_FAILED', 'err.PLAMO_CRASHED']) {
+      assert.doesNotMatch(I18N[lang][k], /Claude/, `${lang} ${k}`);
+    }
+    assert.match(I18N[lang]['prefs.workTermsDesc'], /GPT[\s\S]*Gemini|Gemini[\s\S]*GPT/, `${lang} 查譯名的不只 Claude`);
+    assert.match(I18N[lang]['live.desc'], /Claude[\s\S]{0,40}PLaMo 3[\s\S]{0,40}Google/, `${lang} 直播能選的三種都寫`);
+  }
+});
+
+test('開始使用第 4 步：短，寫出沒有 Claude 可改用 GPT、Gemini、Google 翻譯，Google 的寫作只能翻譯，圖片只能用 Claude', () => {
+  const max = { 'zh-TW': 130, en: 360, ja: 180 };
+  const image = { 'zh-TW': /圖片翻譯只能用 Claude/, en: /Image translation only works with Claude/, ja: /画像翻訳は Claude だけ/ };
+  const write = { 'zh-TW': /寫作輔助用 Google 只能翻譯/, en: /with Google, the writing assistant can only translate/, ja: /Google の文章作成アシストは翻訳のみ/ };
+  for (const lang of Object.keys(max)) {
+    const s = I18N[lang]['gs.s4Desc'];
+    for (const w of ['Claude Code', 'GPT', 'Gemini', 'Google', 'NVIDIA']) assert.ok(s.includes(w), `${lang} 缺 ${w}`);
+    assert.match(s, image[lang], lang);
+    assert.match(s, write[lang], lang);
+    assert.ok(s.length <= max[lang], `${lang} 太長：${s.length}`);
+  }
 });
