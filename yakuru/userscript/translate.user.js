@@ -12380,7 +12380,7 @@ function startImage(diag, loaderHost) {
     s.seen = at;
     if (onBtn === ent || !still || now - s.when < IMG_SPOT_MS) return s.i;
     s.when = now;
-    if (s.at !== at) s.bad.clear();
+    if (s.at !== at || s.bad.size >= IMG_SPOTS) s.bad.clear();
     s.at = at;
     while (s.bad.size < IMG_SPOTS && spotBlocked(ent.img, spotAt(s.i, l, t, rr, bb, vw, vh))) {
       s.bad.add(s.i);

@@ -7900,3 +7900,28 @@ test('燈箱避讓：沒搬家時（一般頁面、role=dialog）位置照舊、
     noErr(env);
   }
 });
+
+test('燈箱避讓：四個角先後都被擋過之後，只剩預設角被擋 → 過了檢查間隔換到沒被擋的角；四角一直都被擋 → 位置不變', () => {
+  const env = makeEnv({ gmStore: paired(), fakeNow: true });
+  const { slide } = lightbox(env);
+  const img = addImg(env, { parent: slide });
+  const bars = [TR, BR, TL, BL].map(([l, t]) => toolbar(env, slide, { rect: rectAt(l - 5, t - 5, 60, 46) }));
+  let on = [];
+  layered(env, () => [...on, img]);
+  hover(env, img);
+  assert.deepEqual(spot(env), TR);
+  for (const [i, want] of [BR, TL, BL, TR].entries()) {
+    on = [bars[i]];
+    later(env);
+    assert.deepEqual(spot(env), want, `擋第 ${i} 角`);
+  }
+  on = [bars[0]];
+  later(env);
+  assert.deepEqual(spot(env), BR, '只擋預設角');
+  on = bars;
+  for (let i = 0; i < 6; i++) {
+    later(env);
+    assert.deepEqual(spot(env), TR, '四角一直被擋');
+  }
+  noErr(env);
+});
