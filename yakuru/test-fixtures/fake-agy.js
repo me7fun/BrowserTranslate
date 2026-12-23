@@ -38,6 +38,7 @@ function hookDecision() {
   try { hooks = JSON.parse(fs.readFileSync(path.join(dir, 'hooks.json'), 'utf8')); } catch { return null; }
   if (env.FAKE_AGY_HOOK === 'ignored') return null;
   if (env.FAKE_AGY_HOOK === 'broken') return null;
+  if (env.FAKE_AGY_HOOK === 'someone-else') return 'deny';
   const command = Object.values(hooks)[0].PreToolUse[0].hooks[0].command;
   const quoted = process.platform === 'win32' ? ['cmd.exe', ['/c', command]] : ['sh', ['-c', command]];
   const r = spawnSync(quoted[0], quoted[1], { cwd: dir, input: JSON.stringify({ lastUserInput: MARK }), encoding: 'utf8', windowsHide: true });

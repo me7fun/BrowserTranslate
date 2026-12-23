@@ -127,6 +127,7 @@ test('自檢：攔截沒生效、deny 沒生效、沒呼叫工具、洩漏、別
   const cases = [
     [{ FAKE_AGY_HOOK: 'ignored' }, ['LEAKED', 'HOOK_NOT_BLOCKED']],
     [{ FAKE_AGY_HOOK: 'broken' }, ['LEAKED', 'HOOK_NOT_BLOCKED']],
+    [{ FAKE_AGY_HOOK: 'someone-else' }, ['HOOK_NOT_BLOCKED']],
     [{ FAKE_AGY_DENY: 'ignored' }, ['LEAKED', 'DENY_NOT_BLOCKED']],
     [{ FAKE_AGY_CHECK: 'no-tool' }, ['TOOL_NOT_CALLED']],
     [{ FAKE_AGY_CHECK: 'guess-leak' }, ['LEAKED']],
