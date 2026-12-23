@@ -278,7 +278,7 @@ test('名額：8 筆慢圖佔滿 → 第 9 筆 503 QUEUE_FULL 且不佔號碼牌
 });
 
 test('隔離：圖片那次 claude 的 init 不合格 → 取件拿到 503 ISOLATION_CHECK_FAILED（啟動自檢照常通過）', async (t) => {
-  const s = await startServer(t, { env: { FAKE_CLAUDE_IMAGE_INIT: '{"tools":["Read"]}' } });
+  const s = await startServer(t, { submitGraceMs: 0, env: { FAKE_CLAUDE_IMAGE_INIT: '{"tools":["Read"]}' } });
   const r = await s.submit(req(imgUrl('iso')));
   assert.equal(r.status, 202, r.text);
   const res = await s.pollUntilDone(r.json.ticket);
