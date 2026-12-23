@@ -18,6 +18,51 @@ const PLAMO_TASKS = Object.freeze(['webpage', 'selection', 'input', 'subtitles']
 // 圖片翻譯（要讀圖）不提供；直播字幕另用 live.engine 選（models.live 仍是 Claude 模型）
 const GOOGLE_MODEL = 'google';
 const GOOGLE_TASKS = Object.freeze(['webpage', 'selection', 'input', 'subtitles', 'write']);
+// 改用別家 AI（plans/yakuru-other-ai.md「設定」）：models.<用途> 仍是「現在實際用的模型」，只有 AI_TASKS 能用 GPT／Gemini。
+// ALLOWED_MODELS 不含這些值（claude.js 靠它擋不是 Claude 的型號）
+const AI_PROVIDERS = Object.freeze(['claude', 'gpt', 'gemini']);
+const AI_TASKS = Object.freeze(['webpage', 'selection', 'input', 'write', 'subtitles']);
+const AI_MODELS = Object.freeze({
+  gpt: Object.freeze(['gpt-luna', 'gpt-astra']),
+  gemini: Object.freeze(['gemini-helium', 'gemini-carbon', 'gemini-neon']),
+});
+const AI_DEFAULT_MODEL = Object.freeze({ gpt: 'gpt-astra', gemini: 'gemini-helium' });
+// 停用的用途在記憶體裡的 models.<用途>：任何引擎都不認得，所以直接讀 models 的程式也送不出去。
+// 檔案上的原值由 preserved 保留；PUT 不收這個值（sanitizePatch）
+const AI_DISABLED_MODEL = 'ai-disabled';
+
+function providerOfModel(v) {
+  if (ALLOWED_MODELS.includes(v)) return 'claude';
+  return Object.keys(AI_MODELS).find((p) => AI_MODELS[p].includes(v)) || null;
+}
+
+// ai 區塊缺少或不合的欄位一律當成沒選（claude）、沒同意
+function aiProviderOf(config) {
+  const p = config && config.ai && config.ai.provider;
+  return AI_PROVIDERS.includes(p) ? p : 'claude';
+}
+function aiAccepted(config, provider) {
+  return provider === 'claude' || !!(config && config.ai && config.ai.accepted && config.ai.accepted[provider] === true);
+}
+
+// 某個用途現在能不能送、送給誰：{ provider, model, disabled, reason }。google／plamo 的 provider 是 null；
+// 停用時 model 是 null，provider 是現在選的 AI，reason 是 'AI_NOT_ACCEPTED'（沒同意）或 'AI_MODEL_MISMATCH'（模型和選的 AI 不合）
+function aiTaskState(config, task) {
+  const model = config && config.models ? config.models[task] : undefined;
+  if (model === GOOGLE_MODEL || model === PLAMO_MODEL) return { provider: null, model, disabled: false, reason: null };
+  const owner = providerOfModel(model);
+  const selected = AI_TASKS.includes(task) ? aiProviderOf(config) : 'claude';
+  if (owner === selected && aiAccepted(config, selected)) return { provider: owner, model, disabled: false, reason: null };
+  return { provider: selected, model: null, disabled: true, reason: aiAccepted(config, selected) ? 'AI_MODEL_MISMATCH' : 'AI_NOT_ACCEPTED' };
+}
+
+// models.<用途> 可以設的值
+function modelChoices(config, task) {
+  const provider = AI_TASKS.includes(task) ? aiProviderOf(config) : 'claude';
+  const own = provider === 'claude' ? ALLOWED_MODELS : aiAccepted(config, provider) ? AI_MODELS[provider] : [];
+  return [...own, ...(PLAMO_TASKS.includes(task) ? [PLAMO_MODEL] : []), ...(GOOGLE_TASKS.includes(task) ? [GOOGLE_MODEL] : [])];
+}
+
 const TARGET_LANGS = Object.freeze(['zh-TW', 'zh-CN', 'en', 'ja', 'ko']);
 const THEMES = Object.freeze(['auto', 'light', 'dark']);
 const DISPLAY_MODES = Object.freeze(['dual', 'translation']);
@@ -209,6 +254,9 @@ function defaultConfig() {
     // 油猴腳本載入器：允不允許 GET /userscript/latest 把磁碟上的新版腳本交給已配對的腳本（預設開；
     // 打開＝信任能拿到通行碼的本機程式在影片頁執行程式）。設定頁不放開關，只能改 config.json 或 PUT /api/settings。
     userscriptAutoUpdate: true,
+    // 用哪個 AI：只能經 createConfigStore 的 switchAi 改（PUT /api/settings 不收）。accepted：使用者按過啟用前的確認框；
+    // saved：各 AI 上次用的模型 { <用途>: <模型> }
+    ai: { provider: 'claude', accepted: { gpt: false, gemini: false }, saved: { claude: {}, gpt: {}, gemini: {} } },
   };
 }
 
@@ -391,6 +439,26 @@ function checkPlamoGlossary(errors, pathStr, list) {
   return out;
 }
 
+// ai 區塊：provider 與 accepted 不合就報錯（載入時換成預設）；saved 裡不合的項目直接丟掉、不報錯
+function checkAi(errors, value) {
+  if (value.ai === undefined) value.ai = defaultConfig().ai;
+  const ai = value.ai;
+  if (!isPlainObject(ai)) {
+    errors.push({ path: 'ai', message: '必須是物件' });
+    return;
+  }
+  checkEnum(errors, 'ai.provider', ai.provider, AI_PROVIDERS);
+  if (!isPlainObject(ai.accepted)) errors.push({ path: 'ai.accepted', message: '必須是物件' });
+  else for (const p of Object.keys(AI_MODELS)) checkBool(errors, `ai.accepted.${p}`, ai.accepted[p]);
+  const saved = isPlainObject(ai.saved) ? ai.saved : {};
+  ai.saved = {};
+  for (const p of AI_PROVIDERS) {
+    const from = isPlainObject(saved[p]) ? saved[p] : {};
+    ai.saved[p] = {};
+    for (const task of AI_TASKS) if (providerOfModel(from[task]) === p) ai.saved[p][task] = from[task];
+  }
+}
+
 // 驗證完整設定（含 claude 區塊）。回傳 { errors, value }，value 為正規化後的設定。
 function validateSettings(input) {
   const errors = [];
@@ -407,6 +475,8 @@ function validateSettings(input) {
   checkBool(errors, 'ticketMode', value.ticketMode);
   checkBool(errors, 'userscriptAutoUpdate', value.userscriptAutoUpdate);
 
+  checkAi(errors, value); // 要在 models 之前：載入時的替代值看修好的 ai
+
   for (const group of ['timeouts', 'models']) {
     if (!isPlainObject(value[group])) {
       errors.push({ path: group, message: '必須是物件' });
@@ -415,7 +485,7 @@ function validateSettings(input) {
     for (const task of TASKS) {
       const p = `${group}.${task}`;
       if (group === 'timeouts') checkInt(errors, p, value[group][task], 1, 3600);
-      else checkEnum(errors, p, value[group][task], [...ALLOWED_MODELS, ...(PLAMO_TASKS.includes(task) ? [PLAMO_MODEL] : []), ...(GOOGLE_TASKS.includes(task) ? [GOOGLE_MODEL] : [])]);
+      else if (!(AI_TASKS.includes(task) && value[group][task] === AI_DISABLED_MODEL)) checkEnum(errors, p, value[group][task], modelChoices(value, task));
     }
   }
 
@@ -588,6 +658,7 @@ function sanitizePatch(input) {
   }
   const template = toPublicSettings(defaultConfig());
   delete template.token;
+  delete template.ai; // 換 AI 與同意只能經 switchAi
   const errors = [];
 
   function walk(obj, tmpl, prefix) {
@@ -615,6 +686,11 @@ function sanitizePatch(input) {
   }
 
   const patch = walk(input, template, '');
+  if (patch.models) {
+    for (const task of AI_TASKS) {
+      if (patch.models[task] === AI_DISABLED_MODEL) errors.push({ path: `models.${task}`, message: '不認得的模型' });
+    }
+  }
   return { errors, patch: errors.length ? null : patch };
 }
 
@@ -778,7 +854,14 @@ function settleConfig(parsed, configPath) {
       const cur = getAt(merged, keys).value;
       let next;
       let fallback;
-      if (isListKey(p)) {
+      const aiTask = keys[0] === 'models' && AI_TASKS.includes(keys[1]) ? keys[1] : null;
+      const provider = aiProviderOf(merged);
+      // 選了別家 AI：回到同一家的預設，沒同意就停用。選 claude 卻是別家的模型（手改或 ai 壞掉）：停用，不改送 Claude
+      if (aiTask && (provider !== 'claude' || AI_MODELS.gpt.includes(cur) || AI_MODELS.gemini.includes(cur))) {
+        const usable = provider !== 'claude' && aiAccepted(merged, provider);
+        next = usable ? AI_DEFAULT_MODEL[provider] : AI_DISABLED_MODEL;
+        fallback = usable ? 'ai-default' : 'ai-disabled';
+      } else if (isListKey(p)) {
         next = keepValidItems(p, cur);
         fallback = 'items';
         // 已經是只留合格項目的結果還是不合（不該發生）→ 預設值
@@ -826,7 +909,9 @@ function settleUiLang(config, parsed) {
 function describeFallback(w) {
   const how = w.fallback === 'conservative' ? '退到保守值（關掉／不用快捷鍵）'
     : w.fallback === 'default+conservative' ? '整塊改用預設值，其中的開關已關閉（退到保守值）'
-      : w.fallback === 'items' ? '只丟掉清單裡不合的項目、其餘照用' : '改用預設值';
+      : w.fallback === 'items' ? '只丟掉清單裡不合的項目、其餘照用'
+        : w.fallback === 'ai-default' ? '改用目前所選 AI 的預設模型'
+          : w.fallback === 'ai-disabled' ? '停用這個用途（不送給任何 AI）' : '改用預設值';
   return `${w.path} 不正確（${w.message}），這次${how}；檔案裡的原值不會被改掉`;
 }
 
@@ -915,7 +1000,7 @@ function createConfigStore(configPath, initialConfig, { fsp = fs.promises, prese
 
   // 排隊執行一筆更新：輪到自己時才用 getPatch(目前設定) 取得 patch，再「合併→驗證→寫→換」。
   // patch 應已經過 sanitizePatch 或伺服器層的白名單；這裡再次保護 token／claude
-  function enqueue(getPatch) {
+  function enqueue(getPatch, { allowAi = false } = {}) {
     const run = async () => {
       const base = current; // 排到自己時才讀最新設定
       const patch = getPatch(base);
@@ -923,6 +1008,7 @@ function createConfigStore(configPath, initialConfig, { fsp = fs.promises, prese
       const safePatch = clone(patch);
       delete safePatch.token;
       delete safePatch.claude;
+      if (!allowAi) delete safePatch.ai;
       if (isPlainObject(safePatch.live)) for (const k of LIVE_LOCAL_KEYS) delete safePatch.live[k];
       const merged = deepMerge(base, safePatch);
       merged.token = base.token;
@@ -991,7 +1077,35 @@ function createConfigStore(configPath, initialConfig, { fsp = fs.promises, prese
     });
   }
 
-  return { get, update, mutate, path: configPath };
+  // 換 AI（同一次寫檔）：五個用途現在的模型記進 saved[舊 AI]，換上 saved[新 AI]（沒存過用預設）；google／plamo 的用途不動。
+  // gpt／gemini 沒同意過要帶 accept: true，否則丟 ConfigError、什麼都不改。回傳同 update
+  function switchAi(provider, { accept } = {}) {
+    return enqueue((base) => {
+      const fail = (p, message) => { throw new ConfigError('設定值不正確', [{ path: p, message }]); };
+      if (!AI_PROVIDERS.includes(provider)) fail('ai.provider', `必須是下列其中之一：${AI_PROVIDERS.join('、')}`);
+      if (accept !== true && !aiAccepted(base, provider)) fail(`ai.accepted.${provider}`, '要先同意才能使用這個 AI');
+      const prev = aiProviderOf(base);
+      const saved = clone(base.ai.saved);
+      // 停用中的用途：檔案上的原選擇記回它那一家，之後同意或換回去時還在
+      for (const x of preserved) {
+        const [group, task] = x.keys;
+        const owner = providerOfModel(x.value);
+        if (group === 'models' && base.models[task] === AI_DISABLED_MODEL && owner) saved[owner][task] = x.value;
+      }
+      const models = {};
+      for (const task of AI_TASKS) {
+        const cur = base.models[task];
+        if (cur === GOOGLE_MODEL || cur === PLAMO_MODEL) continue;
+        if (providerOfModel(cur) === prev) saved[prev][task] = cur;
+        models[task] = saved[provider][task] || (provider === 'claude' ? defaultConfig().models[task] : AI_DEFAULT_MODEL[provider]);
+      }
+      const ai = { provider, saved };
+      if (provider !== 'claude') ai.accepted = { [provider]: true };
+      return { ai, models };
+    }, { allowAi: true });
+  }
+
+  return { get, update, mutate, switchAi, path: configPath };
 }
 
 module.exports = {
@@ -1000,6 +1114,13 @@ module.exports = {
   PLAMO_TASKS,
   GOOGLE_MODEL,
   GOOGLE_TASKS,
+  AI_PROVIDERS,
+  AI_TASKS,
+  AI_MODELS,
+  AI_DEFAULT_MODEL,
+  AI_DISABLED_MODEL,
+  providerOfModel,
+  aiTaskState,
   TARGET_LANGS,
   THEMES,
   DISPLAY_MODES,
