@@ -6,6 +6,7 @@
 - [image-translation-claude-not-local-ocr](/decisions/image-translation-claude-not-local-ocr.md) — 非漫畫圖片（商業網站圖等）預設用 Claude 讀圖：本機 OCR＋Google／PLaMo 快但會把圖示當字、併掉並排按鈕、擦不乾淨描邊字，試驗不合格；使用者選了「本機」是例外，照樣在本機翻、品質沒有保證；附重新評估的條件
 - [input-panel-security-boundary](/decisions/input-panel-security-boundary.md) — 寫作面板用 closed Shadow DOM 並擋掉事件外傳，但比腳本更早註冊的網頁監聽仍讀得到按鍵，這個限制已接受；另外定下「網頁文字不可信、結果不自動送出、不寫快取歷史」的邊界。
 - [live-speech-pipeline](/decisions/live-speech-pipeline.md) — 從播放器抓聲音，經本機 faster-whisper（GPU）辨識、常駐的 claude 翻譯後疊成字幕；切段用 Whisper 內建 VAD，「邊講邊出字」預設開，Whisper 輸出簡體時只重轉「判成中文且含簡體專用字」的段；其他影片網站共用的通用介面怎麼挑影片、何時停。
+- [long-image-split](/decisions/long-image-split.md) — 高度超過 4096 的圖切成最高 2576 的橫段分別讀、合併後整張畫一次，4096 以內不切；先找空白帶切，找不到才重疊硬切、重複的字整群留一段；難看多半是畫圖造成，切段修不好。
 - [long-paragraph-sentence-split](/decisions/long-paragraph-sentence-split.md) — 長段落在句尾（。！？；：）切小段、只在節點邊界切，公式樣符號還沒原樣搬時比逐節點翻慢約 3 倍但譯文通順，真 PLaMo 27 段有 16 段不用退回逐節點；提高併句上限與跳過舊格式都試過不採用；各句段各自持有搬動紀錄；本機模型逾時後改送法、不原樣重送。
 - [managed-components-install](/decisions/managed-components-install.md) — 元件一律用官方免安裝壓縮包安裝到自己的資料夾（不寫登錄、不加 PATH），pip 要加 --no-cache-dir，暫存與備份用專用名稱，暖機放在提交之後，非官方來源要先問使用者並標明；清單改版後，已經裝好的不會自動更新。
 - [manga-local-inpaint](/decisions/manga-local-inpaint.md) — 漫畫本機擦字比過現行 OpenCV 補、LaMa、LaMa 的 512 ONNX 版、manga-image-translator 的漫畫版權重，用漫畫版權重（模型卡寫 MIT、作者另說 Apache-2.0）載進 repo 內建的 LaMa 官方網路定義（輸出逐像素一致），不用 GPL 程式、不下載第三方打包檔；補邊到 8 的倍數不拉伸、遮罩只蓋筆畫、單色底與對話框裡的字直接填色；附模型授權分程式、權重、訓練資料三層查的做法與事實、比對組前處理、量法的坑與驗收停損。
