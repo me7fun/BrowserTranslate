@@ -9,9 +9,42 @@ const RETRY_MARKER = '【上一次的回覆無法使用】';
 const argv = process.argv.slice(2);
 const env = process.env;
 
+// 帶金鑰時回什麼（實測的外殼，plans/yakuru-api-credit.md）：FAKE_CLAUDE_KEY_RESULT（或 …_FILE 指的檔）有設才開啟；'ok'＝照常回覆；紀錄只寫布林值
+const HAS_KEY = Boolean(env.ANTHROPIC_API_KEY);
+const KEY_SCENARIO = env.FAKE_CLAUDE_KEY_RESULT !== undefined || env.FAKE_CLAUDE_KEY_RESULT_FILE !== undefined;
+const KEY_ERRORS = {
+  exhausted: { result: 'Credit balance is too low', api_error_status: 400, api_error_type: 'invalid_request_error' },
+  'spend-limit': { result: 'API Error: 400 You have reached your specified API usage limits. QZCLITEXT', api_error_status: 400, api_error_type: 'invalid_request_error' },
+  auth: { result: 'Failed to authenticate. API Error: 401 QZCLITEXT', api_error_status: 401, api_error_type: 'authentication_error' },
+  billing: { result: 'API Error: 402 QZCLITEXT', api_error_status: 402, api_error_type: 'billing_error' },
+  permission: { result: 'API Error: 403 QZCLITEXT', api_error_status: 403, api_error_type: 'permission_error' },
+  'rate-limit': { result: 'API Error: 429 QZCLITEXT', api_error_status: 429, api_error_type: 'rate_limit_error' },
+  overloaded: { result: 'API Error: 529 QZCLITEXT', api_error_status: 529, api_error_type: 'overloaded_error' },
+  connection: { result: 'API Error: Connection error. QZCLITEXT', api_error_status: null, api_error: 'connection_failed' },
+};
+
 function logLaunch(extra) {
   if (!env.FAKE_CLAUDE_LOG) return;
-  fs.appendFileSync(env.FAKE_CLAUDE_LOG, JSON.stringify({ pid: process.pid, argv, ...extra }) + '\n');
+  fs.appendFileSync(env.FAKE_CLAUDE_LOG, JSON.stringify({ pid: process.pid, argv, ...extra, ...(KEY_SCENARIO ? { apiKey: HAS_KEY } : {}) }) + '\n');
+}
+
+function keyError() {
+  if (!HAS_KEY || !KEY_SCENARIO) return null;
+  const file = env.FAKE_CLAUDE_KEY_RESULT_FILE;
+  const name = file && fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim() : (env.FAKE_CLAUDE_KEY_RESULT || 'ok');
+  return KEY_ERRORS[name] || null;
+}
+
+function emitKeyError(fields, { streaming, init }) {
+  const cost = Number(env.FAKE_CLAUDE_KEY_ERROR_COST || 0);
+  const last = envelope({ is_error: true, ...fields, total_cost_usd: cost });
+  if (!streaming) process.stdout.write(last);
+  else {
+    if (init) process.stdout.write(`${JSON.stringify(init)}\n`);
+    process.stdout.write(`${JSON.stringify({ type: 'assistant', message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: fields.result }] },
+      error: fields.result === KEY_ERRORS.exhausted.result ? 'billing_error' : 'unknown' })}\n${last}\n`);
+  }
+  process.exitCode = 1;
 }
 
 function hangForever() {
@@ -46,7 +79,7 @@ async function waitForFile(file) {
 function envelope(fields) {
   return JSON.stringify({
     type: 'result', subtype: 'success', is_error: false, duration_ms: 12, num_turns: 1,
-    result: '', session_id: 'fake-session', total_cost_usd: 0,
+    result: '', session_id: 'fake-session', total_cost_usd: Number(env.FAKE_CLAUDE_COST || 0),
     usage: { input_tokens: 10, output_tokens: 5 }, ...fields,
   });
 }
@@ -114,6 +147,8 @@ function isWorkTitleRequest(prompt) {
 async function workTitleMain(prompt) {
   logLaunch({ kind: 'work-title', prompt, thinkingTokens: env.MAX_THINKING_TOKENS === undefined ? null : env.MAX_THINKING_TOKENS });
   if (notLoggedIn()) { process.stdout.write(notLoggedInEnvelope()); process.exitCode = 1; return; }
+  const keyFailure = keyError();
+  if (keyFailure) { emitKeyError(keyFailure, { streaming: false }); return; }
   if (env.FAKE_CLAUDE_TITLE_HOLD_FILE) await waitForFile(env.FAKE_CLAUDE_TITLE_HOLD_FILE);
   process.stdout.write(envelope({ result: JSON.stringify({ work: env.FAKE_CLAUDE_WORK || null }) }));
 }
@@ -129,6 +164,8 @@ async function searchMain() {
   const spec = env.FAKE_CLAUDE_SEARCH_INIT || '{}';
   if (spec !== 'none') out({ ...init, ...JSON.parse(spec) });
   if (notLoggedIn()) { out(notLoggedInAssistant()); out(notLoggedInEnvelope()); process.exitCode = 1; return; }
+  const keyFailure = keyError();
+  if (keyFailure) { emitKeyError(keyFailure, { streaming: true }); return; }
   if (env.FAKE_CLAUDE_SEARCH_HOLD_FILE) await waitForFile(env.FAKE_CLAUDE_SEARCH_HOLD_FILE);
   const uses = Number(env.FAKE_CLAUDE_SEARCH_USES || 1);
   for (let i = 1; i <= uses; i++) {
@@ -136,7 +173,7 @@ async function searchMain() {
   }
   if (env.FAKE_CLAUDE_SEARCH_HANG === '1') { hangForever(); return; }
   const bad = env.FAKE_CLAUDE_SEARCH_BAD_ONCE === '1' && !prompt.includes(RETRY_MARKER);
-  out(envelope({ total_cost_usd: 0.02, result: bad ? '不是 JSON' : (env.FAKE_CLAUDE_SEARCH_RESULT || '{"entries":[["MJ","MJ"],["Happy","哈皮"]]}') }));
+  out(envelope({ total_cost_usd: Number(env.FAKE_CLAUDE_COST || 0.02), result: bad ? '不是 JSON' : (env.FAKE_CLAUDE_SEARCH_RESULT || '{"entries":[["MJ","MJ"],["Happy","哈皮"]]}') }));
 }
 
 function glossaryMode() {
@@ -163,7 +200,7 @@ function authMode() {
   }
   return env.FAKE_CLAUDE_AUTH || 'ok';
 }
-const notLoggedIn = () => authMode() === 'not-logged-in';
+const notLoggedIn = () => !HAS_KEY && authMode() === 'not-logged-in';
 const NOT_LOGGED_IN_RESULT = 'Not logged in · Please run /login';
 function notLoggedInEnvelope() {
   return envelope({ is_error: true, subtype: 'success', result: NOT_LOGGED_IN_RESULT, api_error_status: null, terminal_reason: 'api_error',
@@ -180,7 +217,9 @@ function authStatusMain() {
   if (mode === 'hang') { hangForever(); return; }
   if (mode === 'unknown') { process.stdout.write('error: unknown command auth\n'); process.exit(1); }
   const loggedIn = mode !== 'not-logged-in';
-  process.stdout.write(JSON.stringify({ loggedIn, authMethod: loggedIn ? 'claude.ai' : 'none', apiProvider: 'firstParty' }, null, 2) + '\n');
+  const [subscriptionType, planTier] = (env.FAKE_CLAUDE_PLAN || '').split(':');
+  const plan = loggedIn && subscriptionType ? { subscriptionType, ...(planTier ? { planTier } : {}) } : {};
+  process.stdout.write(JSON.stringify({ loggedIn, authMethod: loggedIn ? 'claude.ai' : 'none', apiProvider: 'firstParty', ...plan }, null, 2) + '\n');
   process.exit(loggedIn ? 0 : 1);
 }
 
@@ -281,6 +320,12 @@ async function main() {
 
   if (env.FAKE_CLAUDE_HOLD_FILE) await waitForFile(env.FAKE_CLAUDE_HOLD_FILE);
   if (env.FAKE_CLAUDE_DELAY_MS) await sleep(Number(env.FAKE_CLAUDE_DELAY_MS));
+  const keyFailure = keyError();
+  if (keyFailure) {
+    emitKeyError(keyFailure, { streaming, init: { type: 'system', subtype: 'init', cwd: process.cwd(), session_id: 'fake-session',
+      tools: [], mcp_servers: [], model: argValue('--model'), permissionMode: 'dontAsk', apiKeySource: 'ANTHROPIC_API_KEY' } });
+    return;
+  }
 
   const isRetry = prompt.includes(RETRY_MARKER);
   const useStructured = argv.includes('--json-schema');
@@ -510,6 +555,12 @@ async function imageMain() {
   }
   if (env.FAKE_CLAUDE_HOLD_FILE) await waitForFile(env.FAKE_CLAUDE_HOLD_FILE);
   if (env.FAKE_CLAUDE_DELAY_MS) await sleep(Number(env.FAKE_CLAUDE_DELAY_MS));
+  const keyFailure = keyError();
+  if (keyFailure) {
+    emitKeyError(keyFailure, { streaming: true });
+    await stdinEnded;
+    process.exit(1);
+  }
 
   const w = Number((prompt.match(/width=(\d+)/) || [])[1] || 100);
   const h = Number((prompt.match(/height=(\d+)/) || [])[1] || 100);
@@ -590,6 +641,11 @@ async function residentMain(reader, firstLine) {
     if (text.includes('QZCRASH')) { process.stderr.write('fake: crashed\n'); process.exit(1); }
     if (env.FAKE_CLAUDE_LIVE_HOLD_FILE) await waitForFile(env.FAKE_CLAUDE_LIVE_HOLD_FILE);
     if (env.FAKE_CLAUDE_DELAY_MS) await sleep(Number(env.FAKE_CLAUDE_DELAY_MS));
+    const keyFailure = keyError();
+    if (keyFailure) {
+      emitKeyError(keyFailure, { streaming: true });
+      continue;
+    }
     let result;
     if (text.includes('QZBADJSON')) result = `${text} 不是 JSON`;
     else if (text.includes('QZSCHEMA')) result = JSON.stringify({ dst: `譯:${text}`, note: text });
@@ -598,7 +654,7 @@ async function residentMain(reader, firstLine) {
     else result = JSON.stringify({ dst: `譯:${text}` });
     out(JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: result }] } }));
     const tokens = Number(env.FAKE_CLAUDE_LIVE_TOKENS || 10) + Number(env.FAKE_CLAUDE_LIVE_TOKENS_STEP || 0) * (n - 1);
-    out(envelope({ result, num_turns: n, usage: { input_tokens: tokens, output_tokens: 5 } }));
+    out(envelope({ result, num_turns: n, total_cost_usd: Number(env.FAKE_CLAUDE_COST || 0) * n, usage: { input_tokens: tokens, output_tokens: 5 } }));
   }
   logLaunch({ kind: 'live-eof' });
   process.exit(0);

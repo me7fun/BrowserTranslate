@@ -10,6 +10,9 @@ CLAUDE.local.md
 # Yakuru：通行碼與翻譯快取只留本機
 yakuru/config.json
 yakuru/config.json.*.tmp
+# Yakuru：API 額度的金鑰密文與用量（plans/yakuru-api-credit.md）
+yakuru/claude-credit.json
+yakuru/claude-credit.json.*.tmp
 yakuru/cache/
 
 # 真的字幕檔不進 git；只允許自己寫的測試樣本
