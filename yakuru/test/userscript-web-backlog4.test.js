@@ -779,8 +779,8 @@ const wrapKids = (h) => [' (', h('span', { id: 'ja', title: 'Japanese-language t
   h('span', { id: 'q1' }, "'"), h('span', { id: 'gl' }, "grandmother's old days"), h('span', { id: 'q2' }, "'"), ')'];
 const flatPara = (kids = wrapKids, attrs = {}, tag = 'span', around = []) => (h) => h('p', { id: 'p' }, 'The oldest known brand is ', h('span', { id: 'bm' }, h('i', { lang: 'ja-Latn' }, 'Baba Mukashi')),
   ...around, h(tag, { id: 'w', title: 'gloss', ...attrs }, ...kids(h)), '. It was served to the shogun.');
-const FLAT_SRC = `The oldest known brand is ${M(1, 'Baba Mukashi')} (${M(2, '祖母昔')}; ${M(3, 'lit.')} ${M(4, "'")}${M(5, "grandmother's old days")}${M(6, "'")}). It was served to the shogun.`;
-const FLAT_OUT = `最早（${M(3, '字面意思')}${M(4, "'")}${M(5, '祖母的往昔')}${M(6, "'")}；${M(2, '祖母昔')}）的品牌是${M(1, '婆婆昔日')}。曾獻給將軍。`;
+const FLAT_SRC = `The oldest known brand is ${M(1, 'Baba Mukashi')} (${M(2, '祖母昔')}; ${M(3, 'lit.')} '${M(4, "grandmother's old days")}'). It was served to the shogun.`;
+const FLAT_OUT = `最早（${M(3, '字面意思')}'${M(4, '祖母的往昔')}'；${M(2, '祖母昔')}）的品牌是${M(1, '婆婆昔日')}。曾獻給將軍。`;
 const FLAT_TEXT = "最早（字面意思'祖母的往昔'；祖母昔）的品牌是婆婆昔日。曾獻給將軍。";
 const FLAT_IN = "（字面意思'祖母的往昔'；祖母昔）";
 const flatAns = (out) => (it) => (it.units ? { id: it.id, text: typeof out === 'function' ? out(it) : out, inline: true } : good(it));
@@ -805,7 +805,7 @@ for (const model of ['plamo', 'google']) {
     const o = await flatEnv(undefined, { model });
     const { env, p, w, kids, inner } = o;
     const { id, ...item } = sentItems(env)[0];
-    assert.deepEqual(item, { text: FLAT_SRC, units: 6, asIs: [4, 6] });
+    assert.deepEqual(item, { text: FLAT_SRC, units: 4 });
     assert.equal(sentItems(env).length, 1);
     const check = () => {
       assert.equal(p.textContent, FLAT_TEXT);
@@ -815,6 +815,7 @@ for (const model of ['plamo', 'google']) {
       const a = byId(env, 'lit');
       assert.deepEqual([a.parentNode, a.getAttribute('href'), a.textContent, inner.includes(a)], [w, '/lit', '字面意思', true]);
       assert.deepEqual([w.parentNode, w.getAttribute('title')], [p, 'gloss']);
+      for (const q of ['q1', 'q2']) assert.deepEqual([byId(env, q).parentNode, byId(env, q).textContent], [w, '']);
     };
     check();
     await flatRestored(o);
@@ -828,9 +829,9 @@ for (const model of ['plamo', 'google']) {
 }
 
 test('外包一層：只有外包層裡面要搬、只有外面要搬、都不用搬 → 都寫對；還原相同', async () => {
-  const IN = `（${M(2, '祖母昔')}；${M(3, '字面')}${M(4, "'")}${M(5, '往昔')}${M(6, "'")}）`;
+  const IN = `（${M(2, '祖母昔')}；${M(3, '字面')}'${M(4, '往昔')}'）`;
   for (const [out, text] of [
-    [`最早的是${M(1, '婆婆')}（${M(5, '往昔')}${M(4, "'")}${M(6, "'")}；${M(3, '字面')}${M(2, '祖母昔')}）。獻給將軍。`, "最早的是婆婆（往昔''；字面祖母昔）。獻給將軍。"],
+    [`最早的是${M(1, '婆婆')}（'${M(4, '往昔')}'；${M(3, '字面')}${M(2, '祖母昔')}）。獻給將軍。`, "最早的是婆婆（'往昔'；字面祖母昔）。獻給將軍。"],
     [`${IN}最早的是${M(1, '婆婆')}。獻給將軍。`, "（祖母昔；字面'往昔'）最早的是婆婆。獻給將軍。"],
     [`最早的是${M(1, '婆婆')}${IN}。獻給將軍。`, "最早的是婆婆（祖母昔；字面'往昔'）。獻給將軍。"],
   ]) {
@@ -846,7 +847,7 @@ test('外包一層：單位在譯文裡不相連（中間夾了外層的單位�
   const o = await flatEnv(undefined, { out: FLAT_OUT.replace(M(1, '婆婆昔日'), '').replace('；', `；${M(1, '婆婆昔日')}`) });
   const { env, p, w, kids, inner } = o;
   assert.deepEqual(whys(env), ['plan']);
-  assert.deepEqual(sentItems(env).map((it) => [it.units, it.marks > 1]), [[6, false], [undefined, true]]);
+  assert.deepEqual(sentItems(env).map((it) => [it.units, it.marks > 1]), [[4, false], [undefined, true]]);
   assert.deepEqual([[...p.childNodes], [...w.childNodes]], [kids, inner]);
   assert.deepEqual(hasEn(env, 'p'), []);
   await flatRestored(o);
@@ -901,6 +902,67 @@ for (const [what, [kids, attrs, tag]] of Object.entries(NOT_FLAT)) {
     }
   });
 }
+
+const Q = (h, id, text, attrs = {}) => h('span', { id, ...attrs }, text);
+const sentText = (inner) => `The oldest known brand is ${M(1, 'Baba Mukashi')}${inner}. It was served to the shogun.`;
+const gloss = (h, a = {}) => ['(', L(h, 'l1', 'first page'), '; ', Q(h, 'q1', "'", a), Q(h, 'gl', 'old days'), Q(h, 'q2', "'", a), ')'];
+const zi = (s) => s.replace(/[A-Za-z]+/g, '字');
+const GLOSS_UNITS = `(${M(2, 'first page')}; ${M(3, "'")}${M(4, 'old days')}${M(5, "'")})`;
+const LONG_LINK = 'long link text '.repeat(15).trim();
+const QUOTES = {
+  '引號加一個太長不能合併的連結（剩一個真單位）': [(h) => [Q(h, 'q1', '“'), L(h, 'l1', LONG_LINK), Q(h, 'q2', '”')], `“${M(2, LONG_LINK)}”`, ['q1', 'q2'], undefined, ['plamo']],
+  引號外面再包一層: [(h) => ['(', L(h, 'l1', 'first page'), h('span', { id: 'q1' }, h('i', {}, ' – ')), L(h, 'l2', 'second page'), ')'], `(${M(2, 'first page')} – ${M(3, 'second page')})`, ['q1']],
+  '註腳有數字、連結只有標點：仍是單位': [(h) => [L(h, 'l1', 'first page'), Q(h, 'q1', "'"), Q(h, 'n', '[23]'), L(h, 'dot', '…'), Q(h, 'q2', "'")], `${M(2, 'first page')}'${M(3, '[23]')}${M(4, '…')}'`, ['q1', 'q2'], [3, 4]],
+  '裡面含連結、按鈕角色的標點：仍是單位': [(h) => [L(h, 'l1', 'first page'), h('span', {}, L(h, 'dot', '…')), Q(h, 'b', '+', { role: 'button' }), L(h, 'l2', 'second page')], `${M(2, 'first page')}${M(3, '…')}${M(4, '+')}${M(5, 'second page')}`, [], [3, 4]],
+  '夾在中間的符號': [(h) => [L(h, 'l1', 'first page'), Q(h, 'q1', '+'), L(h, 'l2', 'second page')], `${M(2, 'first page')}+${M(3, 'second page')}`, ['q1']],
+  '兩端的符號：仍是單位': [(h) => [Q(h, 'star', '★'), L(h, 'l1', 'first page'), ' and ', L(h, 'l2', 'second page')], `${M(2, '★')}${M(3, 'first page')} and ${M(4, 'second page')}`, [], [2]],
+  '引號外側還有字：那一端的引號仍是單位': [(h) => ['(', Q(h, 'q1', "'"), ' see ', L(h, 'l1', 'first page'), ' and ', L(h, 'l2', 'second page'), Q(h, 'q2', "'"), ')'], `(${M(2, "'")} see ${M(3, 'first page')} and ${M(4, 'second page')}')`, ['q2'], [2]],
+  '引號有框：仍是單位': [(h) => gloss(h, { css: { paddingLeft: '4px' } }), GLOSS_UNITS, [], [3, 5]],
+  '引號有偽元素：仍是單位': [(h) => gloss(h, { pseudo: { '::before': '"x"' } }), GLOSS_UNITS, [], [3, 5]],
+};
+for (const [what, [kids, want, gone, asIs, models = ['plamo', 'google']]] of Object.entries(QUOTES)) {
+  test(`外包一層裡只有標點的元素：${what}`, async () => {
+    for (const model of models) {
+      const o = await flatEnv(flatPara(kids), { model, out: (it) => zi(it.text) });
+      const [{ text, asIs: as }] = sentItems(o.env);
+      assert.deepEqual([text, as], [sentText(want), asIs], model);
+      assert.equal(sentItems(o.env).length, 1);
+      for (const id of gone) assert.deepEqual([byId(o.env, id).parentNode, byId(o.env, id).textContent], [o.w, '']);
+      assert.equal(o.w.textContent.replace(/\s+/g, ''), zi(want).replace(/⟦\/?\d+⟧|\s+/g, ''));
+      await flatRestored(o);
+    }
+  });
+}
+
+test('外包一層裡只有標點的元素：小元素全是標點、字都在直屬文字裡（沒有真單位）→ 照舊 nested', async () => {
+  const o = await flatEnv(flatPara((h) => [Q(h, 'q1', '“'), LONG_LINK, Q(h, 'q2', '”')]));
+  assert.deepEqual(skips(o.env), [{ nested: 1 }]);
+  assert.ok(sentItems(o.env).every((it) => !it.units));
+  await flatRestored(o);
+});
+
+test('外包一層：引號跟著譯文換到兩端時，引號和外側的括號一起收回外包層；外層自己的引號不收', async () => {
+  const linked = (h) => ['(', L(h, 'l1', 'first page'), '; ', Q(h, 'q1', "'"), L(h, 'l2', 'old days'), Q(h, 'q2', "'"), ')'];
+  for (const [kids, out, want] of [
+    [linked, `見（'${M(3, '往昔')}'；${M(2, '甲')}）${M(1, '婆婆')}。`, "（'往昔'；甲）"],
+    [(h) => ['(', Q(h, 'q1', '“'), L(h, 'l2', 'old days'), Q(h, 'q2', '”'), '; ', L(h, 'l1', 'first page'), ')'], `見（${M(3, '甲')}；“${M(2, '往昔')}”）${M(1, '婆婆')}。`, '（甲；“往昔”）'],
+    [linked, `見“（${M(2, '甲')}；'${M(3, '往昔')}'）”${M(1, '婆婆')}。`, "（甲；'往昔'）"],
+  ]) {
+    const o = await flatEnv(flatPara(kids), { out });
+    assert.equal(o.w.textContent, want);
+    assert.equal(o.p.textContent, out.replace(/⟦\/?\d+⟧/g, ''));
+    await flatRestored(o);
+  }
+});
+
+test('對照：引號元素直接在段落底下 → 照舊各當一個單位', async () => {
+  for (const model of ['plamo', 'google']) {
+    const env = makeEnv({ gmStore: paired(), page: page((h) => h('p', { id: 'p' }, 'It means ', Q(h, 'q1', "'"), L(h, 'l1', 'first page'), Q(h, 'q2', "'"), ' and ', L(h, 'l2', 'second page'), '.')) });
+    await trigger(env, MODEL(model));
+    const [{ text, asIs }] = sentItems(env);
+    assert.deepEqual([text, asIs], [`It means ${M(1, "'")}${M(2, 'first page')}${M(3, "'")} and ${M(4, 'second page')}.`, [1, 3]]);
+  }
+});
 
 test('對照：同樣的外包層沒有那些條件時會攤平', async () => {
   for (const attrs of [{}, { lang: 'fr', css: { fontStyle: 'italic' } }, { css: { borderBottomWidth: '1px', borderBottomStyle: 'none', backgroundColor: 'rgba(0, 0, 0, 0)' } }]) {

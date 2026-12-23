@@ -14773,6 +14773,7 @@ const WEB_NEST_VISUAL = new Set(['BR', 'RUBY', 'RT', 'RP', 'IMG', 'SVG', 'PICTUR
 const WEB_FLAT_NO_WRAP = new Set(['A', 'BUTTON', 'SUMMARY', 'LABEL', 'SLOT', 'SUP', 'SUB']);
 const WEB_FLAT_OPEN = '[\\p{Ps}\\p{Pi}"\'＂＇]';
 const WEB_FLAT_CLOSE = '[\\p{Pe}\\p{Pf}"\'＂＇]';
+const WEB_FLAT_ROUND = '(?![()（）［］\\[\\]])';
 
 const WEB_SKIP_MEDIA = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'MATH', 'CANVAS', 'IFRAME', 'OBJECT', 'EMBED', 'AUDIO', 'VIDEO']);
 const WEB_NO_RENDER = new Set(['STYLE', 'SCRIPT', 'LINK', 'META', 'TEMPLATE', 'NOSCRIPT']);
@@ -16104,7 +16105,7 @@ function startWebpage(diag, loaderHost, live) {
     return { ok: true, box: el, kids, a, b, free, els, kinds, hosts, unitOf, ...gaps, wraps, tn: P.tn.map((t) => t.node), formula };
   }
 
-  // 外包一層（plans/yakuru-web-backlog4.md 批 4）：u 的子元素各自當單位送，寫回時留在 u 裡。安全方向：有疑義就回 null（照舊 nested）。不處理：外包兩層以上、兩端有字母數字或符號、單位在譯文裡不相連；外包層的字被譯文搬到兩端之外時，會寫在外包層外面（少了它的樣式）
+  // 外包一層（plans/yakuru-web-backlog4.md 批 4）：u 的子元素各自當單位送，寫回時留在 u 裡。安全方向：有疑義就回 null（照舊 nested）。不處理：外包兩層以上、兩端有字母數字或符號、單位在譯文裡不相連；外包層的字被譯文搬到兩端之外時，會寫在外包層外面（少了它的樣式）。裡面只有標點的元素不當單位，字當一般文字送、寫回時清空留在原位；會看得出空殼的、讓兩端不再只有標點的，照舊當單位
   function flatWrap(P, u, list) {
     const wm = webEngine();
     if ((wm !== 'google' && wm !== 'plamo') || (!P.piece && P.tn.length > WEB_MARK_MAX)) return null;
@@ -16139,20 +16140,57 @@ function startWebpage(diag, loaderHost, live) {
     const b = kids.length - 1;
     const gaps = inlineGaps(slots, 0, b);
     if (!gaps) return null;
+    const marks = new Map([...unitAt].filter(([k, sub]) => sub.length === 1 && markOnly(kids[k])).map(([k, sub]) => [k, sub[0]]));
+    const real = [...unitAt.keys()].filter((k) => !marks.has(k));
+    if (!real.length) return null;
+    const side = (on) => [...free, ...marks].filter(([k]) => on(k)).sort((m, n) => m[0] - n[0]).map(([, i]) => P.tn[i].text).join('');
+    const plain = (s) => /^[\p{P}\s]*$/u.test(s);
+    const before = (k) => k < real[0];
+    const after = (k) => k > real[real.length - 1];
+    for (const on of [before, after]) if (!plain(side(on))) for (const k of [...marks.keys()].filter(on)) marks.delete(k);
     const units = [];
     for (const [k, sub] of unitAt) {
+      if (marks.has(k)) continue;
       const host = sub.length > 1 ? nestedHost(P, kids[k], sub) : WEB_LETTER_RE.test(P.tn[sub[0]].text) ? sub[0] : -1;
       if (sub.length > 1 && host === -1) return null;
       units.push({ el: kids[k], list: sub, host });
     }
-    const at = [...unitAt.keys()];
-    const side = (on) => [...free].filter(([k]) => on(k)).map(([, i]) => P.tn[i].text).join('');
+    const at = [...unitAt.keys()].filter((k) => !marks.has(k));
     const head = side((k) => k < at[0]);
     const tail = side((k) => k > at[at.length - 1]);
-    if (!/^[\p{P}\s]*$/u.test(head + tail)) return null;
+    if (!plain(head + tail)) return null;
     const count = (s, set) => (s.match(new RegExp(set, 'gu')) || []).length;
-    const blanks = [...gaps.spacers].flatMap((k) => textsIn(kids[k]));
-    return { units, box: { el: u, kids, a: 0, b, free, fixed: new Set([...gaps.fixed, ...gaps.spacers]), spacers: new Set(), blanks, open: count(head, WEB_FLAT_OPEN), close: count(tail, WEB_FLAT_CLOSE) } };
+    let openQ = 0;
+    let closeQ = 0;
+    let odd = false;
+    for (const [k, i] of marks) {
+      for (const c of P.tn[i].text) {
+        const straight = /["'＂＇]/.test(c);
+        if (straight) odd = !odd;
+        const opens = straight ? odd : /[\p{Pi}「『]/u.test(c);
+        const closes = straight ? !odd : /[\p{Pf}」』]/u.test(c);
+        if (opens && k > at[0]) openQ++;
+        if (closes && k < at[at.length - 1]) closeQ++;
+      }
+    }
+    const blanks = [...gaps.spacers].flatMap((k) => textsIn(kids[k])).concat([...marks.values()].map((i) => P.tn[i].node));
+    return { units, box: { el: u, kids, a: 0, b, free, fixed: new Set([...gaps.fixed, ...gaps.spacers, ...marks.keys()]), spacers: new Set(), blanks, open: count(head, WEB_FLAT_OPEN), close: count(tail, WEB_FLAT_CLOSE), openQ, closeQ } };
+  }
+
+  function markOnly(u) {
+    if (!/^[\p{P}\p{S}\s]+$/u.test(textsIn(u).map(srcOf).join(''))) return false;
+    for (const stack = [u]; stack.length;) {
+      const e = stack.pop();
+      if (e.nodeType !== 1) continue;
+      if (WEB_FLAT_NO_WRAP.has(tagOf(e)) || /^(button|link)$/i.test(String(attrOfEl(e, 'role') || '').trim()) || ownBox(e)) return false;
+      if (String(computed(e).display || '').trim() !== 'inline') return false;
+      for (const which of ['::before', '::after']) {
+        const content = pseudoContent(e, which);
+        if (content !== 'none' && content !== 'normal') return false;
+      }
+      stack.push(...(e.childNodes || []));
+    }
+    return true;
   }
 
   function textsIn(e) {
@@ -16340,12 +16378,12 @@ function startWebpage(diag, loaderHost, live) {
     if (flow.slice(from, to + 1).some((x) => x.s === undefined && !mine(x))) return null;
     const take = (x, re) => {
       const m = x && x.s !== undefined ? re.exec(x.s) : null;
-      if (!m) return [];
+      if (!m || m[0].trim() === '') return [];
       x.s = m.index ? x.s.slice(0, m.index) : x.s.slice(m[0].length);
       return [{ s: m[0], node: null }];
     };
-    const head = w.open ? take(flow[from - 1], new RegExp(`(?:${WEB_FLAT_OPEN}\\s*){1,${w.open}}$`, 'u')) : [];
-    const tail = w.close ? take(flow[to + 1], new RegExp(`^(?:\\s*${WEB_FLAT_CLOSE}){1,${w.close}}`, 'u')) : [];
+    const head = take(flow[from - 1], new RegExp(`(?:${WEB_FLAT_OPEN}\\s*){0,${w.open}}(?:${WEB_FLAT_ROUND}${WEB_FLAT_OPEN}\\s*){0,${w.openQ}}$`, 'u'));
+    const tail = take(flow[to + 1], new RegExp(`^(?:\\s*${WEB_FLAT_ROUND}${WEB_FLAT_CLOSE}){0,${w.closeQ}}(?:\\s*${WEB_FLAT_CLOSE}){0,${w.close}}`, 'u'));
     const run = [...head, ...flow.slice(from, to + 1), ...tail];
     if (from > 0 && flow[from - 1].s === '') from--;
     if (to + 1 < flow.length && flow[to + 1].s === '') to++;
