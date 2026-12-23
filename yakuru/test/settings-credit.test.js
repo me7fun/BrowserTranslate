@@ -24,7 +24,7 @@ const tick = () => new Promise((r) => setImmediate(r));
 
 const VIEW = {
   enabled: false, hasKey: true, last4: 'wxyz', usedUsd: 12.345, amountUsd: 200, amountSource: 'plan', remainingUsd: 187.655,
-  periodStart: '2026-12-01', expiresOn: null, needsConfirm: false, planStatus: 'eligible', lastAutoOff: null, lastApiError: null,
+  periodStart: '2026-12-01', expiresOn: null, needsConfirm: false, planStatus: 'eligible', spent: false, lastAutoOff: null, lastApiError: null,
 };
 
 function page({ view = VIEW, status = null, lang = 'zh-TW' } = {}) {
@@ -290,7 +290,7 @@ test('月費沒登入但勾著：環境頁與開始使用都說目前用 API 額
     return nodes;
   };
   const on = go({ enabled: true });
-  assert.deepEqual([on['env-claude-reason'].textContent, on['env-claude-fallback'].hidden, on['gs-engine'].textContent, on['gs-s4-ok'].hidden], ['credit.noSub', true, 'credit.noSub', false]);
+  assert.deepEqual([on['env-claude-reason'].hidden, on['env-claude-reason'].textContent, on['env-claude-fallback'].hidden, on['env-claude-fallback'].textContent, on['gs-engine'].textContent, on['gs-s4-ok'].hidden], [true, '', false, 'credit.noSub', 'credit.noSub', false]);
   for (const credit of [undefined, null, { enabled: false }]) {
     const off = go(credit);
     assert.deepEqual([off['env-claude-reason'].textContent, off['env-claude-fallback'].textContent, off['gs-engine'].textContent, off['gs-s4-ok'].hidden], ['gs.engineLogin', 'PAUSED', 'gs.engineLogin', true]);
@@ -314,4 +314,25 @@ test('畫面文字：中文照定稿', () => {
     'credit.confirm1': '請先到帳單頁看剩餘額度。', 'credit.confirm2': '確認沒有儲值、沒開自動加值，也不是後付帳單，否則用完會繼續扣錢，也不會通知。',
     'credit.ok': '確認勾選', 'credit.cancel': '取消', 'credit.usageNote': '估計值，不含其他程式用掉的。', 'credit.renewed': '新的一期，請到帳單頁確認額度已進來。',
   })) assert.equal(z[k], v, k);
+});
+
+test('額度用完自動取消而且沒勾：只寫已用、剩餘金額欄留空；重新勾選照舊（plans/yakuru-api-credit.md「做法」7）', async () => {
+  const lang = 'zh-TW';
+  const off = { at: '2026-12-20T00:00:00.000Z', reason: 'credit-exhausted' };
+  const usageOnly = I18N[lang]['credit.usageOnly'].replace('{used}', '12.35');
+  const full = '這期已用約 US$12.35，估計剩 US$187.66';
+  const p = await opened();
+  assert.equal(p.$('in-credit-left').value, '187.66');
+  p.srv.view = { ...VIEW, spent: true, lastAutoOff: off };
+  await p.refreshCredit();
+  assert.deepEqual([p.$('credit-usage').textContent, p.$('in-credit-left').value], [usageOnly, '']);
+  p.$('credit-period-save').fire('click');
+  await tick();
+  assert.deepEqual(p.posts(), []);
+  p.srv.view = { ...VIEW, enabled: true, lastAutoOff: off };
+  await p.refreshCredit();
+  assert.deepEqual([p.$('credit-usage').textContent, p.$('in-credit-left').value], [full, '187.66']);
+  const later = await opened({ view: { ...VIEW, lastAutoOff: off } });
+  assert.deepEqual([later.$('credit-usage').textContent, later.$('in-credit-left').value], [full, '187.66'], '紀錄還在但已不是用完狀態');
+  assert.equal(later.$('credit-off').hidden, false);
 });
