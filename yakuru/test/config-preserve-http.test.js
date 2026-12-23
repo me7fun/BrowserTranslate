@@ -1,5 +1,4 @@
 'use strict';
-// 審查 S1 的接線：伺服器載入時用了替代值的鍵，設定頁一次不相關的存檔（PUT /api/settings）不會把替代值寫進 config.json。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

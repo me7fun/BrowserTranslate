@@ -1,6 +1,4 @@
 'use strict';
-// 反白翻譯的 HTTP 測試：POST /translate/selection（只有同步端點）。
-// claude 指向假替身；用 FAKE_CLAUDE_HOLD_FILE 控制「還沒翻完」。寫法照 webpage-http.test.js。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -20,7 +18,7 @@ let root;
 const allServerLogs = [];
 const allTokens = [];
 const allTexts = new Set();
-const allResponses = []; // 這個檔不呼叫 /api/settings：任何回應都不該含通行碼
+const allResponses = [];
 
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-selection-http-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
@@ -57,7 +55,7 @@ async function startServer(t, { env = {}, settings = {}, maxPending } = {}) {
   });
   t.after(() => srv.close());
   await srv.isolationReady;
-  await srv.claudeReady; // 啟動時的登入確認（claude auth status）也結束：子行程計數不受它影響
+  await srv.claudeReady;
   const port = srv.port;
   const s = {
     srv, port, token, logs,
@@ -105,7 +103,6 @@ function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } 
 }
 
 let seq = 0;
-// 每筆用不同的文字（快取與進行中共用以文字為鍵），並記下來檢查 log 不含選取文字
 function word(label = 'Word') {
   seq += 1;
   const text = `${label}${seq}x`;
@@ -146,7 +143,6 @@ test('安全：沒通行碼／錯通行碼／只帶同源標頭／跨站來源 �
     const a = await s.sel(word(), c.headers);
     assert.equal(a.status, c.expect, c.label);
     if (c.code) assert.equal(a.json.error.code, c.code, c.label);
-    // 與網頁翻譯端點的反應相同
     const b = await s.req({ method: 'POST', path: '/translate/webpage', headers: c.headers, body: para() });
     assert.equal(b.status, a.status, `${c.label}：與網頁端點不同`);
     assert.deepEqual(b.json, a.json, `${c.label}：錯誤內容與網頁端點不同`);
@@ -159,10 +155,8 @@ test('安全：沒通行碼／錯通行碼／只帶同源標頭／跨站來源 �
   const get = await s.req({ path: PATH, headers: s.auth() });
   assert.equal(get.status, 405);
   assert.equal(get.headers.allow, 'POST');
-  // 沒通過檢查的都沒有啟動翻譯（兩個端點都被擋）：只有最後那筆帶通行碼的反白
   assert.equal(s.launches().length, 1);
   assert.equal(s.launches()[0].task, 'selection');
-  // 沒有號碼牌式的交件端點（串流取件是 start／poll／cancel，見 selection-stream-http.test.js）
   assert.equal((await s.req({ method: 'POST', path: '/translate/selection/submit', headers: s.auth(), body: word() })).status, 404);
 });
 
@@ -187,7 +181,6 @@ test('MISS → HIT：回應只有結果欄位（word：kind／translation／read
   const d = await s.sel({ ...sen, context: 'A different paragraph entirely.' });
   assert.equal(d.headers['x-cache'], 'MISS', '換了上下文是不同的快取');
   assert.equal(s.launches().length, 3);
-  // 帶多餘欄位（url、pageTitle）的是第一筆請求 → 第一次啟動
   const first = s.launches()[0];
   assert.ok(first.prompt.includes(w.text), '檢查的是帶多餘欄位那一次的提示詞');
   assert.ok(!first.prompt.includes('ignored'), '多的欄位不進提示詞');
@@ -233,7 +226,6 @@ test('驗證：400（缺欄、型別、空白、context 超過 600）、413（te
   const emptyBody = await s.req({ method: 'POST', path: PATH, headers: s.auth({ 'Content-Type': 'application/json' }) });
   assert.equal(emptyBody.status, 400);
   assert.equal(s.launches().length, 0, '不合法的請求不啟動 claude');
-  // 上限本身合法（用有空白的文字：假 claude 回 text，不會把 2000 字放進 reading）
   const longText = `${'ab '.repeat(666)}ab`;
   assert.equal(longText.length, 2000);
   allTexts.add(longText.trim());
@@ -279,7 +271,6 @@ test('排隊滿（urgent 一樣被拒）→ 503 QUEUE_FULL 固定訊息', async 
 test('斷線：排隊中的反白用戶端斷線 → 取消，假替身沒被啟動', async (t) => {
   const hold = holdPath();
   const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold }, settings: { concurrency: 1 } });
-  // 一般名額與臨時名額都佔住，第三筆反白才會排隊
   const a = s.rawSel(word());
   const b = s.rawSel(word());
   await until(() => s.launches().length === 2, '兩筆反白執行中');
@@ -324,7 +315,6 @@ test('逾時 → 504 TIMEOUT 固定訊息', async (t) => {
   assert.deepEqual(r.json, { error: { code: 'TIMEOUT', message: '反白翻譯超過時限' } });
 });
 
-// 外流測試：假 claude 把選取文字與上下文放進 stderr／錯誤結果／非 JSON 回覆／非外殼輸出
 const LEAK_MODES = ['leak-stderr', 'leak-result', 'leak-json', 'leak-envelope'];
 const FIXED_502_CODES = new Set(['CLAUDE_EXIT_ERROR', 'CLAUDE_ENVELOPE_ERROR', 'INVALID_MODEL_JSON', 'SCHEMA_MISMATCH']);
 
@@ -343,7 +333,6 @@ for (const mode of LEAK_MODES) {
       assert.ok(!st.text.includes(m), `/api/status 含選取文字：${m}`);
       for (const line of s.logs) assert.ok(!line.includes(m), `log 含選取文字：${line}`);
     }
-    // 測試本身有效：標記真的送到了假 claude，而且跑在外流模式
     const l = s.launches();
     assert.ok(l.length >= 1);
     assert.ok(l.every((x) => x.mode === mode && x.task === 'selection'));

@@ -1,6 +1,5 @@
 'use strict';
 // 0.15.68 公式樣的行內單位（plans/yakuru-formula-units.md）：純函式 webFormulaUnit。
-// 模擬瀏覽器的部分在 userscript-webpage-browser.test.js 的 0.15.68 那組。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -8,8 +7,6 @@ const path = require('node:path');
 const us = require(path.join(__dirname, '..', 'userscript', 'translate.user.js'));
 const { webFormulaUnit: formula, WEB_FORMULA_MAX } = us;
 
-// 節點寫法：字串＝一般節點；['字', P]＝在上標（SUP）底下、['字', B]＝在下標（SUB）底下的節點；['字', 0, 1]＝程式碼節點。
-// 節點之間有空白時寫在字的頭尾
 const P = 'sup';
 const B = 'sub';
 const nodes = (...parts) => parts.map((p) => {
@@ -97,7 +94,6 @@ test('0.15.68 webFormulaUnit：沒有上下標節點、單位裡又有空白時�
   ];
   for (const [label, ns] of no) assert.equal(formula(ns), false, label);
   const yes = [
-    // 沒有上下標、有空白、字母都是單一字母的數學式（英文維基 Fourier transform 實際的節點切法）
     ['n = 1', nodes('n', ' = 1')],
     ['n ≥ 2', nodes('n', ' ≥ 2')],
     ['p ≠ 2', nodes('p', ' ≠ 2')],

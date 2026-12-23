@@ -1,7 +1,5 @@
 'use strict';
 // claude-state.js（plans/yakuru-claude-onboarding.md 步驟 1、2）：effectiveEngine 純函式表格；狀態機——
-// 探測中照最後確認的狀態、同時兩個 recheck 只探測一次、逾時與失敗落在 unusable、之後可回 ok、
-// touch 只在不是 ok、間隔夠久時探測（沒請求不輪詢）、markNotLoggedIn 立刻改狀態。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -11,7 +9,6 @@ const quiet = { info: () => {}, warn: () => {} };
 
 test('effectiveEngine：只有設定是 Claude、而且沒裝／沒登入才換；網頁 → Google；反白／輸入框／字幕／直播 → 本機可用才 PLaMo；寫作／圖片／對照表不換', () => {
   const rows = [
-    // [task, configured, state, plamoReady, expected]
     ['webpage', 'sonnet', 'missing', false, 'google'],
     ['webpage', 'haiku', 'not-logged-in', true, 'google'],
     ['webpage', 'sonnet', 'ok', true, 'sonnet'],
@@ -107,7 +104,6 @@ test('狀態機：touch 只在狀態不是 ok／未確認、距上次探測超�
   now += 120000;
   st.touch();
   assert.equal(calls, 2, 'ok 時不探測');
-  // 沒請求就不輪詢：時間過再久，不呼叫 touch 就不會探測
   st.markNotLoggedIn();
   now += 10 * 60000;
   await new Promise((r) => setTimeout(r, 20));

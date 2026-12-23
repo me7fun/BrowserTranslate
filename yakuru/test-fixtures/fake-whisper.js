@@ -1,44 +1,9 @@
 'use strict';
-// 測試用假 Whisper worker：Node 實作 live/whisper_worker.py 的同一套 JSON lines 協定（不載入任何模型）。
-// 引數：--model <名稱> --device <auto|cpu|cuda>（live-whisper.js 附加）。
 //
-// 切句模擬（取代 Silero VAD）：全為 0 的音訊塊＝靜音，其他＝語音。語音塊累積起來，遇到靜音塊、或累積滿 5 秒（同 worker 的 MAX_UTTERANCE_S），
-//   就切成一段轉文字。文字：各語音塊的位元組開頭若是「QZTEXT:xxx|」（xxx 是 UTF-8）就取 xxx 串起來，否則是 `QZSRC-<毫秒>`。
 //
-// 語言：音訊帶 language 就照它；否則「偵測」（見 transcribe）；帶 languages 時模擬 0.11.2 重轉（低信心且不在清單 → 清單第一個）。
-// 環境變數：
-//   FAKE_WHISPER_LOG        每次啟動記 { kind:'launch', pid, argv, offline（HF_HUB_OFFLINE）}；每塊音訊記 { kind:'audio', session, seq, bytes, language?, languages? }；
-//                           每段記 { kind:'transcribe', session, seq, ms }；reset 記 { kind:'reset', session }（不寫音訊內容）
-//   FAKE_WHISPER_MODE       ok（預設）｜cpu（ready 回 device:cpu）｜fatal-deps｜fatal-model｜fatal-load｜exit-loading（載入中以 1 結束）｜
-//                           crash-transcribe（轉第一段時以 1 結束）｜hang-transcribe（送出 transcribing 後不回）｜
-//                           fatal-transcribe（轉第一段時送 fatal WHISPER_LOAD_FAILED 後以 1 結束：模擬降級到 CPU 也建不起來）｜
-//                           hang-audio（收到第一塊音訊就卡住：不 ack、不送 transcribing，模擬 VAD 卡死）｜
-//                           error-transcribe（每段回 error）｜degrade（第一段先送 device:cpu 再回結果）
-//                           Haas（啟動引數帶 --engine haas 時；ready 的 device 是 haas、每筆結果是 ja＋engine:'haas'、不看 language／languages）：
-//                           fatal-haas（載入時 fatal HAAS_UNAVAILABLE）｜fatal-haas-model（HAAS_MODEL_MISSING）｜
-//                           fatal-haas-warmup（HAAS_UNAVAILABLE，reason 以 warmup 開頭）｜
-//                           haas-down（前兩段回 error，第三段送 fatal HAAS_UNAVAILABLE 後以 1 結束：模擬連續 3 段失敗）｜
-//                           haas-probe（同真的 worker：載入時 GET --haas-url 的 /v1/models 一次；連不上 → fatal HAAS_UNAVAILABLE、
-//                           沒有 --haas-model → fatal HAAS_MODEL_MISSING；有才 ready）
-//   FAKE_WHISPER_MODE_FILE  這個檔存在時改用檔案內容當模式（啟動時讀；測重啟後換行為）
-//   FAKE_WHISPER_LOAD_MS    loading → ready 之間等多久（預設 30）
-//   FAKE_WHISPER_HOLD_FILE  每段轉文字前等這個檔出現（transcribing 已送出）
-//   FAKE_WHISPER_DELAY_MS   每段轉文字前等多久
-//   FAKE_WHISPER_IGNORE_SHUTDOWN  1＝收到 shutdown／stdin 結束也不結束（只能被殺掉；測關機期限）
 // 暫定字幕（plans/imt-lite-live-interim.md）：音訊帶 interim:true、語音累積到 ≥ 500 ms 還沒切句 → 模擬一次暫定：
-//   transcribing{interim:true,attempt} → interim{uttId,text,...} → interim-done{attempt,ok:true}（文字同定稿的規則，只到目前為止）。
-//   FAKE_WHISPER_INTERIM    ok（預設）｜fail（transcribing 後直接 interim-done ok:false）｜hang（transcribing 後卡住）｜crash（transcribing 後以 1 結束）
-//   FAKE_WHISPER_UTT        1＝每段 result 都帶 uttId／waitedMs／firstSentAt／lastSentAt（同真的新版 worker）；沒設時只有送過 interim:true 的會話才帶
-//   語段編號 uttId 行程內遞增：送出一段、換會話、reset 都換下一個號碼（同真的 worker）。log 的 audio 紀錄多 interim:true（有帶時）
 // 一般影片（plans/imt-lite-vod-speech.md）：音訊帶 vod:true 的會話（或 FAKE_WHISPER_SPAN=1）的 transcribing／result／error 帶
-//   span（語段第一塊語音的開頭到最後一塊語音的結尾）、interim 帶 startSeq；vod 會話每塊處理完送 settled（講話中＝語段第一塊的開頭、
-//   沒在講＝最後一塊的結尾）。音訊帶 seg 且和上一塊不同 → 先把進行中的語音切成一段；{"type":"flush","session","seg"} 只在
-//   目前是同一段時切。log 的 audio 紀錄多 vod／seg（有帶時），flush 記 { kind:'flush', session, seg }。
 // 目標繁中（plans/yakuru-live-hant-retry.md）：最近一塊音訊帶 hant:true、而且文字含 HANS 時，result／interim 多 hantRetry：
-//   含 HANSKEEP → 'kept'；含 HANSBAD → 'yes'（不合法的值，測 manager 不轉）；其他 → 'used'。log 的 audio 紀錄多 hant:true（有帶時）
-//   FAKE_WHISPER_SPAN        1＝一律帶 span；bad＝帶不合法的 span（startSeq:-1）
-//   FAKE_WHISPER_RAW_LOG     每一行 stdin 原樣附加到這個檔（測「寫出的 JSON 逐字相同」）
-// 所有「掛著」的情況最多活 60 秒。
 
 const fs = require('node:fs');
 
@@ -91,26 +56,26 @@ async function main() {
   out({ type: 'ready', device: dev, computeType: haas ? null : dev === 'cuda' ? 'float16' : 'int8', loadMs: 30 });
 
   let segSession = null;
-  let parts = [];     // 累積的語音塊文字
+  let parts = [];
   let speechMs = 0;
   let floor = -1;
   let transcribed = 0;
   let curDevice = dev;
-  let forcedLang = null;  // 最近一塊音訊帶的 language（切出來的那段照它轉）
-  let langs = [];         // 最近一塊音訊帶的 languages
-  let utt = 1;            // 進行中語段的編號（行程內遞增）
-  let firstSent = null;   // 進行中語段第一塊／最後一塊語音的 sentAt
+  let forcedLang = null;
+  let langs = [];
+  let utt = 1;
+  let firstSent = null;
   let lastSent = null;
   let attempt = 0;
-  let sawInterim = false; // 這個會話送過 interim:true
-  let sawVod = false;     // 這個會話送過 vod:true
-  let curSeg = null;      // 目前緩衝屬於第幾段（音訊帶 seg 才有）
-  let hant = false;       // 最近一塊音訊有沒有帶 hant:true
+  let sawInterim = false;
+  let sawVod = false;
+  let curSeg = null;
+  let hant = false;
   const hantField = (text) => (hant && text.includes('HANS')
     ? { hantRetry: text.includes('HANSKEEP') ? 'kept' : text.includes('HANSBAD') ? 'yes' : 'used' } : {});
-  let firstPos = null;    // 進行中語段第一塊語音的 seq
-  let lastPos = null;     // 進行中語段最後一塊語音 [seq, ms]
-  let endPos = null;      // 最後一塊音訊的結尾 [seq, ms]
+  let firstPos = null;
+  let lastPos = null;
+  let endPos = null;
   const interimMode = env.FAKE_WHISPER_INTERIM || 'ok';
   const uttFields = () => (env.FAKE_WHISPER_UTT === '1' || sawInterim
     ? { uttId: utt, waitedMs: 0, ...(firstSent === null ? {} : { firstSentAt: firstSent }), ...(lastSent === null ? {} : { lastSentAt: lastSent }) } : {});
@@ -195,16 +160,13 @@ async function main() {
       return;
     }
     if (haas) {
-      // Haas：不做語言辨識（一律 ja、機率 1）、不看語言提示與頻道語言清單、不重轉；只有它的結果帶 engine
       out({ type: 'result', session, seq, text, language: 'ja', languageProbability: 1, hint: null,
         detectedLanguage: 'ja', detectedProbability: 1, redetected: false, audioMs, whisperMs: 5, engine: 'haas', device: 'haas' });
       return;
     }
     if (mode === 'degrade' && transcribed === 1 && curDevice === 'cuda') { curDevice = 'cpu'; out({ type: 'device', device: 'cpu', computeType: 'int8' }); }
-    // 語言：音訊帶了 language 就照它（機率 1）；否則「偵測」：文字以 EN: 開頭是 en、其他 ja，含 LOWP 時機率 0.3、否則 0.95
     const language = forcedLang || (text.startsWith('EN:') ? 'en' : 'ja');
     const languageProbability = forcedLang ? 1 : (text.includes('LOWP') ? 0.3 : 0.95);
-    // 0.11.2 重轉（簡化版）：沒指定語言、有 languages、偵測語言不在清單內且低信心 → 改用清單第一個
     const re = !forcedLang && langs.length && !langs.includes(language) && languageProbability < 0.8 ? langs[0] : null;
     out({ type: 'result', session, seq, text, language: re || language, languageProbability: re ? 1 : languageProbability, hint: re || forcedLang,
       detectedLanguage: language, detectedProbability: languageProbability, redetected: !!re, audioMs, whisperMs: 5, device: curDevice, ...hantField(text) });
@@ -213,7 +175,7 @@ async function main() {
   for (;;) {
     const msg = await next();
     if (msg.type === 'eof' || msg.type === 'shutdown') {
-      if (env.FAKE_WHISPER_IGNORE_SHUTDOWN === '1') { setInterval(() => {}, 1000); await new Promise(() => {}); } // 卡住不結束（測關機期限；最多活 MAX_LIFE_MS）
+      if (env.FAKE_WHISPER_IGNORE_SHUTDOWN === '1') { setInterval(() => {}, 1000); await new Promise(() => {}); }
       break;
     }
     if (msg.type === 'reset') {
@@ -231,7 +193,7 @@ async function main() {
     }
     if (msg.type !== 'audio') continue;
     const { session, seq } = msg;
-    if (mode === 'hang-audio') { setInterval(() => {}, 1000); await new Promise(() => {}); } // 收到音訊就卡住（不 ack、不送 transcribing）
+    if (mode === 'hang-audio') { setInterval(() => {}, 1000); await new Promise(() => {}); }
     if (session <= floor) { out({ type: 'ack', session, seq }); continue; }
     const raw = Buffer.from(msg.pcmBase64 || '', 'base64');
     forcedLang = typeof msg.language === 'string' ? msg.language : null;
@@ -243,7 +205,7 @@ async function main() {
     if (msg.interim === true) sawInterim = true;
     if (msg.vod === true) sawVod = true;
     if (Number.isInteger(msg.seg)) {
-      if (curSeg !== null && msg.seg !== curSeg && speechMs > 0) await transcribe(session, seq);   // 換段先切
+      if (curSeg !== null && msg.seg !== curSeg && speechMs > 0) await transcribe(session, seq);
       curSeg = msg.seg;
     }
     const silent = raw.every((b) => b === 0);
@@ -256,7 +218,7 @@ async function main() {
       continue;
     }
     if (raw.subarray(0, 7).toString('latin1') === 'QZTEXT:') {
-      const end = raw.indexOf(0x7c, 7); // '|'
+      const end = raw.indexOf(0x7c, 7);
       if (end !== -1 && end < 400) parts.push(raw.subarray(7, end).toString('utf8'));
     }
     speechMs += ms;

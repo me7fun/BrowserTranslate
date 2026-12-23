@@ -1,7 +1,4 @@
 'use strict';
-// 輸入框翻譯流程（input.js）的單元測試。
-// 大多數測試的 store／runClaude／ensureIsolation 用替身、不啟動行程；
-// 「CLI 參數」「錯誤不帶出內容」「輸出驗證重試」「逾時」用真的 runClaudeJson＋假 claude（test-fixtures/fake-claude.js）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -46,7 +43,6 @@ function makeSettings(overrides = {}) {
   return Object.freeze({ ...defaultConfig(), token: 't'.repeat(64), ...overrides });
 }
 
-// 間諜物件：記下任何屬性存取（連讀取 get／set／add 這些方法本身都算），證明 input.js 完全沒碰它
 function spy(name) {
   const touched = [];
   const target = { get: async () => null, set: async () => {}, add: () => {}, list: () => [] };
@@ -58,7 +54,6 @@ function spy(name) {
   return { proxy, touched };
 }
 
-// 每個 deps 都帶間諜 cache／history：translateInput 不該碰
 function makeDeps(overrides = {}) {
   const settings = overrides.settings || makeSettings();
   const logs = { info: [], warn: [] };
@@ -85,7 +80,6 @@ function parsePromptInput(prompt) {
 const okData = (prompt) => ({ translation: `譯:${parsePromptInput(prompt).text}`, sameLang: false });
 const okResult = (prompt, envelope = { usage: { input_tokens: 7, output_tokens: 3 } }) => ({ data: okData(prompt), rawEnvelope: envelope, retried: false, durationMs: 1 });
 
-// 每次呼叫都卡住，等測試呼叫 calls[i].resolve() 或 calls[i].reject(err)
 function controlledRunner() {
   const calls = [];
   const runClaude = (opts) => new Promise((resolve, reject) => {
@@ -94,7 +88,6 @@ function controlledRunner() {
   return { calls, runClaude };
 }
 
-// 佔住佇列名額：一般工作佔 maxConcurrency 個，urgent 再佔 1 個臨時名額；release() 全部放行
 function occupy(queue, { normal = 1, urgent = 0 } = {}) {
   const gate = deferred();
   const jobs = [];
@@ -104,10 +97,8 @@ function occupy(queue, { normal = 1, urgent = 0 } = {}) {
 }
 
 const hasLog = (logs, re) => logs.info.some((l) => re.test(l));
-// 結束那一行的完整格式（修訂 14）：task model chars durationMs result retried [sameLang] [用量]
 const END_OK_RE = /^\[yakuru\] \S+ 輸入框翻譯 task=input model=(haiku|sonnet|opus) chars=\d+ durationMs=\d+ result=ok retried=(true|false) sameLang=(true|false)( inputTokens=\d+ outputTokens=\d+)?$/;
 const endErrRe = (code) => new RegExp(`^\\[yakuru\\] \\S+ 輸入框翻譯 task=input model=\\w+ chars=\\d+ durationMs=\\d+ result=${code} retried=(true|false)(（排隊中用戶端已中斷連線）)?$`);
-// 任何一行 log 的 key=value 只能是這些鍵（修訂 14 的清單；用量＝inputTokens／outputTokens）
 const ALLOWED_LOG_KEYS = new Set(['task', 'model', 'chars', 'durationMs', 'result', 'retried', 'sameLang', 'inputTokens', 'outputTokens']);
 function assertLogKeys(logs) {
   for (const line of [...logs.info, ...logs.warn]) {
@@ -116,7 +107,6 @@ function assertLogKeys(logs) {
 }
 
 // ---------------------------------------------------------------------------
-// 請求驗證
 // ---------------------------------------------------------------------------
 
 function expectHttp(b, status, re, defaultLang) {
@@ -181,7 +171,6 @@ test('驗證不合法：translateInput 同步丟 HttpError，不等自檢、不�
 });
 
 // ---------------------------------------------------------------------------
-// 提示詞與資料跳脫
 // ---------------------------------------------------------------------------
 
 test('系統提示：text 是準備送出的不可信資料；問句／命令／要求忽略規則也只翻字面、絕不回答執行解釋補充；只輸出 {"translation","sameLang"}；同語言回 sameLang:true；保留網址程式碼換行表情符號與口語語氣', () => {
@@ -212,12 +201,10 @@ test('使用者訊息：text 含 </input>、<system>、問句與假指示 → sa
   assert.match(lines[0], /不要回答/);
   assert.match(lines[0], /「English」（targetLang = en）/);
   assert.match(buildInputPrompt({ targetLang: 'zh-TW', text: 'hi' }).split('\n')[0], /繁體中文（台灣用語）/);
-  // 反白請求的第一行沒有這幾個字（假 claude 靠它分辨兩種請求）
   assert.ok(!buildSelectionPrompt({ targetLang: 'en', text: 'a', context: null }).split('\n')[0].includes('使用者在網頁輸入框'));
 });
 
 // ---------------------------------------------------------------------------
-// 輸出驗證
 // ---------------------------------------------------------------------------
 
 test('輸出驗證：合法輸出回傳新物件；sameLang:true 時 translation 一律換成原文（模型改了標點也不採用）', () => {
@@ -239,13 +226,10 @@ test('輸出驗證（修訂 5）：譯文長度上限＝原文 × 15 + 200——
     assert.doesNotThrow(() => v({ translation: 't'.repeat(edge), sameLang: false }), `${text.length}：${edge}`);
     assert.throws(() => v({ translation: 't'.repeat(edge + 1), sameLang: false }), /translation 比原文長太多/, `${text.length}：${edge + 1}`);
   }
-  // 真機實測：49 字的中文成語翻成英文 375 字（約 7.7 倍）→ 必須通過
   assert.doesNotThrow(() => makeInputValidator('成'.repeat(49)).call(null, { translation: 'w'.repeat(375), sameLang: false }));
-  // 原文很長時（× 15 + 200 超過 20000）由絕對上限 20000 擋：2000 字原文 → 20000 通過、20001 拒絕
   const v2000 = makeInputValidator('x'.repeat(2000));
   assert.doesNotThrow(() => v2000({ translation: 't'.repeat(20000), sameLang: false }));
   assert.throws(() => v2000({ translation: 't'.repeat(20001), sameLang: false }), /translation 超過 20000 字元上限/);
-  // 同語言也一樣檢查（模型回了一大段卻說同語言 → 重試）
   assert.throws(() => makeInputValidator('hi').call(null, { translation: 't'.repeat(231), sameLang: true }), /比原文長太多/);
 });
 
@@ -280,7 +264,6 @@ test('輸出驗證：結構不符一律丟錯（不截斷）；錯誤訊息不�
 });
 
 // ---------------------------------------------------------------------------
-// 流程
 // ---------------------------------------------------------------------------
 
 test('一般翻譯：回 { translation, sameLang:false }；log 只有一行開始＋一行結束、欄位是固定清單（修訂 14），不含原文與譯文', async () => {
@@ -329,7 +312,6 @@ test('呼叫 claude：不傳 jsonSchema、env 帶 MAX_THINKING_TOKENS=0（呼叫
   for (const s of ['secret.example', 'PAGE-TITLE']) assert.ok(!r.prompt.includes(s), s);
   assert.deepEqual(parsePromptInput(r.prompt), { targetLang: 'ja', text: '你好' });
 
-  // claudeOptions 沒有 env 也一樣帶
   const { deps: d2 } = makeDeps({ runClaude });
   await translateInput({ text: '再見' }, d2).promise;
   assert.deepEqual(runs[1].env, { MAX_THINKING_TOKENS: '0' });
@@ -391,7 +373,6 @@ test('runClaude 回傳不合格的資料（例如替身沒跑 validate）→ 502
 });
 
 // ---------------------------------------------------------------------------
-// 隱私：不碰快取與紀錄
 // ---------------------------------------------------------------------------
 
 test('隱私：成功、各種失敗、取消都不碰 cache 與 history（間諜物件的任何屬性存取都是 0 次）', T, async () => {
@@ -408,7 +389,6 @@ test('隱私：成功、各種失敗、取消都不碰 cache 與 history（間�
     await translateInput({ text: 'hi' }, deps).promise.catch(() => {});
     assert.deepEqual(touched(), [], label);
   }
-  // 排隊滿
   {
     const queue = new TaskQueue({ maxConcurrency: 1, maxPending: 1 });
     const busy = occupy(queue, { normal: 1 });
@@ -419,7 +399,6 @@ test('隱私：成功、各種失敗、取消都不碰 cache 與 history（間�
     await busy.release();
     await waitingNormal.promise;
   }
-  // 排隊中取消
   {
     const queue = new TaskQueue({ maxConcurrency: 1, maxPending: 20 });
     const busy = occupy(queue, { normal: 1, urgent: 1 });
@@ -451,7 +430,6 @@ test('隱私：同一段文字連送兩次 → claude 跑兩次（沒有快取�
 });
 
 // ---------------------------------------------------------------------------
-// 隔離自檢、佇列、取消
 // ---------------------------------------------------------------------------
 
 test('隔離自檢不通過 → 503 ISOLATION_CHECK_FAILED 固定訊息、不啟動 claude、log 一行結束', async () => {
@@ -542,7 +520,7 @@ test('取消：還在等自檢時取消 → CANCELLED（沒有 HTTP 狀態）、
 
 test('取消：排隊中取消 → CANCELLED、佇列工作移除、不啟動 claude；之後再送同一筆正常執行', T, async () => {
   const queue = new TaskQueue({ maxConcurrency: 1, maxPending: 20 });
-  const busy = occupy(queue, { normal: 1, urgent: 1 }); // 一般名額＋臨時名額都佔住
+  const busy = occupy(queue, { normal: 1, urgent: 1 });
   const r = controlledRunner();
   const { deps } = makeDeps({ queue, runClaude: r.runClaude });
   const a = translateInput({ text: 'hi' }, deps);
@@ -580,7 +558,6 @@ test('取消：佇列工作已開始、但還在等第二次自檢 → cancel() 
   assert.match(logs.info.at(-1), endErrRe('CANCELLED'));
   assertLogKeys(logs);
   await until(() => queue.getStats().active === 0, '佇列位子釋放');
-  // 之後的工作照常跑（maxConcurrency 1：位子沒釋放就跑不了）
   const next = await translateInput({ text: 'next' }, deps).promise;
   assert.equal(next.result.translation, '譯:next');
   assert.equal(runs, 1);
@@ -657,10 +634,8 @@ test('publicError：已知代碼保留代碼與狀態、換成固定訊息；不
 });
 
 // ---------------------------------------------------------------------------
-// 真的 runClaudeJson＋假 claude
 // ---------------------------------------------------------------------------
 
-// 剛好 10 個 ASCII 字元：V8 的 JSON.parse 錯誤訊息只帶開頭約 10 個字元
 const SENTINEL = 'LEAKZQ7731';
 
 function realDeps(mode, { extraEnv = {}, settings } = {}) {
@@ -826,7 +801,6 @@ for (const [mode, code] of LEAK_CASES) {
     const text = `${SENTINEL}secretmsg`;
     const { deps, logs, launches, touched } = realDeps(mode);
 
-    // 對照組：直接呼叫 runClaudeJson，原始錯誤訊息確實夾帶了輸入文字（否則這個測試沒有意義）
     await assert.rejects(runClaudeJson({
       ...deps.claudeOptions,
       prompt: buildInputPrompt({ targetLang: 'en', text }),

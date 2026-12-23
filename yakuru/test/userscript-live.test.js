@@ -1,8 +1,4 @@
 'use strict';
-// 直播字幕（第八階段第 4 批）的腳本測試：純邏輯＋在 vm 裡給假的 DOM／GM／計時器／AudioContext／video.captureStream，
-// 從 bootLoader() 進入（和真的一樣，所有模組都會啟動）。驗閒置零請求、手動開啟、上傳與取件交替、載入中不送音訊、
-// standby 照送（伺服器靠 /chunk 重新載入）、佇列上限、字幕層、停止／暫停／換台／離開的清理、晚到的回應、錯誤處置。
-// 假 DOM 驗不到真的 Twitch 播放器結構與直播標記：那些以真機為準。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -24,10 +20,6 @@ const SID = 'a1'.repeat(16);
 const SID2 = 'b2'.repeat(16);
 const LANGS = ['zh-TW', 'en', 'ja'];
 
-// ===========================================================================
-// 純邏輯
-// ===========================================================================
-
 test('twitchChannelOf：只認 www／m.twitch.tv/<頻道>（小寫）；VOD、剪輯、目錄、首頁、保留路徑、其他網域、http 都不算', () => {
   for (const [href, ch] of [['https://www.twitch.tv/SomeOne', 'someone'], ['https://www.twitch.tv/some_one/', 'some_one'],
     ['https://m.twitch.tv/abc?x=1', 'abc'], ['https://twitch.tv/abc#chat', 'abc']]) assert.equal(us.twitchChannelOf(href), ch, href);
@@ -40,7 +32,7 @@ test('twitchChannelOf：只認 www／m.twitch.tv/<頻道>（小寫）；VOD、�
 });
 
 // Twitch 錄影與精華片段（plans/yakuru-twitch-vod.md 包 1）
-const TW_SLUG = 'Abc_dEf-123_XyZ-abcdefghijklmnopqrstuvwxyzABCDEFGHIJ-xy_9';   // 實例長度 57、含 - 與 _、大小寫混合
+const TW_SLUG = 'Abc_dEf-123_XyZ-abcdefghijklmnopqrstuvwxyzABCDEFGHIJ-xy_9';
 test('twitchRouteOf：頻道頁的 id 和 twitchChannelOf 逐字相同；/videos/<數字>（www／m／無前綴、?t=、#、結尾斜線）→ twitch:v:<數字>；精華片段兩種網址同一個 id、保留大小寫；其他都是 null', () => {
   assert.equal(TW_SLUG.length, 57);
   for (const href of ['https://www.twitch.tv/SomeOne', 'https://www.twitch.tv/some_one/', 'https://m.twitch.tv/abc?x=1', 'https://twitch.tv/abc#chat']) {
@@ -132,7 +124,6 @@ const decodePcm = (b64) => { const b = Buffer.from(b64, 'base64'); const out = [
 test('createLiveChunker：48 kHz 每 3 點平均降到 16 kHz、每 8000 樣本（0.5 秒）一塊、餘數留到下一次；16-bit LE base64', () => {
   const c = us.createLiveChunker(48000);
   const blocks = [];
-  // 4096 一塊（ScriptProcessor 的大小），直流 0.5：每塊算出來都要是同一個值，且總樣本數不掉
   for (let i = 0; i < 12; i++) blocks.push(...c.push(new Float32Array(4096).fill(0.5)));
   assert.equal(blocks.length, 2, '12×4096÷3＝16384 → 兩塊（8000＋8000），剩 384 留著');
   for (const b of blocks) {
@@ -141,13 +132,11 @@ test('createLiveChunker：48 kHz 每 3 點平均降到 16 kHz、每 8000 樣本�
     assert.ok(s.every((x) => x === s[0]));
     assert.equal(Buffer.from(b.pcmBase64, 'base64').length, 16000);
   }
-  // 平均：交錯 1／0 → 每 3 點平均 2/3 或 1/3（不會是原本的 1 或 0）
   const c2 = us.createLiveChunker(48000);
   const alt = new Float32Array(24000).map((_, i) => (i % 2 ? 0 : 0.03));
   const [b] = c2.push(alt);
   const vals = new Set(decodePcm(b.pcmBase64));
   assert.ok(vals.size <= 2);
-  // 44.1 kHz：長度依比例
   const c3 = us.createLiveChunker(44100);
   assert.equal(c3.push(new Float32Array(22050)).length, 1, '0.5 秒 44.1 kHz → 一塊');
 });
@@ -165,7 +154,6 @@ test('createLiveChunker：受限增益——小聲放大到約 0.9（最多 20 �
   assert.ok(decodePcm(silent.pcmBase64).every((x) => x === 0));
   const loud = us.createLiveChunker(16000).push(new Float32Array(8000).fill(1.5))[0];
   assert.ok(decodePcm(loud.pcmBase64).every((x) => x <= 32767 && x >= 29000));
-  // 一塊大聲之後接小聲：3 秒（6 塊）內仍用大聲的峰值，不會把小聲突然放大
   const c = us.createLiveChunker(16000);
   c.push(new Float32Array(8000).fill(0.9));
   const after = c.push(new Float32Array(8000).fill(0.01))[0];
@@ -188,7 +176,6 @@ test('一般影片 分塊器：給了時間（回呼結尾的影片時間與倍�
   assert.ok(near(out[0].t1, 10.5));
   assert.ok(near(out[1].t0, 10.5), '第二塊從第一塊結尾接著（第 6 個回呼的中間）');
   assert.equal(out[0].rate, 1);
-  // 倍速 1.5：每個回呼前進 cb×1.5，0.5 秒的塊涵蓋 0.75 秒影片
   const f = us.createLiveChunker(48000);
   t = 100;
   const fast = [];
@@ -306,14 +293,14 @@ test('一般影片 字幕庫（R4）：加入的句子依開始時間可查；�
   st = us.vodStoreAdd(st, cue(10.2, 12.1, 'a2'), 3);
   assert.deepEqual(st.cues.map((c) => c.dst).sort(), ['a2', 'b', 'c'], '同一段重新辨識：取代');
   assert.deepEqual(st.done, [[0, 100]]);
-  st = us.vodStoreAdd(st, cue(30, 32, 'd'), 3);   // 超過 3 句：最早加入的 b（a 已被 a2 取代）被淘汰
+  st = us.vodStoreAdd(st, cue(30, 32, 'd'), 3);
   assert.deepEqual(st.cues.map((c) => c.dst).sort(), ['a2', 'c', 'd']);
   assert.deepEqual(st.done, [[0, 20], [30, 100]], 'b 的起點 20 到下一句 d 的起點 30 撤回');
-  st = us.vodStoreAdd(st, cue(40, 42, 'e'), 3);   // 淘汰 c：5 到下一句 a2 的起點 10.2
+  st = us.vodStoreAdd(st, cue(40, 42, 'e'), 3);
   assert.deepEqual(st.done, [[0, 5], [10.2, 20], [30, 100]]);
   let tail = { cues: [], done: [[0, 50]], n: 0 };
   tail = us.vodStoreAdd(tail, cue(40, 42, 'x'), 1);
-  tail = us.vodStoreAdd(tail, cue(60, 62, 'y'), 1);   // 淘汰 x：同一段（0–50）裡沒有下一句 → 撤回到範圍結尾
+  tail = us.vodStoreAdd(tail, cue(60, 62, 'y'), 1);
   assert.deepEqual(tail.done, [[0, 40]]);
   assert.equal(us.VOD_STORE_MAX, 5000);
 });
@@ -502,10 +489,6 @@ test('提示文字：直播字幕用到的鍵三語都有；不寫「window」�
   assert.equal(us.MESSAGES['zh-TW'].liveLoading, '正在載入語音模型…');
 });
 
-// ===========================================================================
-// 假環境
-// ===========================================================================
-
 function makeTarget(obj) {
   obj.ls = [];
   obj.addEventListener = function add(type, fn, opts) {
@@ -521,7 +504,6 @@ function makeTarget(obj) {
   return obj;
 }
 
-// 複合選擇器：tag（可含 -）、#id、.class、[a]、[a="v"]、[a^="v"] 任意串接，以及以空白隔開的後代選擇器（0.11.2 頻道標籤、0.12.0 YouTube）
 function oneMatch(el, s) {
   const re = /([a-z][\w-]*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:(\^?)="([^"]*)")?\]/giy;
   let i = 0;
@@ -629,7 +611,6 @@ function makeDom() {
       return r;
     }
     getBoundingClientRect() { return { ...this.rect }; }
-    // 字幕可拖曳：記下抓取／放開指標的呼叫
     setPointerCapture(id) { (this.captures = this.captures || []).push(['set', id]); }
     releasePointerCapture(id) { (this.captures = this.captures || []).push(['release', id]); }
     checkVisibility() { return true; }
@@ -679,7 +660,6 @@ async function settle(env, rounds = 3) { for (let i = 0; i < rounds; i++) { awai
 
 const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
 
-// Twitch 頻道頁：播放器（data-a-target="video-player"）裡一個 <video>；live＝有直播標記
 function newVideo(dom, duration = Infinity) {
   const video = dom.document.createElement('video');
   Object.assign(video, { duration, readyState: 4, ended: false, paused: false });
@@ -705,8 +685,6 @@ function twitchPage(dom, { live = true, duration = Infinity } = {}) {
   return { player, video, track, vtrack };
 }
 
-// YouTube 觀看頁（以真機結構為準）：ytd-watch-flexy[video-id] > #movie_player > .html5-video-container > video.html5-main-video；
-// 控制列的 .ytp-live-badge（shown＝checkVisibility 的結果）；gvd＝播放器有沒有頁面加的 getVideoData（腳本跑在隔離環境時沒有）
 const YT_ID = 'AbCdEfGhI_1';
 const YT_ID2 = 'ZyXwVuTs-99';
 function youtubePlayer(dom, { live = true, readyState = 4, duration = 6462, gvd = true, vid = YT_ID } = {}) {
@@ -755,8 +733,6 @@ function makeAudio() {
   return audio;
 }
 
-// host：給了就當覆蓋版由 __IMT_LOADER__ 進入（外殼給的 host，例如記下 notifyPlayerOpen 的替身）；沒給＝內建版（bootLoader）
-// build：腳本執行前先建好的網頁內容（其他網站的影片；回傳值放在 env.gen）；frame：在框架裡執行（最上層是別的視窗）
 function makeEnv({ href = 'https://www.twitch.tv/somechan', gmStore = {}, page = {}, host, build, frame = false } = {}) {
   const dom = makeDom();
   const clock = makeClock();
@@ -801,7 +777,6 @@ function makeEnv({ href = 'https://www.twitch.tv/somechan', gmStore = {}, page =
     GM_registerMenuCommand: (label, fn) => { menu.push({ label, fn }); },
     GM_xmlhttpRequest: (opts) => {
       const rec = { opts, method: opts.method, path: new URL(opts.url).pathname, aborted: false, replied: false, body: opts.data ? JSON.parse(opts.data) : undefined };
-      // 0.15.50：載入器查新版的請求另外記（同 userscript-webpage-browser 的假環境），不混進字幕的請求
       if (rec.path === '/userscript/latest') { updates.push(rec); return { abort: () => { rec.aborted = true; } }; }
       requests.push(rec);
       return { abort: () => { rec.aborted = true; if (opts.onabort) opts.onabort({}); } };
@@ -839,12 +814,10 @@ function key(env, init = {}) {
   for (const l of [...env.win.ls]) if (l.type === 'keydown') l.fn(ev);
   return ev;
 }
-// 0.5 秒 48 kHz（6 塊 4096＝24576 樣本 → 一塊 8000 樣本＋餘數）
 function feed(env, blocks = 6, value = 0.05) {
   const p = env.audio.procs[env.audio.procs.length - 1];
   for (let i = 0; i < blocks; i++) p.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(4096).fill(value) } });
 }
-// 開啟：快捷鍵 → 回設定 → 回 /start
 async function turnOn(env, { settings = SETTINGS(), state = 'ready', sid = SID } = {}) {
   key(env);
   reply(last(env, '/api/settings'), 200, settings);
@@ -854,17 +827,12 @@ async function turnOn(env, { settings = SETTINGS(), state = 'ready', sid = SID }
   await settle(env);
   return st;
 }
-// <video> 開始播放：playing 不冒泡，但 document 的捕獲階段收得到（新換上的元素也一樣）
 function play(env, video) {
   for (const l of [...env.dom.document.ls]) if (l.type === 'playing' && l.capture) l.fn({ type: 'playing', isTrusted: true, target: video });
   video.fire('playing');
 }
 const cacheWith = (live) => JSON.stringify(us.settingsCacheFrom(SETTINGS(live).settings));
 const pollReply = (state = 'ready', cursor = 0, items = [], errorCode = null) => ({ state, errorCode, whisperState: 'ready', device: 'cuda', cursor, droppedMs: 0, items });
-
-// ===========================================================================
-// 瀏覽器段
-// ===========================================================================
 
 test('閒置：Twitch 直播頁只聽快捷鍵與離開頁面；0 請求、不建 AudioContext、不抓音訊、沒有計時器、沒有字幕層；非 Twitch 網站根本不啟動', async () => {
   const env = makeEnv({ gmStore: paired() });
@@ -880,7 +848,6 @@ test('閒置：Twitch 直播頁只聽快捷鍵與離開頁面；0 請求、不�
   await settle(other);
   assert.equal(other.by('live-init').length, 0);
   assert.ok(!other.menu.some((m) => m.label === us.MESSAGES.en.liveTitle || m.label === us.MESSAGES.en.liveMenuYt), '其他網站沒有直播字幕選單');
-  // 網頁自己發的假按鍵、輸入框裡的按鍵、按住重複：都不啟動
   key(env, { isTrusted: false });
   const input = env.dom.document.createElement('input');
   key(env, { target: input });
@@ -902,25 +869,21 @@ test('開啟：讀設定 → 建音訊（captureStream → ScriptProcessor → �
   assert.equal(proc.to[0].kind, 'gain');
   assert.equal(proc.to[0].gain.value, 0, '不重複播放');
   assert.equal(proc.to[0].to[0], ac.destination);
-  // /start 回 ready → 立刻取件一次
   let p = last(env, POLL);
   assert.deepEqual(p.body, { sessionId: SID, after: 0, waitMs: 0 });
   reply(p, 200, pollReply('ready', 0));
   await settle(env);
   assert.equal(pending(env, POLL).length, 0, '下一次取件等 400 ms');
-  // 0.5 秒音訊 → 一塊上傳（等待取件的計時器還在也先送）
   feed(env);
   const c = last(env, CHUNK);
   assert.equal(c.body.sessionId, SID);
   assert.equal(c.body.seq, 0);
   assert.equal(c.body.sampleRate, 16000);
   assert.equal(Buffer.from(c.body.pcmBase64, 'base64').length, 16000);
-  // 上傳在飛時又來一塊：排隊，不同時送兩筆
   feed(env);
   assert.equal(pending(env, CHUNK).length, 1);
   reply(c, 202, { accepted: true, dropped: false, state: 'ready', errorCode: null });
   await settle(env);
-  // 上傳之後必接一次取件（即使還有一塊在排隊）
   assert.equal(pending(env, CHUNK).length, 0);
   p = last(env, POLL);
   assert.ok(p);
@@ -928,18 +891,15 @@ test('開啟：讀設定 → 建音訊（captureStream → ScriptProcessor → �
     { id: 1, src: 'こんにちは', dst: '你好', lang: 'ja', skipped: false, error: null, audioMs: 800 },
     { id: 2, src: 'えー', dst: '', lang: 'ja', skipped: true, error: null, audioMs: 300 }]));
   await settle(env);
-  // 接著送排隊的那一塊（seq 1），然後取件 after 2
   const c2 = last(env, CHUNK);
   assert.equal(c2.body.seq, 1);
   reply(c2, 202, { accepted: true, dropped: false, state: 'ready', errorCode: null });
   await settle(env);
   assert.equal(last(env, POLL).body.after, 2);
-  // 字幕層：closed shadow root、雙語（原文小字＋譯文）、lang 屬性
   assert.equal(hostEl(env)._shadowMode, 'closed');
   assert.equal(hostEl(env).parentNode, env.dom.html, '不是全螢幕：掛在頁面最外層（page 模式，字幕可以拖到影片外；全螢幕時改掛播放器）');
   assert.deepEqual(cues(env), [[{ text: 'こんにちは', lang: 'ja' }, { text: '你好', lang: 'zh-Hant-TW' }]]);
   assert.equal(toastText(env), '');
-  // 診斷不印辨識文字、譯文、音訊、通行碼
   for (const d of env.diags()) {
     for (const bad of ['こんにちは', '你好', 'えー', SECRET, c.body.pcmBase64.slice(0, 40), SID]) assert.ok(!d.raw.includes(bad), `${d.event} ${d.raw}`);
   }
@@ -976,7 +936,6 @@ test('0.11.2 修訂2 畫面：中文台目標繁中，譯文只潤飾一字＋�
   assert.equal(cues(en)[0].length, 2);
 });
 
-// 頻道資訊區（#live-channel-stream-information）裡放標籤連結；回傳資訊區
 function addTags(env, texts, { inInfo = true } = {}) {
   let box = env.dom.document.getElementById('live-channel-stream-information');
   if (inInfo && !box) {
@@ -993,7 +952,6 @@ function addTags(env, texts, { inInfo = true } = {}) {
   }
   return box;
 }
-// 送一塊音訊並回覆，再回覆接著的取件；回傳那一塊的請求內容
 async function oneChunk(env) {
   feed(env);
   const c = last(env, CHUNK);
@@ -1011,7 +969,7 @@ async function readyOn(env) {
 
 test('0.11.2 修訂3：只讀目前頻道資訊區的標籤（頁上其他標籤連結不算）→ 每塊音訊帶 languages；/start 不帶；沒有可認的標籤就不帶；診斷只記代碼', async () => {
   const env = makeEnv({ gmStore: paired() });
-  addTags(env, ['English', '한국어'], { inInfo: false });   // 推薦頻道等其他地方的標籤
+  addTags(env, ['English', '한국어'], { inInfo: false });
   addTags(env, ['中文', 'Just Chatting', '日本語']);
   await readyOn(env);
   assert.deepEqual(env.requests.find((r) => r.path === START).body, { targetLang: 'zh-TW' });
@@ -1044,14 +1002,13 @@ test('0.11.2 修訂3：同一頻道關掉再開、資訊區不見（劇院模式
   const box = addTags(env, ['日本語']);
   await readyOn(env);
   assert.deepEqual((await oneChunk(env)).languages, ['ja']);
-  key(env);   // 關
+  key(env);
   box.remove();
   await settle(env);
   await turnOn(env, { sid: SID2 });
   reply(last(env, POLL), 200, pollReply('ready', 0));
   await settle(env);
   assert.deepEqual((await oneChunk(env)).languages, ['ja'], '劇院模式沿用');
-  // 換台：網址變了 → 停止；在新頻道開啟，沒有資訊區
   env.loc.href = 'https://www.twitch.tv/otherchan';
   env.loc.pathname = '/otherchan';
   feed(env);
@@ -1062,7 +1019,6 @@ test('0.11.2 修訂3：同一頻道關掉再開、資訊區不見（劇院模式
   assert.ok(!('languages' in (await oneChunk(env))), '新頻道不沿用前一台');
 });
 
-// 0.11.3 字幕層位置：Twitch 一般模式的鏈（由外往內）persistent(hidden 50→543) > aspect(hidden 50→752) > player(visible 50→752) > inner(hidden 50→543) > video(50→543)
 function clipEnv() {
   const env = makeEnv({ gmStore: paired() });
   const R = (left, top, right, bottom) => ({ left, top, right, bottom, width: right - left, height: bottom - top });
@@ -1104,7 +1060,6 @@ test('0.11.3 字幕層＝影片與裁切祖先的交集：外層裁到 543 時�
   assert.ok(Math.abs(marginPx - 493 * 0.12) < 1e-9);
   const subBottom = parseFloat(hp.top) + parseFloat(hp.height) - marginPx;
   assert.ok(subBottom > 50 && subBottom < 543, `字幕底緣 ${subBottom} 在交集內`);
-  // 取件後重畫（render）也重新定位：外層再裁短到 500
   persistent.rect = { left: 240, top: 50, right: 1487, bottom: 500 };
   reply(last(env, POLL), 200, pollReply('ready', 1, [{ id: 1, src: 'hi', dst: '嗨', lang: 'en', t: 0 }]));
   await settle(env);
@@ -1113,7 +1068,6 @@ test('0.11.3 字幕層＝影片與裁切祖先的交集：外層裁到 543 時�
   const obs = ro.list[ro.list.length - 1];
   assert.deepEqual(obs.els, [video, inner, aspect, persistent], '只觀察 video 與 overflow 非 visible 的祖先');
   assert.ok(!obs.els.includes(player));
-  // 視窗變大（劇院模式）：外層不再裁 → ResizeObserver 通知後宿主跟著影片
   persistent.rect = { left: 0, top: 50, right: 1827, bottom: 1000 };
   inner.rect = { left: 0, top: 50, right: 1827, bottom: 1000 };
   aspect.rect = { left: 0, top: 50, right: 1827, bottom: 1000 };
@@ -1136,7 +1090,6 @@ test('0.11.3 字幕層：祖先比影片大 → 宿主＝影片矩形；沒有�
   for (const e of [c.persistent, c.aspect, c.inner]) e.ov = '';
   await turnOn(c.env);
   assert.deepEqual(hostBox(c.env), ['50px', '240px', '1247px', '493px']);
-  // 全螢幕：player 是全螢幕元素，外層 persistent／aspect 還回報舊的小矩形 → 不算；宿主掛在播放器裡（player 模式，相對播放器）
   c = clipEnv();
   c.env.dom.document.fullscreenElement = c.player;
   for (const e of [c.player, c.inner, c.video]) e.rect = { left: 0, top: 0, right: 1827, bottom: 1000 };
@@ -1144,7 +1097,6 @@ test('0.11.3 字幕層：祖先比影片大 → 宿主＝影片矩形；沒有�
   assert.equal(hostEl(c.env).parentNode, c.player);
   assert.deepEqual(hostBox(c.env), ['0px', '0px', '1827px', '1000px']);
   assert.deepEqual(c.ro.list[c.ro.list.length - 1].els, [c.video, c.inner]);
-  // 影片沒大小：全螢幕（player 模式）→ 整個播放器；不是全螢幕（page 模式）→ 看不到影片，字幕層藏起來
   c = clipEnv();
   c.env.dom.document.fullscreenElement = c.player;
   c.video.rect = { left: 0, top: 0, right: 0, bottom: 0 };
@@ -1200,7 +1152,6 @@ test('載入中（isolation-check／loading）不送音訊、顯示「正在載�
   await settle(env);
   feed(env);
   assert.equal(pending(env, CHUNK).length, 1, 'standby 要送（不然永遠不會重新載入）');
-  // 上傳在飛時來了 3 塊：只留最新 2 塊
   feed(env, 18);
   reply(last(env, CHUNK), 202, { accepted: false, dropped: false, state: 'loading', errorCode: null });
   await settle(env);
@@ -1240,7 +1191,7 @@ test('關閉：中止在飛的請求、送 /stop（插隊）、斷開節點、�
   await settle(env);
   env.clock.runTimers();
   const n = env.requests.length;
-  for (let i = 0; i < 12; i++) handler({ inputBuffer: { getChannelData: () => new Float32Array(4096).fill(0.05) } });   // 晚到的音訊回呼
+  for (let i = 0; i < 12; i++) handler({ inputBuffer: { getChannelData: () => new Float32Array(4096).fill(0.05) } });
   await settle(env);
   env.clock.runTimers();
   assert.equal(env.requests.length, n, '關掉後不再送任何請求');
@@ -1310,7 +1261,7 @@ test('暫停：整個清掉並送 /stop；同一頻道再播放時自動開新�
   await settle(env);
   assert.equal(env.audio.contexts.length, 2);
   assert.equal(last(env, POLL).body.sessionId, SID2);
-  key(env);   // 使用者關掉
+  key(env);
   const n = env.requests.filter((r) => r.path === START).length;
   env.tw.video.fire('pause');
   play(env, env.tw.video);
@@ -1318,8 +1269,6 @@ test('暫停：整個清掉並送 /stop；同一頻道再播放時自動開新�
   assert.equal(env.requests.filter((r) => r.path === START).length, n);
   assert.equal(pending(env, '/api/settings').length, 0);
 });
-
-// ---- Codex 審查（第 3、4 批）的五點 ----
 
 test('換台後舊音軌的 ended 先於下一次取件：不對新頻道重新開始（不讀設定、不擷取、不上傳），開關清掉；設定回來時頻道已換也不擷取', async () => {
   const env = makeEnv({ gmStore: paired() });
@@ -1334,7 +1283,6 @@ test('換台後舊音軌的 ended 先於下一次取件：不對新頻道重新�
   assert.equal(env.tw.video.captures, 1);
   key(env);
   assert.deepEqual(env.by('live-toggle').map((d) => d.to), ['on', 'on'], '開關已清掉：下一次快捷鍵是開啟');
-  // 讀設定期間換台：設定回來後不擷取
   const env2 = makeEnv({ gmStore: paired() });
   key(env2);
   env2.loc.href = 'https://www.twitch.tv/otherchan';
@@ -1360,7 +1308,6 @@ test('emptied（播放器重置）→ 移除舊 <video> → 換上新的並播�
   reply(last(env, START), 200, { sessionId: SID2, state: 'ready', errorCode: null });
   await settle(env);
   assert.equal(last(env, POLL).body.sessionId, SID2);
-  // 不是主播放器的 <video>（例如預覽小窗）開始播放：不理
   const env2 = makeEnv({ gmStore: paired() });
   await turnOn(env2);
   env2.tw.video.fire('pause');
@@ -1405,7 +1352,7 @@ test('上傳與取件分開計數：上傳一直逾時、取件一直成功 → 
 
 test('快捷鍵：按任一支援的直播快捷鍵都先讀伺服器設定、照伺服器上的鍵決定要不要啟動並更新快取（快取過時、刷新快取失敗也對）；和快取不符或關閉時不攔鍵', async () => {
   const env = makeEnv({ gmStore: paired({ settingsCache: cacheWith({ shortcut: 'Alt+L' }) }) });
-  env.gmStore.settingsCache = cacheWith({ shortcut: 'Alt+Shift+L' });   // 設定頁存檔後改寫了快取
+  env.gmStore.settingsCache = cacheWith({ shortcut: 'Alt+Shift+L' });
   const oldKey = key(env);
   assert.equal(oldKey.defaultPrevented, false, '和快取不符的鍵不攔（網頁照常收到）');
   reply(last(env, '/api/settings'), 200, SETTINGS({ shortcut: 'Alt+Shift+L' }));
@@ -1424,18 +1371,15 @@ test('快捷鍵：按任一支援的直播快捷鍵都先讀伺服器設定、�
   }
   assert.equal(off.audio.contexts.length, 0, '關閉後不啟動');
   assert.equal(pending(off, START).length, 0);
-  // 不是直播快捷鍵的組合（Ctrl+Alt+L、Alt+K）：完全不理
   key(off, { ctrlKey: true });
   key(off, { code: 'KeyK' });
   assert.equal(pending(off, '/api/settings').length, 0);
-  // 快取還是 Alt+L，伺服器上已改成 off：讀到設定後不擷取、不送 /start
   const stale = makeEnv({ gmStore: paired({ settingsCache: cacheWith({ shortcut: 'Alt+L' }) }) });
   key(stale);
   reply(last(stale, '/api/settings'), 200, SETTINGS({ shortcut: 'off' }));
   await settle(stale);
   assert.equal(stale.audio.contexts.length, 0);
   assert.equal(pending(stale, START).length, 0);
-  // 設定頁存檔成功、但刷新共用快取的請求失敗（快取還是 Alt+L、伺服器已是 Alt+Shift+L）：新鍵照樣啟動並更新快取，舊鍵不啟動
   const missed = makeEnv({ gmStore: paired({ settingsCache: cacheWith({ shortcut: 'Alt+L' }) }) });
   key(missed, { shiftKey: true });
   reply(last(missed, '/api/settings'), 200, SETTINGS({ shortcut: 'Alt+Shift+L' }));
@@ -1449,7 +1393,6 @@ test('快捷鍵：按任一支援的直播快捷鍵都先讀伺服器設定、�
   assert.equal(missedOld.audio.contexts.length, 0, '舊鍵不啟動');
   assert.equal(pending(missedOld, START).length, 0);
   assert.equal(JSON.parse(missedOld.gmStore.settingsCache).live.shortcut, 'Alt+Shift+L', '舊鍵也順便更新快取');
-  // 選單與面板不是快捷鍵：伺服器設定 off 也照常啟動
   const menu = makeEnv({ gmStore: paired() });
   menu.menu.find((m) => m.label === us.MESSAGES.en.liveMenuYt).fn();
   reply(last(menu, '/api/settings'), 200, SETTINGS({ shortcut: 'off' }));
@@ -1482,7 +1425,6 @@ test('播放器換了 <video>／音軌結束：舊的清乾淨（關 AudioContex
   await turnOn(env);
   reply(last(env, POLL), 200, pollReply('ready', 4));
   await settle(env);
-  // 換 <video>
   const old = env.tw;
   const nv = newVideo(env.dom);
   old.player.removeChild(old.video);
@@ -1504,7 +1446,6 @@ test('播放器換了 <video>／音軌結束：舊的清乾淨（關 AudioContex
   feed(env);
   assert.equal(last(env, CHUNK).body.seq, 0);
   assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['rebind']);
-  // 音軌結束：同樣重抓；一直沒就緒（loading）時連續 5 次後停止並提示
   for (let i = 0; i < 5; i++) {
     nv.track.fire('ended');
     reply(last(env, '/api/settings'), 200, SETTINGS());
@@ -1530,7 +1471,6 @@ test('0.15.50 使用者開字幕時通知外殼查新版：按鍵、選單「關
   assert.deepEqual(calls, ['notify'], '按鍵開：通知一次');
   reply(last(env, POLL), 200, pollReply('ready', 4));
   await settle(env);
-  // 換 <video>：自動重抓（rebind）不是使用者動作
   const old = env.tw;
   const nv = newVideo(env.dom);
   old.player.removeChild(old.video);
@@ -1542,16 +1482,13 @@ test('0.15.50 使用者開字幕時通知外殼查新版：按鍵、選單「關
   await settle(env);
   assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['rebind'], '前提：走了自動重抓');
   assert.deepEqual(calls, ['notify'], '自動重抓不通知');
-  // 關字幕：不通知
   key(env);
   await settle(env);
   assert.ok(env.by('live-toggle').some((d) => d.to === 'off'), '前提：關掉了');
   assert.deepEqual(calls, ['notify'], '關字幕不通知');
-  // 選單再開：通知
   env.menu.find((m) => m.label === us.MESSAGES.en.liveMenuYt).fn();
   assert.deepEqual(calls, ['notify', 'notify'], '選單開：通知一次');
 
-  // 內建版（外殼就是這一份）：開字幕時查一次新版（外殼自己節流）
   const builtin = makeEnv({ gmStore: paired() });
   await settle(builtin);
   assert.equal(builtin.updates.length, 0, '閒置不查');
@@ -1559,7 +1496,6 @@ test('0.15.50 使用者開字幕時通知外殼查新版：按鍵、選單「關
   assert.equal(builtin.updates.length, 1, '開字幕時查一次新版');
   assert.equal(builtin.updates[0].method, 'GET');
 
-  // 舊外殼（host 沒有 notifyPlayerOpen）：照常開、不出錯
   const oldShell = makeEnv({ gmStore: paired(), host: { isOverride: true, bootOk() {}, onRuntimeTeardown() {} } });
   const st = await turnOn(oldShell);
   assert.ok(st, '照常送 /start');
@@ -1602,7 +1538,6 @@ test('錯誤：SESSION_REPLACED／FEATURE_DISABLED／找不到 Python → 停止
   assert.equal(py.audio.contexts[0].closed, 1);
   assert.equal(toastText(py), us.MESSAGES.en.livePython);
   assert.deepEqual(last(py, STOP).body, { sessionId: SID });
-  // 伺服器重啟過或會話過期：重開一次
   const env = makeEnv({ gmStore: paired() });
   await turnOn(env);
   reply(last(env, POLL), 200, pollReply('ready', 5));
@@ -1670,7 +1605,6 @@ test('懸浮球小面板：只在 Twitch 直播頁多一列「直播字幕」開
   reply(s, 200, SETTINGS());
   await settle(env);
   assert.ok(last(env, START));
-  // 一般網站的面板沒有這一列
   const other = makeEnv({ href: 'https://example.com/a', gmStore: paired() });
   const ob = other.dom.document.getElementById('yakuru-ball');
   click(find(ob._shadow, 'ball')[0]);
@@ -1707,9 +1641,7 @@ test('靜態：startLive 在圖片翻譯段之前；一個 closed shadow root；
   assert.match(SOURCE, /live: liveBlockOf\(settings\),/);
 });
 
-// ===========================================================================
 // 0.12.0 YouTube 直播（plans/imt-lite-m8-youtube.md 與審查後修訂 1–5）
-// ===========================================================================
 
 const YT_WATCH = `https://www.youtube.com/watch?v=${YT_ID}`;
 const YT_WATCH2 = `https://www.youtube.com/watch?v=${YT_ID2}`;
@@ -1761,7 +1693,6 @@ test('0.13.1 真機：網址被改寫成 /weathernews/live（沒有 @）照樣�
 });
 
 test('0.13.1 真機：YouTube 上按了開關但這頁不是可用的直播頁 → 一定有提示（沒有播放器的首頁、訂閱頁也顯示在頁面上；有播放器的非直播頁顯示在播放器上），不靜默', async () => {
-  // 0.15.48（YouTube 一般影片的語音字幕）：沒有可以開的影片時提示 vodNoPlayer；有播放器但不是直播也不是一般影片（長度不是有限值）也一樣
   for (const href of ['https://www.youtube.com/', 'https://www.youtube.com/feed/subscriptions', `https://www.youtube.com/shorts/${YT_ID}`]) {
     const env = makeEnv({ href, gmStore: paired() });
     key(env);
@@ -1779,7 +1710,6 @@ test('0.13.1 真機：YouTube 上按了開關但這頁不是可用的直播頁 �
   assert.equal(toastText(vod), us.MESSAGES.en.vodNoPlayer);
   assert.equal(hostEl(vod).parentNode, vod.dom.html, '有播放器：疊在影片上（page 模式，跟著影片矩形）');
   assert.equal(hostEl(vod).style.props.inset, 'auto');
-  // 在頁面上顯示過提示，之後到直播頁開啟：字幕層重建、改成跟著影片矩形（不是蓋滿整頁的提示層）
   const home = makeEnv({ href: 'https://www.youtube.com/', gmStore: paired() });
   key(home);
   const noteHost = hostEl(home);
@@ -1808,7 +1738,7 @@ test('0.13.1 Codex：不可用頁面的提示，鍵盤觸發要符合快取的�
     assert.equal(r.requests, 0, label);
   }
   const menu = makeEnv({ href: HOME, gmStore: paired({ settingsCache: cacheWith({ shortcut: 'off' }) }) });
-  menu.menu.find((m) => m.label === us.MESSAGES.en.liveMenuYt).fn();   // 0.15.48：YouTube 的選單是「直播／影片語音字幕」
+  menu.menu.find((m) => m.label === us.MESSAGES.en.liveMenuYt).fn();
   assert.equal(toastText(menu), us.MESSAGES.en.vodNoPlayer, '選單：快捷鍵關閉也提示');
 });
 
@@ -1834,12 +1764,12 @@ test('0.12.0 修訂2 閒置：www.youtube.com 整個網域都初始化（首頁�
     const env = makeEnv({ href, gmStore: paired() });
     await settle(env);
     assert.equal(env.by('live-init').length, 1, href);
-    assert.ok(env.menu.some((m) => m.label === us.MESSAGES.en.liveMenuYt), href);   // 0.15.48：YouTube 的選單是「直播／影片語音字幕」
+    assert.ok(env.menu.some((m) => m.label === us.MESSAGES.en.liveMenuYt), href);
     env.dom.document.fire('yt-navigate-finish');
     await settle(env);
     assert.equal(env.clock.timers.size, 0, href);
     assert.equal(hostEl(env), null, href);
-    if (!env.yt) {   // 按快捷鍵：不讀設定，只顯示提示（0.13.1 起不靜默），一陣子後拿掉
+    if (!env.yt) {
       key(env);
       await settle(env);
       assert.equal(toastText(env), us.MESSAGES.en.vodNoPlayer, href);
@@ -1896,7 +1826,6 @@ test('0.12.0 修訂4 直播判斷：直播標記看得到才開——標記有 d
   assert.equal(dvr.audio.contexts[0].closed, 0, '往回拖仍是直播');
   assert.equal(cues(dvr).length, 1);
   assert.ok(dvr.yt.player.classList.contains('ytp-autohide'), '控制列自動隱藏（checkVisibility 不看透明度）');
-  // 0.15.48：標記看不到、長度有限（回放、一般影片）→ 一般影片模式（/start 帶 mode:vod）；長度不是有限值（看不出是什麼）→ 提示沒有可以開的影片
   const vod = ytEnv({ live: false });
   key(vod);
   reply(last(vod, '/api/settings'), 200, SETTINGS());
@@ -2011,7 +1940,7 @@ test('0.12.0 Codex#3 直播標記消失 3 秒計時到期時重新看播放器�
   env.yt.badge.shown = false;
   reply(last(env, POLL), 200, pollReply('ready', 0));
   await settle(env);
-  env.yt.badge.shown = true;   // 1 秒後回來，取件延遲（沒有回覆）
+  env.yt.badge.shown = true;
   env.clock.runTimers(3000);
   assert.equal(env.audio.contexts[0].closed, 0, '標記已回來：不關');
   assert.deepEqual(env.by('live-stop'), []);
@@ -2031,8 +1960,8 @@ test('0.12.0 Codex驗收#2 標記消失計時到期時播放器 ID 剛好變成�
   env.yt.badge.shown = false;
   reply(last(env, POLL), 200, pollReply('ready', 0));
   await settle(env);
-  env.yt.data.vid = YT_ID2;   // 計時器設好之後才轉場
-  env.clock.runTimers(3000);   // 先到期的是 3 秒計時器（比取件計時器早排）
+  env.yt.data.vid = YT_ID2;
+  env.clock.runTimers(3000);
   assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['switch'], '當轉場，不是直播結束');
   assert.notEqual(toastText(env), us.MESSAGES.en.liveNotLive);
   env.yt.data.vid = YT_ID;
@@ -2072,7 +2001,7 @@ test('0.12.0 Codex#2 暫停或廣告暫停期間換頁離開那支直播：取�
   const s = ytEnv();
   await turnOn(s);
   s.yt.video.fire('pause');
-  s.dom.document.fire('yt-navigate-finish');   // 同一支影片內的換頁事件（例如留言區連結）不算離開
+  s.dom.document.fire('yt-navigate-finish');
   play(s, s.yt.video);
   assert.ok(last(s, '/api/settings'), '沒離開：照常恢復');
 });
@@ -2260,7 +2189,7 @@ test('0.12.0 修訂3 廣告中啟動、廣告中關閉、廣告中換片、播�
   await turnOn(z);
   z.yt.player.classList.add('ad-showing');
   feed(z, 1);
-  z.yt.video.paused = true;   // 廣告中使用者按了暫停
+  z.yt.video.paused = true;
   z.yt.player.classList.remove('ad-showing');
   z.clock.runTimers(500);
   assert.equal(pending(z, '/api/settings').length, 0, '廣告結束但暫停中：先不開');
@@ -2279,21 +2208,21 @@ test('0.12.0 修訂3 廣告：送件前（pump）也檢查——沒有新音訊�
   const env = ytEnv();
   await readyOn(env);
   const chunks = () => env.requests.filter((r) => r.path === CHUNK).length;
-  env.yt.data.vid = YT_ID2;   // 廣告開始：播放器先換成廣告的 ID、class 還沒加
-  const h = env.audio.procs[env.audio.procs.length - 1].onaudioprocess;   // 送滿 0.5 秒（停掉後的回呼照樣呼叫）
+  env.yt.data.vid = YT_ID2;
+  const h = env.audio.procs[env.audio.procs.length - 1].onaudioprocess;
   for (let i = 0; i < 6; i++) h({ inputBuffer: { getChannelData: () => new Float32Array(4096).fill(0.05) } });
   assert.equal(chunks(), 0, 'class 出現前：不上傳');
   assert.equal(env.audio.contexts[0].closed, 1, '丟掉累積到一半的音訊');
   assert.deepEqual(last(env, STOP).body, { sessionId: SID });
   env.yt.player.classList.add('ad-showing');
   env.clock.runTimers(500);
-  env.yt.player.classList.remove('ad-showing');   // 廣告結束：class 先拿掉、播放器還回報廣告的 ID
+  env.yt.player.classList.remove('ad-showing');
   env.clock.runTimers(500);
   env.clock.runTimers(500);
   assert.equal(pending(env, '/api/settings').length, 0, 'class 拿掉後播放器仍是別支：不重開');
   assert.equal(env.yt.video.captures, 1);
   assert.equal(chunks(), 0);
-  env.yt.data.vid = YT_ID;   // 播放器回到綁定的影片
+  env.yt.data.vid = YT_ID;
   env.clock.runTimers(500);
   reply(last(env, '/api/settings'), 200, SETTINGS());
   await settle(env);
@@ -2345,7 +2274,6 @@ test('0.15.27 辨識引擎 Haas：HAAS_UNAVAILABLE／HAAS_MODEL_MISSING＝終止
     assert.notEqual(us.MESSAGES[lang].liveHaas, us.MESSAGES[lang].liveHaasModel, lang);
   }
   assert.equal(us.MESSAGES['zh-TW'].liveHaas, '連不上 Haas：請先啟動 speech serve，或到設定頁把辨識引擎改回 Whisper');
-  // /start 就回錯誤（服務沒開）：不進「稍後自動重試」，直接停
   const env = makeEnv({ gmStore: paired() });
   key(env);
   reply(last(env, '/api/settings'), 200, SETTINGS());
@@ -2357,7 +2285,6 @@ test('0.15.27 辨識引擎 Haas：HAAS_UNAVAILABLE／HAAS_MODEL_MISSING＝終止
   assert.equal(env.audio.contexts[0].closed, 1, '停止擷取');
   assert.equal(pending(env, POLL).length + pending(env, CHUNK).length, 0, '不再取件、不再送音訊');
   assert.ok(env.by('live-stop').length >= 1);
-  // 中途才出錯（speech serve 被關掉、連續幾段失敗）：取件回來是 error
   const env2 = makeEnv({ gmStore: paired() });
   await turnOn(env2);
   reply(last(env2, POLL), 200, pollReply('error', 0, [], 'HAAS_UNAVAILABLE'));
@@ -2365,7 +2292,6 @@ test('0.15.27 辨識引擎 Haas：HAAS_UNAVAILABLE／HAAS_MODEL_MISSING＝終止
   assert.equal(toastText(env2), us.MESSAGES.en.liveHaas);
   assert.deepEqual(last(env2, STOP).body, { sessionId: SID });
   assert.equal(pending(env2, POLL).length + pending(env2, CHUNK).length, 0);
-  // 上傳音訊的回應帶 error 也一樣
   const env3 = makeEnv({ gmStore: paired() });
   await turnOn(env3);
   reply(last(env3, POLL), 200, pollReply('ready'));
@@ -2379,7 +2305,6 @@ test('0.15.27 辨識引擎 Haas：HAAS_UNAVAILABLE／HAAS_MODEL_MISSING＝終止
 });
 
 test('0.15.41 伺服器這次沒有實例（noInstance: true，錯誤碼仍是 WHISPER_LOAD_FAILED）：顯示「請重新啟動伺服器」並停止；舊伺服器（不帶旗標）照舊「語音模型載入失敗」；舊腳本配新伺服器照錯誤碼停', async () => {
-  // 純邏輯
   assert.deepEqual(us.liveStatusOf('error', 'WHISPER_LOAD_FAILED', true), { key: 'liveNoInstance', fatal: true });
   assert.deepEqual(us.liveStatusOf('error', 'PLAMO_LOAD_FAILED', true), { key: 'liveNoInstance', fatal: true });
   assert.deepEqual(us.liveStatusOf('error', 'WHISPER_LOAD_FAILED'), { key: 'liveLoadFail', fatal: true }, '舊伺服器＋新腳本');
@@ -2390,11 +2315,9 @@ test('0.15.41 伺服器這次沒有實例（noInstance: true，錯誤碼仍是 W
   assert.deepEqual(us.livePollView({ ...base, noInstance: true }), { state: 'error', errorCode: 'WHISPER_LOAD_FAILED', cursor: 0, items: [], noInstance: true });
   assert.deepEqual(us.livePollView(base), { state: 'error', errorCode: 'WHISPER_LOAD_FAILED', cursor: 0, items: [] }, '沒帶旗標：形狀和以前一樣');
   assert.ok(!('noInstance' in us.livePollView({ ...base, noInstance: 'yes' })), '只認 true');
-  // 舊腳本（0.15.18 快照）配新伺服器：不認得 noInstance，照錯誤碼停在「語音模型載入失敗」
   const old = require(path.join(__dirname, '..', 'test-fixtures', 'translate-0.15.18.user.js'));
   const ov = old.livePollView({ ...base, noInstance: true });
   assert.deepEqual(old.liveStatusOf(ov.state, ov.errorCode, true), { key: 'liveLoadFail', fatal: true }, '舊腳本＋新伺服器');
-  // 三語
   for (const lang of LANGS) {
     const m = us.MESSAGES[lang].liveNoInstance;
     assert.ok(typeof m === 'string' && m.trim(), lang);
@@ -2403,7 +2326,6 @@ test('0.15.41 伺服器這次沒有實例（noInstance: true，錯誤碼仍是 W
   assert.equal(us.MESSAGES['zh-TW'].liveNoInstance, '語音辨識這次沒有啟動，請重新啟動伺服器');
   assert.match(us.MESSAGES.en.liveNoInstance, /Restart the server/);
   assert.match(us.MESSAGES.ja.liveNoInstance, /サーバーを再起動/);
-  // 瀏覽器段：/start 就回、取件回來、上傳音訊回來，三條路都停止並顯示專屬提示（介面語言照設定）
   for (const lang of LANGS) {
     const env = makeEnv({ gmStore: paired({ uiLang: lang }) });
     key(env);
@@ -2434,7 +2356,6 @@ test('0.15.41 伺服器這次沒有實例（noInstance: true，錯誤碼仍是 W
   await settle(env3);
   assert.equal(toastText(env3), us.MESSAGES.en.liveNoInstance);
   assert.deepEqual(last(env3, STOP).body, { sessionId: SID });
-  // 舊伺服器（同樣的錯誤、不帶旗標）：照舊「語音模型載入失敗」並停止
   const env4 = makeEnv({ gmStore: paired() });
   await turnOn(env4, { state: 'loading' });
   reply(last(env4, POLL), 200, pollReply('error', 0, [], 'WHISPER_LOAD_FAILED'));
@@ -2473,13 +2394,11 @@ test('0.15.27 Haas 錯誤後可恢復：停止後不自動重開（不會一直�
   reply(last(env, STOP), 200, { ok: true });
   const starts = () => env.requests.filter((r) => r.path === START).length;
   assert.equal(starts(), 1);
-  // 放著不管：沒有任何重試（擷取已經停了，也沒有音訊可送）
   assert.equal(env.audio.contexts[0].closed, 1);
   env.clock.runTimers(60000);
   await settle(env);
   assert.equal(starts(), 1, '不自動重開');
   assert.equal(pending(env, POLL).length + pending(env, CHUNK).length, 0);
-  // 再按一次，伺服器還是連不上 Haas（/start 直接回 error）
   key(env);
   reply(last(env, '/api/settings'), 200, SETTINGS());
   await settle(env);
@@ -2489,7 +2408,6 @@ test('0.15.27 Haas 錯誤後可恢復：停止後不自動重開（不會一直�
   assert.equal(toastText(env), us.MESSAGES.en.liveHaas);
   assert.deepEqual(last(env, STOP).body, { sessionId: SID2 });
   reply(last(env, STOP), 200, { ok: true });
-  // 開了 speech serve（或在設定頁改回 Whisper）之後再按：照常
   const SID3 = 'c3'.repeat(16);
   await turnOn(env, { sid: SID3 });
   assert.equal(starts(), 3);
@@ -2509,7 +2427,6 @@ test('Codex#4 終止錯誤和退回原文的最後一句同一次回來：先畫
   assert.deepEqual(cues(env), [[{ text: '今日はここまで', lang: 'zh-Hant-TW' }]], '最後一句（原文）留在畫面上');
   assert.equal(toastText(env), us.MESSAGES.en.livePlamo);
   assert.ok(env.by('live-stop').length >= 1, '已停止');
-  // 沒有新句子的終止錯誤：照舊只顯示提示
   const env2 = makeEnv({ gmStore: paired() });
   await turnOn(env2);
   reply(last(env2, POLL), 200, pollReply('error', 0, [], 'PLAMO_CRASHED'));
@@ -2517,9 +2434,7 @@ test('Codex#4 終止錯誤和退回原文的最後一句同一次回來：先畫
   assert.deepEqual(cues(env2), []);
   assert.equal(toastText(env2), us.MESSAGES.en.livePlamo);
 });
-// ===========================================================================
 // 暫定字幕（plans/imt-lite-live-interim.md 包 5、修訂 2）
-// ===========================================================================
 
 test('暫定字幕 livePollView：舊伺服器（沒有 interimRev）→ 輸出不帶 interim 鍵、形狀不變；有 interimRev → interimRev＋interim（null 或整理過的物件，形狀不對當 null）；定稿項目的 uttId／送出時間有才帶', () => {
   const base = { state: 'ready', errorCode: null, cursor: 1, droppedMs: 0, items: [{ id: 1, src: 'a', dst: 'b', lang: 'ja', skipped: false, error: null }] };
@@ -2657,13 +2572,11 @@ test('暫定字幕（版面）：顯示行數是定稿的上限，暫定另算�
   feed(env);
   reply(last(env, CHUNK), 202, { accepted: true, dropped: false, state: 'ready', errorCode: null });
   await settle(env);
-  reply(last(env, POLL), 200, pollIR(2, [], 2, null));   // 比手上（3）舊的快照：不採用
+  reply(last(env, POLL), 200, pollIR(2, [], 2, null));
   await settle(env);
   assert.equal(interimCue(env).length, 1, '舊快照沒有清掉暫定');
 });
 
-// 外觀（A132：跟影片字幕的 subtitles.translation／source 共用）：每一行 span 的字級、字色、底色；
-// 回傳 { w, fin: [[原文, 譯文]…], int: 暫定那一列, intText }。interimDst＝暫定有譯文（用譯文外觀）
 async function liveLooks({ live = {}, subtitles, interimDst = '' } = {}) {
   const env = makeEnv({ gmStore: paired() });
   const settings = INTERIM_SETTINGS(live);
@@ -2727,18 +2640,15 @@ test('暫定字幕 liveInterimNext（Codex 審查）：過期是「這個版本�
   assert.equal(us.liveLinesAfter([], [{ id: 9, src: 'あいう', dst: '啊', lang: 'ja', skipped: false, error: '', uttId: 3 }], 3, 21000).length, 1, '定稿照常上畫面');
 });
 
-// ===========================================================================
 // YouTube 一般影片的語音字幕（plans/imt-lite-vod-speech.md 包 5、修訂 1 的 R1–R5）
-// ===========================================================================
-const CB = 4096 / 48000;   // 一個回呼的長度（秒）
+const CB = 4096 / 48000;
 function vodEnv(opts = {}) {
   const env = ytEnv({ live: false, duration: 600, ...opts });
   Object.assign(env.yt.video, { currentTime: 30, playbackRate: 1, seeking: false });
   return env;
 }
-// 回呼：播放中每個回呼 currentTime 前進 CB×倍速（still＝不前進，例如暫停中、拖曳中）
 function vfeed(env, blocks = 6, { still = false, value = 0.05 } = {}) {
-  const v = (env.yt || env.tw).video;   // YouTube 或 Twitch 錄影／精華片段
+  const v = (env.yt || env.tw).video;
   const p = env.audio.procs[env.audio.procs.length - 1];
   for (let i = 0; i < blocks; i++) {
     if (!still) v.currentTime += CB * (v.playbackRate || 1);
@@ -2757,7 +2667,6 @@ async function vodOn(env, { settings = SETTINGS(), start = VOD_START() } = {}) {
   return st;
 }
 const OK202 = { accepted: true, dropped: false, state: 'ready', errorCode: null };
-// 擷取 0.5 秒（一塊）並讓伺服器收下；之後會接一次取件（留給呼叫端回）
 async function vodChunk(env, json = OK202) {
   vfeed(env, 6);
   const c = last(env, CHUNK);
@@ -2782,11 +2691,10 @@ function seekTo(env, t) {
   v.seeking = true;
   v.fire('seeking');
   v.currentTime = t;
-  vfeed(env, 2, { still: true });   // 拖曳中的回呼
+  vfeed(env, 2, { still: true });
   v.seeking = false;
   v.fire('seeked');
 }
-// 0:30 起講了兩塊（30–31 秒），伺服器回一句定稿（span 對到這兩塊）並回報這兩塊都有結果了（字幕庫有一句、已定案 30–31）
 async function vodHeard(env) {
   await vodChunk(env);
   await vodPoll(env, pollV(0));
@@ -2921,7 +2829,7 @@ test('一般影片 拖曳：拖曳中的回呼不送音；拖回聽過的段落 
   reply(c, 202, OK202);
   await settle(env);
   const cuts = env.by('vod-cut').length;
-  env.yt.video.currentTime += 5;   // 沒有任何事件就跳了
+  env.yt.video.currentTime += 5;
   vfeed(env, 1);
   assert.equal(env.by('vod-cut').length, cuts + 1);
   assert.equal(env.by('vod-cut').pop().why, 'jump');
@@ -2955,10 +2863,10 @@ test('一般影片 廣告：ad-showing → 收尾、不 /stop、不關音訊、�
 test('一般影片 廣告（驗收 #1）：中插廣告用同一個 <video>、自己的 currentTime 從 0 起算——落在已定案範圍也不切去照時間顯示、不把正片的字幕畫在廣告上（timeupdate／seeked 也一樣）；廣告期間不送音、不 /stop', async () => {
   const env = vodEnv();
   await vodOn(env);
-  await vodHeard(env);                       // 30–31 已定案、字幕庫一句
+  await vodHeard(env);
   const v = env.yt.video;
   env.yt.player.classList.add('ad-showing');
-  v.currentTime = 30.2;                      // 廣告自己的時間剛好落在已定案範圍
+  v.currentTime = 30.2;
   vfeed(env, 3);
   v.fire('timeupdate');
   v.fire('seeked');
@@ -2975,7 +2883,7 @@ test('一般影片 廣告（驗收 #2）：廣告開始時跟播的舊行不蓋�
   const env = vodEnv();
   await vodOn(env);
   await vodChunk(env);
-  await vodPoll(env, pollV(1, [{ ...ytItem, span: spanOf(0, 0) }], { settled: { seq: 1, ms: 0 } }));   // 30–30.5 已定案
+  await vodPoll(env, pollV(1, [{ ...ytItem, span: spanOf(0, 0) }], { settled: { seq: 1, ms: 0 } }));
   assert.equal(cues(env).length, 1);
   env.yt.player.classList.add('ad-showing');
   vfeed(env, 1);
@@ -2985,13 +2893,11 @@ test('一般影片 廣告（驗收 #2）：廣告開始時跟播的舊行不蓋�
   await settle(env);
   await vodPoll(env, pollV(1, [], { flushed: 1 }));
   assert.deepEqual(cues(env), [], '取件回來也不畫');
-  // 廣告結束、回到正片聽過的地方（30.1）→ 照時間顯示
   env.yt.player.classList.remove('ad-showing');
   env.yt.video.currentTime = 30.05;
   vfeed(env, 1);
   assert.equal(env.by('vod-state').pop().to, 'align');
   assert.deepEqual(cues(env), [[{ text: 'こんにちは', lang: 'ja' }, { text: '你好', lang: 'zh-Hant-TW' }]]);
-  // 再一次廣告，結束後回到沒聽過的位置（100）→ 跟播、舊行不留、開新段
   env.yt.player.classList.add('ad-showing');
   vfeed(env, 1);
   env.yt.player.classList.remove('ad-showing');
@@ -3031,7 +2937,7 @@ test('一般影片 伺服器拒收（/chunk 回 dropped）→ 那塊不算送過
   assert.equal(toastText(env), us.MESSAGES.en.vodBehind);
   await vodPoll(env, pollV(0, [], { settled: { seq: 1, ms: 0 } }));
   seekTo(env, 30.1);
-  const t1 = last(env, CHUNK);   // 收尾的短塊（第二塊，伺服器收下）
+  const t1 = last(env, CHUNK);
   assert.equal(t1.body.seq, 1);
   reply(t1, 202, OK202);
   await settle(env);
@@ -3108,7 +3014,7 @@ test('一般影片（R2）：辨識中（還沒定案）關掉再開 → 那段�
   const env = vodEnv();
   await vodOn(env);
   await vodChunk(env);
-  await vodPoll(env, pollV(0, [], { settled: { seq: 0, ms: 250 } }));   // 第一塊只有前一半定案
+  await vodPoll(env, pollV(0, [], { settled: { seq: 0, ms: 250 } }));
   await vodChunk(env);
   key(env);
   env.yt.video.currentTime = 30.1;
@@ -3117,15 +3023,14 @@ test('一般影片（R2）：辨識中（還沒定案）關掉再開 → 那段�
   assert.equal(env.by('vod-state').filter((d) => d.to === 'align').length, 1, '30.1 在定案範圍（30–30.25）裡：照時間顯示');
   vfeed(env, 4);
   vfeed(env, 6);
-  // 舊的「等結果」（30.25–31）若還算送過，要到 30.87 秒才會開始擷取，這 12 個回呼湊不滿一塊
   assert.equal(env.requests.filter((r) => r.path === CHUNK && r.body.sessionId === SID2).length, 1, '還沒定案的部分：重新送');
 });
 
 test('一般影片（R2）：播放器重綁（音軌結束）→ 舊的「等結果」撤回、已定案與字幕庫保留：聽過的照時間顯示，還沒定案的重新送', async () => {
   const env = vodEnv();
   await vodOn(env);
-  await vodHeard(env);          // 30–31 已定案、字幕庫一句
-  await vodChunk(env);          // 31–31.5 伺服器收下、還沒定案
+  await vodHeard(env);
+  await vodChunk(env);
   env.yt.track.fire('ended');
   assert.deepEqual(env.by('live-stop').map((d) => d.reason), ['rebind']);
   reply(last(env, '/api/settings'), 200, SETTINGS());
@@ -3137,17 +3042,16 @@ test('一般影片（R2）：播放器重綁（音軌結束）→ 舊的「等�
   assert.equal(cues(env).length, 1, '字幕庫保留：照時間顯示');
   env.yt.video.currentTime = 31.0;
   vfeed(env, 6);
-  // 舊的等結果（31–31.5）若還算送過，要到約 31.37 秒才開始擷取，這 6 個回呼湊不滿一塊
   assert.equal(env.requests.filter((r) => r.path === CHUNK && r.body.sessionId === SID2).length, 1);
 });
 
 test('一般影片（Codex 審 diff #1）：翻譯還沒回來時伺服器一直回同一個 settled（30.2 秒）→ 只有 30–30.2 算已定案；這時關掉再開、播到 30.3 → 重新送音（不是照時間顯示）；之後到的句子換算的影片時間不受影響', async () => {
   const env = vodEnv();
   await vodOn(env);
-  await vodChunk(env);                       // 第 0 塊：30–30.5
+  await vodChunk(env);
   for (let i = 0; i < 3; i++) {
     await vodPoll(env, pollV(0, [], { settled: { seq: 0, ms: 200 } }));
-    env.clock.runTimers(400);                // 下一次取件
+    env.clock.runTimers(400);
   }
   await vodPoll(env, pollV(1, [{ ...ytItem, span: { startSeq: 0, startMs: 0, endSeq: 0, endMs: 500 } }], { settled: { seq: 0, ms: 200 } }));
   key(env);
@@ -3199,11 +3103,11 @@ test('一般影片（Codex 審 diff #2）：暫停時跟播畫面凍住——過
 test('一般影片（R2 延伸）：辨識程式重啟（伺服器回 resetSeq）→ 重啟前送出、還沒定案的塊撤回，新的 worker 回報的 settled 不會把它們定案；重啟之後才送的塊照常定案；之後重播到撤回的那段會重新送音', async () => {
   const env = vodEnv();
   await vodOn(env);
-  await vodChunk(env);                       // 第 0 塊：30–30.5（還沒定案）
+  await vodChunk(env);
   await vodPoll(env, pollV(0));
-  await vodChunk(env);                       // 第 1 塊：30.5–31（還沒定案）
-  await vodPoll(env, pollV(0, [], { resetSeq: 2 }));   // 兩次取件之間 worker 重啟完成：狀態已回到 ready
-  await vodChunk(env);                       // 第 2 塊：31–31.5（重啟之後送的）
+  await vodChunk(env);
+  await vodPoll(env, pollV(0, [], { resetSeq: 2 }));
+  await vodChunk(env);
   await vodPoll(env, pollV(0, [], { resetSeq: 2, settled: { seq: 3, ms: 0 } }));
   key(env);
   env.yt.video.currentTime = 31.05;
@@ -3306,24 +3210,18 @@ test('一般影片 提示文字：新鍵三語都有（vodTitle、liveMenuYt、v
   }
 });
 
-// ===========================================================================
 // Twitch 錄影與精華片段（plans/yakuru-twitch-vod.md 包 2–5）：沿用一般影片模式
-// ===========================================================================
 const TW_VOD = 'https://www.twitch.tv/videos/2345678901';
 const TW_VOD2 = 'https://www.twitch.tv/videos/2345678999';
 const TW_CLIP = `https://www.twitch.tv/somechan/clip/${TW_SLUG}`;
 const TW_CLIP2 = 'https://www.twitch.tv/somechan/clip/OtherClip-Xyz_42';
 const CLIP_SRC = 'https://production.assets.clips.twitchcdn.net/v2/media/1111/video.mp4?sig=aa';
 const CLIP_SRC2 = 'https://production.assets.clips.twitchcdn.net/v2/media/2222/video.mp4?sig=bb';
-// 錄影頁（實測）：播放器裡唯一一個 <video>、duration 有限、currentSrc 是 blob:（MSE）；live＝整頁找得到直播標記（頻道正在直播時錄影頁上也有）
 function twVodEnv({ href = TW_VOD, live = false, duration = 22162, src = 'blob:https://www.twitch.tv/0a1b2c' } = {}) {
   const env = makeEnv({ href, gmStore: paired(), page: { live, duration } });
   Object.assign(env.tw.video, { currentTime: 30, playbackRate: 1, seeking: false, currentSrc: src });
   return env;
 }
-// 精華片段的 <video>（實測）：currentSrc 是跨來源的 MP4，captureStream 丟 SecurityError；來源換成 blob:（下載下來的同一個片段）才擷取得到
-// （still＝換了也照丟）。設 src 會重新載入（和真的一樣：paused 變 true、時間歸零、倍速回 1、readyState 0）；載入完成由測試送 loadedmetadata。
-// 下載用假的 fetch／AbortController／Blob／URL.createObjectURL（clipNet），回應由測試決定
 function clipify(env, { src = CLIP_SRC, still = false } = {}) {
   const v = env.tw.video;
   const log = [];
@@ -3347,7 +3245,6 @@ function clipify(env, { src = CLIP_SRC, still = false } = {}) {
   };
   return { v, log, net: clipNet(env) };
 }
-// 假的下載：fetches＝每次 fetch（網址、選項、有沒有被 abort；resolve／reject 由測試呼叫）；made＝建出的 blob 網址、revoked＝收回的
 function clipNet(env) {
   const fetches = [];
   const made = [];
@@ -3370,7 +3267,6 @@ function clipNet(env) {
   return { fetches, made, revoked };
 }
 const MB = 1024 * 1024;
-// 假的回應：parts＝分幾塊讀（大塊用 { byteLength } 代替，超過上限就中止、不會拿去建 Blob）；len＝content-length（null＝沒有這個標頭）
 function clipRes({ status = 200, len, parts = [new Uint8Array(1000)] } = {}) {
   const h = new Map([['content-type', 'video/mp4']]);
   if (len !== null) h.set('content-length', String(len === undefined ? parts.reduce((n, p) => n + p.byteLength, 0) : len));
@@ -3378,7 +3274,6 @@ function clipRes({ status = 200, len, parts = [new Uint8Array(1000)] } = {}) {
   return { ok: status >= 200 && status < 300, status, read, headers: { get: (k) => (h.has(String(k).toLowerCase()) ? h.get(String(k).toLowerCase()) : null) },
     body: { getReader: () => ({ read: () => Promise.resolve(read.n < parts.length ? { done: false, value: parts[read.n++] } : { done: true, value: undefined }), cancel: () => { read.cancelled = true; return Promise.resolve(); } }) } };
 }
-// 最近一次下載回應（預設 1000 位元組的成功回應）
 async function fetched(env, net, res = clipRes()) {
   net.fetches[net.fetches.length - 1].resolve(res);
   await settle(env);
@@ -3534,7 +3429,6 @@ test('Twitch 錄影 換頁（實測：同一個 <video>、網址先變）：下�
   assert.equal(proc.onaudioprocess, null, '之後的音訊不再處理');
   assert.equal(chunkCount(env), n, '新片的聲音不送');
   assert.equal(hostEl(env), null, '字幕層拿掉');
-  // 回到原來的錄影：字幕庫已清空，聽過的地方也重新送
   goTo(env, TW_VOD);
   env.tw.video.currentTime = 30.2;
   await vodOn(env, { start: VOD_START({ sessionId: SID2 }) });
@@ -3576,7 +3470,7 @@ test('Twitch 精華片段：captureStream 丟 SecurityError（跨來源 MP4）�
   assert.ok(has20s(env), '下載最多 20 秒');
   assert.equal(startCount(env), 0, '載入完成前不開會話');
   assert.equal(env.audio.contexts.length, 0);
-  v.currentTime = 13;   // 下載中照常播放
+  v.currentTime = 13;
   await fetched(env, net);
   assert.equal(net.made.length, 1);
   const u = net.made[0].url;
@@ -3611,7 +3505,6 @@ test('Twitch 精華片段：captureStream 丟 SecurityError（跨來源 MP4）�
   assert.equal(log.length, n, '再開：直接擷取、不再換來源');
   assert.equal(net.fetches.length, 1, '不再下載');
   assert.equal(v.captures, 3);
-  // 原本暫停中：換來源後不播放
   const ps = twVodEnv({ href: TW_CLIP, duration: 30 });
   const p = clipify(ps);
   p.v.paused = true;
@@ -3728,7 +3621,6 @@ test('Twitch 精華片段：換成 blob 後載入出錯或 10 秒逾時 → src 
   assert.equal(toastText(live), us.MESSAGES.en.liveNoAudio);
 });
 
-// 記下播放器被 seek 到哪些時間（clipify 重設 src 時的歸零也會記到）
 function seekLog(v) {
   const seeks = [];
   let t = v.currentTime;
@@ -3782,7 +3674,6 @@ test('Twitch 精華片段 換成 blob 之後（等載入中）關掉字幕：會
   env.clock.runTimers();
   await settle(env);
   assert.equal(log.length, 2);
-  // 原本暫停中：只還原時間、不播放
   const ps = twVodEnv({ href: TW_CLIP, duration: 30 });
   const p = clipify(ps);
   p.v.paused = true;
@@ -3907,7 +3798,6 @@ test('Twitch 精華片段 切換中的身分：下載中換到別的片段（網
   assert.deepEqual(e1.by('live-stop').map((d) => d.reason), ['nav']);
   assert.deepEqual(corsSteps(e1), ['fetch', 'stale']);
   assert.equal(has10s(e1) || has20s(e1), false);
-  // 換成 blob 後、等載入中換片段（Twitch 換網址、設新的 src，同一個元素）
   const e2 = twVodEnv({ href: TW_CLIP, duration: 30 });
   const c2 = clipify(e2);
   await pressOn(e2);
@@ -3922,7 +3812,6 @@ test('Twitch 精華片段 切換中的身分：下載中換到別的片段（網
   assert.deepEqual(c2.log, [['src', u1], ['src', CLIP_SRC2]], '不 play、不還原、不把 src 設回舊片段');
   assert.equal(startCount(e2), 0, '舊的會話不在新片段開');
   assert.equal(has10s(e2), false);
-  // 在新片段開：新的來源自己下載一次；舊的 blob 換新的時收回
   c2.v.paused = false;
   await pressOn(e2);
   assert.equal(c2.net.fetches.length, 2);
@@ -3978,7 +3867,6 @@ test('Twitch 精華片段 下載暫時失敗（網路錯、20 秒逾時）：不
 });
 
 test('Twitch 精華片段 持有 blob 的 <video> 被網站整個移除（沒換來源）：關掉字幕、播放器重綁、下一次開始切換時收回 blob、拿掉監聽；還接在頁面上的不收', async () => {
-  // 先開成功（src 換成 blob、會話開著）
   const ready = async () => {
     const env = twVodEnv({ href: TW_CLIP, duration: 30 });
     const c = clipify(env);
@@ -3991,7 +3879,6 @@ test('Twitch 精華片段 持有 blob 的 <video> 被網站整個移除（沒換
     return { env, ...c, u: c.net.made[0].url };
   };
   const gone = (v) => v.count('emptied') + v.count('loadstart');
-  // 關掉字幕
   const a = await ready();
   a.env.tw.player.removeChild(a.v);
   assert.equal(a.v.isConnected, false);
@@ -3999,14 +3886,12 @@ test('Twitch 精華片段 持有 blob 的 <video> 被網站整個移除（沒換
   key(a.env);
   assert.deepEqual(a.net.revoked, [a.u], '關掉字幕：持有者已不在頁面 → 收回');
   assert.equal(gone(a.v), 0, '回收用的監聽拿掉');
-  // 播放器重綁（音軌結束時 <video> 已不在頁面）
   const b = await ready();
   b.env.tw.player.removeChild(b.v);
   b.env.tw.track.fire('ended');
   assert.ok(b.env.by('live-stop').some((d) => d.reason === 'rebind'), '前提：走了重綁');
   assert.deepEqual(b.net.revoked, [b.u], '重綁：收回');
   assert.equal(gone(b.v), 0);
-  // 關掉時還在頁面（保留 blob），之後網站換成新的 <video>（新片段）：下一次開始切換時收回舊的
   const c = await ready();
   key(c.env);
   assert.deepEqual(c.net.revoked, [], '還接在頁面上：不收');
@@ -4052,9 +3937,7 @@ test('Twitch 診斷：live-mode／live-cors 只帶列舉值；任何診斷都不
   }
 });
 
-// ===========================================================================
 // 字幕可拖曳（plans/imt-lite-subtitle-drag.md 包 2、修訂 1 的 R1／R2／R4）
-// ===========================================================================
 
 const SUB_KEY = 'live|www.twitch.tv';
 const stackOf = (env) => find(shadow(env), 'stack')[0];
@@ -4063,7 +3946,6 @@ const RECT = (left, top, width, height) => ({ left, top, width, height, right: l
 const onSub = (env) => [hostEl(env), env.tw.player, env.dom.body, env.dom.html, env.dom.document, env.win];
 const onVideo = (env) => [env.tw.video, env.tw.player, env.dom.body, env.dom.html, env.dom.document, env.win];
 const DRAG_TYPES = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture', 'mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu', 'wheel'];
-// 指標／滑鼠事件：照註冊順序送給 window 的監聽，stopImmediatePropagation 之後的收不到（和真的一樣）；回傳事件物件
 function ptr(env, type, init = {}) {
   const { path = [], ...rest } = init;
   const ev = { type, isTrusted: true, button: 0, isPrimary: true, pointerType: 'mouse', pointerId: 1, clientX: 0, clientY: 0, detail: 1,
@@ -4077,13 +3959,11 @@ function ptr(env, type, init = {}) {
   }
   return ev;
 }
-// 播放器（網頁）的監聽：在腳本之後註冊（document-start 的腳本排在前面）
 function playerSpy(env) {
   const got = [];
   for (const t of DRAG_TYPES) env.win.addEventListener(t, (e) => got.push(t), true);
   return got;
 }
-// 開字幕、宿主 1000×500、字幕框 200×60，出一句字幕
 async function subOn(env, { host = RECT(0, 0, 1000, 500), box = RECT(400, 380, 200, 60), items = [{ id: 1, src: 'hi', dst: '嗨', lang: 'en', skipped: false, error: null, audioMs: 500 }] } = {}) {
   await turnOn(env);
   hostEl(env).rect = host;
@@ -4091,7 +3971,6 @@ async function subOn(env, { host = RECT(0, 0, 1000, 500), box = RECT(400, 380, 2
   reply(last(env, POLL), 200, pollReply('ready', items.length, items));
   await settle(env);
 }
-// 一次完整的按壓：按下 → （移動）→ 放開 → click（放開在影片上時 click 的目標是共同祖先，路徑裡不一定有宿主）
 function pressSub(env, { from = [500, 400], to = null, id = 1, clickPath } = {}) {
   const down = ptr(env, 'pointerdown', { clientX: from[0], clientY: from[1], pointerId: id, path: onSub(env) });
   const move = to ? ptr(env, 'pointermove', { clientX: to[0], clientY: to[1], pointerId: id }) : null;
@@ -4101,7 +3980,6 @@ function pressSub(env, { from = [500, 400], to = null, id = 1, clickPath } = {})
   return { down, move, up, click };
 }
 const storedPos = (env) => us.readSubPos(env.gmStore.subPos, SUB_KEY);
-// 下一次取件（閒時 400 ms 一次）帶來新的一句
 async function moreSub(env, id) {
   env.clock.runTimers(400);
   reply(last(env, POLL), 200, pollReply('ready', id, [{ id, src: 'yo', dst: '唷', lang: 'en', skipped: false, error: null, audioMs: 500 }]));
@@ -4135,7 +4013,6 @@ test('字幕可拖曳 1／2：按住字幕框起拖——5px 內不動、6px 起
   assert.ok(click.prevented && click.stopped, '放開後緊接的 click 不給播放器（目標是共同祖先也一樣）');
   assert.deepEqual(got, [], '播放器一個事件都沒收到');
   assert.deepEqual(env.by('live-subpos').filter((d) => d.action === 'moved'), [{ action: 'moved', x: 0.35, b: 0.52 }]);
-  // 接著點影片：照常交給播放器
   const vdown = ptr(env, 'pointerdown', { path: onVideo(env) });
   const vclick = ptr(env, 'click', { path: onVideo(env) });
   assert.ok(!vdown.prevented && !vdown.stopped && !vclick.prevented && !vclick.stopped);
@@ -4171,14 +4048,12 @@ test('字幕可拖曳 3／8／R2：路徑沒有宿主、不受信任、右鍵、
   assert.deepEqual(sprops(env), { bottom: 'max(12%, 56px)' }, '位置不變');
   assert.equal(env.gmStore.subPos, undefined, '沒有寫入');
   assert.equal(hostEl(env).captures, undefined, '沒有抓指標');
-  // 按在字幕上（沒拖）→ 那次的 click 吞掉；下一次按在影片上 → click 給播放器
   pressSub(env);
   got.length = 0;
   const d2 = ptr(env, 'pointerdown', { path: onVideo(env) });
   const c2 = ptr(env, 'click', { path: onVideo(env) });
   assert.ok(passes(d2) && passes(c2));
   assert.deepEqual(got, ['pointerdown', 'click']);
-  // 鍵盤觸發的 click（detail 0）不算按壓的 click
   pressSub(env, { clickPath: [] });
   got.length = 0;
   ptr(env, 'pointerdown', { path: onSub(env) });
@@ -4198,7 +4073,6 @@ test('字幕可拖曳 R4：在字幕上按右鍵／中鍵、捲滾輪 → moused
   }
   assert.ok(!ptr(env, 'wheel', { path: onSub(env) }).stopped);
   assert.deepEqual(got, ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'contextmenu', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'contextmenu', 'wheel']);
-  // 左鍵接手的那一次：保險用的 mousedown／mouseup 也吞（正常瀏覽器不會送，pointerdown 已取消預設）
   ptr(env, 'pointerdown', { path: onSub(env) });
   assert.ok(ptr(env, 'mousedown', { path: onSub(env) }).stopped);
   ptr(env, 'pointerup', {});
@@ -4232,7 +4106,6 @@ test('字幕可拖曳 5：兩次沒拖的點擊＋dblclick → 刪掉這個網�
   assert.equal(storedPos(env), null);
   assert.deepEqual(us.readSubPos(env.gmStore.subPos, 'pv|www.primevideo.com'), { x: 0.1, b: 0.1 }, '別的紀錄還在');
   assert.deepEqual(env.by('live-subpos').filter((d) => d.action === 'reset'), [{ action: 'reset' }]);
-  // 只有一次點在字幕上（另一次點在影片）→ dblclick 照常給播放器
   ptr(env, 'pointerdown', { path: onVideo(env) });
   ptr(env, 'click', { path: onVideo(env) });
   pressSub(env, { clickPath: onSub(env) });
@@ -4340,7 +4213,7 @@ test('字幕可拖曳 12：拖曳中關掉直播字幕 → 當成取消、不寫
   ptr(env, 'pointerdown', { clientX: 500, clientY: 400, path: onSub(env) });
   ptr(env, 'pointermove', { clientX: 300, clientY: 300 });
   assert.equal(host.style.props.cursor, 'grabbing');
-  key(env);   // 關
+  key(env);
   assert.equal(hostEl(env), null);
   assert.equal(host.style.props.cursor, undefined);
   assert.deepEqual(host.captures, [['set', 1], ['release', 1]]);
@@ -4373,7 +4246,7 @@ test('字幕可拖曳 13（0.15.51 改寫）：播放器縮小（ResizeObserver 
 
 test('字幕可拖曳 14（0.15.51 改寫）：預設位置 max(12%, 56px)；控制列帶取代底邊下限——拖曳中跟著滑鼠（可以拖到播放器下方），放開時壓在帶子上就移到較近的一邊；沒有儲存值時 .stack 只有預設的 bottom、宿主照舊不收滑鼠', async () => {
   const env = makeEnv({ gmStore: paired() });
-  await subOn(env, { host: RECT(0, 0, 640, 360) });   // 播放器（假 DOM 預設 640×360、在 0,0）＝影片
+  await subOn(env, { host: RECT(0, 0, 640, 360) });
   assert.deepEqual(sprops(env), { bottom: 'max(12%, 56px)' });
   assert.equal(hostEl(env).style.props['pointer-events'], 'none', '宿主照舊不收滑鼠');
   assert.equal(us.LIVE_SAFE_BOTTOM_PX, 56);
@@ -4388,7 +4261,6 @@ test('字幕可拖曳 14（0.15.51 改寫）：預設位置 max(12%, 56px)；控
 
 test('字幕可拖曳 R1：place／render 時量測丟例外 → 字幕照樣顯示在預設位置、之後照常更新、模組沒有被關、diag error（只有階段名）；同一次掛載不再套用儲存的位置也不能拖，重新開啟恢復', async () => {
   const saved = us.writeSubPos(undefined, SUB_KEY, { x: 0.3, b: 0.5 }, 1);
-  // render：第一次出字幕時量字幕框就丟例外
   const env = makeEnv({ gmStore: paired({ subPos: saved }) });
   await turnOn(env);
   hostEl(env).rect = RECT(0, 0, 1000, 500);
@@ -4407,11 +4279,9 @@ test('字幕可拖曳 R1：place／render 時量測丟例外 → 字幕照樣顯
   assert.ok(!ptr(env, 'pointerdown', { path: onSub(env) }).stopped, '這次掛載不能拖');
   ptr(env, 'pointerup', {});
   assert.equal(env.gmStore.subPos, saved);
-  // 關掉再開：新的掛載恢復
   key(env);
   await subOn(env);
   assert.equal(sprops(env).left, '300px', '重新掛載恢復儲存的位置');
-  // place：ResizeObserver 觸發時量測丟例外
   const env2 = makeEnv({ gmStore: paired({ subPos: saved }) });
   const ro = [];
   env2.ctx.ResizeObserver = class { constructor(cb) { this.cb = cb; ro.push(this); } observe() {} disconnect() {} };
@@ -4459,7 +4329,6 @@ test('字幕可拖曳 15 靜態：直播層 shadow 樣式裡只有 .cue 是 poin
   assert.ok(!/\bdiag\(|\bguard\(|textContent\s*=(?!\s*(?:disabled|''))/.test(ctl.replace(/gripEl\.textContent = ''/g, '')), '控制器自己不記診斷、不用 guard、不寫文字');
 });
 
-// ---- Codex 審 diff：拖曳中字幕被狀態藏掉（廣告、關掉）要取消；只是字幕行沒了（過期、ALIGN／ROLL 切換）照常拖、放開就存 ----
 const ytSub = (env) => [hostEl(env), env.yt.player, env.dom.body, env.dom.html, env.dom.document, env.win];
 const ytVideoPath = (env) => [env.yt.video, env.yt.player, env.dom.body, env.dom.html, env.dom.document, env.win];
 const ytKey = 'live|www.youtube.com';
@@ -4494,7 +4363,6 @@ test('字幕可拖曳（Codex 審查 a）：一般影片拖曳中廣告開始（
     assert.equal(env.gmStore.subPos, saved, '不寫入');
     assert.deepEqual(env.by('live-subpos').filter((d) => d.action === 'cancel'), [{ action: 'cancel', why: 'ad' }]);
     assert.equal(env.by('live-subpos').filter((d) => d.action === 'moved').length, 0);
-    // 廣告結束、回到聽過的地方 → 字幕在拖曳前的位置，還能再拖
     env.yt.player.classList.remove('ad-showing');
     env.yt.video.currentTime = 30.05;
     vfeed(env, 1);
@@ -4531,7 +4399,6 @@ test('字幕可拖曳（Codex 審查 c）：拖曳中字幕行過期被清空（
   await subOn(env);
   ptr(env, 'pointerdown', { clientX: 500, clientY: 400, path: onSub(env) });
   ptr(env, 'pointermove', { clientX: 300, clientY: 250 });
-  // 15 秒後的取件：舊行過期、沒有新行 → 字幕區塊沒有字幕框
   const real = env.ctx.performance;
   const t0 = real.now();
   env.ctx.performance = { now: () => t0 + 20000 };
@@ -4573,12 +4440,8 @@ test('字幕可拖曳（Codex 審查 d）：一般影片拖曳中跳轉造成 RO
   assert.equal(env.by('live-subpos').filter((d) => d.action === 'cancel').length, 0);
 });
 
-// ===========================================================================
 // 語音字幕拖出影片範圍（plans/imt-lite-live-caption-ux.md 包 5）：page 模式（documentElement、fixed、可停留範圍＝視窗）、
-// player 模式（全螢幕：播放器盒子裡、可停留範圍＝播放器）、控制列帶、捲動與全螢幕追蹤。視窗＝假環境的 1200×800
-// ===========================================================================
 
-// 宿主的矩形照 place 寫進去的樣式（page 模式＝視窗座標；player 模式的測試把播放器放在 0,0，所以也等於視窗座標）
 function followHost(env) {
   hostEl(env).getBoundingClientRect = function rect() {
     const n = (k) => parseFloat(this.style.props[k]) || 0;
@@ -4586,7 +4449,6 @@ function followHost(env) {
   };
 }
 const fireDoc = (env, type) => { for (const l of [...env.dom.document.ls]) if (l.type === type) l.fn({ type, isTrusted: true, target: env.dom.document }); };
-// 開字幕：影片與播放器的矩形（視窗座標）先放好、宿主跟著樣式、字幕框 200×60、出一句字幕；捲動與縮放視窗的「下一個畫面」同步執行
 async function pageOn(env, { video = RECT(100, 50, 640, 360), player = video, box = RECT(0, 0, 200, 60), fs = false } = {}) {
   env.tw.video.rect = video;
   env.tw.player.rect = player;
@@ -4599,7 +4461,6 @@ async function pageOn(env, { video = RECT(100, 50, 640, 360), player = video, bo
   await settle(env);
 }
 const at = (env) => [sprops(env).left, sprops(env).bottom];
-// 按住字幕框拖 dx、dy 放開，接著的 click（目標是共同祖先）
 function dragBy(env, dx, dy) {
   ptr(env, 'pointerdown', { clientX: 420, clientY: 380, path: onSub(env) });
   ptr(env, 'pointermove', { clientX: 420 + dx, clientY: 380 + dy });
@@ -4639,7 +4500,6 @@ test('包 5-2：全螢幕時開字幕 → 宿主在播放器盒子裡（overflow
   assert.equal(h.style.props.overflow, 'visible');
   const sh = h._shadow;
   const raw = env.gmStore.subPos;
-  // 退出全螢幕：播放器回到頁面上的大小 → page 模式
   env.dom.document.fullscreenElement = null;
   env.tw.video.rect = RECT(100, 50, 640, 360);
   env.tw.player.rect = RECT(100, 50, 640, 360);
@@ -4654,7 +4514,6 @@ test('包 5-2：全螢幕時開字幕 → 宿主在播放器盒子裡（overflow
   assert.ok(ro.length === before + 1 && ro[before - 1].off && ro[before].els[0] === env.tw.video, 'ResizeObserver 重綁');
   assert.deepEqual(at(env), ['320px', '-144px'], '回到頁面上：影片下方');
   assert.deepEqual(env.by('live-subpos').filter((d) => d.action === 'mode').map((d) => d.to), ['player', 'page']);
-  // 再進全螢幕
   env.dom.document.fullscreenElement = env.tw.player;
   fireDoc(env, 'fullscreenchange');
   assert.equal(h.parentNode, env.tw.player);
@@ -4678,7 +4537,6 @@ test('包 5-4：拖到視窗外放開 → 框夾在視窗內、離邊 4px，存�
   const env = makeEnv({ gmStore: paired() });
   await pageOn(env);
   dragBy(env, 2000, -2000);
-  // 視窗 1200×800、影片在 (100,50)：字幕層座標的範圍 left -100、top -50、right 1100；中心最右 1100－100－4、框頂最高 -50＋4
   assert.deepEqual(at(env), ['996px', '346px']);
   const p = storedPos(env);
   assert.ok(Math.abs(p.x - 996 / 640) < 1e-4 && p.b === 0.9611, JSON.stringify(p));
@@ -4693,7 +4551,7 @@ test('包 5-4：拖到視窗外放開 → 框夾在視窗內、離邊 4px，存�
 
 test('包 5-4b：沒拖過、影片下半捲出視窗 → 預設位置的字幕被夾回視窗內；捲回來 → 回到預設樣式；儲存裡沒有多出紀錄', async () => {
   const env = makeEnv({ gmStore: paired() });
-  await pageOn(env, { video: RECT(100, 500, 640, 360) });   // 影片底 860 > 視窗 800
+  await pageOn(env, { video: RECT(100, 500, 640, 360) });
   assert.deepEqual(at(env), ['320px', '64px'], '框底 ≤ 視窗底－4：底邊至少 360－300＋4');
   assert.equal(sprops(env).transform, 'translateX(-50%)');
   env.tw.video.rect = RECT(100, 300, 640, 360);
@@ -4705,10 +4563,10 @@ test('包 5-4b：沒拖過、影片下半捲出視窗 → 預設位置的字幕�
 
 test('包 5-4d（Codex 審 diff）：沒拖過、影片右半或左半在視窗外（橫向捲動）→ 預設位置的字幕框整個留在視窗內（離邊 4px）；捲回完全在視窗內 → 回到預設樣式；儲存沒有多出紀錄', async () => {
   const env = makeEnv({ gmStore: paired() });
-  await pageOn(env, { video: RECT(800, 50, 640, 360) });   // 影片右緣 1440 > 視窗 1200
+  await pageOn(env, { video: RECT(800, 50, 640, 360) });
   assert.deepEqual(at(env), ['296px', '56px'], '中心最右＝視窗右緣（字幕層座標 400）－框寬一半－4');
   assert.ok(800 + 296 + 100 <= 1196, '框右緣在視窗內');
-  env.tw.video.rect = RECT(-300, 50, 640, 360);   // 左半在視窗外
+  env.tw.video.rect = RECT(-300, 50, 640, 360);
   env.tw.player.rect = env.tw.video.rect;
   fireDoc(env, 'scroll');
   assert.deepEqual(at(env), ['404px', '56px'], '中心最左＝視窗左緣（字幕層座標 300）＋框寬一半＋4');
@@ -4721,9 +4579,7 @@ test('包 5-4d（Codex 審 diff）：沒拖過、影片右半或左半在視窗�
 
 test('包 5-4e（Codex 審 diff）：要不要臨時夾限只看預設版面的框（寬＝字幕層 92%、置中），和現在是預設樣式還是像素定位無關——同一個輸入連續重算多次，結果不變（不在兩種定位之間來回切換）', async () => {
   const env = makeEnv({ gmStore: paired() });
-  // 影片右緣超出視窗 140px：預設版面的框（92%）放不下，但內容寬 200 的框置中放得下（舊寫法會在兩種定位之間來回切換）
   await pageOn(env, { video: RECT(700, 50, 640, 360) });
-  // 和真的一樣：預設樣式下 .stack 寬＝字幕層 92%，像素定位（有 left）時寬＝內容寬
   stackOf(env).getBoundingClientRect = function rect() { return RECT(0, 0, this.style.props.left ? 200 : 640 * 0.92, 60); };
   fireDoc(env, 'scroll');
   const first = sprops(env);
@@ -4745,7 +4601,7 @@ test('包 5-4c：播放器底貼近視窗頂（只露出底部 90px＝1/4，再�
   const env = makeEnv({ gmStore: paired({ subPos: us.writeSubPos(undefined, SUB_KEY, { x: 0.5, b: 0.0833 }, 1) }) });
   await pageOn(env, { video: RECT(100, -270, 640, 360) });
   const bottom = parseFloat(sprops(env).bottom);
-  const top = -270 + 360 - bottom - 60;   // 框頂的視窗座標
+  const top = -270 + 360 - bottom - 60;
   assert.ok(top >= 4 && top + 60 <= 796, `框在視窗內：top ${top}`);
   assert.equal(hostEl(env).style.props.visibility, 'visible');
   env.tw.video.rect = RECT(100, -340, 640, 360);
@@ -4758,7 +4614,6 @@ test('包 5-5：存的位置在影片下方 → 進全螢幕變成控制列帶�
   const env = makeEnv({ gmStore: paired({ subPos: us.writeSubPos(undefined, SUB_KEY, { x: 0.5, b: -0.4 }, 1) }) });
   await pageOn(env);
   assert.deepEqual(at(env), ['320px', '-144px']);
-  // 全螢幕：播放器 1200×800、影片上下有黑邊（62.5px）
   env.dom.document.fullscreenElement = env.tw.player;
   env.tw.player.rect = RECT(0, 0, 1200, 800);
   env.tw.video.rect = RECT(0, 62.5, 1200, 675);
@@ -4776,14 +4631,14 @@ test('包 5-5：存的位置在影片下方 → 進全螢幕變成控制列帶�
 test('包 5-6：放開時壓在控制列帶上 → 放到較近的一邊；在播放器左右兩側 → 不受帶子影響', async () => {
   const env = makeEnv({ gmStore: paired() });
   await pageOn(env);
-  dragBy(env, 0, 40);   // 底邊 56 → 16：在帶子（0–56）裡，離上方 40、離下方（-64）80
+  dragBy(env, 0, 40);
   assert.deepEqual(at(env), ['320px', '56px']);
   assert.deepEqual(storedPos(env), { x: 0.5, b: 0.0444 }, '存的是放開的位置');
-  dragBy(env, 0, 82);   // 起點是畫面上的 56 → -26：離上方 82、離下方 38 → 下方（框頂＝播放器底下 4px）
+  dragBy(env, 0, 82);
   assert.deepEqual(at(env), ['320px', '-64px']);
   const side = makeEnv({ gmStore: paired() });
   await pageOn(side, { video: RECT(400, 50, 640, 360) });
-  dragBy(side, -470, 40);   // 中心 -150：框在播放器左邊（-250 到 -50），底邊 16
+  dragBy(side, -470, 40);
   assert.deepEqual(at(side), ['-150px', '16px']);
 });
 
@@ -4809,7 +4664,6 @@ test('包 5-8：影片元素被站方拿掉 → 字幕層藏起來（page 模式
   const ro = [];
   env.ctx.ResizeObserver = class { constructor(cb) { this.cb = cb; ro.push(this); } observe() {} disconnect() {} };
   await pageOn(env);
-  // 重新定位的時機（ResizeObserver、捲動、每次 render）碰到影片已經不在頁面上（之後的重綁流程另有測試）
   env.tw.player.removeChild(env.tw.video);
   ro[ro.length - 1].cb([]);
   assert.equal(hostEl(env).parentNode, env.dom.html, '宿主還在頁面上');
@@ -4836,8 +4690,6 @@ test('包 5-9：關掉之後 scroll／resize 的監聽都拿掉、沒有殘留�
   assert.equal(env.dom.html.querySelectorAll(`#${HOST_ID}`).length, 0);
 });
 
-// 0.15.54：Twitch 的主內容在 overflow:auto 的捲動容器裡（視窗頂 50 起到視窗底）。往下捲時影片上緣被容器裁掉——那是「影片被捲走」，
-// 不是影片變小：錨點（比例換算與夾限的基準）只取到最近的捲動容器為止；藏不藏仍用全部裁切＋視窗
 function scrollerEnv(subPos, { box = null, rect = RECT(0, 50, 1200, 750) } = {}) {
   const env = makeEnv({ gmStore: paired(subPos ? { subPos: us.writeSubPos(undefined, SUB_KEY, subPos, 1) } : {}) });
   const scroller = env.dom.document.createElement('div');
@@ -4857,7 +4709,6 @@ const scrollTo = (env, video, extra = []) => {
   for (const [el, r] of extra) el.rect = r;
   fireDoc(env, 'scroll');
 };
-// 字幕框（200×60）的視窗座標：宿主（字幕層）的矩形＋ .stack 的 bottom
 const subBox = (env) => {
   const hb = hostEl(env).getBoundingClientRect();
   const bottom = hb.top + hb.height - parseFloat(sprops(env).bottom);
@@ -4869,7 +4720,7 @@ test('0.15.54 捲動容器 1：page 模式、存在影片下方（b<0），往�
   await pageOn(env, { video: RECT(100, 100, 640, 360) });
   const gap0 = subBox(env).top - env.tw.video.rect.bottom;
   assert.equal(gap0, 84, '沒捲：影片底下方 144 − 框高 60');
-  scrollTo(env, RECT(100, -200, 640, 360));   // 影片只剩 50–160 這一截在捲動容器裡
+  scrollTo(env, RECT(100, -200, 640, 360));
   assert.equal(hostEl(env).style.props.visibility, 'visible');
   assert.deepEqual(hostBox(env), ['-200px', '100px', '640px', '360px'], '錨點＝整個影片（捲動容器的裁切不算）');
   const gap = subBox(env).top - env.tw.video.rect.bottom;
@@ -4880,7 +4731,7 @@ test('0.15.54 捲動容器 1：page 模式、存在影片下方（b<0），往�
 test('0.15.54 捲動容器 2：存在影片內（b>0），影片上緣被捲動容器裁掉 → 字幕仍在影片內同一個相對位置', async () => {
   const { env } = scrollerEnv({ x: 0.5, b: 0.3 });
   await pageOn(env, { video: RECT(100, 100, 640, 360) });
-  scrollTo(env, RECT(100, -100, 640, 360));   // 影片 -100–260，容器裡看得到 50–260
+  scrollTo(env, RECT(100, -100, 640, 360));
   const v = env.tw.video.rect;
   const s = subBox(env);
   assert.ok(s.top >= v.top && s.bottom <= v.bottom, `字幕框 ${s.top}–${s.bottom} 在影片 ${v.top}–${v.bottom} 內`);
@@ -4890,7 +4741,7 @@ test('0.15.54 捲動容器 2：存在影片內（b>0），影片上緣被捲動�
 test('0.15.54 捲動容器 3：影片整個捲出捲動容器（還在視窗裡、被容器上緣以外的地方蓋住）→ 字幕藏起來；捲回來恢復', async () => {
   const { env } = scrollerEnv({ x: 0.5, b: -0.4 });
   await pageOn(env, { video: RECT(100, 100, 640, 360) });
-  scrollTo(env, RECT(100, -330, 640, 360));   // 影片底 30：在視窗內，但在捲動容器（50 起）外
+  scrollTo(env, RECT(100, -330, 640, 360));
   assert.equal(hostEl(env).style.props.visibility, 'hidden', '藏不藏照全部裁切＋視窗');
   scrollTo(env, RECT(100, 100, 640, 360));
   assert.equal(hostEl(env).style.props.visibility, 'visible');
@@ -4901,13 +4752,11 @@ test('0.15.54 捲動容器 4：捲動容器裡真正裁切影片的祖先（over
   const { env, box } = scrollerEnv(null, { box: RECT(100, 100, 640, 300) });
   await pageOn(env, { video: RECT(100, 100, 640, 360) });
   assert.deepEqual(hostBox(env), ['100px', '100px', '640px', '300px'], '盒子裁到 300 高');
-  // 盒子 -150–150，容器裡看得到 50–150（1/3，超過 LIVE_MIN_VISIBLE_RATIO，不藏）
   scrollTo(env, RECT(100, -150, 640, 360), [[box, RECT(100, -150, 640, 300)]]);
   assert.deepEqual(hostBox(env), ['-150px', '100px', '640px', '300px'], '盒子的裁切算、捲動容器的不算');
   assert.equal(hostEl(env).style.props.visibility, 'visible');
 });
 
-// 宿主 clip-path（polygon，px，相對宿主左上角）換回視窗座標的矩形；沒有 clip-path 回 null
 const clipOf = (env) => {
   const p = hostEl(env).style.props;
   if (!p['clip-path']) return null;
@@ -4924,7 +4773,6 @@ test('0.15.54 捲動容器 5：page 模式，字幕經過捲動容器上緣以�
   await pageOn(env, { video: RECT(100, 100, 640, 360) });
   assert.deepEqual(clipOf(env), { left: 0, top: 50, right: 1200, bottom: 800 }, '捲動容器（0,50）–（1200,800）∩視窗');
   scrollTo(env, RECT(100, -150, 640, 360));
-  // 照存的比例會落在 4–64（跨過容器上緣 50）；可停留範圍＝裁切區（測試 7），所以先被夾到容器上緣下 4px，裁切是最後一道防線
   const s = subBox(env);
   assert.ok(s.top >= 50, `字幕框 ${s.top}–${s.bottom} 不畫在容器上緣 50 以上（導覽列）`);
   assert.deepEqual(clipOf(env), { left: 0, top: 50, right: 1200, bottom: 800 }, '50 以上那段被裁掉（錨點框頂在 -150，裁切照樣對準容器）');
@@ -4960,13 +4808,13 @@ test('影片露出不到 1/4 就藏 1（Twitch 捲動容器）：字幕存在影
   await pageOn(env, { video: RECT(100, 100, 640, 360) });
   const raw = env.gmStore.subPos;
   const at0 = at(env);
-  scrollTo(env, RECT(100, -150, 640, 360));   // 容器裡看得到 50–210：160/360
+  scrollTo(env, RECT(100, -150, 640, 360));
   assert.equal(hostEl(env).style.props.visibility, 'visible', '露出 44%');
-  scrollTo(env, RECT(100, -220, 640, 360));   // 50–140：90/360＝剛好 1/4
+  scrollTo(env, RECT(100, -220, 640, 360));
   assert.equal(hostEl(env).style.props.visibility, 'visible', '剛好 1/4 不藏');
-  scrollTo(env, RECT(100, -230, 640, 360));   // 50–130：80/360
+  scrollTo(env, RECT(100, -230, 640, 360));
   assert.equal(hostEl(env).style.props.visibility, 'hidden', '露出 22%：藏起來');
-  scrollTo(env, RECT(100, -305, 640, 360));   // 50–55：影片幾乎整個捲到導覽列後面（回報的症狀）
+  scrollTo(env, RECT(100, -305, 640, 360));
   assert.equal(hostEl(env).style.props.visibility, 'hidden', '只剩 5px：藏起來，不懸在頁面內容上');
   scrollTo(env, RECT(100, 100, 640, 360));
   assert.equal(hostEl(env).style.props.visibility, 'visible', '捲回來：再顯示');
@@ -4981,13 +4829,13 @@ test('影片露出不到 1/4 就藏 2（YouTube，沒有捲動容器）：照視
   await pageOn(env);
   const raw = env.gmStore.subPos;
   const at0 = at(env);
-  env.tw.video.rect = RECT(100, -260, 640, 360);   // 視窗裡 0–100：100/360
+  env.tw.video.rect = RECT(100, -260, 640, 360);
   fireDoc(env, 'scroll');
   assert.equal(hostEl(env).style.props.visibility, 'visible');
-  env.tw.video.rect = RECT(100, -280, 640, 360);   // 0–80：80/360
+  env.tw.video.rect = RECT(100, -280, 640, 360);
   fireDoc(env, 'scroll');
   assert.equal(hostEl(env).style.props.visibility, 'hidden');
-  env.tw.video.rect = RECT(-500, 50, 640, 360);    // 橫向只露出 0–140：140/640
+  env.tw.video.rect = RECT(-500, 50, 640, 360);
   fireDoc(env, 'scroll');
   assert.equal(hostEl(env).style.props.visibility, 'hidden');
   env.tw.video.rect = RECT(100, 50, 640, 360);
@@ -4996,18 +4844,17 @@ test('影片露出不到 1/4 就藏 2（YouTube，沒有捲動容器）：照視
   assert.deepEqual(at(env), at0);
   assert.equal(env.gmStore.subPos, raw);
   const fs = makeEnv({ gmStore: paired() });
-  await pageOn(fs, { video: RECT(0, -700, 1200, 800), fs: true });   // player 模式：不看露出比例
+  await pageOn(fs, { video: RECT(0, -700, 1200, 800), fs: true });
   assert.equal(hostEl(fs).style.props.visibility, 'visible');
 });
 
-// 字幕框（200 寬）左右的視窗座標（像素定位時 .stack 的 left 是中心）
 const subX = (env) => { const c = parseFloat(hostEl(env).style.props.left) + parseFloat(sprops(env).left); return { left: c - 100, right: c + 100 }; };
 
 test('0.15.54 捲動容器 7（Codex 審 diff）：捲動容器只到 900（右邊是側欄）——拖到容器外放開 → 畫的、存的位置都夾在裁切區（容器可見區∩視窗）內、看得到；舊的容器外存檔位置套用時也夾回裁切區', async () => {
   const side = RECT(0, 50, 900, 750);
   const { env } = scrollerEnv(null, { rect: side });
   await pageOn(env, { video: RECT(100, 100, 640, 360) });
-  dragBy(env, 700, 0);   // 中心 420 → 1120：在側欄上
+  dragBy(env, 700, 0);
   const x = subX(env);
   assert.ok(x.left >= 0 && x.right <= 900, `放開後字幕框 ${x.left}–${x.right} 在容器內`);
   const p = storedPos(env);
@@ -5016,7 +4863,7 @@ test('0.15.54 捲動容器 7（Codex 審 diff）：捲動容器只到 900（右�
   again.gmStore.subPos = env.gmStore.subPos;
   await pageOn(again, { video: RECT(100, 100, 640, 360) });
   assert.ok(subX(again).right <= 900, '重新整理：看得到');
-  const old = scrollerEnv({ x: 1.5, b: 0.5 }, { rect: side }).env;   // 舊的存檔：中心在 1060（側欄上）
+  const old = scrollerEnv({ x: 1.5, b: 0.5 }, { rect: side }).env;
   await pageOn(old, { video: RECT(100, 100, 640, 360) });
   const o = subX(old);
   assert.ok(o.left >= 0 && o.right <= 900, `舊的容器外位置夾回容器內：${o.left}–${o.right}`);
@@ -5024,7 +4871,7 @@ test('0.15.54 捲動容器 7（Codex 審 diff）：捲動容器只到 900（右�
 
 test('包 5-10：舊的 v1 直播位置（x 0.5、b 0.31）→ 畫在和 0.15.50 相同的像素位置（錨點都是影片可見矩形）', async () => {
   const env = makeEnv({ gmStore: paired({ subPos: us.writeSubPos(undefined, SUB_KEY, { x: 0.5, b: 0.31 }, 1) }) });
-  env.tw.player.rect = RECT(0, 0, 1000, 500);   // 播放器＝影片（控制列帶在 0–56，不影響這個位置）
+  env.tw.player.rect = RECT(0, 0, 1000, 500);
   await subOn(env);
   assert.deepEqual(at(env), ['500px', '155px'], '1000×500 的字幕層：中心 500、底邊 155（同 0.15.50）');
 });
@@ -5041,7 +4888,6 @@ test('0.15.61 Claude Code 無法使用：會話開始回 fallback:plamo → 就�
   await settle(env);
   assert.equal(toastText(env), us.MESSAGES.en.fallbackPlamo, '就緒後提示暫時用本機模型');
   assert.deepEqual(env.by('live-fallback'), [{ engine: 'plamo' }]);
-  // 就緒 8 秒後的取件：提示收掉
   const real = env.ctx.performance;
   const t0 = real.now();
   env.ctx.performance = { now: () => t0 + 9000 };
@@ -5078,7 +4924,6 @@ test('0.15.63 引擎提示（直播）：載入中左上角沒東西（上方正
   reply(last(env, POLL), 200, pollReply('ready'));
   await settle(env);
   assert.equal(engHint(env), '', 'ready 還不算');
-  // ready 之後很久才來第一句：中間的取件都沒有句子
   for (let i = 0; i < 5; i++) await pollWith(env, 0, []);
   env.clock.runTimers(5000);
   await settle(env);
@@ -5133,9 +4978,9 @@ test('0.15.63 引擎提示（一般影片，Codex 審 diff）：關掉字幕、�
   env.clock.runTimers(us.ENGINE_HINT_MS);
   await settle(env);
   assert.equal(engHint(env), '');
-  key(env);   // 使用者關掉
+  key(env);
   await settle(env);
-  env.yt.video.currentTime = 30.2;   // 拖回已翻過的範圍
+  env.yt.video.currentTime = 30.2;
   await vodOn(env, { start: VOD_START({ sessionId: SID2 }) });
   vfeed(env, 1);
   assert.deepEqual(cues(env), [[{ text: 'こんにちは', lang: 'ja' }, { text: '你好', lang: 'zh-Hant-TW' }]], '字幕庫的句子照時間畫出來');
@@ -5172,7 +5017,7 @@ test('0.15.63 引擎提示（直播）：暫停後恢復播放（自動重開）
   await pollWith(env, 1, [engItem(1, { engine: 'google' })]);
   assert.equal(engHint(env), '', '自動重開不再提示');
   assert.equal(env.by('live-engine-hint').length, 1);
-  key(env);   // 使用者關掉
+  key(env);
   await settle(env);
   await turnOn(env);
   await pollWith(env, 1, [engItem(1, { engine: 'sonnet' })]);
@@ -5205,10 +5050,10 @@ test('0.15.63 引擎提示（直播，H3）：顯示中按停止 → 立刻消�
   assert.equal(engHint(env), 'Live captions: Google Translate');
   const hintTimers = () => [...env.clock.timers.values()].filter((t) => t.ms === us.ENGINE_HINT_MS).length;
   assert.equal(hintTimers(), 1);
-  key(env);   // 停止
+  key(env);
   assert.equal(engHint(env), '');
   assert.equal(hintTimers(), 0, '計時器取消');
-  await turnOn(env);   // 馬上重開
+  await turnOn(env);
   assert.equal(engHint(env), '');
   await pollWith(env, 1, [engItem(1, { engine: 'haiku' })]);
   assert.equal(engHint(env), 'Live captions: Claude (Haiku)');
@@ -5216,7 +5061,6 @@ test('0.15.63 引擎提示（直播，H3）：顯示中按停止 → 立刻消�
   env.clock.runTimers(400);
   await settle(env);
   assert.equal(engHint(env), 'Live captions: Claude (Haiku)', '5 秒到之前不收');
-  // 致命錯誤：字幕層留著顯示原因（6 秒），引擎提示立刻收起
   reply(last(env, POLL), 200, pollReply('error', 1, [], 'CLAUDE_NOT_LOGGED_IN'));
   await settle(env);
   assert.equal(toastText(env), us.MESSAGES.en.claudeNotLoggedIn);
@@ -5224,13 +5068,10 @@ test('0.15.63 引擎提示（直播，H3）：顯示中按停止 → 立刻消�
   assert.equal(hintTimers(), 0);
 });
 
-// ===========================================================================
 // 其他網站的影片（plans/yakuru-asr-any-site.md）：通用網站介面、晚啟動（有影片開始播放才註冊選單）
-// ===========================================================================
 const GEN_URL = 'https://example.com/watch/12?ep=3#t=5';
 const GEN_SRC = 'blob:https://example.com/6b1d2f';
 const GEN_LIVE_START = { sessionId: SID, state: 'ready', errorCode: null, whisperState: 'ready', device: 'cuda' };
-// 一支 <video>（外面包一層 div，像一般網站的播放器盒子）：w×h 是畫面上的大小、(x, y) 是位置；parent 預設 body
 function genVideo(dom, { w = 640, h = 360, x = 0, y = 0, duration = Infinity, paused = false, src = GEN_SRC, parent } = {}) {
   const { video, track, vtrack } = newVideo(dom, duration);
   video.rect = { left: x, top: y, right: x + w, bottom: y + h, width: w, height: h };
@@ -5244,9 +5085,7 @@ function genVideo(dom, { w = 640, h = 360, x = 0, y = 0, duration = Infinity, pa
 const genEnv = (opts = {}) => makeEnv({ href: GEN_URL, gmStore: paired(), ...opts });
 const genMenu = (env) => env.menu.filter((m) => m.label === us.MESSAGES.en.liveMenuYt || m.label === us.MESSAGES.en.liveTitle);
 const docPlaying = (env) => env.dom.document.ls.filter((l) => l.type === 'playing');
-// 影片開始播放（playing 不冒泡：document 的捕獲階段收得到）
 function startPlaying(env, video) { video.paused = false; play(env, video); }
-// 選單開啟 → 回設定；start 給了就回 /start
 async function genOn(env, { settings = SETTINGS(), start } = {}) {
   genMenu(env)[0].fn();
   reply(last(env, '/api/settings'), 200, settings);
@@ -5255,7 +5094,6 @@ async function genOn(env, { settings = SETTINGS(), start } = {}) {
   if (st && start) { reply(st, 200, start); await settle(env); }
   return st;
 }
-// 一般影片的音訊回呼：每個回呼影片時間前進一個回呼的長度
 function gfeed(env, video, blocks = 6) {
   const p = env.audio.procs[env.audio.procs.length - 1];
   for (let i = 0; i < blocks; i++) {
@@ -5271,7 +5109,6 @@ async function genChunk(env, video) {
   await settle(env);
   return c;
 }
-// 30 秒起聽了兩塊，伺服器回一句定稿並回報都有結果了（字幕庫有一句、已定案）
 async function genHeard(env, video) {
   await genChunk(env, video);
   await vodPoll(env, pollV(0));
@@ -5292,7 +5129,6 @@ test('其他網站 閒置：沒有影片的頁面——沒有選單項目、面�
   await settle(env);
   assert.equal(env.requests.length, 0);
   assert.equal(await panelRow(env), null, '面板沒有那一列');
-  // 和開始播放之後比：按鍵、離開頁面、拖曳控制器（視窗）與全螢幕（document）的監聽各多一個，playing 少一個
   const after = genEnv();
   await settle(after);
   startPlaying(after, genVideo(after.dom).video);
@@ -5364,7 +5200,6 @@ test('其他網站 一般影片（duration 有限）：/start 帶 mode:vod；每
   await settle(env);
   assert.deepEqual(env.by('live-stop'), [], '暫停不關會話');
   assert.equal(await panelRow(env), us.MESSAGES.en.vodTitle);
-  // 還讀不到長度（NaN）：照「影片還沒就緒」等，就緒後才判斷
   const nan = genEnv({ build: (dom) => genVideo(dom, { duration: NaN }) });
   await settle(nan);
   genMenu(nan)[0].fn();
@@ -5379,20 +5214,17 @@ test('其他網站 一般影片（duration 有限）：/start 帶 mode:vod；每
 });
 
 test('其他網站 挑影片：先挑正在播放的（較大的暫停、較小但合格的在播 → 選在播的）；都在播取看得到面積最大的；0×0 與小於門檻的不算；只有暫停的不註冊；shadow root 裡的不算', async () => {
-  // 較大的暫停、較小的在播
   const a = genEnv({ build: (dom) => ({ big: genVideo(dom, { w: 1280, h: 720, paused: true }).video, small: genVideo(dom, { w: 320, h: 180, y: 720 }).video }) });
   await settle(a);
   assert.equal(genMenu(a).length, 1);
   await genOn(a, { start: GEN_LIVE_START });
   assert.deepEqual([a.gen.big.captures, a.gen.small.captures], [0, 1], '選在播的');
-  // 都在播：看得到的面積最大的（畫面外的大影片輸給畫面內的小影片）
   const b = genEnv({ build: (dom) => ({ big: genVideo(dom, { w: 1280, h: 720 }).video, small: genVideo(dom, { w: 320, h: 180, y: 720 }).video }) });
   await genOn(b, { start: GEN_LIVE_START });
   assert.deepEqual([b.gen.big.captures, b.gen.small.captures], [1, 0]);
   const c = genEnv({ build: (dom) => ({ off: genVideo(dom, { w: 1280, h: 720, y: 3000 }).video, on: genVideo(dom, { w: 320, h: 180 }).video }) });
   await genOn(c, { start: GEN_LIVE_START });
   assert.deepEqual([c.gen.off.captures, c.gen.on.captures], [0, 1], '捲出畫面的大影片看得到的面積是 0');
-  // 0×0（Kick 的跨來源小影片）與小於 160×90 的：不算
   const d = genEnv();
   await settle(d);
   for (const [w, h] of [[0, 0], [150, 90], [160, 80]]) startPlaying(d, genVideo(d.dom, { w, h }).video);
@@ -5402,14 +5234,12 @@ test('其他網站 挑影片：先挑正在播放的（較大的暫停、較小�
   startPlaying(d, genVideo(d.dom, { w: 160, h: 90 }).video);
   await settle(d);
   assert.equal(genMenu(d).length, 1, '剛好 160×90 算');
-  // 只有暫停的影片：不註冊（playing 事件來了、但影片已經又暫停）
   const e = genEnv({ build: (dom) => genVideo(dom, { paused: true }) });
   await settle(e);
   assert.equal(genMenu(e).length, 0);
   play(e, e.gen.video);
   await settle(e);
   assert.equal(genMenu(e).length, 0, '只有暫停的影片不註冊');
-  // shadow root 裡的影片：不算
   const f = genEnv();
   await settle(f);
   const hostDiv = f.dom.document.createElement('div');
@@ -5434,19 +5264,16 @@ test('其他網站 影片晚出現、頁面載入時已經在播：兩種都註�
 });
 
 test('其他網站 抓不到聲音的原因：有 mediaKeys 或 NotSupportedError → 版權保護；SecurityError → 影片來自別的網域（不走下載成 blob 的路）；AudioContext 一直是 suspended → 請先點一下網頁（關掉這次、送 /stop）', async () => {
-  // 版權保護：mediaKeys 不是 null → 不擷取
   const drm = genEnv({ build: (dom) => genVideo(dom) });
   drm.gen.video.mediaKeys = {};
   await genOn(drm);
   assert.equal(drm.gen.video.captures, 0);
   assert.equal(last(drm, START), undefined);
   assert.equal(toastText(drm), us.MESSAGES.en.liveDrm);
-  // captureStream 丟 NotSupportedError
   const ns = genEnv({ build: (dom) => genVideo(dom) });
   ns.gen.video.captureStream = () => { const e = new Error('not supported'); e.name = 'NotSupportedError'; throw e; };
   await genOn(ns);
   assert.equal(toastText(ns), us.MESSAGES.en.liveDrm);
-  // 跨網域：SecurityError，https 來源、一般影片也不下載
   const xo = genEnv({ build: (dom) => genVideo(dom, { duration: 300, src: 'https://cdn.example.net/v.mp4?sig=zz' }) });
   const fetches = [];
   xo.ctx.fetch = (u) => { fetches.push(u); return new Promise(() => {}); };
@@ -5455,12 +5282,10 @@ test('其他網站 抓不到聲音的原因：有 mediaKeys 或 NotSupportedErro
   assert.equal(toastText(xo), us.MESSAGES.en.liveCrossOrigin);
   assert.deepEqual(fetches, [], '不下載');
   assert.deepEqual(xo.by('live-cors'), []);
-  // 其他錯：照舊「抓不到播放器的聲音」
   const other = genEnv({ build: (dom) => genVideo(dom) });
   other.gen.video.captureStream = () => { throw new TypeError('x'); };
   await genOn(other);
   assert.equal(toastText(other), us.MESSAGES.en.liveNoAudio);
-  // AudioContext 一直是 suspended（resume() 不回）
   const sus = genEnv({ build: (dom) => genVideo(dom) });
   const resumes = [];
   sus.win.AudioContext = class extends sus.audio.AC {
@@ -5477,7 +5302,6 @@ test('其他網站 抓不到聲音的原因：有 mediaKeys 或 NotSupportedErro
   assert.deepEqual(sus.by('live-stop').map((d) => d.reason), ['no-audio']);
   assert.deepEqual(last(sus, STOP).body, { sessionId: SID });
   assert.equal(sus.audio.contexts[0].closed, 1);
-  // resume() 之後變成 running：不提示
   const ok = genEnv({ build: (dom) => genVideo(dom) });
   ok.win.AudioContext = class extends ok.audio.AC {
     constructor() { super(); this.state = 'suspended'; }
@@ -5486,7 +5310,6 @@ test('其他網站 抓不到聲音的原因：有 mediaKeys 或 NotSupportedErro
   ok.clock.runTimers(us.LIVE_WAKE_MS);
   await settle(ok);
   assert.deepEqual(ok.by('live-stop'), []);
-  // 只有 iframe 播放器的頁面：沒有選單、沒有提示
   const fr = genEnv({ build: (dom) => { const f = dom.document.createElement('iframe'); f.rect = RECT(0, 0, 1280, 720); dom.body.appendChild(f); return f; } });
   await settle(fr);
   play(fr, fr.gen);
@@ -5524,14 +5347,12 @@ test('其他網站 影片身分：路徑、只有查詢字串、只有 # 後面�
     await vodOn(env, { start: VOD_START({ sessionId: SID2 }) });
     assert.equal(env.requests.filter((r) => r.path === START).length, 2, `${to} 再開是新會話`);
   }
-  // 直播也一樣（取件回來時比對）
   const live = genEnv({ build: (dom) => genVideo(dom) });
   await genOn(live, { start: GEN_LIVE_START });
   live.loc.href = 'https://example.com/watch/99';
   reply(last(live, POLL), 200, pollReply('ready', 0));
   await settle(live);
   assert.deepEqual(live.by('live-stop').map((d) => d.reason), ['nav']);
-  // 對照：同一支關掉再開 → 沿用字幕庫，聽過的範圍不重新送
   const same = genEnv({ build: (dom) => genVideo(dom, { duration: 1500 }) });
   await vodOn(same);
   await genHeard(same, same.gen.video);
@@ -5540,7 +5361,6 @@ test('其他網站 影片身分：路徑、只有查詢字串、只有 # 後面�
   await vodOn(same, { start: VOD_START({ sessionId: SID2 }) });
   gfeed(same, same.gen.video, 6);
   assert.equal(pending(same, CHUNK).length, 0, '同一支：不重新送');
-  // 原地換來源：loadedmetadata → 停止；再開後同樣的時間範圍重新送
   const env = genEnv({ build: (dom) => genVideo(dom, { duration: 1500 }) });
   const { video } = env.gen;
   await vodOn(env);
@@ -5554,13 +5374,11 @@ test('其他網站 影片身分：路徑、只有查詢字串、只有 # 後面�
   gfeed(env, video, 6);
   assert.ok(last(env, CHUNK), '換了來源：字幕庫不沿用，同樣的時間範圍重新送');
   assert.deepEqual(cues(env), []);
-  // emptied 時來源已經換了也停
   const em = genEnv({ build: (dom) => genVideo(dom, { duration: 1500 }) });
   await vodOn(em);
   em.gen.video.currentSrc = 'blob:https://example.com/88bb02';
   em.gen.video.fire('emptied');
   assert.deepEqual(em.by('live-stop').map((d) => d.reason), ['nav']);
-  // 診斷：沒有查詢字串、#、路徑、來源
   for (const e of [env, same, live]) {
     for (const d of e.diags()) for (const bad of ['ep=', 'example.com', '/watch', '#t', '6b1d2f', '77aa01', 'blob:']) assert.ok(!d.raw.includes(bad), `${d.event} ${d.raw}`);
   }
@@ -5613,9 +5431,6 @@ test('其他網站 提示文字：新鍵三語都有（liveDrm、liveCrossOrigin
   assert.equal(typeof us.LIVE_WAKE_MS, 'number');
 });
 
-// ---- Codex 整份審查（2 條 medium）----
-// 藏起來的影片：checkVisibility() 不帶選項時算看得到（和真的瀏覽器一樣），帶 checkVisibilityCSS／checkOpacity 才算看不到
-// 媒體事件不冒泡：document 的捕獲階段先收到、再到元素本身（和真的瀏覽器一樣）
 function mediaEv(env, v, type) {
   for (const l of [...env.dom.document.ls]) if (l.type === type && l.capture) l.fn({ type, isTrusted: true, target: v });
   v.fire(type);
@@ -5670,7 +5485,7 @@ test('Codex 審查②（一般影片，延伸）：開著時影片元素被換�
   const v = off.gen.video;
   await vodOn(off);
   await genHeard(off, v);
-  key(off);   // 關
+  key(off);
   mediaEv(off, v, 'emptied');
   mediaEv(off, v, 'loadedmetadata');
   v.currentTime = 30.2;
@@ -5711,7 +5526,6 @@ test('Codex 審查②（直播）：來源換成另一個 blob 並發 emptied �
   assert.equal(env.by('live-stop').pop().reason, 'nav', '網址變了照舊停止');
 });
 
-// ---- Codex 驗收：同一個 MediaSource 裡換內容（不發 emptied／loadedmetadata），只看得到影片長度改變 ----
 test('Codex 驗收（一般影片）：同網址、同元素、同來源、不發 emptied／loadedmetadata，只有長度 600 → 1500（durationchange）→ 會話停止；再開後同樣的時間範圍重新送、不顯示上一支的譯文', async () => {
   const env = genEnv({ build: (dom) => genVideo(dom, { duration: 600 }) });
   const { video } = env.gen;
@@ -5735,7 +5549,7 @@ test('Codex 驗收（一般影片）：長度只差 0.02 秒 → 不停、字幕
   video.duration = 600.02;
   mediaEv(env, video, 'durationchange');
   assert.deepEqual(env.by('live-stop'), [], '差不到一塊：不理');
-  key(env);   // 關
+  key(env);
   video.currentTime = 30.2;
   await vodOn(env, { start: VOD_START({ sessionId: SID2 }) });
   gfeed(env, video, 6);
@@ -5751,7 +5565,7 @@ test('Codex 驗收（一般影片）：長度只差 0.02 秒 → 不停、字幕
   const v = off.gen.video;
   await vodOn(off);
   await genHeard(off, v);
-  key(off);   // 關
+  key(off);
   v.duration = 1500;
   mediaEv(off, v, 'durationchange');
   v.currentTime = 30.2;
