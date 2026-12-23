@@ -1,8 +1,4 @@
 'use strict';
-// 反白翻譯（第四階段第 2 批）的瀏覽器段測試：在 vm 裡給假的 DOM／GM／計時器／選取範圍／事件傳遞（含 composedPath），
-// 從 bootLoader() 進入（和真的一樣：字幕、網頁翻譯、反白翻譯三個模組都會啟動），驗閒置零請求、點之前零送出、
-// 三種觸發方式、呈現與防 XSS、複製、關閉、不觸發區、錯誤狀態、競態、換頁、整頁翻譯進行中仍送得出、播放器開著。
-// 假 DOM 驗不到原生事件順序與實際版面：那些以真機為準（見計畫「審查後修訂」第 1 條）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -15,14 +11,13 @@ const us = require(SCRIPT);
 
 const ORIGIN = 'http://127.0.0.1:9123';
 const SECRET = 'cd'.repeat(32);
-const SEL_PATH = '/translate/selection/start';   // 0.9.5：先交件（伺服器是舊的才退回 LEGACY_PATH）
+const SEL_PATH = '/translate/selection/start';
 const LEGACY_PATH = '/translate/selection';
 const POLL_PATH = '/translate/selection/poll';
 const CANCEL_PATH = '/translate/selection/cancel';
 const HOST_ID = 'yakuru-selection';
 
 // ---------------------------------------------------------------------------
-// 假 DOM：節點樹、屬性、classList（變動會通知）、style、事件（捕獲／冒泡、穿過 shadow root 到宿主、composedPath）
 // ---------------------------------------------------------------------------
 
 function makeTarget(obj) {
@@ -43,11 +38,9 @@ function makeDom() {
   let hook = () => {};
   const notify = (rec) => hook(rec);
   let docRef = null;
-  // Popover API（0.15.77）：showPopover 的呼叫紀錄；throws＝丟例外、refuse＝不丟例外但沒開（beforetoggle 被取消）
   const pop = { calls: [], throws: false, refuse: false };
   class Node {
     constructor(type) { this.nodeType = type; this.parentNode = null; this.childNodes = []; makeTarget(this); }
-    // 根：沿 parentNode 走到頂（不跨 shadow root）；頂是 <html> → document
     getRootNode() {
       let n = this;
       while (n.parentNode) n = n.parentNode;
@@ -113,9 +106,8 @@ function makeDom() {
     }
     removeAttribute(k) {
       if (k === 'class') this.classList.set.clear(); else delete this.attrs[k];
-      if (k === 'popover') this._popOpen = false;   // 拿掉 popover 屬性＝關掉
+      if (k === 'popover') this._popOpen = false;
     }
-    // 真的瀏覽器：沒有 popover 屬性 → NotSupportedError；不在文件裡 → InvalidStateError
     showPopover() {
       pop.calls.push(this);
       if (this.getAttribute('popover') === null) throw new Error('NotSupportedError');
@@ -128,7 +120,6 @@ function makeDom() {
       if (this.getAttribute('popover') === null) throw new Error('NotSupportedError');
       this._popOpen = false;
     }
-    // 方框：不在文件裡、掛在有 shadow root 卻沒有預設 slot 的元素底下、或掛在 SVG 元素底下（不被排進版面）→ 空的；noBox＝測試指定沒有方框
     getClientRects() {
       if (this.noBox || !this.isConnected) return [];
       const p = this.parentNode;
@@ -160,7 +151,7 @@ function makeDom() {
       if (i !== -1) {
         this.childNodes.splice(i, 1);
         c.parentNode = null;
-        c._popOpen = false;   // 開著的 popover 被移出文件（含搬到別處）就關掉
+        c._popOpen = false;
         notify({ type: 'childList', target: this, addedNodes: [], removedNodes: [c] });
       }
       return c;
@@ -189,7 +180,7 @@ function makeDom() {
     }
     select() { this.selected = true; }
     getBoundingClientRect() { return { ...this.rect }; }
-    checkVisibility() { return this.vis !== false; }   // 測試把 vis 設成 false＝瀏覽器說看不到
+    checkVisibility() { return this.vis !== false; }
     focus(opts) { (this.focusCalls = this.focusCalls || []).push(opts); }
     matches(sel) {
       if (sel === ':popover-open') return this._popOpen === true;
@@ -278,13 +269,11 @@ async function settle(env, rounds = 6) {
 }
 
 // ---------------------------------------------------------------------------
-// 假環境
 // ---------------------------------------------------------------------------
 
 const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
 const COLLAPSED = { isCollapsed: true, rangeCount: 0, toString: () => '', getRangeAt() { throw new Error('沒有範圍'); } };
 
-// abortKeepsReply：abort 只標記、不呼叫 onabort（模擬回應已經在路上：之後 onload 照樣回來）
 function makeEnv({ href = 'https://example.com/article', gmStore = {}, page = articlePage, iframe = false, clipboard, execResult = true, pageFetch, abortKeepsReply = false } = {}) {
   const dom = makeDom();
   const h = builder(dom);
@@ -300,7 +289,6 @@ function makeEnv({ href = 'https://example.com/article', gmStore = {}, page = ar
   const loc = { href, origin: u.origin, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
   const env = { sel: COLLAPSED };
   const win = makeTarget({ fetch: pageFetch, innerHeight: 800, innerWidth: 1200 });
-  // iframe：true＝跨網域框架（讀不到最上層）；'same-large'／'same-small'＝和最上層同源、佔最上層 1200×800 視窗一半以上／不到一半（A126）
   win.top = !iframe ? win : (iframe === 'same-large' || iframe === 'same-small')
     ? { location: { origin: u.origin }, innerWidth: 1200, innerHeight: 800, postMessage() {}, document: { documentElement: { getAttribute: () => null } } } : {};
   if (iframe === 'same-small') { win.innerWidth = 300; win.innerHeight = 150; }
@@ -348,11 +336,10 @@ function makeEnv({ href = 'https://example.com/article', gmStore = {}, page = ar
     IntersectionObserver: IO,
     Element: dom.El,
     ResizeObserver: class { observe() {} disconnect() {} },
-    // visibility 會繼承、後代可覆寫：取最近一個有設的祖先（和真的計算值一樣）；其餘屬性不繼承
     getComputedStyle: (el) => ({
       display: (el.css && el.css.display) || 'block',
       visibility: (() => { for (let n = el; n; n = n.parentNode || n.host || null) if (n.css && n.css.visibility) return n.css.visibility; return 'visible'; })(),
-      cursor: (() => { for (let n = el; n; n = n.parentNode || n.host || null) if (n.css && n.css.cursor) return n.css.cursor; return 'auto'; })(),   // 也會繼承
+      cursor: (() => { for (let n = el; n; n = n.parentNode || n.host || null) if (n.css && n.css.cursor) return n.css.cursor; return 'auto'; })(),
       contentVisibility: (el.css && el.css.contentVisibility) || 'visible',
       fontSize: '16px', lineHeight: '24px',
     }),
@@ -383,16 +370,12 @@ function makeEnv({ href = 'https://example.com/article', gmStore = {}, page = ar
   return Object.assign(env, { ctx, win, dom, h, clock, logs, by, diags, requests, updates, reads, gmStore, loc, mos, execCalls });
 }
 
-// 交件端點成功時回 { done: true, result }：既有的測試照舊傳結果本身，這裡替它包起來（已經有 done 的不動）
 function reply(rec, status, json, headers = '') {
   if (rec.path === SEL_PATH && status === 200 && !(json && typeof json === 'object' && 'done' in json)) json = { done: true, result: json };
   rec.replied = true;
   rec.opts.onload({ status, responseText: JSON.stringify(json), responseHeaders: headers });
 }
 
-// 事件傳遞：路徑＝目標 → 祖先（shadow root 之後接宿主）→ document → window；先捕獲（由外往內）再冒泡。
-// 和真的一樣看「目前的監聽者」在哪裡（0.15.77）：closed shadow root 裡的節點，root 外面的監聽者在 composedPath 看不到；
-// target 對 root 外面的監聽者改成外層宿主（open、closed 都會）
 const upOf = (n) => n.parentNode || n.host || null;
 const rootsOf = (n) => { const out = []; for (let x = n; x; x = upOf(x)) if (x.nodeType === 11) out.push(x); return out; };
 const insideOf = (n, r) => { for (let x = n; x; x = upOf(x)) if (x === r) return true; return false; };
@@ -407,7 +390,6 @@ function dispatch(env, target, type, init = {}) {
   const ev = {
     type, isTrusted: true, button: 0, ...init, defaultPrevented: false,
     preventDefault() { this.defaultPrevented = true; },
-    // 和真的一樣：目前這個節點上的監聽照樣跑完，之後的節點（捕獲或冒泡）都不再傳
     stopPropagation() { stopped = true; },
     get propagationStopped() { return stopped; },
     get currentTarget() { return cur; },
@@ -423,7 +405,6 @@ function dispatch(env, target, type, init = {}) {
   for (const n of p) {
     if (stopped) break;
     for (const l of [...n.ls]) if (l.type === type && !l.capture) call(n, l);
-    // 指定 on<type> 屬性的處理函式（網頁的 el.onclick = fn）：冒泡階段
     if (typeof n[`on${type}`] === 'function') call(n, { fn: n[`on${type}`] });
   }
   return ev;
@@ -431,8 +412,6 @@ function dispatch(env, target, type, init = {}) {
 const fireDoc = (env, type, init = {}) => dispatch(env, env.dom.document, type, init);
 const fireWin = (env, type, init = {}) => dispatch(env, env.win, type, init);
 
-// 選取範圍：預設是整個元素的文字（起點、終點在它的文字節點，共同祖先是它）
-// startOffset：起點位移（不給＝undefined，和舊測試一樣）；矩形每次現量（捲動測試會改 el.rect）
 function rangeSel(env, el, { text, start, end, common, startOffset } = {}) {
   const first = el.childNodes.find((c) => c.nodeType === 3) || el;
   return {
@@ -446,7 +425,6 @@ function rangeSel(env, el, { text, start, end, common, startOffset } = {}) {
   };
 }
 
-// 使用者用滑鼠選取：按下（選取先收合）→ 拖曳選好 → 放開
 function mouseSelect(env, el, opts = {}) {
   const trusted = opts.trusted !== false;
   dispatch(env, el, 'pointerdown', { isTrusted: trusted });
@@ -472,7 +450,6 @@ const panelBody = (env) => find(panel(env), 'body');
 const copyBtn = (env) => find(panel(env), 'copy');
 const noteText = (env) => find(panel(env), 'note').textContent;
 
-// 點圖示：真實順序 pointerdown → mousedown → mouseup → click
 function clickIcon(env, trusted = true) {
   const i = icon(env);
   const pd = dispatch(env, i, 'pointerdown', { isTrusted: trusted });
@@ -530,7 +507,6 @@ function articlePage(h, dom) {
   ));
 }
 
-// 選 p1 的 bank → 點圖示 → 回設定 → 送出（回傳那筆 POST）
 async function sendBank(env, { settings = SETTINGS(), el = 'p1', text = 'bank', ...sel } = {}) {
   mouseSelect(env, env.dom.document.getElementById(el), { text, ...sel });
   clickIcon(env);
@@ -546,8 +522,6 @@ function noLeak(env, ...secrets) {
 
 const byId = (env, id) => env.dom.document.getElementById(id);
 
-// ===========================================================================
-
 test('閒置：從 bootLoader 進入，反白模組有啟動、聽事件；0 請求、通行碼讀 0 次、沒有計時器、沒有掛宿主', async () => {
   const env = makeEnv({ gmStore: paired() });
   assert.deepEqual(env.by('sel-init'), [{ trigger: 'click', reason: null, available: true }]);
@@ -558,7 +532,6 @@ test('閒置：從 bootLoader 進入，反白模組有啟動、聽事件；0 請
   assert.equal(env.requests.length, 0);
   assert.equal(env.reads.token || 0, 0);
   assert.equal(env.clock.timers.size, 0);
-  // 只有點一下（沒有選取）：什麼都不做
   dispatch(env, byId(env, 'p1'), 'pointerdown');
   dispatch(env, byId(env, 'p1'), 'mouseup');
   fireDoc(env, 'selectionchange');
@@ -662,19 +635,17 @@ test('click（預設）：選取只出圖示（點之前 0 請求、通行碼讀
   assert.equal(copyBtn(env).textContent, 'Copy translation');
   assert.deepEqual(env.by('sel-result').map((d) => [d.ok, d.status, d.kind, d.cached]), [[true, 200, 'word', false]]);
   assert.deepEqual(env.by('sel-send').map((d) => [d.chars, d.ctx, d.timeoutMs, d.source]), [[4, 42, 45000, 'click']]);
-  // 設定快照更新了（含 selection 區塊、不含通行碼）
   const snap = JSON.parse(env.gmStore.settingsCache);
   assert.deepEqual(snap.selection, { enabled: true, trigger: 'click', blockedSites: [], translateSameLang: false });
   assert.ok(!env.gmStore.settingsCache.includes(SECRET));
   noLeak(env, 'bank', 'river', '銀行', '河岸', 'bæŋk');
 });
 
-// 上下文容器（div）：可見的字、收合的 <details>、各種看不到的子樹
 function hiddenCtxPage(h, dom) {
   dom.html.setAttribute('lang', 'en');
   const noCv = h('span', {}, 'CheckVis secret. ');
-  noCv.vis = false;   // Element.prototype.checkVisibility() 回 false：瀏覽器說看不到
-  noCv.checkVisibility = () => true;   // 網頁換掉元素上的 checkVisibility：腳本用的是啟動時留住的原型方法
+  noCv.vis = false;
+  noCv.checkVisibility = () => true;
   dom.body.appendChild(h('main', {},
     h('div', { id: 'ctx' },
       'The bank was steep. ',
@@ -707,11 +678,9 @@ test('上下文只收看得到的字：收合的 <details>（只算第一個 sum
   assert.ok(r, '有送出');
   assert.ok(!/secret/i.test(r.body.context || ''), `上下文帶到看不到的字：${r.body.context}`);
   assert.equal(r.body.context, 'The bank was steep. More info Visible tail.');
-  // 展開的 <details>：內文看得到，照收（其他看不到的仍不收）
   const env2 = makeEnv({ gmStore: paired(), page: hiddenCtxPage });
   byId(env2, 'det').setAttribute('open', '');
   const r2 = await sendBank(env2, { el: 'ctx' });
-  // （段落擷取本來就不在區塊之間補空白，所以 summary 與內文黏在一起）
   assert.equal(r2.body.context, 'The bank was steep. More infoLoose secret. Para secret.Second summary secret. Visible tail.');
 });
 
@@ -721,7 +690,6 @@ test('上下文不收（既有行為的確認）：hidden、aria-hidden、displa
   assert.equal(r.body.context, 'The bank was steep. Visible tail.');
 });
 
-// 超過 600 字元、bank 出現兩次的段落：前面是河岸、後面是銀行
 const LONG_HEAD = 'The river bank was muddy. ';
 const LONG_FILL = 'filler '.repeat(120);
 const LONG_TAIL = 'I deposited money at the bank today. ';
@@ -741,26 +709,21 @@ test('重複的詞：以選取起點的實際位置為中心截上下文（選�
     assert.ok(ctx.includes('money at the bank'), `上下文不是選取的那一處：${ctx.slice(0, 60)}…`);
     assert.ok(!ctx.includes('river bank'), '帶到前面那一次（河岸）');
   };
-  // 單一文字節點：起點是文字節點＋位移
   const env = makeEnv({ gmStore: paired(), page: longPage });
   const p = byId(env, 'long');
   const r = await sendBank(env, { el: 'long', startOffset: p.textContent.lastIndexOf('bank') });
   want(r.body.context);
-  // 多個文字節點：起點在 <i> 裡的文字節點
   const env2 = makeEnv({ gmStore: paired(), page: longPage });
   const it = byId(env2, 'it');
   const r2 = await sendBank(env2, { el: 'multi', start: it.childNodes[0], startOffset: 0 });
   want(r2.body.context);
-  // 起點是元素＋子節點索引（<i> 在 <p> 的第 3 個子節點）
   const env3 = makeEnv({ gmStore: paired(), page: longPage });
   const m = byId(env3, 'multi');
   const r3 = await sendBank(env3, { el: 'multi', start: m, startOffset: m.childNodes.indexOf(byId(env3, 'it')) });
   want(r3.body.context);
-  // 起點在不收的節點裡（<rt>）：段落文字裡找不到起點 → 不送上下文（不可退回第一次出現的位置）
   const env4 = makeEnv({ gmStore: paired(), page: longPage });
   const r4 = await sendBank(env4, { el: 'ruby', start: byId(env4, 'rt').childNodes[0], startOffset: 0 });
   assert.deepEqual(Object.keys(r4.body).sort(), ['targetLang', 'text']);
-  // 短段落有起點：照送整段
   const env5 = makeEnv({ gmStore: paired() });
   const r5 = await sendBank(env5, { startOffset: 4 });
   assert.equal(r5.body.context, 'The bank of the river was steep and muddy.');
@@ -777,11 +740,9 @@ test('句子：只顯示譯文；逾時用設定的 timeouts.selection＋15 秒�
   assert.equal(tr.textContent, '河岸。');
   assert.equal(find(panelBody(env), 'reading'), null);
   assert.equal(find(panelBody(env), 'senses'), null);
-  // 選取文字不在段落裡（例如跨段落選取時共同祖先算出來的段落對不上）：不送 context
   const env2 = makeEnv({ gmStore: paired() });
   const r2 = await sendBank(env2, { text: 'words not in this paragraph' });
   assert.deepEqual(r2.body, { text: 'words not in this paragraph', targetLang: 'zh-TW' });
-  // 選取整段：段落就是選取文字，不送 context
   const env3 = makeEnv({ gmStore: paired() });
   const r3 = await sendBank(env3, { text: 'The bank of the river was steep and muddy.' });
   assert.deepEqual(Object.keys(r3.body).sort(), ['targetLang', 'text']);
@@ -801,7 +762,6 @@ test('防 XSS：譯文、讀音、詞性、解釋含標記 → 只以文字出�
   const tags = [...host(env)._shadow.descendants()].map((e) => e.tagName);
   for (const bad of ['IMG', 'B', 'I', 'SCRIPT']) assert.ok(!tags.includes(bad), bad);
   assert.equal(find(b, 'tr').children.length, 0);
-  // 錯誤狀態也是固定訊息（伺服器的 message 不顯示）
   const env2 = makeEnv({ gmStore: paired() });
   const r2 = await sendBank(env2);
   reply(r2, 502, { error: { code: 'SCHEMA_MISMATCH', message: '<img src=x onerror=alert(3)>' } });
@@ -860,7 +820,6 @@ test('關閉：Esc、點外面關閉（作廢在飛的請求）；按在浮層�
   const r = await sendBank(env);
   reply(r, 200, WORD);
   await settle(env);
-  // 按在浮層文字上：不關（composedPath 含宿主）
   dispatch(env, find(panelBody(env), 'tr'), 'pointerdown');
   dispatch(env, find(panelBody(env), 'tr'), 'mouseup');
   assert.ok(panelShown(env));
@@ -872,19 +831,16 @@ test('關閉：Esc、點外面關閉（作廢在飛的請求）；按在浮層�
   assert.ok(!panelShown(env));
   assert.deepEqual(env.by('sel-close').map((d) => d.why), ['esc']);
 
-  // 點外面：在飛的請求被 abort
   const env2 = makeEnv({ gmStore: paired() });
   const r2 = await sendBank(env2);
   dispatch(env2, byId(env2, 'p2'), 'pointerdown');
   assert.ok(!panelShown(env2));
   assert.equal(r2.aborted, true);
   assert.deepEqual(env2.by('sel-close').map((d) => d.why), ['outside']);
-  // 被作廢的請求晚到的回應：丟棄（浮層不會再出現）
   reply(r2, 200, WORD);
   await settle(env2);
   assert.ok(!panelShown(env2));
   assert.deepEqual(env2.by('sel-result'), []);
-  // 點外面的假事件不理
   const env3 = makeEnv({ gmStore: paired() });
   await sendBank(env3);
   dispatch(env3, byId(env3, 'p2'), 'pointerdown', { isTrusted: false });
@@ -897,16 +853,13 @@ test('選取消失：只有圖示 → 收掉；按在圖示上造成的不收；
   assert.ok(iconShown(env));
   collapse(env, false);
   assert.ok(iconShown(env), '假的 selectionchange 不理');
-  // 游標按在圖示上（還沒放開）時選取變了：不收
   dispatch(env, icon(env), 'pointerdown');
   collapse(env);
   assert.ok(iconShown(env));
   dispatch(env, icon(env), 'mouseup');
-  // 選取真的沒了
   collapse(env);
   assert.ok(!iconShown(env));
   assert.deepEqual(env.by('sel-close').map((d) => d.why), ['collapsed']);
-  // 浮層開著：選取消失不收
   mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
   clickIcon(env);
   collapse(env);
@@ -919,11 +872,10 @@ test('按在圖示上、在別處放開（沒有 mouseup、沒有 click）：poi
   mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
   const pd = dispatch(env, icon(env), 'pointerdown');
   assert.equal(pd.defaultPrevented, true);
-  dispatch(env, byId(env, 'p2'), 'pointerup');   // pointerdown 被擋時瀏覽器可能不送相容的 mouseup
+  dispatch(env, byId(env, 'p2'), 'pointerup');
   collapse(env);
   assert.ok(!iconShown(env), '沒有卡在「按著」');
   assert.equal(env.requests.length, 0);
-  // 只有 pointer 事件的點擊（pointerdown → pointerup → click，沒有 mouse 事件）也能觸發
   mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
   dispatch(env, icon(env), 'pointerdown');
   dispatch(env, icon(env), 'pointerup');
@@ -935,12 +887,10 @@ test('按在圖示上、在別處放開（沒有 mouseup、沒有 click）：poi
 test('位置：圖示放在選取結尾附近、浮層放在選取下方；靠近視窗右下角時翻到上方並夾在可視範圍內', async () => {
   const env = makeEnv({ gmStore: paired() });
   mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
-  // 選取在 (50,100)–(150,120)：圖示在結尾右下、浮層在下方左緣對齊
   assert.deepEqual([icon(env).style.props.left, icon(env).style.props.top], ['152px', '122px']);
   clickIcon(env);
   assert.deepEqual([panel(env).style.props.left, panel(env).style.props.top], ['50px', '126px']);
   fireWin(env, 'keydown', { key: 'Escape' });
-  // 選取在右下角：下面放不下 → 上面；右邊超出 → 往左推（假 DOM 的浮層量起來是 100×20）
   const p = byId(env, 'p2');
   p.rect = { left: 1150, right: 1190, top: 760, bottom: 780, width: 40, height: 20 };
   mouseSelect(env, p);
@@ -957,31 +907,25 @@ test('捲動：圖示顯示期間才聽 scroll（window、capture＋passive）�
   mouseSelect(env, p, { text: 'bank' });
   assert.deepEqual([icon(env).style.props.left, icon(env).style.props.top], ['152px', '122px']);
   assert.deepEqual(scrollLs().map((l) => [l.capture, l.passive]), [[true, true]], '圖示出現時掛上');
-  // 頁面捲動：選取往下移到 300 → 圖示跟著
   p.rect = { left: 50, right: 150, top: 300, bottom: 320, width: 100, height: 20 };
   fireDoc(env, 'scroll');
   assert.deepEqual([icon(env).style.props.left, icon(env).style.props.top], ['152px', '322px'], '用目前的選取重新定位');
   assert.ok(iconShown(env));
-  // 假的 scroll 不理
   p.rect = { left: 50, right: 150, top: 400, bottom: 420, width: 100, height: 20 };
   fireDoc(env, 'scroll', { isTrusted: false });
   assert.equal(icon(env).style.props.top, '322px');
-  // 選取捲出可視範圍：先藏（選取還在，不收）
   p.rect = { left: 50, right: 150, top: -200, bottom: -180, width: 100, height: 20 };
   fireDoc(env, 'scroll');
   assert.ok(!iconShown(env), '選取看不到 → 圖示先藏');
   assert.equal(scrollLs().length, 1, '還在聽（捲回來要再出現）');
   assert.deepEqual(env.by('sel-close'), []);
-  // 捲回來：再出現
   p.rect = { left: 50, right: 150, top: 200, bottom: 220, width: 100, height: 20 };
   fireDoc(env, 'scroll');
   assert.ok(iconShown(env), '捲回來再出現');
   assert.equal(icon(env).style.props.top, '222px');
-  // 內層捲動容器的 scroll（不冒泡，capture 才收得到）也算
   p.rect = { left: 50, right: 150, top: 500, bottom: 520, width: 100, height: 20 };
   dispatch(env, byId(env, 'p2'), 'scroll');
   assert.equal(icon(env).style.props.top, '522px');
-  // 藏起來之後同一個選取再放開一次滑鼠（沒有捲動）：重新定位、再出現
   p.rect = { left: 50, right: 150, top: -200, bottom: -180, width: 100, height: 20 };
   fireDoc(env, 'scroll');
   assert.ok(!iconShown(env));
@@ -990,15 +934,12 @@ test('捲動：圖示顯示期間才聽 scroll（window、capture＋passive）�
   assert.ok(iconShown(env), '同一個選取：放開滑鼠時再出現');
   assert.equal(icon(env).style.props.top, '522px');
   assert.equal(env.by('sel-icon').length, 1, '同一個選取不重畫（不重記 sel-icon）');
-  // 選取換成別的字（沒有 mouseup／keyup）：先藏，不把舊圖示擺到新選取旁
   env.sel = rangeSel(env, byId(env, 'p2'));
   fireDoc(env, 'scroll');
   assert.ok(!iconShown(env));
   assert.equal(env.clock.timers.size, 0, '沒有加計時器');
-  // 收掉：移除
   collapse(env);
   assert.equal(scrollLs().length, 0, '收掉時移除');
-  // 浮層開著：不聽
   mouseSelect(env, p, { text: 'bank' });
   assert.equal(scrollLs().length, 1);
   clickIcon(env);
@@ -1017,7 +958,6 @@ test('捲動後才點圖示：浮層用捲動後的選取位置開', () => {
   assert.deepEqual([panel(env).style.props.left, panel(env).style.props.top], ['50px', '326px']);
 });
 
-// 浮層：選 p1（矩形可指定）→ 點圖示 → 回設定；回傳那筆 POST
 async function openPanelAt(env, rect) {
   const p = byId(env, 'p1');
   p.rect = { ...rect, width: rect.right - rect.left, height: rect.bottom - rect.top };
@@ -1038,7 +978,6 @@ test('結果變高、沒捲動：選取還在畫面上 → 用目前的選取重
   reply(r, 200, WORD);
   await settle(env);
   assert.deepEqual(panelPos(env), ['50px', '294px'], '600-6-300：放到選取上方，不是夾成 492 蓋住選取');
-  // 開在上方、結果變高：仍在選取上方
   const env2 = makeEnv({ gmStore: paired() });
   const o2 = await openPanelAt(env2, { left: 50, right: 150, top: 770, bottom: 790 });
   assert.equal(panel(env2).style.props.top, '744px', '下面放不下：開在上方（770-6-20）');
@@ -1046,14 +985,12 @@ test('結果變高、沒捲動：選取還在畫面上 → 用目前的選取重
   reply(o2.r, 200, WORD);
   await settle(env2);
   assert.equal(panel(env2).style.props.top, '464px', '770-6-300');
-  // 上下都放不下：才允許重疊（夾在可視範圍內）
   const env3 = makeEnv({ gmStore: paired() });
   const o3 = await openPanelAt(env3, { left: 50, right: 150, top: 770, bottom: 790 });
   growPanel(env3, 900);
   reply(o3.r, 200, WORD);
   await settle(env3);
   assert.equal(panel(env3).style.props.top, '8px');
-  // 錯誤訊息也一樣（尺寸確定的那一刻）
   const env4 = makeEnv({ gmStore: paired() });
   const o4 = await openPanelAt(env4, { left: 50, right: 150, top: 600, bottom: 620 });
   growPanel(env4, 300);
@@ -1066,14 +1003,13 @@ test('請求進行中捲動、選取移到畫面別處且看得到 → 結果出
   const env = makeEnv({ gmStore: paired() });
   const { p, r } = await openPanelAt(env, { left: 50, right: 150, top: 600, bottom: 620 });
   assert.equal(env.win.ls.filter((l) => l.type === 'scroll').length, 0, '浮層開著不聽 scroll');
-  p.rect = { left: 300, right: 400, top: 100, bottom: 120, width: 100, height: 20 };   // 頁面捲動
+  p.rect = { left: 300, right: 400, top: 100, bottom: 120, width: 100, height: 20 };
   fireDoc(env, 'scroll');
   assert.deepEqual(panelPos(env), ['50px', '626px'], '捲動當下不跟著動');
   growPanel(env, 300);
   reply(r, 200, WORD);
   await settle(env);
   assert.deepEqual(panelPos(env), ['300px', '126px'], '結果放在選取的新位置下方');
-  // 結果一樣大也一樣
   const env2 = makeEnv({ gmStore: paired() });
   const o2 = await openPanelAt(env2, { left: 50, right: 150, top: 100, bottom: 120 });
   o2.p.rect = { left: 50, right: 150, top: 400, bottom: 420, width: 100, height: 20 };
@@ -1083,7 +1019,6 @@ test('請求進行中捲動、選取移到畫面別處且看得到 → 結果出
 });
 
 test('（回歸守衛）選取已捲出畫面或已消失、或換成別的字 → 浮層留在原位，只夾回可視範圍', async () => {
-  // 捲出畫面
   const env = makeEnv({ gmStore: paired() });
   const { p, r } = await openPanelAt(env, { left: 50, right: 150, top: 600, bottom: 620 });
   p.rect = { left: 50, right: 150, top: -300, bottom: -280, width: 100, height: 20 };
@@ -1091,7 +1026,6 @@ test('（回歸守衛）選取已捲出畫面或已消失、或換成別的字 �
   reply(r, 200, WORD);
   await settle(env);
   assert.deepEqual(panelPos(env), ['50px', '492px'], '原位 626，夾回 800-300-8');
-  // 選取消失
   const env2 = makeEnv({ gmStore: paired() });
   const o2 = await openPanelAt(env2, { left: 50, right: 150, top: 600, bottom: 620 });
   collapse(env2);
@@ -1099,14 +1033,12 @@ test('（回歸守衛）選取已捲出畫面或已消失、或換成別的字 �
   reply(o2.r, 200, WORD);
   await settle(env2);
   assert.deepEqual(panelPos(env2), ['50px', '492px']);
-  // 一樣大、選取消失：完全不動
   const env3 = makeEnv({ gmStore: paired() });
   const o3 = await openPanelAt(env3, { left: 50, right: 150, top: 100, bottom: 120 });
   collapse(env3);
   reply(o3.r, 200, WORD);
   await settle(env3);
   assert.deepEqual(panelPos(env3), ['50px', '126px']);
-  // 選取換成別的字（不是原本那個選取）：當作沒了
   const env4 = makeEnv({ gmStore: paired() });
   const o4 = await openPanelAt(env4, { left: 50, right: 150, top: 600, bottom: 620 });
   const p2 = byId(env4, 'p2');
@@ -1118,7 +1050,6 @@ test('（回歸守衛）選取已捲出畫面或已消失、或換成別的字 �
   assert.deepEqual(panelPos(env4), ['50px', '492px']);
 });
 
-// 收合／隱藏測試用：展開的 <details> 裡的段落
 function detailsPage(h, dom) {
   dom.html.setAttribute('lang', 'en');
   dom.body.appendChild(h('main', { id: 'm' },
@@ -1150,7 +1081,6 @@ test('觸發後、送出前容器變成看不到（<details> 收合、祖先 hid
     assert.ok(!panelShown(env) && !iconShown(env), `${name}：收掉`);
     assert.equal(env.by('sel-close').pop().why, 'hidden', name);
   }
-  // 選在 summary 裡、details 收合：summary 仍看得到 → 照送
   const env = makeEnv({ gmStore: paired(), page: detailsPage });
   mouseSelect(env, byId(env, 'sum'), { text: 'bank' });
   clickIcon(env);
@@ -1159,7 +1089,6 @@ test('觸發後、送出前容器變成看不到（<details> 收合、祖先 hid
   await settle(env);
   assert.equal(selReqs(env).length, 1, 'summary 看得到：照送');
   assert.equal(selReqs(env)[0].body.context, 'Summary bank words');
-  // 都看得到：照送
   const ok = makeEnv({ gmStore: paired(), page: detailsPage });
   mouseSelect(ok, byId(ok, 'dp'), { text: 'bank' });
   clickIcon(ok);
@@ -1169,7 +1098,6 @@ test('觸發後、送出前容器變成看不到（<details> 收合、祖先 hid
 });
 
 test('請求進行中選取換到另一處的同一個詞（起點不同）：結果不貼到新選取旁，留在原位只夾回', async () => {
-  // 換到另一個元素裡的 bank（講銀行那句）
   const env = makeEnv({ gmStore: paired(), page: longPage });
   const p = byId(env, 'long');
   p.rect = { left: 50, right: 150, top: 600, bottom: 620, width: 100, height: 20 };
@@ -1187,7 +1115,6 @@ test('請求進行中選取換到另一處的同一個詞（起點不同）：�
   reply(r, 200, WORD);
   await settle(env);
   assert.deepEqual(panelPos(env), ['50px', '492px'], '另一處的同一個詞：不是原本的選取 → 原位夾回');
-  // 同一個元素、不同位移（同一段裡後面那次）
   const env2 = makeEnv({ gmStore: paired(), page: longPage });
   const p2 = byId(env2, 'long');
   p2.rect = { left: 50, right: 150, top: 600, bottom: 620, width: 100, height: 20 };
@@ -1202,7 +1129,6 @@ test('請求進行中選取換到另一處的同一個詞（起點不同）：�
   reply(r2, 200, WORD);
   await settle(env2);
   assert.deepEqual(panelPos(env2), ['50px', '492px'], '同一段的另一次出現：原位夾回');
-  // 對照：起點沒變（同一處，只是捲動了）→ 照樣跟著選取重擺
   const env3 = makeEnv({ gmStore: paired(), page: longPage });
   const p3 = byId(env3, 'long');
   p3.rect = { left: 50, right: 150, top: 600, bottom: 620, width: 100, height: 20 };
@@ -1225,7 +1151,6 @@ test('（回歸守衛）浮層開著時選取換到別處：這次請求的文�
   const p = byId(env, 'long');
   mouseSelect(env, p, { text: 'bank', startOffset: p.textContent.indexOf('bank') });
   clickIcon(env);
-  // 讀設定期間：選取換到後面那個 bank，各種重新評估的事件都來一次
   env.sel = rangeSel(env, p, { text: 'bank', startOffset: p.textContent.lastIndexOf('bank') });
   fireDoc(env, 'selectionchange');
   fireDoc(env, 'scroll');
@@ -1235,7 +1160,6 @@ test('（回歸守衛）浮層開著時選取換到別處：這次請求的文�
   const r = lastLive(env, SEL_PATH);
   assert.equal(r.body.text, 'bank');
   assert.ok(r.body.context.includes('river bank') && !r.body.context.includes('money at the bank'), '上下文是觸發時那一處');
-  // 送出後：選取再換到別的字，結果照樣顯示這次請求的譯文、沒有多送
   env.sel = rangeSel(env, byId(env, 'multi'), { text: 'filler' });
   fireDoc(env, 'selectionchange');
   dispatch(env, byId(env, 'multi'), 'mouseup');
@@ -1246,7 +1170,6 @@ test('（回歸守衛）浮層開著時選取換到別處：這次請求的文�
   assert.equal(settingsReqs(env).length, 1);
 });
 
-// visibility 會繼承、後代可覆寫
 function visPage(h, dom) {
   dom.html.setAttribute('lang', 'en');
   dom.body.appendChild(h('main', { id: 'vm', css: { visibility: 'hidden' } },
@@ -1257,14 +1180,12 @@ function visPage(h, dom) {
     'The bank was steep. ',
     h('span', { css: { visibility: 'hidden' } }, 'Hidden outer. ', h('span', { css: { visibility: 'visible' } }, 'Shown inner. '), h('b', {}, 'Hidden nested. '), 'Hidden tail. '),
     ' End.'));
-  // visibility:collapse（Firefox 的 flex 項目會整個移出排版）：後代設回 visible 也不算看得到
   dom.body.appendChild(h('div', { id: 'cctx' },
     'The bank was steep. ',
     h('span', { css: { visibility: 'collapse' } }, 'Collapse outer secret. ', h('i', { css: { visibility: 'visible' } }, 'Collapse inner secret. ')),
     ' End.'));
   dom.body.appendChild(h('div', { id: 'cm', css: { visibility: 'collapse' } },
     h('p', { id: 'cp', css: { visibility: 'visible' } }, 'Collapse bank words here.')));
-  // 隱藏元素裡的 <br> 不補空白
   dom.body.appendChild(h('p', { id: 'brp' }, 'micro', h('span', { css: { visibility: 'hidden' } }, h('br', {})), 'scope bank words.'));
   dom.body.appendChild(h('p', { id: 'brlong' },
     LONG_HEAD, h('span', { css: { visibility: 'hidden' } }, h('br', {}), h('br', {}), h('br', {})), LONG_FILL,
@@ -1288,7 +1209,6 @@ test('看不到的 <br>（在 visibility:hidden 的元素裡）不補空白、�
   const env = makeEnv({ gmStore: paired(), page: visPage });
   const r = await sendBank(env, { el: 'brp' });
   assert.equal(r.body.context, 'microscope bank words.');
-  // 位移一致：看不到的 <br> 在選取前面，重複的詞仍以選取那一處為中心
   const env2 = makeEnv({ gmStore: paired(), page: visPage });
   const r2 = await sendBank(env2, { el: 'brlong', start: byId(env2, 'brit').childNodes[0], startOffset: 0 });
   const ctx = r2.body.context;
@@ -1296,7 +1216,6 @@ test('看不到的 <br>（在 visibility:hidden 的元素裡）不補空白、�
 });
 
 test('visibility 會繼承、可被後代覆寫：外層 hidden、選取所在段落設回 visible → 照送；上下文收設回 visible 的後代、不收沒覆寫的', async () => {
-  // 送出前的祖先檢查：外層 hidden 不算，看選取所在元素自己的計算值
   const env = makeEnv({ gmStore: paired(), page: visPage });
   mouseSelect(env, byId(env, 'vp'), { text: 'bank' });
   clickIcon(env);
@@ -1304,11 +1223,9 @@ test('visibility 會繼承、可被後代覆寫：外層 hidden、選取所在�
   await settle(env);
   assert.equal(selReqs(env).length, 1, '看得到的字：照送');
   assert.equal(selReqs(env)[0].body.context, 'The bank of the river was steep and muddy.');
-  // 走訪：走進 visibility:hidden 的元素找設回 visible 的後代
   const env2 = makeEnv({ gmStore: paired(), page: visPage });
   const r2 = await sendBank(env2, { el: 'vctx' });
   assert.equal(r2.body.context, 'The bank was steep. Shown inner. End.');
-  // 對照：繼承到 hidden、沒覆寫的段落 → 作廢
   const env3 = makeEnv({ gmStore: paired(), page: visPage });
   mouseSelect(env3, byId(env3, 'vp2'), { text: 'bank' });
   clickIcon(env3);
@@ -1330,7 +1247,7 @@ test('同一段文字換了位置（尋找下一個）：捲動／放開按鍵�
     const p = byId(env, 'long');
     mouseSelect(env, p, { text: 'bank', startOffset: p.textContent.indexOf('bank') });
     assert.ok(iconShown(env));
-    env.sel = rangeSel(env, p, { text: 'bank', startOffset: p.textContent.lastIndexOf('bank') });   // 尋找下一個
+    env.sel = rangeSel(env, p, { text: 'bank', startOffset: p.textContent.lastIndexOf('bank') });
     act(env);
     assert.ok(iconShown(env), name);
     clickIcon(env);
@@ -1385,17 +1302,14 @@ test('鍵盤：圖示可 Tab 聚焦、有三語的可讀名稱；Enter／空白�
   assert.ok(iconShown(env));
   assert.equal(icon(env).getAttribute('tabindex'), '0', '可 Tab 聚焦');
   assert.equal(icon(env).getAttribute('role'), 'button');
-  // Tab 到圖示：焦點在宿主上（closed shadow root 對外重定向成宿主）；這時頁面選取消失也不收圖示
   env.dom.document.activeElement = host(env);
   dispatch(env, icon(env), 'focus');
   collapse(env);
   assert.ok(iconShown(env), '聚焦在圖示上：選取消失不收');
-  // 假的、其他鍵、按住重複：不觸發
   dispatch(env, icon(env), 'keydown', { key: 'Enter', isTrusted: false });
   dispatch(env, icon(env), 'keydown', { key: 'a' });
   dispatch(env, icon(env), 'keydown', { key: 'Enter', repeat: true });
   assert.equal(env.requests.length, 0);
-  // Enter：和點擊一樣（讀設定 → 送出）；擋掉預設動作
   const kd = dispatch(env, icon(env), 'keydown', { key: 'Enter' });
   assert.equal(kd.defaultPrevented, true);
   assert.ok(panelShown(env));
@@ -1406,18 +1320,15 @@ test('鍵盤：圖示可 Tab 聚焦、有三語的可讀名稱；Enter／空白�
   await settle(env);
   assert.equal(selReqs(env).length, 1);
   assert.equal(selReqs(env)[0].body.text, 'bank');
-  // 複製鈕：原生 <button>（Enter／空白鍵由瀏覽器轉成 isTrusted 的 click），沒有被拿出 Tab 順序；有鍵盤焦點框
   assert.equal(copyBtn(env).tagName, 'BUTTON');
   assert.equal(copyBtn(env).getAttribute('tabindex'), null);
   const css = host(env)._shadow.children.find((c) => c.tagName === 'STYLE').textContent;
   assert.match(css, /\.copy:focus-visible\{[^}]*outline:/, '複製鈕 all:unset 後要補回焦點框');
   assert.match(css, /\.icon:focus-visible\{[^}]*outline:/);
-  // Esc 關閉：不強制搬動頁面焦點（除了上面那一次浮層，沒有任何 focus() 呼叫）
   fireWin(env, 'keydown', { key: 'Escape' });
   assert.ok(!panelShown(env));
   const focused = [...env.dom.html.descendants(), ...host(env)._shadow.descendants()].filter((e) => (e.focusCalls || []).length);
   assert.deepEqual(focused, [panel(env)]);
-  // 空白鍵也可以；滑鼠點擊不搬焦點
   const env2 = makeEnv({ gmStore: paired() });
   mouseSelect(env2, byId(env2, 'p1'), { text: 'bank' });
   const sp = dispatch(env2, icon(env2), 'keydown', { key: ' ' });
@@ -1427,7 +1338,6 @@ test('鍵盤：圖示可 Tab 聚焦、有三語的可讀名稱；Enter／空白�
   mouseSelect(env3, byId(env3, 'p1'), { text: 'bank' });
   clickIcon(env3);
   assert.equal((panel(env3).focusCalls || []).length, 0, '滑鼠點擊不搬焦點');
-  // 焦點離開圖示時選取已經沒了 → 收掉
   const env4 = makeEnv({ gmStore: paired() });
   mouseSelect(env4, byId(env4, 'p1'), { text: 'bank' });
   env4.dom.document.activeElement = host(env4);
@@ -1458,7 +1368,6 @@ test('hover：游標停在圖示上 300ms 才送；移出取消；新設定改�
   assert.equal(selReqs(env).length, 1);
   assert.deepEqual(env.by('sel-send').map((d) => d.source), ['hover']);
 
-  // 快照說 hover，但伺服器的設定已改成 click：不送，改出圖示（點了才送）
   const env2 = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ selection: { trigger: 'hover' } }) }) });
   mouseSelect(env2, byId(env2, 'p1'), { text: 'bank' });
   dispatch(env2, icon(env2), 'pointerenter');
@@ -1484,11 +1393,9 @@ test('direct：一選取就讀設定並送（不出圖示）；同一個選取�
   reply(selReqs(env)[0], 200, WORD);
   await settle(env);
   fireWin(env, 'keydown', { key: 'Escape' });
-  // 選取還在：再放開一次滑鼠／Shift 不重送
   dispatch(env, byId(env, 'p1'), 'mouseup');
   fireWin(env, 'keyup', { key: 'Shift', shiftKey: true });
   assert.equal(settingsReqs(env).length, 1);
-  // 選取沒了再選同一段：會送
   collapse(env);
   mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
   assert.equal(settingsReqs(env).length, 2);
@@ -1522,19 +1429,16 @@ test('不觸發區：輸入框、textarea、可編輯區、[data-imt-tr]、腳�
     assert.ok(!iconShown(env), name);
     assert.equal(env.by('sel-skip').pop().reason, reason, name);
   }
-  // 焦點在輸入框（Chrome 的輸入框選取，範圍落在輸入框外面）
   d.activeElement = byId(env, 'in');
   mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
   assert.ok(!iconShown(env));
   assert.equal(env.by('sel-skip').pop().reason, 'editable');
   d.activeElement = d.body;
-  // 全螢幕
   d.fullscreenElement = d.body;
   mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
   assert.ok(!iconShown(env));
   assert.equal(env.by('sel-skip').pop().reason, 'fullscreen');
   d.fullscreenElement = null;
-  // 反白宿主自己（浮層裡的字）
   mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
   assert.ok(iconShown(env));
   const inner = find(panel(env), 'body');
@@ -1542,7 +1446,6 @@ test('不觸發區：輸入框、textarea、可編輯區、[data-imt-tr]、腳�
   dispatch(env, byId(env, 'p2'), 'mouseup');
   assert.ok(!iconShown(env));
   assert.equal(env.by('sel-skip').pop().reason, 'own');
-  // 能出圖示的：假名（目標中文）、日文頁的全漢字
   mouseSelect(env, byId(env, 'kana'));
   assert.ok(iconShown(env), '假名');
   mouseSelect(env, byId(env, 'ja'));
@@ -1551,11 +1454,9 @@ test('不觸發區：輸入框、textarea、可編輯區、[data-imt-tr]、腳�
   assert.equal(env.requests.length, 0, '這些都沒有送出任何東西');
   assert.equal(env.reads.token || 0, 0);
 
-  // translateSameLang=true：同語言也出圖示
   const same = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ selection: { translateSameLang: true } }) }) });
   mouseSelect(same, byId(same, 'zh'));
   assert.ok(iconShown(same));
-  // 目標日文：假名不出圖示
   const ja = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ general: { targetLang: 'ja' } }) }) });
   mouseSelect(ja, byId(ja, 'kana'));
   assert.ok(!iconShown(ja));
@@ -1578,12 +1479,11 @@ test('停用：快照說停用網站／不使用的網站／關閉 → 不出圖
     assert.equal(settingsReqs(env)[0].opts.data, undefined, '只讀設定，不帶任何頁面文字');
     mouseSelect(env, byId(env, 'p2'));
     assert.equal(settingsReqs(env).length, 1, '每次載入最多一次');
-    reply(settingsReqs(env)[0], 200, SETTINGS(patch));   // 仍是停用
+    reply(settingsReqs(env)[0], 200, SETTINGS(patch));
     await settle(env);
     assert.ok(!iconShown(env));
     assert.equal(selReqs(env).length, 0);
   }
-  // 重讀到「已重新啟用」：快照更新，目前的選取直接出圖示（仍是點了才送）
   const env = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ selection: { enabled: false } }) }) });
   mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
   reply(settingsReqs(env)[0], 200, SETTINGS());
@@ -1591,7 +1491,6 @@ test('停用：快照說停用網站／不使用的網站／關閉 → 不出圖
   assert.ok(iconShown(env));
   assert.equal(selReqs(env).length, 0);
   assert.equal(JSON.parse(env.gmStore.settingsCache).selection.enabled, true);
-  // 沒配對：不讀
   const lone = makeEnv({ gmStore: { settingsCache: cacheOf({ selection: { enabled: false } }) } });
   mouseSelect(lone, byId(lone, 'p1'), { text: 'bank' });
   assert.equal(lone.requests.length, 0);
@@ -1615,7 +1514,6 @@ test('點圖示時用新設定完整重判：網站被停用、反白被關、�
     assert.deepEqual(env.by('sel-settings').pop(), { ok: true, status: 200, pass: false, reason });
     assert.equal(env.by('sel-close').pop().why, 'setting');
   }
-  // 快照的目標語言是中文（假名要翻），伺服器已改成日文 → 假名是同語言，不送
   const env = makeEnv({ gmStore: paired() });
   mouseSelect(env, byId(env, 'kana'));
   clickIcon(env);
@@ -1623,7 +1521,6 @@ test('點圖示時用新設定完整重判：網站被停用、反白被關、�
   await settle(env);
   assert.equal(selReqs(env).length, 0);
   assert.equal(env.by('sel-settings').pop().reason, 'target-lang');
-  // 舊伺服器（設定沒有 selection 區塊）：當預設（啟用），照送；交件 404 → 退回舊端點，舊端點也 404 → 伺服器太舊
   const old = makeEnv({ gmStore: paired() });
   const s = SETTINGS();
   delete s.settings.selection;
@@ -1644,13 +1541,11 @@ test('錯誤狀態：每一種都顯示白話訊息並結束載入狀態（讀�
     assert.equal(find(b, 'loading'), null, '不卡在載入中');
     return find(b, 'err').textContent;
   };
-  // 沒配對：不發請求
   const lone = makeEnv({ gmStore: {} });
   mouseSelect(lone, byId(lone, 'p1'), { text: 'bank' });
   clickIcon(lone);
   assert.equal(lone.requests.length, 0);
   assert.equal(errText(lone), en('notPaired'));
-  // 讀設定失敗
   for (const [act, key] of [
     [(r) => reply(r, 401, { error: { code: 'UNAUTHORIZED', message: 'x' } }), 'badToken'],
     [(r) => r.opts.onerror({}), 'serverDown'],
@@ -1664,11 +1559,9 @@ test('錯誤狀態：每一種都顯示白話訊息並結束載入狀態（讀�
     assert.equal(errText(env), en(key), key);
     assert.equal(selReqs(env).length, 0);
   }
-  // 送出後失敗
   const cases = [
     [(r) => reply(r, 401, { error: { code: 'UNAUTHORIZED', message: 'm' } }), 'badToken'],
     [(r) => r.opts.onerror({}), 'serverDown'],
-    // 交件 404（伺服器是舊的）→ 退回舊端點；舊端點也 404 才是「伺服器需要更新」
     [(r, env) => { reply(r, 404, { error: { code: 'NOT_FOUND', message: 'm' } }); reply(lastLive(env, LEGACY_PATH), 404, { error: { code: 'NOT_FOUND', message: 'm' } }); }, 'serverOutdated'],
     [(r) => reply(r, 504, { error: { code: 'TIMEOUT', message: 'm' } }), 'selTimeout'],
     [(r) => r.opts.ontimeout({}), 'selTimeout'],
@@ -1689,7 +1582,6 @@ test('錯誤狀態：每一種都顯示白話訊息並結束載入狀態（讀�
     assert.equal(d.issue, key);
     noLeak(env, 'bank', 'river');
   }
-  // 介面語言跟設定
   const ja = makeEnv({ gmStore: paired() });
   const rj = await sendBank(ja, { settings: SETTINGS({ general: { uiLang: 'ja' } }) });
   reply(rj, 503, { error: { code: 'QUEUE_FULL', message: 'm' } });
@@ -1704,13 +1596,12 @@ test('競態：快速連續選取只顯示最後一次的結果（舊請求被 a
   reply(settingsReqs(env)[0], 200, D);
   await settle(env);
   const a = selReqs(env)[0];
-  mouseSelect(env, byId(env, 'p2'), { text: 'paragraph' });   // 按下去時 A 作廢
+  mouseSelect(env, byId(env, 'p2'), { text: 'paragraph' });
   assert.equal(a.aborted, true);
   reply(lastLive(env, '/api/settings'), 200, D);
   await settle(env);
   const b = lastLive(env, SEL_PATH);
   assert.equal(b.body.text, 'paragraph');
-  // A 晚到（即使網路層還是把回應交回來）：丟棄
   a.opts.onload({ status: 200, responseText: JSON.stringify({ kind: 'text', translation: 'A 的譯文' }), responseHeaders: '' });
   await settle(env);
   assert.ok(find(panelBody(env), 'loading'), '仍在等 B');
@@ -1719,7 +1610,6 @@ test('競態：快速連續選取只顯示最後一次的結果（舊請求被 a
   assert.equal(find(panelBody(env), 'tr').textContent, 'B 的譯文');
   assert.equal(env.by('sel-result').length, 1);
 
-  // 讀設定還沒回來就 Esc：設定晚到也不送文字
   const env2 = makeEnv({ gmStore: paired() });
   mouseSelect(env2, byId(env2, 'p1'), { text: 'bank' });
   clickIcon(env2);
@@ -1733,7 +1623,6 @@ test('競態：快速連續選取只顯示最後一次的結果（舊請求被 a
 });
 
 test('換頁：網址變了之後晚到的回應被丟棄並收掉；下一次事件進來時舊浮層收掉；popstate／hashchange 收掉並中止請求', async () => {
-  // 送出後網址變了（站內換頁，沒有任何事件）：回應丟棄
   const env = makeEnv({ gmStore: paired() });
   const r = await sendBank(env);
   env.loc.href = 'https://example.com/other';
@@ -1741,7 +1630,6 @@ test('換頁：網址變了之後晚到的回應被丟棄並收掉；下一次�
   await settle(env);
   assert.ok(!panelShown(env));
   assert.deepEqual(env.by('sel-result').map((d) => [d.ok, d.dropped]), [[false, 'nav']]);
-  // 浮層開著時網址變了：下一次選取相關的事件進來先收掉舊浮層
   const env2 = makeEnv({ gmStore: paired() });
   const r2 = await sendBank(env2);
   reply(r2, 200, WORD);
@@ -1751,7 +1639,6 @@ test('換頁：網址變了之後晚到的回應被丟棄並收掉；下一次�
   fireWin(env2, 'keyup', { key: 'Shift', shiftKey: true });
   assert.ok(!panelShown(env2));
   assert.equal(env2.by('sel-close').pop().why, 'nav');
-  // popstate／hashchange
   for (const ev of ['popstate', 'hashchange']) {
     const e = makeEnv({ gmStore: paired() });
     const rr = await sendBank(e);
@@ -1767,12 +1654,11 @@ test('整頁翻譯進行中：反白請求照樣送得出、結果正常顯示�
   const ball = env.dom.document.getElementById('yakuru-ball');
   const ballEl = ball._shadow.children.find((c) => c.classList.contains('ball'));
   ballEl.fire = (type) => dispatch(env, ballEl, type);
-  dispatch(env, ballEl, 'click');   // 0.9.4：點球開小面板 → 按面板的主要按鈕才翻譯
+  dispatch(env, ballEl, 'click');
   const panel = ball._shadow.children.find((c) => c.classList.contains('panel'));
   dispatch(env, [...panel.descendants()].find((c) => c.classList.contains('main')), 'click');
   reply(lastLive(env, '/api/settings'), 200, SETTINGS());
   await settle(env);
-  // 號碼牌端點 404（ticketMode 關）→ 改走同步端點
   for (let i = 0; i < 5; i++) {
     for (const t of env.requests.filter((x) => /\/translate\/webpage\/(?:submit|poll)$/.test(x.path) && !x.replied && !x.aborted)) {
       reply(t, 404, { error: { code: 'NOT_FOUND', message: 'x' } });
@@ -1786,7 +1672,6 @@ test('整頁翻譯進行中：反白請求照樣送得出、結果正常顯示�
   reply(r, 200, { kind: 'text', translation: '反白的譯文' });
   await settle(env);
   assert.equal(find(panelBody(env), 'tr').textContent, '反白的譯文');
-  // 整頁翻譯接著完成
   for (let i = 0; i < 20 && webLive().length; i++) {
     for (const w of webLive()) reply(w, 200, { items: w.body.items.map((it) => ({ id: it.id, text: `譯:${it.text}` })) });
     await settle(env);
@@ -1819,7 +1704,6 @@ test('Prime Video 播放器：開著時不出圖示；開播放器時已有的�
   assert.equal(env.by('player-open').pop().open, true);
   assert.ok(!iconShown(env), '開播放器 → 圖示收掉');
   assert.equal(env.by('sel-close').pop().why, 'player');
-  // 浮層開著時開播放器也收掉、請求作廢
   const env2 = makeEnv({ href: 'https://www.primevideo.com/detail/x', gmStore: paired(), pageFetch, page: pvPage(false) });
   mouseSelect(env2, byId(env2, 'detail'));
   clickIcon(env2);
@@ -1840,7 +1724,6 @@ test('宿主被網頁移除：下次顯示時補回（最多 3 次）；例外�
   assert.equal(hEl.parentNode, env.dom.html, '補回同一個宿主');
   assert.ok(iconShown(env));
   assert.deepEqual(env.by('sel-host').map((d) => d.action), ['mount', 'readd']);
-  // 網頁之後換掉 window.getSelection：腳本用的是 document-start 時留住的那一個
   const env2 = makeEnv({ gmStore: paired() });
   const real = env2.win.getSelection;
   env2.win.getSelection = () => { throw new Error('網頁換掉的'); };
@@ -1851,9 +1734,7 @@ test('宿主被網頁移除：下次顯示時補回（最多 3 次）；例外�
   assert.equal(typeof real, 'function');
 });
 
-// ===========================================================================
 // 0.9.5 反白翻譯邊翻邊顯示（plans/imt-lite-selection-stream.md 第 5、7 節＋審查後修訂 D／E／F）
-// ===========================================================================
 
 const SID = 'ab'.repeat(16);
 const pollReqs = (env) => env.requests.filter((r) => r.path === POLL_PATH);
@@ -1865,7 +1746,6 @@ function pollReply(env, json, status = 200, headers = '') {
   reply(p, status, json, headers);
   return p;
 }
-// 取件的網路錯誤／逾時（kind：'onerror'｜'ontimeout'）
 function failPoll(env, kind) {
   const p = lastLive(env, POLL_PATH);
   assert.ok(p, '有一筆取件在等');
@@ -1874,7 +1754,6 @@ function failPoll(env, kind) {
 }
 const partial = (rev, text) => ({ done: false, rev, text });
 const doneText = (translation) => ({ done: true, result: { kind: 'text', translation } });
-// 交件 → 202 帶編號（之後馬上送第一筆取件）
 async function streamBank(env, opts) {
   const r = await sendBank(env, opts);
   reply(r, 202, { id: SID });
@@ -1882,7 +1761,6 @@ async function streamBank(env, opts) {
 }
 const partEl = (env) => find(panelBody(env), 'part');
 const actionsOff = (env) => find(panel(env), 'actions').classList.contains('off');
-// 浮層整棵樹（標籤、class、屬性、樣式、文字）序列化：比對「邊翻邊顯示」與「一次顯示」最後的 DOM
 function serial(n) {
   if (n.nodeType === 3) return JSON.stringify(n.nodeValue);
   return `<${n.tagName} ${n.className} ${JSON.stringify(n.attrs)} ${JSON.stringify(n.style.props)}>${n.childNodes.map(serial).join('')}</>`;
@@ -1900,13 +1778,11 @@ test('0.9.5 邊翻邊顯示：202 → 等待畫面 → 半截（文字節點、�
   assert.equal(p1.opts.timeout, 5000, '每一筆取件自己的逾時 5 秒');
   assert.equal(p1.opts.headers['X-Token'], SECRET);
   assert.deepEqual(p1.body, { id: SID });
-  // 還沒有半截：等 150 毫秒再取（settle 會跑掉這個等待）
   pollReply(env, partial(0, null));
   assert.equal(live(env, POLL_PATH).length, 0, '內容沒變：不馬上送下一筆');
   await settle(env, 1);
   assert.equal(live(env, POLL_PATH).length, 1, '等一下才送下一筆');
   assert.ok(find(panelBody(env), 'loading'));
-  // 半截出現
   pollReply(env, partial(0, '<b>粗體</b>第一行。\n第'));
   const part = partEl(env);
   assert.ok(part, '半截顯示中');
@@ -1920,12 +1796,10 @@ test('0.9.5 邊翻邊顯示：202 → 等待畫面 → 半截（文字節點、�
   assert.ok(actionsOff(env), '完成前沒有複製');
   assert.ok(![...host(env)._shadow.descendants()].some((e) => ['B', 'IMG'].includes(e.tagName)), '標記字樣沒有變成元素');
   assert.equal(live(env, POLL_PATH).length, 1, '內容變了：馬上送下一筆');
-  // 半截變長：同一個文字節點換值
   const node = part.childNodes[0];
   pollReply(env, partial(0, FINAL.slice(0, 20)));
   assert.equal(partEl(env).childNodes[0], node, '沿用同一個文字節點');
   assert.equal(node.nodeValue, FINAL.slice(0, 20));
-  // 完成
   pollReply(env, doneText(FINAL), 200, 'X-Cache: MISS\r\n');
   await settle(env);
   assert.equal(partEl(env), null);
@@ -1934,14 +1808,12 @@ test('0.9.5 邊翻邊顯示：202 → 等待畫面 → 半截（文字節點、�
   assert.equal(live(env, POLL_PATH).length, 0, '完成後不再取件');
   assert.equal(cancelReqs(env).length, 0, '正常完成不送取消');
   assert.equal(env.clock.timers.size, 0, '計時器都收掉');
-  // 一次顯示同一個輸入
   const one = makeEnv({ gmStore: paired() });
   const r1 = await sendBank(one, { text: 'The bank of the river' });
   reply(r1, 200, { done: true, result: { kind: 'text', translation: FINAL } }, 'X-Cache: MISS\r\n');
   await settle(one);
   assert.equal(serial(panel(env)), serial(panel(one)), '最後的浮層 DOM 與一次顯示相同');
   assert.equal(pollReqs(one).length, 0, '交件直接完成：沒有取件');
-  // 診斷：sel-result 照舊；sel-stream 只有數字
   const res = env.by('sel-result');
   assert.deepEqual(res.map((d) => [d.ok, d.status, d.kind, d.cached]), [[true, 200, 'text', false]]);
   assert.deepEqual(Object.keys(res[0]).sort(), Object.keys(one.by('sel-result')[0]).sort());
@@ -1994,7 +1866,6 @@ test('0.9.5 單字：中途 text 一直是 null → 完成才一次顯示單字�
   assert.equal(find(panelBody(env), 'tr').textContent, '銀行');
   assert.equal(findAll(panelBody(env), 'sense').length, 3);
   assert.deepEqual(env.by('sel-stream').map((d) => [d.first, d.polls, d.revs]), [[null, 4, 0]]);
-  // 交件直接完成（快取命中）
   const hit = makeEnv({ gmStore: paired() });
   const r = await sendBank(hit);
   reply(r, 200, { done: true, result: WORD }, 'X-Cache: HIT\r\n');
@@ -2002,7 +1873,6 @@ test('0.9.5 單字：中途 text 一直是 null → 完成才一次顯示單字�
   assert.equal(find(panelBody(hit), 'tr').textContent, '銀行');
   assert.equal(pollReqs(hit).length, 0);
   assert.deepEqual(hit.by('sel-result').map((d) => [d.ok, d.kind, d.cached]), [[true, 'word', true]]);
-  // 完成的 result 形狀不對：和舊端點一樣是 selFailed（驗證沒有變鬆）
   const bad = makeEnv({ gmStore: paired() });
   await streamBank(bad);
   pollReply(bad, { done: true, result: { kind: 'word', translation: 'x' } });
@@ -2012,7 +1882,6 @@ test('0.9.5 單字：中途 text 一直是 null → 完成才一次顯示單字�
 });
 
 test('0.9.5 停止：中途關浮層／選別的字／換頁 → 不再取件、送一次取消、晚到的回應不會動到新的浮層', async () => {
-  // Esc：在飛的取件被中止、送取消
   const env = makeEnv({ gmStore: paired(), abortKeepsReply: true });
   await streamBank(env);
   pollReply(env, partial(0, '半截'));
@@ -2023,13 +1892,12 @@ test('0.9.5 停止：中途關浮層／選別的字／換頁 → 不再取件、
   assert.deepEqual(cancelReqs(env).map((c) => [c.opts.method, c.opts.headers['X-Token'] === SECRET, c.body]), [['POST', true, { id: SID }]]);
   await settle(env);
   assert.equal(live(env, POLL_PATH).length, 0, '不再取件');
-  reply(p, 200, partial(0, '晚到的半截'));   // 網路層還是交回來了
+  reply(p, 200, partial(0, '晚到的半截'));
   await settle(env);
   assert.ok(!panelShown(env));
   assert.equal(env.clock.timers.size, 0);
   assert.deepEqual(env.by('sel-stream'), [], '被關掉的不記 sel-stream');
 
-  // 等待 150 毫秒期間關掉：計時器收掉、送取消
   const w = makeEnv({ gmStore: paired() });
   await streamBank(w);
   pollReply(w, partial(0, null));
@@ -2040,7 +1908,6 @@ test('0.9.5 停止：中途關浮層／選別的字／換頁 → 不再取件、
   await settle(w);
   assert.equal(pollReqs(w).length, 1);
 
-  // 選了別的字（direct）：舊的取消；舊取件晚到不會動到新浮層
   const D = SETTINGS({ selection: { trigger: 'direct' } });
   const d = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ selection: { trigger: 'direct' } }) }), abortKeepsReply: true });
   mouseSelect(d, byId(d, 'p1'), { text: 'bank' });
@@ -2063,13 +1930,11 @@ test('0.9.5 停止：中途關浮層／選別的字／換頁 → 不再取件、
   assert.equal(find(panelBody(d), 'tr').textContent, 'B 的譯文');
   assert.equal(d.by('sel-result').length, 1);
 
-  // 換頁（popstate）：送取消
   const n = makeEnv({ gmStore: paired() });
   await streamBank(n);
   fireWin(n, 'popstate');
   assert.equal(cancelReqs(n).length, 1);
   assert.equal(n.by('sel-close').pop().why, 'nav');
-  // 換頁（沒有事件，取件回來才發現網址變了）：丟棄、收掉、送取消
   const q = makeEnv({ gmStore: paired() });
   await streamBank(q);
   q.loc.href = 'https://example.com/other';
@@ -2092,7 +1957,6 @@ test('0.9.5 還沒拿到編號就關浮層（審查後修訂 E）：交件被中
   assert.deepEqual(cancelReqs(env).map((c) => c.body), [{ id: SID }]);
   assert.equal(pollReqs(env).length, 0, '不取件');
   assert.ok(!panelShown(env));
-  // 過期的 200 done／錯誤：什麼都不做
   const e2 = makeEnv({ gmStore: paired(), abortKeepsReply: true });
   const r2 = await sendBank(e2);
   fireWin(e2, 'keydown', { key: 'Escape' });
@@ -2118,7 +1982,6 @@ test('0.9.5 舊伺服器：交件 404／405 → 用舊端點重送這一筆、�
     assert.deepEqual(env.by('sel-result').map((d) => [d.ok, d.kind]), [[true, 'word']]);
     assert.deepEqual(env.by('sel-legacy'), [{ status }]);
     assert.deepEqual(env.by('sel-stream'), [], '舊端點不記 sel-stream');
-    // 同一頁再選一次：直接走舊端點
     fireWin(env, 'keydown', { key: 'Escape' });
     const l2 = await sendBank(env, { el: 'p2', text: 'paragraph' });
     assert.equal(l2, undefined, '沒有再送交件');
@@ -2136,7 +1999,6 @@ test('0.9.5 舊伺服器：交件 404／405 → 用舊端點重送這一筆、�
   assert.equal(find(panelBody(busy), 'err').textContent, us.t('selBusy', 'en'));
   assert.equal(legacyReqs(busy).length, 0, '不退回舊端點');
   assert.deepEqual(busy.by('sel-result').map((d) => [d.ok, d.code, d.issue]), [[false, 'QUEUE_FULL', 'selBusy']]);
-  // 之後仍走新端點
   fireWin(busy, 'keydown', { key: 'Escape' });
   assert.ok(await sendBank(busy), '下一次照樣先交件');
 });
@@ -2184,7 +2046,6 @@ test('0.9.5 取件失敗：失敗一次後成功 → 繼續（成功一次就歸
   assert.equal(pollReqs(gone).length, 1, '不重來');
   assert.equal(gone.requests.filter((x) => x.path === SEL_PATH).length, 1);
   assert.equal(cancelReqs(gone).length, 0);
-  // 伺服器回報翻譯失敗：照現有錯誤顯示
   const fail = makeEnv({ gmStore: paired() });
   await streamBank(fail);
   pollReply(fail, { error: { code: 'TIMEOUT', message: 'x' } }, 504);
@@ -2211,7 +2072,6 @@ test('0.9.5 整體時限：沿用反白翻譯的時限（從交件算起）→ �
   assert.equal(env.by('sel-stream').length, 1);
 });
 
-// 網站用 history.pushState 換頁：只改網址、不發任何事件（假環境沒有 history，直接改 location.href 就是同樣的效果）
 const pushState = (env, url) => { env.loc.href = new URL(url, env.loc.href).href; };
 
 test('0.9.5 審查 #1：交件還在等時網站用 pushState 換頁，交件回 404／405 → 不送舊端點、照「換頁丟棄」收掉；回 202 → 丟棄並送一次取消', async () => {
@@ -2226,7 +2086,6 @@ test('0.9.5 審查 #1：交件還在等時網站用 pushState 換頁，交件回
     assert.deepEqual(env.by('sel-result').map((d) => [d.ok, d.dropped]), [[false, 'nav']], status);
     assert.equal(env.by('sel-close').pop().why, 'nav');
     assert.deepEqual(env.by('sel-legacy'), [{ status }], '伺服器是舊的：照記');
-    // 之後同一頁再選：直接走舊端點（不再試交件）
     await sendBank(env, { el: 'p2', text: 'paragraph' });
     assert.equal(env.requests.filter((x) => x.path === SEL_PATH).length, 1);
     assert.equal(lastLive(env, LEGACY_PATH).body.text, 'paragraph');
@@ -2252,7 +2111,6 @@ function inplaceSelPage(h, dom) {
   ));
 }
 
-// 整頁翻譯（僅顯示譯文）跑完：帶標記的段落每對標記內加「譯:」
 async function translateInPlace(env) {
   const ball = env.dom.document.getElementById('yakuru-ball');
   const ballEl = ball._shadow.children.find((c) => c.classList.contains('ball'));
@@ -2275,13 +2133,11 @@ async function translateInPlace(env) {
   }
 }
 
-// 自訂選取範圍（起點、終點都可給元素或文字節點＋位移）
 function pickRange(env, sc, so, ec, eo) {
   const up = (n) => { const a = []; for (let x = n; x; x = x.parentNode) a.push(x); return a; };
   const ua = up(sc);
   const common = up(ec).find((x) => ua.includes(x));
   const box = env.dom.document.querySelector('main');
-  // 畫面上的字（和真瀏覽器的 Selection.toString 一樣讀目前的 nodeValue）
   const texts = [];
   const walk = (n) => { if (n.nodeType === 3) texts.push(n); else n.childNodes.forEach(walk); };
   walk(common);
@@ -2318,7 +2174,6 @@ test('原地換字後反白：選取整個涵蓋換過字的節點 → 送原文
   assert.equal(r.body.text, '今日はいい天気ですね。', '整個選到的換過字節點用原文');
   assert.ok(!/譯:/.test(r.body.context || ''), `上下文也是原文：${r.body.context}`);
   closeSel(env);
-  // 跨段：換過字的段落＋沒換字的程式碼
   const q2t = byId(env, 'q2').childNodes[0];
   const code = byId(env, 'q4').childNodes[0].childNodes[0];
   assert.equal(code.nodeValue, 'npm install', '前提：程式碼沒翻');
@@ -2368,11 +2223,8 @@ test('0.15.61 Claude Code 無法使用：帶 fallback:plamo 的結果在譯文�
   }
 });
 
-// ===========================================================================
 // 0.15.77 對話框類容器（點外面就關的小視窗）裡的反白（plans/yakuru-sel-dialog.md 測試 1–17）
-// ===========================================================================
 
-// 一般文章頁＋一個 role="dialog" 的小視窗（裡面有兩段字）；dlg2：第二個小視窗
 function dialogPage(h, dom) {
   articlePage(h, dom);
   dom.body.appendChild(h('div', { id: 'dlg', role: 'dialog' },
@@ -2381,7 +2233,6 @@ function dialogPage(h, dom) {
   dom.body.appendChild(h('div', { id: 'dlg2', role: 'dialog' }, h('p', { id: 'ep' }, 'The bank in the second dialog.')));
 }
 
-// 用 container(h, p, dom) 做出的容器包一段字放進 body（refs.box＝容器、refs.p＝那段字）
 function boxPage(container) {
   return (h, dom) => {
     articlePage(h, dom);
@@ -2392,7 +2243,6 @@ function boxPage(container) {
   };
 }
 
-// 網站的「點外面就關」：window capture 的 pointerdown，事件路徑不含小視窗就把它收起來（display:none）
 function closesOnOutside(env, dlg) {
   const closed = [];
   env.win.addEventListener('pointerdown', (e) => {
@@ -2401,14 +2251,12 @@ function closesOnOutside(env, dlg) {
   return closed;
 }
 
-// 鍵盤選取（Shift＋方向鍵放開）：不經過 pointerdown，圖示開著時不先收掉
 function keySelect(env, el, opts) {
   env.sel = rangeSel(env, el, opts);
   fireDoc(env, 'selectionchange');
   fireWin(env, 'keyup', { key: 'ArrowRight', shiftKey: true });
 }
 
-// 宿主（也找 open shadow root 裡的：getElementById 不進 shadow root）
 function deepHost(env) {
   const walk = (n) => {
     for (const c of n.childNodes) {
@@ -2512,7 +2360,6 @@ test('0.15.77 [4] 巢狀：外層 role="dialog"、裡層 <dialog open> → 搬�
   assert.equal(env.by('sel-host').pop().kind, 'dialog', '容器認的是最近的裡層');
 });
 
-// 容器有 open shadow root、選取在 shadow tree 裡（dom.sr＝那個 shadow root）
 const shadowDialogPage = boxPage((h, p, dom) => {
   const box = h('div', { role: 'dialog' });
   const sr = box.attachShadow({ mode: 'open' });
@@ -2536,7 +2383,6 @@ test('0.15.77 [5] 選取在容器的 shadow tree 裡 → 宿主掛進那個 Shad
   reply(lastLive(env, '/api/settings'), 200, SETTINGS());
   await settle(env);
   assert.equal(selReqs(env).length, 1);
-  // 連結直接在 shadow root 底下：掛在連結的上一層＝那個 ShadowRoot
   const env2 = makeEnv({ gmStore: paired(), page: boxPage((h, p, dom) => {
     const box = h('div', { role: 'dialog' });
     dom.sr = box.attachShadow({ mode: 'open' });
@@ -2584,7 +2430,6 @@ test('0.15.77 [7] 容器被網站整個移除 → 下一次選字宿主回到 <h
     assert.ok(iconShown(env), via);
     atHome(env, hEl);
     assert.deepEqual(env.by('sel-host').filter((d) => d.action === 'evicted'), [{ action: 'evicted', banned: false }], via);
-    // 額度：宿主之後被網頁從 <html> 拿掉，仍補回 3 次
     for (let i = 0; i < 4; i++) {
       hEl.remove();
       collapse(env);
@@ -2611,7 +2456,6 @@ test('0.15.77 [8] 只有宿主被網站從容器裡拿掉（容器還在）→ �
     atHome(env, hEl);
     assert.equal(env.dom.pop.calls.length, 1, `${via}：這個父節點不再搬進去`);
     assert.ok(!hostActions(env).includes('readd'), via);
-    // 別的父節點照搬（同一個對話框的另一段、別的對話框）
     collapse(env);
     mouseSelect(env, byId(env, 'dp2'), { text: 'river' });
     assert.equal(hEl.parentNode, byId(env, 'dp2'), via);
@@ -2801,7 +2645,6 @@ test('0.15.77 [17] closed shadow root 後面的不搬（選取在容器的 close
     atHome(env, host(env));
     assert.deepEqual(env.dom.pop.calls, [], name);
   }
-  // 假 DOM：window 上的監聽者看不到 closed root 裡的節點、target 改成外層宿主
   const fx = makeEnv({ gmStore: paired(), page: closedIn });
   let got = null;
   fx.win.addEventListener('pointerdown', (e) => { got = { path: e.composedPath(), target: e.target }; }, true);
@@ -2809,7 +2652,6 @@ test('0.15.77 [17] closed shadow root 後面的不搬（選取在容器的 close
   assert.ok(!got.path.includes(fx.dom.refs.p), 'closed root 裡的節點不在路徑上');
   assert.equal(got.target, fx.dom.refs.box, 'target 是外層宿主');
   assert.ok(got.path.includes(fx.dom.refs.box));
-  // open：容器在 open shadow root 裡 → 搬進容器；點圖示時 window 看得到容器與宿主，看不到宿主自己 closed root 裡的圖示
   const openOut = boxPage((h, p, dom) => {
     const comp = h('x-comp', {});
     const dlg = h('div', { role: 'dialog' }, p);
@@ -2829,8 +2671,6 @@ test('0.15.77 [17] closed shadow root 後面的不搬（選取在容器的 close
   assert.deepEqual(env.by('sel-close'), [], '點圖示沒被當成點外面');
   assert.equal(settingsReqs(env).length, 1, '點圖示照常讀設定');
 });
-
-// ---- Edge 驗收後修訂：掛在選取所在的元素裡，不掛在對話框最外層（計畫「Edge 驗收後修訂」18–21）----
 
 test('0.15.77 [18] Headless UI 的結構（[role=dialog] 外層 > 包一層 > panel > p）：宿主掛在 p 裡、不掛外層；網站「點在 panel 外面就關」不觸發', async () => {
   const page = (h, dom) => {
@@ -2881,7 +2721,7 @@ test('0.15.77 [20] 會有動作的元素：role="button"、onclick、<label>、<
   for (const [name, make] of cases) {
     const env = makeEnv({ gmStore: paired(), page: boxPage((h, p, dom) => { dom.want = h('div', { id: 'wrap' }, make(h, p)); return h('div', { role: 'dialog' }, dom.want); }) });
     mouseSelect(env, env.dom.refs.p, { text: 'bank' });
-    const want = name === 'summary' ? env.dom.want.children[0] : env.dom.want;   // summary 的上一層是 <details>
+    const want = name === 'summary' ? env.dom.want.children[0] : env.dom.want;
     assert.equal(host(env).parentNode, want, name);
   }
 });
@@ -2898,8 +2738,6 @@ test('0.15.77 [21] 同一個對話框裡換一段選字 → 宿主跟著搬到�
   assert.equal(env.dom.pop.calls.length, 2);
   assert.ok(!byId(env, 'dp').childNodes.includes(hEl), '舊的那段不留宿主');
 });
-
-// ---- 第二次審查後修訂：搬進去期間，圖示與面板的點擊不往上冒泡（計畫 22–24）----
 
 test('0.15.77 [22] 選取的段落／對話框上網頁自己掛的 click 處理（addEventListener、指定 onclick 屬性）：點圖示、點「複製譯文」都不會呼叫到', async () => {
   for (const via of ['addEventListener', 'onclick']) {
@@ -2923,7 +2761,6 @@ test('0.15.77 [22] 選取的段落／對話框上網頁自己掛的 click 處理
     await settle(env);
     assert.deepEqual(hits, [], `${via}：點複製譯文`);
     assert.deepEqual(env.by('sel-copy').map((d) => d.ok), [true], `${via}：複製照常`);
-    // 宿主以外的點擊照常傳到網頁
     dispatch(env, byId(env, 'dp'), 'click');
     assert.deepEqual(hits, [['dp', 'click'], ['dlg', 'click']], via);
   }

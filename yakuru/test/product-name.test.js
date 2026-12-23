@@ -1,6 +1,5 @@
 'use strict';
 // 產品身分（Yakuru）在各檔的寫死值要一致（plans/yakuru-rename.md 包 2）：同一個名稱在好幾個檔各寫一份，
-// 只改到其中一份時，打包、更新檢查、系統匣、安裝與移除會互相找不到。這裡只讀原始碼字串，不執行任何安裝或登錄動作。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

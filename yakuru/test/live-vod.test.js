@@ -1,7 +1,5 @@
 'use strict';
 // live.js 的 YouTube 一般影片會話（plans/imt-lite-vod-speech.md 包 3、修訂 1 的 R1／R2）：/start 的 mode、/chunk 的 seg、
-// /poll 的 flushSeg／flushed／settled、項目的 span；直播會話的請求與回應逐字不變。
-// Whisper、claude、PLaMo 都用記憶體裡的替身（worker 與管理器本身的行為另有測試）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
@@ -35,7 +33,6 @@ function fakeWhisper() {
     onConfigChange: () => false,
     close: async () => {},
     set(patch) { Object.assign(w.st, patch); w.events.emit('state', w.getStatus()); },
-    // 新版 worker：result 一律帶 uttId／spawn／waitedMs／送出時間／span（manager 轉過來的樣子）
     result(session, text, uttId, span, extra = {}) {
       w.events.emit('result', { session, seq: 0, text, language: 'ja', languageProbability: 0.95, hint: null, detectedLanguage: 'ja', detectedProbability: 0.95,
         redetected: false, audioMs: 2500, whisperMs: 50, uttId, spawn: 1, waitedMs: 0, firstSentAt: 1000, lastSentAt: 3000, ...(span ? { span } : {}), ...extra });
@@ -111,7 +108,7 @@ const PLAIN_ITEM_KEYS = ['audioMs', 'dst', 'error', 'id', 'lang', 'skipped', 'sr
 test('直播會話逐字相同：/start 不帶 mode 或帶 live → 回應的鍵和以前一樣（沒有 mode）；/chunk 帶 seg 也照以前呼叫 sendAudio（5 個參數）；/poll 帶 flushSeg 不切、不回 flushed；worker 的 span／settled 不進回應', async (t) => {
   for (const body of [{}, { mode: 'live' }]) {
     const s = setup(t);
-    const r = await s.started({ ...body, targetLang: 'en' });   // 目標 zh-TW 會多 { hant: true }（另有測試）；這裡鎖「和以前逐字相同」
+    const r = await s.started({ ...body, targetLang: 'en' });
     assert.deepEqual(Object.keys(r).sort(), START_KEYS, JSON.stringify(body));
     s.chunk(r.sessionId, 0, { seg: 3 });
     assert.equal(s.whisper.sent[0].length, 5, 'sendAudio(session, seq, pcm, hint, languages)');
@@ -176,7 +173,7 @@ test('一般影片會話：項目帶 span——Claude 譯好、Claude 失敗、�
   s.whisper.result(1, 'C', 4, SPAN(4, 5));
   await until(() => s.translator.calls.includes('C'), 'C 翻譯中');
   s.whisper.result(1, 'D', 5, SPAN(6, 7));
-  s.whisper.result(1, 'E', 6, SPAN(8, 9));          // backlog 1：D 被丟
+  s.whisper.result(1, 'E', 6, SPAN(8, 9));
   s.whisper.events.emit('item-error', { session: 1, seq: 0, code: 'WHISPER_TRANSCRIBE_ERROR', uttId: 7, spawn: 1, span: SPAN(10, 11) });
   s.whisper.events.emit('item-error', { session: 1, seq: 0, code: 'WHISPER_CRASHED' });
   s.translator.holding = false;

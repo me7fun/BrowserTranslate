@@ -1,69 +1,5 @@
 'use strict';
-// 測試用假 claude。行為由環境變數控制：
-//   FAKE_CLAUDE_LOG          每次被啟動就在此檔加一行 JSON（pid、argv、stdin 開頭）
-//   FAKE_CLAUDE_VERSION      --version 的輸出（預設 0.0.0-fake）
-//   FAKE_CLAUDE_VERSION_FILE 若存在此檔，--version 改輸出檔案內容（測版本變更）
-//   FAKE_CLAUDE_VERSION_FAIL =1 時 --version 以結束碼 1 失敗
-//   FAKE_CLAUDE_INIT         stream-json 模式（隔離自檢，沒有 --include-partial-messages）：JSON 覆寫 init 欄位；
-//                            'none' 永不輸出 init；'exit' 直接結束
-//   stream-json＋--include-partial-messages（runClaudeJsonStream 的翻譯請求）：讀 stdin、模式與 json 相同，
-//                            輸出改成逐行串流（見 main 裡 emitEnvelope 的說明）；啟動紀錄 kind 仍是 'json'，另記 stream:true。
-//                            額外模式：schema-text-once（反白：第一次 kind:"text" 但多帶 reading，重試時正常）、
-//                            ok-then-exit（正常外殼之後以結束碼 2 結束）、ok-then-linger（正常外殼之後等 FAKE_CLAUDE_LINGER_MS 才結束）
-//   --input-format stream-json＋--include-partial-messages（預熱池的網頁翻譯，runClaudeJsonFast 帶 pool；
-//                            啟動自檢的預熱池模式也是這一組）：一啟動就記 { kind:'pool-spawn', at }，等 stdin 結束後
-//                            從第一行 user 訊息取出文字區塊當提示，之後和 stream-json＋--include-partial-messages 完全相同
-//                           （啟動紀錄另記 pooled:true）。訊息裡沒有 <input> 的是預熱池模式的啟動自檢：
-//                            記 { kind:'pool-check' }、印 init 後掛著（和文字輸入的隔離自檢一樣等著被殺）。
-//   FAKE_CLAUDE_POOL_INIT    只影響上一行那種行程：JSON 覆寫 init 欄位（例如 {"tools":["Read"]}）；'none'＝不印 init
-//   FAKE_CLAUDE_POOL_EXIT_MS 只影響上一行那種行程：閒置（還沒收到訊息）這麼多毫秒就自己以 0 結束
-//   FAKE_CLAUDE_MODE         json 模式：ok｜bad-once｜bad-always｜schema-once｜schema-always｜fence｜
-//                            exit-error｜is-error｜bad-envelope｜huge｜hang｜
-//                            leak-stderr｜leak-result｜leak-json｜leak-envelope（見下方「外流測試」）｜
-//                            bad-text-once（第一次 result 是 FAKE_CLAUDE_BAD_TEXT 這段非 JSON 文字，重試時正常）｜
-//                            bad-text-always（每次 result 都是 FAKE_CLAUDE_BAD_TEXT）
-//   FAKE_CLAUDE_BAD_TEXT     bad-text-once 第一次回、bad-text-always 每次回的文字（預設 'QZBADOUT x'）
-//   FAKE_CLAUDE_DELAY_MS     回覆前先等多久
-//   FAKE_CLAUDE_HOLD_FILE    回覆前等這個檔案出現（測排隊用）
-//   FAKE_CLAUDE_PIDFILE      hang 模式把孫行程 pid 寫到這裡
-//   FAKE_CLAUDE_GLOSSARY_MODE      對照表請求（<input> 的 JSON 有 speakers、沒有 cues）專用的 json 模式，
-//                                  值同 FAKE_CLAUDE_MODE；沒設時沿用 FAKE_CLAUDE_MODE
-//   FAKE_CLAUDE_GLOSSARY_MODE_FILE 若存在此檔，對照表請求改用檔案內容當模式（同一個伺服器中途切換用）
-// 對照表請求的正常輸出：每個名字一筆，target = 「名」＋名字（去掉括號）。
-// 字幕請求的使用者訊息帶 <glossary> 區塊時，行首的括號標記保留括號、內容故意寫成「模:原名」
-// （讓測試看得出伺服器有照表換掉）；沒有 <glossary> 時行為與以前完全相同。
-// 網頁翻譯請求（<input> 的 JSON 有 items 陣列、沒有 cues／speakers）：正常輸出每段 text = 「譯:」＋原文，
-// id 原樣；schema 模式的錯誤輸出改 id。
-//   網頁專用模式（其他請求照 ok 回）：empty-once／blank-once＝第一次把第一段譯文換成空字串／只有空白，
-//   重試時正常；empty-always＝每次都把第一段譯文換成空字串。
-// 反白翻譯請求（<input> 的 JSON 有字串 text、沒有 items／cues／speakers）：text 沒有空白 → 回
-//   {kind:"word", translation:"譯:"+text, reading:"讀:"+text, senses:[{pos:"名詞", meaning:"義:"+text}]}；
-//   有空白 → {kind:"text", translation:"譯:"+text}。schema 模式的錯誤輸出是 senses 4 項的 word。
-//   啟動紀錄另記 task:"selection" 與子行程看到的 MAX_THINKING_TOKENS（thinkingTokens，沒有時 null）。
-// 輸入框翻譯請求（<input> 的形狀與反白相同，靠使用者訊息第一行的「使用者在網頁輸入框」分辨；只看第一行，
-//   text 裡出現這幾個字也不會被誤認）：正常輸出 {translation:"譯:"+text, sameLang:false}；
-//   schema 模式的錯誤輸出缺 sameLang。啟動紀錄另記 task:"input" 與 thinkingTokens。
-//   輸入框專用模式（其他請求照 ok 回）：same-lang＝回 sameLang:true 但 translation 被改過（原文＋「。」）；
-//   too-long-once／too-long-always＝譯文長度剛好超過「原文 × LENGTH_RATIO + LENGTH_SLACK」（第一次／每次；常數引用 input.js）；
-//   long-edge＝譯文長度剛好等於這個上限（上限本身合法）。
-// 寫作輔助請求（<input> 也有字串 text，靠使用者訊息第一行的「使用者在寫作輔助面板」分辨；只看第一行）：
-//   正常輸出 {text:"寫:"+text}；schema 模式的錯誤輸出多一個欄位。啟動紀錄另記 task:"write" 與 thinkingTokens。
-//   沿用的模式：empty-once／blank-once／empty-always（text 是空字串／只有空白）、too-long-once／too-long-always
-//  （text 長度 = MAX_OUTPUT_CHARS + 1，常數引用 write.js）、long-edge（剛好等於 MAX_OUTPUT_CHARS）。
-//   寫作專用模式（其他請求照 ok 回）：long-compose＝回 FAKE_CLAUDE_WRITE_CHARS 個字（預設 2000）的長文。
-// 外流測試（任何請求都適用）：把輸入的第一段文字（items／cues／speakers 的第一筆；反白請求是 text＋context；
-//   寫作請求是 text＋reference）放在輸出最前面——
-//   leak-stderr：寫到 stderr 後以結束碼 2 結束；leak-result：is_error 外殼的 result；
-//   leak-json：result 是以它開頭的非 JSON（兩次都是）；leak-envelope：stdout 直接輸出、不是外殼。
-// 所有「掛著」的情況最多活 60 秒，避免測試失敗時留下行程。
 // 登入狀態（plans/yakuru-claude-onboarding.md 步驟 0 的實測形狀）：
-//   FAKE_CLAUDE_AUTH       ok（預設）｜not-logged-in｜unknown（auth status 印看不懂的文字、結束碼 1）｜hang（auth status 不回）
-//   FAKE_CLAUDE_AUTH_FILE  若存在此檔，改用檔案內容（不重啟伺服器就能切換：寫 not-logged-in 或 ok；Edge 驗收也用它）
-//   FAKE_CLAUDE_AUTH_LOG   每次 `auth status` 就在此檔加一行 {kind:'auth', state}（不寫進 FAKE_CLAUDE_LOG：既有測試的啟動計數不受影響）
-//   not-logged-in 時：`auth status` → {"loggedIn":false,...}、結束碼 1；翻譯請求（json、stream-json、預熱池、圖片、直播）照常記
-//   啟動紀錄（多 auth:'not-logged-in'），串流的先印正常 init，再印 assistant（error:"authentication_failed"）與結果行
-//  （is_error:true、subtype:"success"、result:"Not logged in · Please run /login"、api_error_status:null），以結束碼 1 結束。
-//   隔離自檢（只讀 init）照常通過——真的 claude 也是。FAKE_CLAUDE_DELAY_MS 在回「沒登入」之前也照等（測號碼牌取件那條路）。
 
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
@@ -125,14 +61,13 @@ function parseCues(prompt) {
   return parseInput(prompt).cues || [];
 }
 
-// 預熱池的 stdin：第一行是一則 user 訊息，content＝[{type:'text', text}]；取出文字（不是這個形狀就回空字串）
 function pooledPrompt(raw) {
   const line = String(raw).split('\n')[0];
   try {
     const msg = JSON.parse(line);
     const content = msg && msg.type === 'user' && msg.message && msg.message.content;
     if (Array.isArray(content)) return content.filter((c) => c && c.type === 'text').map((c) => String(c.text)).join('\n');
-  } catch { /* 不是 JSON */ }
+  } catch { }
   return '';
 }
 
@@ -146,17 +81,14 @@ function isSelectionRequest(prompt) {
   return typeof input.text === 'string' && !('items' in input) && !('cues' in input) && !('speakers' in input);
 }
 
-// 輸入框請求：<input> 形狀同反白（有字串 text），使用者訊息第一行（固定的指示文字）提到輸入框
 function isInputRequest(prompt) {
   return isSelectionRequest(prompt) && prompt.split('\n')[0].includes('使用者在網頁輸入框');
 }
 
-// 寫作請求：<input> 也有字串 text，使用者訊息第一行（固定的指示文字）提到寫作輔助面板
 function isWriteRequest(prompt) {
   return isSelectionRequest(prompt) && prompt.split('\n')[0].includes('使用者在寫作輔助面板');
 }
 
-// 外流測試用：輸入的第一段文字
 function firstInputText(prompt) {
   const input = parseInput(prompt);
   if (isWriteRequest(prompt)) return typeof input.reference === 'string' ? `${input.text} ${input.reference}` : input.text;
@@ -180,7 +112,6 @@ function glossaryMode() {
   return env.FAKE_CLAUDE_GLOSSARY_MODE || env.FAKE_CLAUDE_MODE || 'ok';
 }
 
-// 帶 <glossary> 的字幕請求：行首成對括號保留、內容改成「模:原名」，其他文字加「譯:」
 function translateKeepingLabels(text) {
   return String(text).split('\n').map((line) => {
     const m = line.match(/^(?:（([^（）()]+)）|\(([^（）()]+)\))([\s\S]*)$/);
@@ -235,9 +166,7 @@ async function main() {
     return;
   }
 
-  // 帶 --input-format stream-json＋--include-partial-messages 的是預熱池的網頁翻譯（runClaudeJsonFast 帶 pool）
   const pooled = argValue('--input-format') === 'stream-json' && argv.includes('--include-partial-messages');
-  // 其他帶 --input-format stream-json 的是圖片翻譯（runClaudeImageJson）／直播，要在隔離自檢的分支之前分出去
   if (argValue('--input-format') === 'stream-json' && !pooled) { await imageMain(); return; }
   let idleExit = null;
   if (pooled) {
@@ -248,7 +177,6 @@ async function main() {
   }
 
   const format = argValue('--output-format');
-  // 帶 --include-partial-messages 的 stream-json 是翻譯請求（runClaudeJsonStream），走下面和 json 相同的模式
   const streaming = format === 'stream-json' && argv.includes('--include-partial-messages');
 
   if (format === 'stream-json' && !streaming) {
@@ -269,9 +197,7 @@ async function main() {
     return;
   }
 
-  // --output-format json
   const prompt = pooled ? pooledPrompt(await readStdin()) : await readStdin();
-  // 預熱池模式的啟動自檢（訊息裡沒有 <input>）：記 { kind:'pool-check' }、印 init（照 FAKE_CLAUDE_POOL_INIT）後掛著
   if (pooled && !prompt.includes('<input>')) {
     logLaunch({ kind: 'pool-check' });
     const spec = env.FAKE_CLAUDE_POOL_INIT || '{}';
@@ -332,7 +258,7 @@ async function main() {
   if (glossaryReq) {
     const speakers = parseInput(prompt).speakers;
     good = { entries: speakers.map((s) => ({ source: s, target: `名${String(s).replace(/[（）()]/g, '')}` })) };
-    wrongIds = { entries: good.entries.slice(1) }; // 少一筆
+    wrongIds = { entries: good.entries.slice(1) };
   } else if (webpageReq) {
     const items = parseInput(prompt).items;
     good = { items: items.map((it) => ({ id: it.id, text: `譯:${it.text}` })) };
@@ -342,19 +268,19 @@ async function main() {
   } else if (writeReq) {
     const text = parseInput(prompt).text;
     good = { text: `寫:${text}` };
-    wrongIds = { text: `寫:${text}`, note: 'x' }; // 多一個欄位
+    wrongIds = { text: `寫:${text}`, note: 'x' };
     emptyFirst = { text: '' };
     blankFirst = { text: ' \n\t\u3000 ' };
-    const { MAX_OUTPUT_CHARS } = require('../write'); // 只有寫作請求才載入
+    const { MAX_OUTPUT_CHARS } = require('../write');
     tooLong = { text: 'L'.repeat(MAX_OUTPUT_CHARS + 1) };
     longEdge = { text: 'E'.repeat(MAX_OUTPUT_CHARS) };
     longCompose = { text: 'C'.repeat(Number(env.FAKE_CLAUDE_WRITE_CHARS || 2000)) };
   } else if (inputReq) {
     const text = parseInput(prompt).text;
     good = { translation: `譯:${text}`, sameLang: false };
-    wrongIds = { translation: `譯:${text}` }; // 缺 sameLang
+    wrongIds = { translation: `譯:${text}` };
     sameLangAltered = { translation: `${text}。`, sameLang: true };
-    const { LENGTH_RATIO, LENGTH_SLACK } = require('../input'); // 只有輸入框請求才載入
+    const { LENGTH_RATIO, LENGTH_SLACK } = require('../input');
     const limit = text.length * LENGTH_RATIO + LENGTH_SLACK;
     tooLong = { translation: 'L'.repeat(limit + 1), sameLang: false };
     longEdge = { translation: 'E'.repeat(limit), sameLang: false };
@@ -363,7 +289,7 @@ async function main() {
     good = /\s/.test(text)
       ? { kind: 'text', translation: `譯:${text}` }
       : { kind: 'word', translation: `譯:${text}`, reading: `讀:${text}`, senses: [{ pos: '名詞', meaning: `義:${text}` }] };
-    wrongIds = { kind: 'word', translation: 'x', reading: '', senses: [1, 2, 3, 4].map((n) => ({ pos: `p${n}`, meaning: `m${n}` })) }; // senses 超量
+    wrongIds = { kind: 'word', translation: 'x', reading: '', senses: [1, 2, 3, 4].map((n) => ({ pos: `p${n}`, meaning: `m${n}` })) };
   } else {
     const cues = parseCues(prompt);
     const hasGlossary = /\n<glossary>\r?\n/.test(prompt);
@@ -371,16 +297,10 @@ async function main() {
     wrongIds = { cues: cues.map((c, i) => ({ id: `${c.id}-x${i}`, text: 'x' })) };
   }
 
-  // 串流（stream-json＋--include-partial-messages）：先一行 init、一行思考 delta（應被忽略），
-  // 再把 result 文字切成數段 text_delta，最後一行 type:"result" 的外殼。每行都以 \n 結尾。
-  // 非外殼的輸出（bad-envelope、leak-envelope、huge）照原樣寫出。
-  //   FAKE_CLAUDE_STREAM_HOLD_FILE  送出約一半的 text_delta 後，等這個檔出現才送其餘（重試那次改等「檔名.retry」）
-  //   FAKE_CLAUDE_DELTA_CHARS       每段 text_delta 的字數（預設 6）
-  //   FAKE_CLAUDE_SPLIT_UTF8=1      每一行都從某個多位元組字元的中間切開、分兩次寫出（中間停 40 毫秒）
   const writeLine = async (s) => {
     const buf = Buffer.from(`${s}\n`, 'utf8');
     if (env.FAKE_CLAUDE_SPLIT_UTF8 === '1') {
-      const at = buf.findIndex((b) => b >= 0xc0); // 多位元組字元的第一個位元組
+      const at = buf.findIndex((b) => b >= 0xc0);
       if (at !== -1) {
         process.stdout.write(buf.subarray(0, at + 1));
         await sleep(40);
@@ -432,7 +352,6 @@ async function main() {
     case 'bad-text-always': await emitEnvelope({ result: env.FAKE_CLAUDE_BAD_TEXT || 'QZBADOUT x' }); break;
     case 'schema-once': await respondData(isRetry ? good : wrongIds); break;
     case 'schema-always': await respondData(wrongIds); break;
-    // 反白專用：第一次是 kind:"text"（看得到半截）但多帶 reading → 不合格、重試；重試時正常
     case 'schema-text-once': await respondData(isRetry || !selectionReq ? good : { kind: 'text', translation: `舊:${good.translation}`, reading: 'x' }); break;
     case 'empty-once': await respondData(isRetry || !emptyFirst ? good : emptyFirst); break;
     case 'blank-once': await respondData(isRetry || !blankFirst ? good : blankFirst); break;
@@ -443,9 +362,7 @@ async function main() {
     case 'long-edge': await respondData(longEdge || good); break;
     case 'long-compose': await respondData(longCompose || good); break;
     case 'fence': await emitEnvelope({ result: '```json\n' + JSON.stringify(good) + '\n```' }); break;
-    // 成功外殼之後以結束碼 2 結束（結束碼優先：應判 CLAUDE_EXIT_ERROR）
     case 'ok-then-exit': await respondData(good); process.exit(2); break;
-    // 成功外殼之後再等 FAKE_CLAUDE_LINGER_MS（預設 3000）毫秒才以 0 結束（測 runClaudeJsonFast 讀到結果行就結算、不等行程結束）
     case 'ok-then-linger': await respondData(good); await sleep(Number(env.FAKE_CLAUDE_LINGER_MS || 3000)); process.exit(0); break;
     case 'exit-error': process.stderr.write('fake: something broke\n'); process.exit(2); break;
     case 'is-error': await emitEnvelope({ is_error: true, subtype: 'error_during_execution', result: 'fake failure' }); break;
@@ -466,25 +383,6 @@ async function main() {
 }
 
 // ---------------------------------------------------------------------------
-// 圖片翻譯（--input-format stream-json）：stdin 第一行是一則 user 訊息（content＝[image(base64), text]）。
-// 讀完第一行就開始回（不等 stdin 結束）；印出 init 與結果行之後「等 stdin 被關掉」才結束，
-// 關掉時在啟動紀錄加一行 { kind:'image-eof', pid }（測 claude.js 讀到結果行就關 stdin、等行程自己結束）。
-// 啟動紀錄：{ kind:'json', task:'image', mode, prompt（文字區塊）, retry, mediaType, imageBytes,
-//   imageSha（圖片位元組的 sha256 前 16 碼）, contentTypes, thinkingTokens }。
-//   FAKE_CLAUDE_IMAGE_INIT   JSON 覆寫 init 欄位（例如 {"tools":["Read"]}）；'none'＝不印 init；
-//                            'bad-after-good'＝先印合格的 init、再印一行 tools 不空的 init
-//                           （和隔離自檢共用的 FAKE_CLAUDE_INIT 分開：那個會讓伺服器啟動自檢就不過）
-//   FAKE_CLAUDE_IMAGE_BLOCKS 正常輸出的 blocks（JSON）；沒給時依文字區塊裡的 width=、height= 產生一塊
-//   FAKE_CLAUDE_MODE         ok｜bad-once｜schema-once｜schema-always｜exit-error｜ok-then-exit｜is-error｜
-//                            hang（印完 init 就掛著，含孫行程，pid 寫到 FAKE_CLAUDE_PIDFILE）｜
-//                            no-newline（結果行沒有換行、印完就以 0 結束，不等 stdin）｜
-//                            leak-stderr（把 FAKE_CLAUDE_IMAGE_BLOCKS 第一塊的 src 寫到 stderr 後以 2 結束）
-//   FAKE_CLAUDE_HOLD_FILE／FAKE_CLAUDE_DELAY_MS 同其他模式（印 init 之後、結果之前等）
-//   FAKE_CLAUDE_MANGA_OUTPUT 漫畫路線（文字區塊有 regions=N）的正常輸出（JSON，整個 {items, unboxed}）；沒給時每個編號一筆 say
-// 錯誤的結構（schema-*）：第一塊的 box 超出圖片右邊界，dst 帶 FAKE_CLAUDE_BAD_TEXT（預設 QZBADOUT）；
-//   漫畫路線是一筆不存在的編號（dst 帶 FAKE_CLAUDE_BAD_TEXT）。
-// stdin 逐行讀取（保留每一行：常駐模式要一行一行讀下去）。next() 回下一行；stdin 結束且沒有剩下的行時回 null。
-// 結尾沒有換行的最後一段在 stdin 結束時當成一行。
 function stdinLines() {
   let buf = '';
   const lines = [];
@@ -529,7 +427,6 @@ async function imageMain() {
   const content = msg && msg.type === 'user' && msg.message && Array.isArray(msg.message.content) ? msg.message.content : [];
   const img = content.find((c) => c && c.type === 'image');
   const txt = content.find((c) => c && c.type === 'text');
-  // 只有文字區塊（沒有圖片）＝直播字幕的常駐行程（live-claude.js）
   if (!img && txt && content.every((c) => c && c.type === 'text')) { await residentMain(reader, line); return; }
   if (!img || !img.source || img.source.type !== 'base64' || typeof img.source.data !== 'string' || !txt) {
     logLaunch({ kind: 'json', task: 'image', bad: true });
@@ -579,8 +476,6 @@ async function imageMain() {
 
   const w = Number((prompt.match(/width=(\d+)/) || [])[1] || 100);
   const h = Number((prompt.match(/height=(\d+)/) || [])[1] || 100);
-  // 漫畫路線（文字區塊有 regions=N）：正常輸出 {items, unboxed}——FAKE_CLAUDE_MANGA_OUTPUT（JSON，整個輸出）或預設每個編號一筆
-  // [id, "原<id>", "譯<id>", "say"]；錯誤的結構（schema-*）是一筆不存在的編號（一筆合格的都沒有 → 走重試）
   const mangaN = (prompt.match(/regions=(\d+)/) || [])[1];
   const bad = env.FAKE_CLAUDE_BAD_TEXT || 'QZBADOUT';
   let good;
@@ -616,18 +511,6 @@ async function imageMain() {
 }
 
 // ---------------------------------------------------------------------------
-// 直播字幕的常駐行程（--input-format stream-json，每則 user 訊息只有文字區塊）：stdin 不關、一行一則，
-// 每則回一行 type:"result"（之前先一行 assistant 訊息，應被忽略）；stdin 被關掉時記 { kind:'live-eof' } 並以 0 結束。
-// 文字區塊裡 <input> 的 JSON 是 { text, recent? }；正常譯文 {"dst":"譯:"+text}。
-// 啟動紀錄：{ kind:'live', mode, thinkingTokens }；每則：{ kind:'live-turn', n, text, recent（筆數）, targetLang }。
-//   FAKE_CLAUDE_LIVE_INIT   once（預設：第一則訊息時印一次合格 init）｜per-turn（每則都印）｜none（不印）｜
-//                           bad-second（第一則合格、第二則印 tools 不空的 init）｜JSON（覆寫欄位，只印一次）
-//   FAKE_CLAUDE_LIVE_TOKENS 每則結果的 usage.input_tokens（預設 10）；FAKE_CLAUDE_LIVE_TOKENS_STEP：每多一則再加多少（模擬語境變大）
-//   FAKE_CLAUDE_LIVE_HOLD_FILE 每則回覆前等這個檔出現
-//   FAKE_CLAUDE_DELAY_MS    每則回覆前先等多久
-// text 裡的標記：QZHANG＝不回（含孫行程，pid 寫到 FAKE_CLAUDE_PIDFILE）｜QZCRASH＝以結束碼 1 結束｜
-//   QZBADJSON＝result 不是 JSON｜QZSCHEMA＝多一個欄位｜QZSKIP＝{"dst":"","skip":true}｜
-//   QZSKIPTL＝{"dst":"","skip":true,"reason":"target-lang"}
 async function residentMain(reader, firstLine) {
   const thinkingTokens = env.MAX_THINKING_TOKENS === undefined ? null : env.MAX_THINKING_TOKENS;
   const initSpec = env.FAKE_CLAUDE_LIVE_INIT || 'once';

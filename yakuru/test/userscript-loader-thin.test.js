@@ -1,9 +1,5 @@
 'use strict';
 // 載入器瘦身（plans/imt-lite-loader-thin.md）階段 1：不需要假 DOM 的部分——
-// 框架啟動片段在乾淨環境可執行（計畫五之 1、3）、禁用名稱檢查（五之 2）、片段紀錄的驗證（validateFrameBoot）、
-// 協定雙向相容（五之 9；對手是 0.15.18 的實際程式）、外殼範圍的雜湊與 SHELL_VERSION（五之 11）。
-// 外殼在框架裡怎麼選、失敗怎麼收拾（五之 4–8、13）在 userscript-webpage-browser.test.js；
-// host.configure、停用選單、設定頁提示（五之 10、12）在 userscript-browser.test.js。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -14,7 +10,6 @@ const crypto = require('node:crypto');
 const SCRIPT = path.join(__dirname, '..', 'userscript', 'translate.user.js');
 const SOURCE = fs.readFileSync(SCRIPT, 'utf8');
 const us = require(SCRIPT);
-// 改版前的實際腳本（git 取出的 0.15.18 原檔；握手程式還寫在安裝版那一層、訊息不帶 caps）
 const OLD_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'test-fixtures', 'translate-0.15.18.user.js'), 'utf8');
 
 const SECRET = 'cd'.repeat(32);
@@ -25,12 +20,8 @@ const NOW = 1750000000000;
 const hmac = (key, text) => crypto.createHmac('sha256', key).update(text, 'utf8').digest('hex');
 
 // ---------------------------------------------------------------------------
-// 乾淨環境：只有假的 window／location／document 與 Date（語言內建的照常有）。片段只能透過 host 碰外面；
-// 函式裡要是引用了腳本其他地方的名字，這裡直接 ReferenceError
 // ---------------------------------------------------------------------------
 
-// A126：origin＝框架自己的 location.origin；topOrigin＝最上層的 location.origin 讀得到時的值（'throw'＝跨網域：一讀就丟 SecurityError；
-// 省略＝和以前一樣最上層沒有 location，讀了也是丟例外）；topSize＝最上層的視窗大小
 function cleanRig({ size = { w: 300, h: 150 }, readyState = 'complete', ancestors = [TOP_ORIGIN], store = {}, realTop = null, origin, topOrigin, topSize = { w: 1200, h: 800 } } = {}) {
   const posted = [];
   const top = { postMessage: (data, to) => posted.push({ data: JSON.parse(JSON.stringify(data)), to }) };
@@ -48,7 +39,7 @@ function cleanRig({ size = { w: 300, h: 150 }, readyState = 'complete', ancestor
     document: { readyState },
     Date: class extends Date { static now() { return NOW; } },
   });
-  const regs = [];      // host.on 記下的 { target, type, fn, opts }
+  const regs = [];
   const timers = new Map();
   let nextId = 1;
   const boots = [];
@@ -68,7 +59,6 @@ function cleanRig({ size = { w: 300, h: 150 }, readyState = 'complete', ancestor
   return { ctx, win, top, posted, regs, timers, boots, diags, host, store, fire, message, runTimers };
 }
 
-// 兩種跑法：片段（外殼的做法：new Function('host', 原始碼)，這裡在乾淨環境裡編）／內建退路（直接呼叫同一個函式）
 const RUNNERS = {
   snippet: (rig) => vm.runInContext(`(function (host) {\n${us.frameBootSource()}\n})`, rig.ctx)(rig.host),
   builtin: (rig) => vm.runInContext(`(${us.frameBootMain.toString()})`, rig.ctx)(rig.host, vm.runInContext(`(${us.frameProto.toString()})`, rig.ctx)()),
@@ -83,16 +73,13 @@ for (const [mode, run] of Object.entries(RUNNERS)) {
     assert.deepEqual(rig.posted, [{ data: HELLO, to: '*' }], '啟動就向最上層打招呼（內容沒有祕密，對象是 *）');
     assert.deepEqual(rig.regs.map((r) => [r.target === rig.win, r.type]), [[true, 'message'], [true, 'resize']], '已載入完：不等 load');
     assert.equal(rig.timers.size, 0);
-    // ping → 再打一次招呼
     rig.message({ imtLite: 'frame-ping', v: 1 });
     assert.equal(rig.posted.length, 2);
     assert.deepEqual(rig.posted[1].data, HELLO);
-    // sid：查不到紀錄的不啟動；紀錄開著、來源對得上才啟動
     rig.message({ imtLite: 'frame-sid', v: 1, sid: 'ff'.repeat(16), n: 1 });
     assert.deepEqual(rig.boots, []);
     rig.message({ imtLite: 'frame-sid', v: 1, sid: SID, n: 3 });
     assert.deepEqual(rig.boots, [{ sid: SID, n: 3, origin: TOP_ORIGIN, caps: [] }]);
-    // 已啟動：同一個 sid 再來不重複 boot；ping 照樣回應
     rig.message({ imtLite: 'frame-sid', v: 1, sid: SID, n: 3 });
     assert.equal(rig.boots.length, 1);
     rig.message({ imtLite: 'frame-ping', v: 1 });
@@ -113,7 +100,6 @@ for (const [mode, run] of Object.entries(RUNNERS)) {
     });
     run(rig);
     for (const s of ['a', 'b', 'c', 'e']) rig.message({ imtLite: 'frame-sid', v: 1, sid: sid(s), n: 1 });
-    // 訊息的 origin 不是最外層祖先（ancestorOrigins 的最後一項）：不理——這個檢查用到一般的索引讀取，禁用名稱檢查不可以把它擋掉
     rig.message({ imtLite: 'frame-sid', v: 1, sid: sid('d'), n: 1 }, rig.top, 'https://evil.example');
     rig.message({ imtLite: 'frame-sid', v: 2, sid: sid('d'), n: 1 });
     rig.message({ imtLite: 'frame-sid', v: 1, sid: sid('d'), n: 7 });
@@ -124,7 +110,6 @@ for (const [mode, run] of Object.entries(RUNNERS)) {
     assert.deepEqual(rig.boots, []);
     rig.message({ imtLite: 'frame-sid', v: 1, sid: sid('d'), n: 6 });
     assert.deepEqual(rig.boots.map((b) => [b.sid, b.n, b.origin]), [[sid('d'), 6, TOP_ORIGIN]]);
-    // 沒有 ancestorOrigins 的瀏覽器：用訊息的來源
     const plain = cleanRig({ ancestors: undefined, store: { [`webFrameSess:${SID}`]: liveSession() } });
     run(plain);
     plain.message({ imtLite: 'frame-sid', v: 1, sid: SID, n: 1 });
@@ -147,7 +132,6 @@ for (const [mode, run] of Object.entries(RUNNERS)) {
     assert.equal(rig.posted.length, 3, '沙箱的 window.top 送的也算');
     rig.message({ imtLite: 'frame-sid', v: 1, sid: SID, n: 2 }, realTop);
     assert.deepEqual(rig.boots.map((b) => b.n), [2]);
-    // host.realTop 拿不到（null）：只認 window.top；來源是 null 的訊息不會因此被當成最上層
     const none = cleanRig({ realTop: null, store: { [`webFrameSess:${SID}`]: liveSession() } });
     run(none);
     none.message({ imtLite: 'frame-sid', v: 1, sid: SID, n: 1 }, null);
@@ -177,7 +161,6 @@ for (const [mode, run] of Object.entries(RUNNERS)) {
     assert.equal(rig.posted.length, 1, '補打一次');
     rig.fire('resize', {});
     assert.equal(rig.timers.size, 0, '不欠了：resize 不重送');
-    // 最上層來 ping 時剛好太小：欠著，變大補打
     rig.win.innerWidth = 0;
     rig.message({ imtLite: 'frame-ping', v: 1 });
     assert.equal(rig.posted.length, 1);
@@ -188,25 +171,21 @@ for (const [mode, run] of Object.entries(RUNNERS)) {
   });
 
   test(`框架啟動流程（${mode}）選配能力：收過最上層帶 caps 的訊息才知道它會什麼（交給 boot 的 caps）；沒帶的當只會基線，握手照樣完成`, () => {
-    // 新版最上層：sid 帶 caps
     const fresh = cleanRig({ store: { [`webFrameSess:${SID}`]: liveSession() } });
     run(fresh);
     fresh.message({ imtLite: 'frame-sid', v: 1, sid: SID, n: 1, caps: ['caps', 'future-thing'] });
     assert.deepEqual(fresh.boots, [{ sid: SID, n: 1, origin: TOP_ORIGIN, caps: ['caps', 'future-thing'] }]);
-    // 先收到帶 caps 的 ping、sid 本身沒帶：之前收過的照樣算數
     const viaPing = cleanRig({ store: { [`webFrameSess:${SID}`]: liveSession() } });
     run(viaPing);
     viaPing.message({ imtLite: 'frame-ping', v: 1, caps: ['caps'] });
     viaPing.message({ imtLite: 'frame-sid', v: 1, sid: SID, n: 1 });
     assert.deepEqual(viaPing.boots.map((b) => b.caps), [['caps']]);
-    // 舊版最上層（不帶 caps）、caps 格式不對：都當只會基線，不影響啟動
     for (const caps of [undefined, 'caps', [1, 2], { caps: true }]) {
       const old = cleanRig({ store: { [`webFrameSess:${SID}`]: liveSession() } });
       run(old);
       old.message({ imtLite: 'frame-sid', v: 1, sid: SID, n: 1, ...(caps === undefined ? {} : { caps }) });
       assert.deepEqual(old.boots.map((b) => b.caps), [[]], JSON.stringify(caps));
     }
-    // 別的視窗送來的 caps 不算數
     const spoof = cleanRig({ store: { [`webFrameSess:${SID}`]: liveSession() } });
     run(spoof);
     spoof.message({ imtLite: 'frame-ping', v: 1, caps: ['caps'] }, { postMessage() {} });
@@ -215,7 +194,6 @@ for (const [mode, run] of Object.entries(RUNNERS)) {
   });
 }
 
-// A126：同源大框架（和最上層同源、佔最上層視窗一半以上）不等 sid 就啟動，sid 交 FRAME_NULL_SID（舊版內層也收得下、只會待命）
 const NULL_SID = '0'.repeat(32);
 const LARGE_BOOT = { sid: NULL_SID, n: 1, origin: TOP_ORIGIN, large: true, caps: [] };
 for (const [mode, run] of Object.entries(RUNNERS)) {
@@ -232,7 +210,6 @@ for (const [mode, run] of Object.entries(RUNNERS)) {
     rig.message({ imtLite: 'frame-ping', v: 1 });
     assert.equal(rig.posted.length, 2);
     assert.deepEqual(rig.diags, []);
-    // 剛好一半也算；窄長的側欄（高度超過最上層）不算
     const half = cleanRig({ origin: TOP_ORIGIN, topOrigin: TOP_ORIGIN, size: { w: 600, h: 800 } });
     run(half);
     assert.deepEqual(half.boots, [LARGE_BOOT]);
@@ -250,7 +227,6 @@ for (const [mode, run] of Object.entries(RUNNERS)) {
     run(rig);
     assert.deepEqual(rig.boots, []);
     assert.equal(rig.timers.size, 0);
-    // fancybox 動畫：先放大到一點點，再放到滿
     rig.win.innerWidth = 500; rig.win.innerHeight = 400;
     rig.fire('resize', {});
     assert.equal(rig.timers.size, 1);
@@ -313,10 +289,8 @@ test('片段與內建退路是同一份程式：片段原始碼＝兩個函式�
   assert.ok(code.includes('/^[0-9a-f]{32}$/'), '正規表示式原樣在裡面（不是序列化成空物件）');
   assert.ok(Buffer.byteLength(code, 'utf8') < us.FRAME_BOOT_MAX_BYTES / 4, `片段 ${Buffer.byteLength(code, 'utf8')} 位元組`);
   assert.equal(us.FRAME_BOOT_MAX_BYTES, 64 * 1024);
-  // 原始碼就是檔案裡那兩段（沒有經過轉換）
   assert.ok(SOURCE.includes(us.frameBootMain.toString()));
   assert.ok(SOURCE.includes(us.frameProto.toString()));
-  // 腳本最上層用的就是 frameProto 的那一份（不另外寫一套）
   const proto = us.frameProto();
   for (const k of ['FRAME_MAX', 'FRAME_MIN_PX', 'FRAME_STALE_MS', 'FRAME_RESIZE_MS', 'FRAME_SESS_PREFIX']) assert.equal(us[k], proto[k], k);
   assert.deepEqual(us.FRAME_CAPS, proto.FRAME_CAPS);
@@ -328,7 +302,6 @@ test('片段與內建退路是同一份程式：片段原始碼＝兩個函式�
 });
 
 // ---------------------------------------------------------------------------
-// 禁用名稱檢查（計畫二之 1）：片段是可信程式、不是沙箱；這個檢查只防手滑——事件與計時器要經 host，外殼才解除得乾淨
 // ---------------------------------------------------------------------------
 
 const BANNED = ['addEventListener', 'removeEventListener', 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval',
@@ -336,10 +309,9 @@ const BANNED = ['addEventListener', 'removeEventListener', 'setTimeout', 'setInt
 const GLOBAL_BASES = new Set(['window', 'document', 'self', 'globalThis', 'top', 'parent', 'host']);
 const NOT_A_BASE = new Set(['return', 'typeof', 'in', 'of', 'case', 'new', 'delete', 'void', 'throw', 'else', 'do', 'yield', 'await']);
 
-// 把字串、樣板字串、註解、正規表示式的內容換成空白（長度不變），只留程式骨架，才分得出「成員存取的 [」和字串裡的 [
 function skeleton(src) {
   let out = '';
-  let prev = '';   // 上一個有意義的字元（判斷 / 是除號還是正規表示式的開頭）
+  let prev = '';
   const n = src.length;
   let i = 0;
   const blankTo = (end) => { out += src.slice(i, end).replace(/[^\n]/g, ' '); i = end; };
@@ -350,7 +322,7 @@ function skeleton(src) {
     if (c === '/' && d === '*') { const e = src.indexOf('*/', i + 2); blankTo(e < 0 ? n : e + 2); continue; }
     if (c === '\'' || c === '"' || c === '`') {
       let j = i + 1;
-      let depth = 0;   // 樣板字串裡的 ${ … }
+      let depth = 0;
       while (j < n) {
         if (src[j] === '\\') { j += 2; continue; }
         if (c === '`' && src[j] === '$' && src[j + 1] === '{') { depth++; j += 2; continue; }
@@ -394,8 +366,6 @@ function skeleton(src) {
   return out;
 }
 
-// 回違規清單。名稱：不論當識別字、.名稱、還是字串出現都算。計算式成員存取 x[expr] 只在兩種情況算：
-// 緊接著呼叫（x[expr](…)），或 x 是 window／document／self／globalThis／top／parent／host；一般的索引讀取照常允許
 function bannedUses(src) {
   const found = [];
   for (const name of BANNED) {
@@ -406,7 +376,7 @@ function bannedUses(src) {
     if (code[i] !== '[') continue;
     let p = i - 1;
     while (p >= 0 && /\s/.test(code[p])) p--;
-    if (p >= 1 && code[p] === '.' && code[p - 1] === '?') {   // x?.[k]
+    if (p >= 1 && code[p] === '.' && code[p - 1] === '?') {
       p -= 2;
       while (p >= 0 && /\s/.test(code[p])) p--;
     }
@@ -416,11 +386,11 @@ function bannedUses(src) {
       let s = p;
       while (s >= 0 && /[A-Za-z0-9_$]/.test(code[s])) s--;
       base = code.slice(s + 1, p + 1);
-      if (NOT_A_BASE.has(base)) continue;   // return [ … ] 之類是陣列字面值
+      if (NOT_A_BASE.has(base)) continue;
     } else if (')]\'"`'.includes(code[p])) {
       base = '(expr)';
     } else {
-      continue;   // 陣列字面值、解構
+      continue;
     }
     let depth = 0;
     let j = i;
@@ -446,7 +416,6 @@ test('禁用名稱檢查：frameProto 與 frameBootMain 的原始碼沒有直接
   assert.equal((main.match(/host\.on\(/g) || []).length, 3, '三個事件（message、load、resize）都經 host.on');
   assert.equal((main.match(/host\.timer\(/g) || []).length, 1);
   assert.equal((main.match(/host\.clearTimer\(/g) || []).length, 1);
-  // 一般的索引讀取照常允許：最外層祖先的來源檢查原樣保留
   assert.ok(us.frameProto.toString().includes('ancestors[ancestors.length - 1]'));
 });
 
@@ -468,8 +437,7 @@ test('禁用名稱檢查（反向）：各種繞過寫法都被擋；一般的�
     ['window.onmessage = f;', 'name:onmessage'],
     ['window.onload = f;', 'name:onload'],
     ["window['onresize'] = f;", 'name:onresize'],
-    ['// 之後改用 setTimeout 也行', 'name:setTimeout'],   // 註解裡提到也算（避免照著註解寫）
-    // 把名字拆開拼：對全域物件的計算式存取
+    ['// 之後改用 setTimeout 也行', 'name:setTimeout'],
     ["window['add' + 'EventListener']('message', f);", 'call:window[…]()'],
     ["const k = 'set' + 'Timeout'; const t = window[k];", 'global:window[…]'],
     ['const t = globalThis[k];', 'global:globalThis[…]'],
@@ -480,7 +448,6 @@ test('禁用名稱檢查（反向）：各種繞過寫法都被擋；一般的�
     ['const t = host[k];', 'global:host[…]'],
     ['const t = window?.[k];', 'global:window[…]'],
     ['const t = window [ k ];', 'global:window[…]'],
-    // 換個名字再拼：緊接著呼叫的計算式存取
     ["const w = window; w['add' + 'EventListener']('message', f);", 'call:w[…]()'],
     ['w[k](f, 10);', 'call:w[…]()'],
     ['w[`set${"Time"}out`](f, 10);', 'call:w[…]()'],
@@ -501,11 +468,9 @@ test('禁用名稱檢查（反向）：各種繞過寫法都被擋；一般的�
     'const n = a / b / c; const m = list[i] / 2;',
   ];
   for (const src of allowed) assert.deepEqual(bannedUses(`function x(host) { ${src} }`), [], src);
-  // 這個檢查不是安全邊界：先取出來、晚一點才呼叫（const f = w[k]; f()）擋不到——片段本來就是驗過簽章的可信程式
 });
 
 // ---------------------------------------------------------------------------
-// 片段紀錄 loader.frameBoot 的驗證（純函式）
 // ---------------------------------------------------------------------------
 
 function frameBootRecord(patch = {}, { secret = SECRET, sign = true } = {}) {
@@ -520,9 +485,7 @@ test('validateFrameBoot：簽章＝HMAC-SHA256(通行碼, 版本＋換行＋程�
   const rec = frameBootRecord();
   assert.equal(us.frameBootSignature(SECRET, rec.version, rec.code), rec.signature, '和 node:crypto 一致');
   assert.deepEqual(check(rec), { ok: true, version: '0.15.41', code: rec.code, signature: rec.signature });
-  // 版本也在簽章裡：同一段程式換個版本號，簽章就不對
   assert.deepEqual(check({ ...rec, version: '0.15.42' }), { ok: false, reason: 'bad-signature', keep: false });
-  // 簽的是覆蓋版的算法（只簽程式）也不對
   assert.equal(check({ ...rec, signature: hmac(SECRET, rec.code) }).reason, 'bad-signature');
 });
 
@@ -542,7 +505,7 @@ test('validateFrameBoot：每一種不合格的原因；只有「版本不比安
     [{ ...rec, code: '' }, {}, 'bad-code', false],
     [{ ...rec, code: 42 }, {}, 'bad-code', false],
     [frameBootRecord({ code: `//${'x'.repeat(us.FRAME_BOOT_MAX_BYTES)}` }), {}, 'too-large', false],
-    [frameBootRecord({ code: `//${'字'.repeat(22000)}` }), {}, 'too-large', false],   // 上限算的是 UTF-8 位元組
+    [frameBootRecord({ code: `//${'字'.repeat(22000)}` }), {}, 'too-large', false],
     [rec, { token: '' }, 'not-paired', true],
     [rec, { token: undefined }, 'not-paired', true],
     [rec, { origin: '' }, 'not-paired', true],
@@ -556,15 +519,12 @@ test('validateFrameBoot：每一種不合格的原因；只有「版本不比安
   for (const [r, opts, reason, keep] of cases) {
     assert.deepEqual(check(r, opts), { ok: false, reason, keep }, `${reason}：${typeof r === 'string' ? r.slice(0, 20) : JSON.stringify(opts)}`);
   }
-  // 剛好在上限內可以
   const pad = us.FRAME_BOOT_MAX_BYTES - 2;
   assert.equal(check(frameBootRecord({ code: `//${'x'.repeat(pad)}` })).ok, true);
   assert.deepEqual(us.validateFrameBoot(JSON.stringify(rec)), { ok: false, reason: 'not-newer', keep: true }, '沒給選項：不通過');
 });
 
 // ---------------------------------------------------------------------------
-// 協定相容（計畫五之 9）：對手用改版前 0.15.18 的實際 frameMsg／frameMsgOf（從夾具檔裡擷取，原樣執行）
-// 兩邊用整份腳本實際握手的測試在 userscript-webpage-browser.test.js
 // ---------------------------------------------------------------------------
 
 function oldFrameTools() {
@@ -586,19 +546,14 @@ const plain = (v) => JSON.parse(JSON.stringify(v));
 
 test('協定相容：0.15.18 的解析器收下新版帶 caps 的每一種訊息（不丟棄）；新版的解析器收下 0.15.18 不帶 caps 的訊息；新版送出的每則訊息 v 都是 1', () => {
   const old = oldFrameTools();
-  // (d) 新版送出的每則訊息 v 都是 1（永遠不升號）
   const fresh = [us.frameMsg('hello'), us.frameMsg('ping'), us.frameMsg('sid', SID, 4)];
   for (const m of [...fresh, us.frameMsg('toggle', SID)]) {
     assert.equal(m.v, 1);
     assert.deepEqual(m.caps, ['caps', 'toggle']);
   }
-  // 舊解析器（只看 v／imtLite／sid／n）：多的 caps 被忽略
   assert.deepEqual(plain(fresh.map((m) => old.frameMsgOf(m))), [{ type: 'hello' }, { type: 'ping' }, { type: 'sid', sid: SID, n: 4 }]);
-  // 舊解析器對 v 不是 1 的一律丟棄——所以新能力放 caps、不放 v
   assert.equal(old.frameMsgOf({ ...us.frameMsg('hello'), v: 2 }), null);
-  // A126 新訊息 frame-toggle（同源大框架裡按 Alt+A）：舊解析器不認得 → null（安全忽略，不報錯）
   assert.equal(old.frameMsgOf(plain(us.frameMsg('toggle', SID))), null);
-  // 新解析器收舊訊息：照樣合格，對方的能力是空的（只會基線）
   const legacy = [old.frameMsg('hello'), old.frameMsg('ping'), old.frameMsg('sid', SID, 4)];
   assert.deepEqual(plain(legacy), [{ imtLite: 'frame-hello', v: 1 }, { imtLite: 'frame-ping', v: 1 }, { imtLite: 'frame-sid', v: 1, sid: SID, n: 4 }]);
   assert.deepEqual(legacy.map((m) => us.frameMsgOf(plain(m))), [{ type: 'hello', caps: [] }, { type: 'ping', caps: [] }, { type: 'sid', sid: SID, n: 4, caps: [] }]);
@@ -607,7 +562,6 @@ test('協定相容：0.15.18 的解析器收下新版帶 caps 的每一種訊息
 for (const [mode, run] of Object.entries(RUNNERS)) {
   test(`協定相容（${mode}）：新版的框架啟動流程 × 0.15.18 的訊息——招呼被舊解析器收下、舊 sid 讓它啟動（不等新欄位）；對新版最上層第一次交換後才知道對方的能力`, () => {
     const old = oldFrameTools();
-    // (b) 新片段 × 舊最上層：招呼（帶 caps）舊解析器照收；舊最上層回的 sid（不帶 caps）就能啟動
     const rig = cleanRig({ store: { [`webFrameSess:${SID}`]: liveSession() } });
     run(rig);
     assert.deepEqual(plain(old.frameMsgOf(rig.posted[0].data)), { type: 'hello' });
@@ -615,7 +569,6 @@ for (const [mode, run] of Object.entries(RUNNERS)) {
     assert.equal(rig.posted.length, 2);
     rig.message(plain(old.frameMsg('sid', SID, 2)));
     assert.deepEqual(rig.boots, [{ sid: SID, n: 2, origin: TOP_ORIGIN, caps: [] }], '只靠基線就啟動；對方沒宣告能力');
-    // (c) 新片段 × 新最上層：招呼帶 caps → 最上層的 sid 帶 caps → 之後才知道
     const pair = cleanRig({ store: { [`webFrameSess:${SID}`]: liveSession() } });
     run(pair);
     const hello = us.frameMsgOf(pair.posted[0].data);
@@ -627,12 +580,10 @@ for (const [mode, run] of Object.entries(RUNNERS)) {
 }
 
 // ---------------------------------------------------------------------------
-// 外殼範圍與版本號（計畫二之 3、五之 11）
 // ---------------------------------------------------------------------------
 
 const SHELL_HISTORY = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'shell-hash.json'), 'utf8'));
 
-// 標記範圍（// [shell-begin] … // [shell-end]，共三段）的內容與雜湊
 function shellRegions(src) {
   const lines = src.replace(/\r\n/g, '\n').split('\n');
   const regions = [];
@@ -668,7 +619,6 @@ test('外殼範圍：三段標記框住載入器的純邏輯、外層啟動器�
 });
 
 test('外殼雜湊與 SHELL_VERSION：標記範圍的程式有改就要加一、並在 test/fixtures/shell-hash.json 加一筆；只改 frameBootMain／frameProto／版本號 → 雜湊不變', () => {
-  // 歷史清單：版本嚴格遞增、每一版一個雜湊（同一個版本號不可以對到兩種內容）
   assert.ok(Array.isArray(SHELL_HISTORY) && SHELL_HISTORY.length >= 1);
   for (const [i, e] of SHELL_HISTORY.entries()) {
     assert.ok(Number.isInteger(e.shell) && /^[0-9a-f]{64}$/.test(e.sha256), JSON.stringify(e));
@@ -681,14 +631,12 @@ test('外殼雜湊與 SHELL_VERSION：標記範圍的程式有改就要加一、
   assert.deepEqual({ shell: us.SHELL_VERSION, sha256: hash }, last,
     '外殼範圍（// [shell-begin] … // [shell-end]）的程式和 test/fixtures/shell-hash.json 最後一筆不同：改了外殼就把 SHELL_VERSION 加一，並在清單最後加一筆 { shell, sha256 }');
 
-  // 雜湊變了而 SHELL_VERSION 沒變 → 這個檢查會失敗（用改過的原始碼重算）
   const mustReplace = (text, from, to) => { assert.ok(text.includes(from), from); return text.replace(from, to); };
   const shellEdited = mustReplace(SOURCE, 'const LOADER_BAD_MAX = 8;', 'const LOADER_BAD_MAX = 9;');
   assert.notEqual(shellHash(shellEdited), hash, '改外殼裡的一個常數：雜湊就變');
   const versionOf = (src) => Number(/^const SHELL_VERSION = (\d+);/m.exec(src)[1]);
   assert.equal(versionOf(shellEdited), last.shell, '（這種改法沒加版本號 → 和清單對不上）');
   assert.notEqual(shellHash(mustReplace(SOURCE, "  try { bootLoader(); } catch (_) {", "  try { bootLoader(); bootLoader(); } catch (_) {")), hash, '檔尾分流也算');
-  // 只改片段（frameBootMain／frameProto）、內層、版本號：雜湊不變、SHELL_NEEDED 不變 → 不用重裝、設定頁不會提示
   const neededOf = (src) => Number(/^const SHELL_NEEDED = (\d+);/m.exec(src)[1]);
   const edits = [
     (s) => mustReplace(s, "    if (m.type === 'ping') { hello(); return; }", "    if (m.type === 'ping') { host.diag('frame-ping', { owed }); hello(); return; }"),
@@ -715,7 +663,6 @@ test('SHELL_NEEDED：寫法固定（伺服器用同一個樣式從檔案讀）�
   assert.equal(parseUserscriptShellNeeded(SOURCE), us.SHELL_NEEDED);
   assert.equal(us.SHELL_NEEDED, 3);
   assert.ok(us.SHELL_NEEDED <= us.SHELL_VERSION, '這一版自己帶的外殼一定夠新');
-  // 改版前的腳本沒有這一行：當第 1 版
   assert.equal(parseUserscriptShellNeeded(OLD_SOURCE), 1);
   assert.equal(parseUserscriptShellNeeded('const SHELL_NEEDED = 7;\n'), 7);
   for (const junk of ['', '  const SHELL_NEEDED = 3;', 'const SHELL_NEEDED = 0;', 'const SHELL_NEEDED = x;', '// const SHELL_NEEDED = 5;', 'const SHELL_NEEDED = 12345;']) {

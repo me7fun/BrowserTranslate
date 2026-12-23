@@ -1,6 +1,4 @@
 'use strict';
-// 系統匣啟動器的核心（tray/ImtTray.cs）：用 Windows PowerShell 的 Add-Type 編譯後直接呼叫。
-// 只在 Windows 跑（啟動器只做 Windows）。選單與圖示靠真機截圖驗收。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -11,8 +9,6 @@ const { execFile } = require('node:child_process');
 const CS = path.join(__dirname, '..', 'tray', 'ImtTray.cs');
 const win = process.platform === 'win32';
 
-// 明確傳入的環境：拿掉開發者自己可能設著的 IMT_DATA_DIR 與 IMT_TEST_*（否則 Supervisor 會照資料位置規則去讀真的設定檔）；
-// 需要的測試在腳本裡自己設 $env:…
 function psEnv() {
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (/^IMT_(DATA_DIR$|TEST_)/i.test(k)) delete env[k];
@@ -42,7 +38,6 @@ test('S4：ps() 不把開發者環境裡的 IMT_DATA_DIR、IMT_TEST_* 帶進 Pow
   try {
     const out = await ps('"[" + [string]$env:IMT_DATA_DIR + "|" + [string]$env:IMT_TEST_MODE + "|" + [string]$env:IMT_TEST_CONFIG + "]"');
     assert.equal(out, '[||]');
-    // 需要的測試自己在腳本裡設（$env:IMT_DATA_DIR = …），照樣生效
     assert.equal(await ps("$env:IMT_DATA_DIR = 'D:\\x'; [string]$env:IMT_DATA_DIR"), 'D:\\x');
   } finally {
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
@@ -88,13 +83,10 @@ $r += [ImtTray.Logic]::CanAutoRestart($h, $now)
   assert.equal(out, 'True,True,False,True');
 });
 
-// 假伺服器：server.js 讀 IMT_TRAY_CONTROL 與標準輸入的 stop、提供 /api/status（檢查 X-Token）；
-// 環境 FAKE_MODE=crash-once：第一次啟動 1.5 秒後以代碼 4 結束（記在 marker 檔），之後正常。instance.js --cleanup 永遠回 0（或照 FAKE_CLEANUP 回）
 function makeFakeServer(dir, port, token, { cleanupCode = 0, instance } = {}) {
   fs.mkdirSync(path.join(dir, 'userscript'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ port, token }));
   fs.writeFileSync(path.join(dir, 'userscript', 'translate.user.js'), '// ==UserScript==\n// @version      9.8.7\n// ==/UserScript==\n');
-  // 兩個假程式都記下自己拿到哪些測試用環境變數（啟動器不可以把它們傳下來）：伺服器印在啟動那一行、清理寫進 cleanup-env.txt
   const testEnv = `Object.keys(process.env).filter((k) => /^IMT_(TEST_|RUN_DIR$)/i.test(k)).map((k) => k.toUpperCase()).sort().join(',') || 'none'`;
   fs.writeFileSync(path.join(dir, 'instance.js'), `require('fs').writeFileSync(__dirname + '/cleanup-env.txt', ${testEnv});\nprocess.stdout.write('{"ok":${cleanupCode === 0}}\\n'); process.exit(${cleanupCode});\n`);
   fs.writeFileSync(path.join(dir, 'server.js'), `
@@ -118,7 +110,6 @@ function freePort() {
   });
 }
 
-// 等狀態（PowerShell 迴圈）：回傳一行 JSON
 const waitState = (want, ms = 20000) => `
 $t0 = Get-Date
 while (((Get-Date) - $t0).TotalMilliseconds -lt ${ms}) { $s = $sup.Snap(); if ([string]$s.State -eq '${want}' -and -not $s.Stopping) { break }; Start-Sleep -Milliseconds 100 }
@@ -160,7 +151,6 @@ $stop = ${dump}
   assert.match(fs.readFileSync(log, 'utf8'), /伺服器已啟動/);
 });
 
-// 中文字串的比對都在 PowerShell 裡做完、只印 True／False（不靠主控台的字碼頁把中文帶回來）
 test('Logic.InstanceNotice：沒有實例才有說明（兩種原因各一句、都叫人重新啟動；沒清乾淨那句還寫重啟後一樣時看紀錄）；實例正常、回應沒有這一欄 → 空', { skip: !win, timeout: 120000 }, async () => {
   const out = await ps(`
 $a = [ImtTray.Logic]::InstanceNotice($true, $false, 'CLEANUP_INCOMPLETE')
@@ -211,8 +201,6 @@ test('imt-tray.ps1 讀的 Snapshot 欄位都是 ImtTray.cs 宣告過的（PowerS
   const fields = new Set([...cls[1].matchAll(/public\s+[\w.<>?[\]]+\s+(\w+)\s*;/g)].map((m) => m[1]));
   assert.ok(fields.has('State') && fields.has('InstanceNotice'), [...fields].join(','));
   const ps1 = fs.readFileSync(path.join(__dirname, '..', 'tray', 'imt-tray.ps1'), 'utf8');
-  // $s.Stop() 這類後面接括號的是方法呼叫（背景工作裡 $s 是 Supervisor），不算欄位
-  // 另一種讀法是直接接在 $sup.Snap() 後面
   const used = new Set([...ps1.matchAll(/(?:\$s|\.Snap\(\))\.(\w+)(?!\w|\()/g)].map((m) => m[1]));
   assert.ok(used.has('InstanceNotice'), '選單要讀 InstanceNotice');
   assert.ok(used.has('Port'), '要認得 $sup.Snap().Port 這種讀法');
@@ -260,7 +248,7 @@ test('Supervisor：啟動伺服器與跑清理時，不把測試用環境變數�
   const dir = fs.mkdtempSync(path.join(root, 's-'));
   const port = await freePort();
   makeFakeServer(dir, port, 'tok');
-  fs.writeFileSync(path.join(dir, 'crash-once'), '1');   // 異常結束一次 → 啟動器會跑一次清理再自動重啟
+  fs.writeFileSync(path.join(dir, 'crash-once'), '1');
   const out = await ps(`
 $env:IMT_TEST_MODE = '1'; $env:IMT_TEST_CONFIG = 'C:\\nowhere\\config.json'; $env:IMT_TEST_CACHE = 'C:\\nowhere\\cache'; $env:IMT_TEST_PORT = '1'; $env:IMT_RUN_DIR = 'C:\\nowhere\\run'
 $sup = New-Object ImtTray.Supervisor('${process.execPath}', '${dir}', '${path.join(dir, 'l.log')}')
@@ -279,7 +267,7 @@ $after`);
   const a = JSON.parse(out);
   assert.equal(a.state, 'Running', a.tail);
   const lines = a.tail.split('|').filter((l) => /fake: 伺服器已啟動/.test(l));
-  assert.equal(lines.length, 2, a.tail);   // 第一次啟動＋自動重啟
+  assert.equal(lines.length, 2, a.tail);
   for (const l of lines) assert.match(l, /control=1 env=none$/);
   assert.equal(fs.readFileSync(path.join(dir, 'cleanup-env.txt'), 'utf8'), 'none');
 });
@@ -397,7 +385,6 @@ $r = @(
 )
 $r -join ','`);
   assert.equal(out, '9000,1024,65535,8787,8787,8787,8787,9000,9000,9001,9002,9003,8787,8787,8787');
-  // 伺服器那邊同一份 JSON 讀成同一個埠
   assert.equal(JSON.parse('{"port":9000.0}').port, 9000);
   assert.equal(JSON.parse('{"port":9e3}').port, 9000);
 });
@@ -419,8 +406,6 @@ $r`);
   assert.match(r.tail, /IMT_DATA_DIR[^|]*relative-data/);
 });
 
-// 公開版的配置：程式目錄有 release.json，設定檔在 %LOCALAPPDATA%\Yakuru\data\config.json（自訂連接埠＋通行碼）。
-// 程式目錄另放一份「誘餌」config.json（別的連接埠與通行碼）：系統匣讀錯檔的話健康檢查就過不了
 test('Supervisor：公開版配置（release.json）→ 從 %LOCALAPPDATA%\\Yakuru\\data 讀到通行碼與自訂連接埠，健康檢查成功', { skip: !win, timeout: 120000 }, async () => {
   const dir = fs.mkdtempSync(path.join(root, 'rel-'));
   const local = fs.mkdtempSync(path.join(root, 'local-'));
@@ -491,10 +476,8 @@ $r`);
 
 // ---------------------------------------------------------------------------
 // 公開版的啟動器身分與 node 的找法（plans/imt-lite-dist-stage3.md 3b）。
-// git clone 的用法（直接跑 tray\imt-tray.vbs）每一個字串都要和改之前一樣
 // ---------------------------------------------------------------------------
 
-// 改之前 imt-tray.ps1 自己算的雜湊（ServerDir 轉小寫、UTF-8、SHA1 的前 6 個位元組）
 const OLD_HASH_PS = (dirVar) => `-join ([System.Security.Cryptography.SHA1]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes(${dirVar}.ToLowerInvariant()))[0..5] | ForEach-Object { $_.ToString('x2') })`;
 
 test('Logic.DirHash：和改之前 imt-tray.ps1 算的雜湊一樣（含中文與大小寫不同的路徑）', { skip: !win, timeout: 120000 }, async () => {
@@ -559,11 +542,9 @@ test('imt-tray.ps1：單一實例（mutex）、紀錄檔名、開機啟動都改
   assert.match(ps1, /\$id\.RunName/);
   assert.match(ps1, /\$id\.RunCommand/);
   assert.doesNotMatch(ps1, /\$hash/, '雜湊只在 Logic.DirHash 算一次');
-  // Add-Type 要在用到 [ImtTray.Logic] 之前
   assert.ok(ps1.indexOf("Add-Type -Path (Join-Path $PSScriptRoot 'ImtTray.cs')") < ps1.indexOf('[ImtTray.Logic]::Identity('));
 });
 
-// imt-tray.vbs 的參數組法：IMT_LAUNCH_DRYRUN=1 時只印出要執行的指令（cscript 印到標準輸出）
 function cscript(vbs, args, extraEnv = {}) {
   const env = { ...psEnv(), IMT_LAUNCH_DRYRUN: '1', ...extraEnv };
   return new Promise((resolve, reject) => {
@@ -586,7 +567,6 @@ test('imt-tray.vbs：沒有參數、只有資料夾（git clone 與舊的開機�
 
 // ---------------------------------------------------------------------------
 // 程式版本與腳本版本脫鉤（plans/imt-lite-version-split.md 包 3）：Supervisor.AppVersion() 只看 release.json／package.json 的 version，
-// 不退回腳本的 @version；規則和伺服器的 readCurrentVersion() 相同（release.json 是檔案就是公開版，無效回 null、不改讀 package.json）
 // ---------------------------------------------------------------------------
 
 const REAL_SCRIPT = fs.readFileSync(path.join(__dirname, '..', 'userscript', 'translate.user.js'), 'utf8');
@@ -607,7 +587,6 @@ test('包 3：Supervisor.AppVersion()：公開版讀 release.json、git clone �
     relNoVer: { rel: '{"schema":1,"updater":1}', pkg: '{"version":"2.0.0"}', script: '0.9.0', want: null },
     relBadVer: { rel: '{"version":"1.2"}', pkg: '{"version":"2.0.0"}', script: '0.9.0', want: null },
     relIsDir: { relDir: true, pkg: '{"version":"2.0.0"}', script: '0.9.0', want: '2.0.0' },
-    // 真的腳本檔：標頭有 @name:xx 與很長的 @icon／@icon64 兩行，ScriptVersion() 仍讀到 @version
     realScript: { pkg: '{"version":"1.0.0"}', raw: REAL_SCRIPT, script: REAL_SCRIPT_VERSION, want: '1.0.0' },
   };
   const dirs = {};
@@ -636,7 +615,6 @@ test('包 3：imt-tray.ps1 取 $sup.AppVersion() 當程式版本傳給 UpdateCon
   assert.match(ps1, /\$appVersion = \$sup\.AppVersion\(\)/);
   assert.match(ps1, /\$scriptVersion = \$sup\.ScriptVersion\(\)/);
   assert.match(ps1, /New-Object ImtTray\.UpdateController\(\$sup, \$inst, \$launcherPath, \$nodeExe, \$releaseExists, \$appVersion, \$testSource\)/);
-  // 把 ps1 裡執行中那一段（switch 的 'Running' 區塊）原樣拿出來跑
   const block = /\n {4}'Running' \{\n([\s\S]*?)\n {4}\}\n/.exec(ps1);
   assert.ok(block, '找不到 Update-Ui 的 Running 區塊');
   const modelText = /^\$modelText = .*$/m.exec(ps1);

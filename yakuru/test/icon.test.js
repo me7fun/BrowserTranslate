@@ -1,6 +1,5 @@
 'use strict';
 // 圖示（plans/yakuru-rename.md 包 1）：assets\ 的圖示檔、產生工具 tools/make-icon.ps1、系統匣的狀態圖示 tray/tray-icon.ps1、設定頁的標誌與紫色。
-// 只在暫存資料夾裡寫檔；不啟動系統匣、不啟動伺服器（tray-icon.ps1 以點來源載入，只呼叫畫圖的函式）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -38,7 +37,6 @@ function pngSize(buf) {
   return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
 }
 
-// .ico：[{ w, h, bytes, offset, data }]
 function readIco(buf) {
   assert.equal(buf.readUInt16LE(0), 0, 'reserved');
   assert.equal(buf.readUInt16LE(2), 1, '類型＝圖示');
@@ -59,7 +57,6 @@ function readIco(buf) {
 }
 
 // ---------------------------------------------------------------------------
-// 圖示檔
 // ---------------------------------------------------------------------------
 
 test('assets/yakuru.ico：八個尺寸（16、20、24、32、40、48、64、256），每格的像素尺寸正確；256 是 PNG 壓縮格且和 icon-256.png 同一份，其他是 32 位元點陣格', () => {
@@ -86,7 +83,6 @@ test('assets 的六張 PNG（16、20、24、32、64、256）尺寸正確', () =>
   for (const s of PNG_SIZES) assert.deepEqual(pngSize(fs.readFileSync(path.join(ASSETS, `icon-${s}.png`))), { w: s, h: s }, `icon-${s}.png`);
 });
 
-// .ico 點陣格（由下往上的 BGRA）裡「訳」的深紫色（#5b21b6，不透明）像素：回 [{ x, y }]（y 由上往下）
 const INK = [0x5b, 0x21, 0xb6];
 function inkPixels(frame) {
   const w = frame.w;
@@ -101,7 +97,6 @@ function inkPixels(frame) {
   return out;
 }
 
-// 後方淡紫方塊 [左, 上, 右, 下]（像素）：16／20／24 是預設（B）小尺寸專用版面的像素幾何；32 以上是 256 畫布 (92, 36)～(224, 168) 等比例縮小
 const SMALL_BACK = { 16: [3, 1, 15, 13], 20: [4, 2, 18, 16], 24: [5, 2, 22, 19] };
 function backRect(w) {
   if (SMALL_BACK[w]) return SMALL_BACK[w];
@@ -114,7 +109,7 @@ test('yakuru.ico：每個尺寸（含 16、20、24）都有「訳」的深紫色
   for (const f of frames) {
     const ink = inkPixels(f);
     assert.ok(ink.length >= 10, `${f.w}：深紫色像素 ${ink.length} 個（至少 10 個）`);
-    const [l, t, r, b] = backRect(f.w);   // 放寬 1 像素
+    const [l, t, r, b] = backRect(f.w);
     for (const { x, y } of ink) {
       assert.ok(x >= l - 1 && x <= r + 1 && y >= t - 1 && y <= b + 1, `${f.w}：(${x}, ${y}) 在淡紫方塊外`);
     }
@@ -150,7 +145,6 @@ test('tools/make-icon.ps1、tray/tray-icon.ps1 是 UTF-8 BOM、LF 換行，能�
   }
 });
 
-// 這台有 HG創英角ポップ体才能重畫；沒有就跳過（產生的檔已經在 git 裡）
 async function hasIconFont() {
   if (!win) return false;
   const r = await ps(`Add-Type -AssemblyName System.Drawing
@@ -195,12 +189,10 @@ try { Invoke-MakeIcon '${out}'; 'NO-ERROR' } catch { 'ERR:' + $_.Exception.Messa
 });
 
 // ---------------------------------------------------------------------------
-// 系統匣的狀態圖示（tray/tray-icon.ps1）
 // ---------------------------------------------------------------------------
 
 const BADGE = { Running: '3ddc84', Starting: 'ffd54a', Unresponsive: 'ff9f1a', Stopped: '9aa0a6', Crashed: 'ff5252', External: '4aa3ff' };
 
-// 每種狀態、每個尺寸存一張 PNG，回 [{ state, size, used, w, h, badge（圓點中心的顏色）, corner（左上角往內的顏色）, center }]
 async function renderStates(assetsDir, sizes) {
   const out = fs.mkdtempSync(path.join(root, 'tray-'));
   const r = await ps(`Add-Type -AssemblyName System.Drawing
@@ -233,7 +225,6 @@ test('系統匣：六種狀態在 16、20、24、32 都產得出圖示（底圖�
     assert.equal(x.badge, BADGE[x.state], `${tag}：圓點顏色`);
     assert.notEqual(x.corner, BADGE[x.state], `${tag}：左上角不是圓點`);
   }
-  // 左上角是底圖：各狀態同尺寸的左上角一樣
   for (const s of [16, 20, 24, 32]) assert.equal(new Set(rows.filter((x) => x.size === s).map((x) => x.corner)).size, 1, `${s}：左上角六種狀態相同`);
 });
 
@@ -260,7 +251,7 @@ $res | ConvertTo-Json -Compress`);
   for (const x of rows) {
     const tag = `${x.state}@${x.size}`;
     const ring = Math.max(1, Math.round(x.size / 16));
-    const box = Math.round(x.size * 0.4) + ring;   // 圓點外徑（含外圈）
+    const box = Math.round(x.size * 0.4) + ring;
     assert.ok(box <= x.size * 0.5, `${tag}：圓點外徑 ${box} 不到邊長一半`);
     assert.ok(x.n > 0, `${tag}：有畫圓點`);
     assert.ok(x.minX >= x.size - box && x.minY >= x.size - box, `${tag}：改到的像素從 (${x.minX}, ${x.minY}) 起，超出右下角 ${box}×${box}`);
@@ -268,7 +259,7 @@ $res | ConvertTo-Json -Compress`);
 });
 
 test('系統匣：底圖讀不到（資料夾沒有 PNG、PNG 壞掉、沒給資料夾）→ 退回改版前的純色圓點（原本的六個顏色），不丟錯', { skip: !win, timeout: 120000 }, async () => {
-  const OLD = { Starting: 'ffd700', Running: '32cd32', Unresponsive: 'ff8c00', Stopped: '808080', Crashed: 'ff0000', External: '4682b4' };   // Gold、LimeGreen、DarkOrange、Gray、Red、SteelBlue
+  const OLD = { Starting: 'ffd700', Running: '32cd32', Unresponsive: 'ff8c00', Stopped: '808080', Crashed: 'ff0000', External: '4682b4' };
   const empty = fs.mkdtempSync(path.join(root, 'noassets-'));
   const broken = fs.mkdtempSync(path.join(root, 'broken-'));
   for (const s of [16, 24]) fs.writeFileSync(path.join(broken, `icon-${s}.png`), 'not a png');
@@ -315,7 +306,6 @@ test('imt-tray.ps1 用 tray-icon.ps1 做六種狀態的圖示（底圖在程式�
 });
 
 // ---------------------------------------------------------------------------
-// 設定頁
 // ---------------------------------------------------------------------------
 
 test('settings.html：左上角標誌與分頁小圖示（favicon）都是 icon-64.png 的 data URI，解出來和 assets/icon-64.png 位元組相同', () => {

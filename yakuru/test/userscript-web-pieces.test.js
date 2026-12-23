@@ -1,6 +1,5 @@
 'use strict';
 // 0.15.67 超過 60 個文字節點的段落照句子切成句段（plans/yakuru-web-sentence-split.md 做法 1）：純函式 webSentencePieces。
-// 模擬瀏覽器的部分在 userscript-webpage-browser.test.js 的 0.15.67 那組。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -9,7 +8,6 @@ const path = require('node:path');
 const us = require(path.join(__dirname, '..', 'userscript', 'translate.user.js'));
 const { webSentencePieces: cut, WEB_SENT_ABBR, WEB_MARK_MAX } = us;
 
-// 英文維基 Avogadro constant 首段（腳本實際取到的 73 個文字節點、tmpl、各節點在第幾個直屬子節點、是不是引用編號）
 const AVO_TEXTS = ['In', 'chemistry', ', the', 'Avogadro constant', ', commonly denoted', 'N', 'A', ',', '[', '1', ']', '[', '2', ']',
   'is a conversion constant or ratio between an', 'amount of substance',
   'and the number of particles that it contains. The particles in question are any designated elementary entity, such as',
@@ -29,7 +27,6 @@ const AVO_TOP = [0, 1, 2, 3, 4, 6, 6, 7, 8, 8, 8, 9, 9, 9, 10, 11, 12, 13, 14, 1
 const AVO_CITE = new Set([8, 9, 10, 11, 12, 13, 38, 39, 40, 41, 42, 43, 50, 51, 52, 53, 54, 55]);
 const AVO_INFO = AVO_TOP.map((top, i) => ({ top, cite: AVO_CITE.has(i) }));
 
-// 測試用的段落：parts＝[文字, 直屬子節點序號（省略＝各自一個）, 是不是引用編號]；節點之間的空白照文字頭尾的空白
 function para(parts) {
   const texts = [];
   const tmpl = [];
@@ -64,7 +61,6 @@ test('0.15.67 webSentencePieces：Avogadro 首段 73 個節點 → 3 段，切�
 test('0.15.67 webSentencePieces：縮寫、帶點的短詞、單一字母、1～2 位數字、大寫開頭 4 個字母以內、句號後接小寫或數字 → 不是句尾', () => {
   for (const w of ['Dr.', 'etc.', 'Fig.', 'i.e.', 'e.g.', 'U.S.', 'A.', 'step 3.', 'No.', 'the SI.', 'in Rome.']) {
     const p = para([`Some words ${w} `, 'Next sentence starts here.', ' Third sentence.']);
-    // 只有「here.」之後切得開
     assert.deepEqual(run(p), [[0, 2], [2, 3]], w);
   }
   const lower = para(['First part ends here. ', 'and continues lower.', ' Another one.']);
@@ -90,7 +86,6 @@ test('0.15.67 webSentencePieces：中日文的句末標點（。！？）後面�
 });
 
 test('0.15.67 webSentencePieces：切點落在同一個直屬子節點裡 → 不用（跳到下一個可用的切點）', () => {
-  // <span>One. Two.</span> Three. → 第 0、1 個節點都在第 0 個直屬子節點
   const p = para([['One sentence. ', 0], ['Two sentence. ', 0], 'Three sentence.']);
   assert.deepEqual(run(p), [[0, 2], [2, 3]]);
   const none = para([['One sentence. ', 0], ['Two sentence.', 0]]);
@@ -99,14 +94,12 @@ test('0.15.67 webSentencePieces：切點落在同一個直屬子節點裡 → �
 
 test('0.15.67 webSentencePieces：超過 60 個節點的一句 → 先取範圍內最後一個逗號類切點，沒有再取空白切點，再沒有 → null', () => {
   const words = (n, sep) => Array.from({ length: n }, (_, i) => `w${i}${i === n - 1 ? '.' : sep(i)}`);
-  // 70 個節點，第 39 個後面是逗號（「w39, 」），其他是空白
   const soft = para(words(70, (i) => (i === 39 ? ', ' : ' ')));
   assert.deepEqual(run(soft), [[0, 40], [40, 70]]);
   const gap = para(words(70, () => ' '));
   assert.deepEqual(run(gap), [[0, 60], [60, 70]], '沒有逗號：範圍內最後一個空白切點');
   const tight = para(words(70, () => ''));
   assert.equal(run(tight), null, '沒有任何空白：切不出來');
-  // 125 個節點、一句：切成 60＋60＋5
   const long = para(words(125, () => ' '));
   assert.deepEqual(run(long), [[0, 60], [60, 120], [120, 125]]);
 });
@@ -116,14 +109,12 @@ test('0.15.67 webSentencePieces：沒有字母的句段併進前一段；第一�
   assert.deepEqual(run(tail), [[0, 2], [2, 3]], '只有數字的句段併進前一段');
   const lead = para(['[42]. ', 'Real sentence one. ', 'Real sentence two.']);
   assert.deepEqual(run(lead), [[0, 2], [2, 3]], '第一段沒有字母：併進下一段');
-  // 前一句剛好 60 個節點，後面接只有引用編號、數字的尾巴（用空白隔開、自成一段）
   const sixty = Array.from({ length: 60 }, (_, i) => `x${i}${i === 59 ? '.' : ''} `);
   const full = para([...sixty, '[7] ', '[8].', ' Next real sentence.']);
   const segs = run(full);
   assert.ok(covers(segs, 63), JSON.stringify(segs));
   assert.deepEqual(segs, [[0, 60], [60, 62], [62, 63]], '前一段已經 60 個：不併、留著');
   for (const [s, e] of segs) assert.ok(e - s <= WEB_MARK_MAX);
-  // 全部沒有字母（只能自成一段、也併不了）：至少還是 2 段而且每段 ≤ 60
   const nums = para(Array.from({ length: 70 }, (_, i) => `${i}${i === 69 ? '' : ' '}`));
   const ns = run(nums);
   assert.ok(ns === null || covers(ns, 70));

@@ -1,7 +1,5 @@
 'use strict';
 // 資料位置規則（data-dir.js；plans/imt-lite-dist-stage3.md「發佈後的目錄」）：
-// IMT_DATA_DIR（絕對路徑）→ 程式目錄有 release.json 用 %LOCALAPPDATA%\Yakuru\data → 都沒有照舊用程式目錄。
-// 案例表和系統匣（tray/ImtTray.cs，test/tray.test.js）共用 test/fixtures/data-dir-cases.json。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -31,7 +29,6 @@ test('案例表涵蓋三種情況（IMT_DATA_DIR、有 release.json、都沒有�
 });
 
 test('isAbsoluteDataDir：只認「磁碟代號＋斜線」或網路路徑；\\\\?\\、\\\\.\\ 前綴與以 . 或空白結尾的段不認', () => {
-  // U3：剛好是 . 或 .. 的段照收（Node 與 .NET 解析一致）
   for (const p of ['C:\\a', 'c:/a', 'D:\\', '\\\\nas\\share', '//nas/share', 'D:\\a.b\\c', 'D:\\a\\..\\b', 'D:\\a\\.\\b', 'D:/a/./b/..']) assert.equal(isAbsoluteDataDir(p), true, p);
   for (const p of ['', ' ', 'a', '.\\a', 'C:a', '\\a', '/a', null, undefined, 5,
     '\\\\?\\C:\\data', '\\\\.\\C:\\data', '//?/C:/data', '//./C:/data', 'D:\\data.', 'D:\\data \\x', 'D:\\a\\...\\b', 'D:\\a\\.. \\b', 'D:\\a\\ ']) {
@@ -81,7 +78,6 @@ test('dataPathsFromEnv：程式目錄的情況和以前的寫法逐字相同（p
 });
 
 test('server.dataOptionsFromEnv：開發環境（沒有 release.json、沒設 IMT_DATA_DIR）回空物件＝createServer 照舊用預設路徑', () => {
-  // 這個 worktree／clone 本身就是開發環境：server.js 旁邊沒有 release.json
   assert.equal(fs.existsSync(path.join(__dirname, '..', RELEASE_MARKER)), false);
   assert.deepEqual(dataOptionsFromEnv({}), {});
   assert.deepEqual(dataOptionsFromEnv({ LOCALAPPDATA: 'C:\\Users\\demo\\AppData\\Local' }), {});
@@ -96,7 +92,6 @@ test('測試模式的三個變數照舊最優先（main 先套資料位置、再
   const merged = { ...dataOptionsFromEnv(env), ...testOptionsFromEnv(env) };
   assert.equal(merged.configPath, 'C:\\t\\config.json');
   assert.equal(merged.cacheDir, 'C:\\t\\cache');
-  // 測試模式只設了設定檔：快取照資料位置
   const env2 = { IMT_DATA_DIR: 'D:\\imt-data', IMT_TEST_MODE: '1', IMT_TEST_CONFIG: 'C:\\t\\config.json' };
   const m2 = { ...dataOptionsFromEnv(env2), ...testOptionsFromEnv(env2) };
   assert.equal(m2.configPath, 'C:\\t\\config.json');

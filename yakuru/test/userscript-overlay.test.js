@@ -1,5 +1,4 @@
 'use strict';
-// 瀏覽器腳本純邏輯（給瀏覽器段用的判斷）：畫面範圍、字幕區塊位置與字級、停用網站、設定抽取、顯示決策、行的順序、提示鍵。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -35,18 +34,13 @@ test('subtitleFontPx：畫面寬 × 2.6% × fontPercent（實頁量到 1078 → 
 
 test('stackBottomPx：設定值；控制列顯示時抬到把手上緣 +24px 或畫面高 30%，取較大者，最多 80%', () => {
   assert.equal(us.CONTROLS_GAP_PX, 24);
-  // 實頁量到：畫面高 610 × 10% = 61
   assert.equal(us.stackBottomPx({ pictureH: 610, bottomPercent: 10 }), 61);
   assert.equal(us.stackBottomPx({ pictureH: 900, bottomPercent: 0 }), 0);
   assert.equal(us.stackBottomPx({ pictureH: 900, bottomPercent: 10, controlsVisible: false, handleTopY: 100, pictureBottomY: 900 }), 90);
-  // 把手上緣在 y=800、畫面底 y=900 → 抬高 100+24 = 124 > 90
   assert.equal(us.stackBottomPx({ pictureH: 900, bottomPercent: 10, controlsVisible: true, pictureBottomY: 900, handleTopY: 800 }), 124);
-  // 設定值本來就比較高 → 用設定值
   assert.equal(us.stackBottomPx({ pictureH: 900, bottomPercent: 40, controlsVisible: true, pictureBottomY: 900, handleTopY: 800 }), 360);
-  // 沒有把手 → 畫面高 30%
   assert.equal(us.stackBottomPx({ pictureH: 900, bottomPercent: 10, controlsVisible: true, pictureBottomY: 900, handleTopY: null }), 270);
   assert.equal(us.stackBottomPx({ pictureH: 900, bottomPercent: 10, controlsVisible: true }), 270);
-  // 把手在畫面上方很遠（異常）→ 最多 80%
   assert.equal(us.stackBottomPx({ pictureH: 900, bottomPercent: 10, controlsVisible: true, pictureBottomY: 900, handleTopY: -500 }), 720);
   assert.equal(us.stackBottomPx({}), 0);
   assert.equal(us.stackBottomPx(null), 0);
@@ -191,7 +185,6 @@ test('cueActiveMsOf：最早開始的那句已經開始多久；沒有句子回 
   assert.equal(us.cueActiveMsOf([], 3000), null);
   assert.equal(us.cueActiveMsOf(null, 3000), null);
   assert.equal(us.cueActiveMsOf([{ begin: 1 }], NaN), null);
-  // 和 nativeCaptionsNext 接起來：在播、句子已開始 1.5 秒、看不到原生字幕 → off
   const ms = us.cueActiveMsOf([{ begin: 1000 }], 2500);
   assert.equal(us.nativeCaptionsNext('on', { nativePresent: false, playing: true, cueActiveMs: ms }), 'off');
   assert.equal(us.nativeCaptionsNext('on', { nativePresent: false, playing: true, cueActiveMs: us.cueActiveMsOf([], 2500) }), 'on');
@@ -200,36 +193,28 @@ test('cueActiveMsOf：最早開始的那句已經開始多久；沒有句子回 
 test('nativeMissingStep：「有台詞卻沒有原生字幕」累計——只有看到節點才歸零；空檔凍結（不歸零也不累計）；跳轉起點不早於 anchor', () => {
   const step = us.nativeMissingStep;
   const cue = (b, e) => ({ begin: b, end: e });
-  // 看到節點 → 歸零（記下這次觀察的位置）
   let s = step({ accMs: 800, atMs: 400 }, { nativePresent: true, tMs: 500, active: [cue(0, 700)], anchorMs: 0 });
   assert.equal(s.accMs, 0);
   assert.equal(s.activeMs, null);
   assert.equal(s.atMs, 500);
-  // 節點在句子中間不見：從最後一次看到節點的位置起算，不是從這句開始
   assert.equal(step(s, { tMs: 650, active: [cue(0, 700)], anchorMs: 0 }).activeMs, 150);
-  // 剛開始：從最早那句的開始時間起算
   s = step(null, { tMs: 500, active: [cue(0, 700)], anchorMs: 0 });
   assert.equal(s.activeMs, 500);
-  // 跨句子交界不歸零；上一句結束到這句開始之間不算
   s = step(s, { tMs: 900, active: [cue(733, 1400)], anchorMs: 0 });
   assert.equal(s.activeMs, 667);
   s = step(s, { tMs: 1300, active: [cue(733, 1400)], anchorMs: 0 });
   assert.equal(s.activeMs, 1067);
   assert.equal(us.nativeCaptionsNext('on', { nativePresent: false, playing: true, cueActiveMs: s.activeMs }), 'off', '一連串短句也判得出來');
   assert.equal(us.nativeCaptionsNext('on', { nativePresent: false, playing: false, cueActiveMs: s.activeMs }), 'on', '暫停中不靠累計判定');
-  // 空檔被觀察到（沒有台詞）→ 凍結：不歸零、不累計、不判定；下一句從它開始的時間接著累計（空檔不算）
   s = step({ accMs: 600, atMs: 5000 }, { tMs: 5500, active: [], anchorMs: 0 });
   assert.equal(s.accMs, 600);
   assert.equal(s.activeMs, null);
   s = step(s, { tMs: 5900, active: [], anchorMs: 0 });
   assert.equal(s.accMs, 600);
   assert.equal(step(s, { tMs: 6500, active: [cue(6000, 7500)], anchorMs: 0 }).activeMs, 1100);
-  // 跳轉／開始播放（prev＝null）：起點不早於 anchor
   assert.equal(step(null, { tMs: 7200, active: [cue(6000, 7500)], anchorMs: 7200 }).activeMs, 0);
   assert.equal(step(null, { tMs: 1300, active: [cue(700, 1400)], anchorMs: 1000 }).activeMs, 300);
-  // 時間倒退（沒有跳轉事件）→ 重算
   assert.equal(step({ accMs: 900, atMs: 5000 }, { tMs: 1300, active: [cue(700, 1400)], anchorMs: 0 }).activeMs, 600);
-  // 不合法的輸入 → 重新開始、不判定
   assert.deepEqual(step({ accMs: 900, atMs: 5000 }, { tMs: NaN, active: [] }), { accMs: 0, atMs: null, seenAtMs: null, activeMs: null, pausedOff: false });
 });
 
@@ -251,23 +236,17 @@ test('nativeMissingStep：暫停中用狀態判定——在目前位置看到過
   const step = us.nativeMissingStep;
   const active = [{ begin: 3000, end: 5000 }];
   const obs = (o) => ({ tMs: 3500, active, anchorMs: 0, paused: true, seeking: false, ...o });
-  // 暫停中看到節點 → 記下位置；節點不見、位置沒變 → pausedOff
   let s = step(null, obs({ nativePresent: true }));
   assert.equal(s.seenAtMs, 3500);
   const off = step(s, obs({ nativePresent: false }));
   assert.equal(off.pausedOff, true);
   assert.equal(us.nativeCaptionsNext('on', { nativePresent: false, playing: false, cueActiveMs: off.activeMs, pausedOff: off.pausedOff }), 'off');
   assert.equal(us.nativeCaptionsNext('off', { nativePresent: true, playing: false, pausedOff: false }), 'on', '再看到節點 → on');
-  // 在播（瀏覽器段在影片結束時也傳 paused=false）→ 不用這條
   assert.equal(step(s, obs({ nativePresent: false, paused: false })).pausedOff, false);
-  // 位置變了 → 不判定
   assert.equal(step(s, obs({ nativePresent: false, tMs: 4200 })).pausedOff, false);
-  // 跳轉中 → 不判定；跳轉中看到的節點不記位置（可能還是舊位置那句）
   assert.equal(step(s, obs({ nativePresent: false, seeking: true })).pausedOff, false);
   assert.equal(step(null, obs({ nativePresent: true, seeking: true })).seenAtMs, null);
-  // 跳到新位置後還沒看到過節點（prev＝null）→ 不判定
   assert.equal(step(null, obs({ nativePresent: false })).pausedOff, false);
-  // 沒有台詞的位置看到的節點不記位置
   assert.equal(step(null, obs({ nativePresent: true, active: [] })).seenAtMs, null);
 });
 
@@ -275,14 +254,11 @@ test('nativeMissingStep：暫停中跳轉後還看到跳轉前留下的節點（
   const step = us.nativeMissingStep;
   const active = [{ begin: 6000, end: 7500 }];
   const obs = (o) => ({ tMs: 6200, active, anchorMs: 6200, paused: true, seeking: false, ...o });
-  // 跳轉完成（prev＝null）時舊位置那句的節點還掛著 → 不記
   let s = step(null, obs({ nativePresent: true, staleNode: true }));
   assert.equal(s.seenAtMs, null);
-  // 播放器先拿掉舊節點、再畫新的：中間沒有節點 → 不判定
   s = step(s, obs({ nativePresent: false }));
   assert.equal(s.pausedOff, false);
   assert.equal(us.nativeCaptionsNext('on', { nativePresent: false, playing: false, cueActiveMs: s.activeMs, pausedOff: s.pausedOff }), 'on');
-  // 新位置那句的節點出現 → 記位置；之後不見（位置沒變）→ pausedOff
   s = step(s, obs({ nativePresent: true, staleNode: false }));
   assert.equal(s.seenAtMs, 6200);
   assert.equal(step(s, obs({ nativePresent: false })).pausedOff, true);
@@ -364,11 +340,9 @@ test('readSubPos：壞值、版本不對、超出範圍、不是有限數字都�
     doc({ [K]: { b: 0.3 } }), doc({ [K]: { x: 0.5 } }), doc({ [K]: { x: '0.5', b: 0.3 } }), doc({ [K]: { x: 0.5, b: '0.3' } }),
     doc({ [K]: { x: null, b: 0.3 } }), doc({ [K]: 'x' }), doc({ [K]: [0.5, 0.3] }), doc({ 'live|other.tv': { x: 0.5, b: 0.3 } })];
   for (const raw of bad) assert.equal(us.readSubPos(raw, K), null, String(raw));
-  // Prime Video（pv|）的範圍不變：x ∈ [0, 1]、b ∈ [-1, 1]
   for (const e of [{ x: 1.01, b: 0.3 }, { x: -0.01, b: 0.3 }, { x: 0.5, b: -1.01 }, { x: 0.5, b: 1.01 }]) assert.equal(us.readSubPos(doc({ [P]: e }), P), null, JSON.stringify(e));
   assert.equal(us.readSubPos({ v: 1, sites: { [K]: { x: NaN, b: 0.3 } } }, K), null, 'NaN');
   assert.equal(us.readSubPos({ v: 1, sites: { [K]: { x: Infinity, b: 0.3 } } }, K), null, 'Infinity');
-  // __proto__：JSON 解析出的自有鍵不讓它生效；繼承來的屬性不算
   const proto = '{"v":1,"sites":{"__proto__":{"x":0.5,"b":0.3},"live|www.twitch.tv":{"x":0.1,"b":0.2}}}';
   assert.equal(us.readSubPos(proto, '__proto__'), null);
   assert.deepEqual(us.readSubPos(proto, K), { x: 0.1, b: 0.2 });
@@ -392,21 +366,17 @@ test('writeSubPos：新增、覆蓋、null 刪除；別的網站保留；壞筆�
   assert.equal(us.readSubPos(raw, A), null, 'null＝刪掉這一筆');
   assert.deepEqual(us.readSubPos(raw, B), { x: 0.2, b: 0.7 });
   assert.deepEqual(Object.keys(JSON.parse(raw).sites), [B]);
-  // 壞掉的舊筆數、不合格式的鍵、__proto__ 順手丟掉
   const messy = JSON.stringify({ v: 1, sites: { [B]: { x: 2, b: 0 }, 'live|ok.tv': { x: 0.3, b: 0.3, at: 'x' }, junk: { x: 0.1, b: 0.1 } } })
     .replace('"junk"', '"__proto__"');
   const cleaned = JSON.parse(us.writeSubPos(messy, A, { x: 0.4, b: 0.4 }, 5));
   assert.deepEqual(Object.keys(cleaned.sites).sort(), ['live|ok.tv', A]);
   assert.equal(cleaned.sites['live|ok.tv'].at, 0, 'at 不是數字當 0');
-  // 版本不對、整份壞掉：當成沒有，換成第 1 版
   assert.deepEqual(JSON.parse(us.writeSubPos('{"v":9,"sites":{"live|a.tv":{"x":0.1,"b":0.1}}}', A, { x: 0.5, b: 0.5 }, 7)),
     { v: 1, sites: { [A]: { x: 0.5, b: 0.5, at: 7 } } });
   assert.deepEqual(JSON.parse(us.writeSubPos('garbage', A, null, 7)), { v: 1, sites: {} });
-  // 不合法的鍵或位置：不寫那一筆
   assert.deepEqual(JSON.parse(us.writeSubPos(undefined, 'bad key', { x: 0.5, b: 0.5 }, 1)).sites, {});
   assert.deepEqual(JSON.parse(us.writeSubPos(undefined, B, { x: 1.5, b: 0.5 }, 1)).sites, {});
   assert.deepEqual(JSON.parse(us.writeSubPos(undefined, A, { x: 101, b: 0.5 }, 1)).sites, {}, '直播：超過 100 是壞值');
-  // 上限 20：第 21 筆丟 at 最舊的
   let many;
   for (let i = 0; i < 21; i++) many = us.writeSubPos(many, `live|s${i}.tv`, { x: 0.5, b: 0.5 }, 100 + (i === 0 ? 50 : i * 10));
   const keys = Object.keys(JSON.parse(many).sites);
@@ -425,11 +395,9 @@ test('subPosClamp：窄框照中心；貼邊推進 4px；框比範圍寬放正�
   assert.deepEqual(us.subPosClamp({ ...live, minBottom: undefined, cx: 500, bottom: -30 }), { cx: 500, bottom: 4 }, '沒有下限：離底 4px');
   assert.deepEqual(us.subPosClamp({ ...live, cx: 500, bottom: 480 }), { cx: 500, bottom: 436 }, '頂邊不超出：500－60－4');
   assert.deepEqual(us.subPosClamp({ ...live, boxH: 480, cx: 500, bottom: 300 }), { cx: 500, bottom: 56 }, '框比範圍高 → 用下限');
-  // Prime Video：字幕層＝畫面（上下黑邊 90px），可停留範圍＝容器（字幕層座標：top -90、bottom 590）
   const pv = { W: 1000, H: 500, area: { left: 0, top: -90, right: 1000, bottom: 590 }, boxW: 300, boxH: 50 };
   assert.deepEqual(us.subPosClamp({ ...pv, cx: 500, bottom: -200 }), { cx: 500, bottom: -86 }, '拖進下方黑邊：底邊可以是負的，但不出容器');
   assert.deepEqual(us.subPosClamp({ ...pv, cx: 500, bottom: 700 }), { cx: 500, bottom: 536 }, '上方黑邊：500＋90－50－4');
-  // 量不到（字幕層或範圍不是正數）→ null
   assert.equal(us.subPosClamp({ W: 0, H: 500, boxW: 10, boxH: 10, cx: 1, bottom: 1 }), null);
   assert.equal(us.subPosClamp({ W: 100, H: NaN, boxW: 10, boxH: 10, cx: 1, bottom: 1 }), null);
   assert.equal(us.subPosClamp(null), null);
@@ -448,7 +416,6 @@ test('subPosRatio／subPosPixels：比例相對可停留範圍；量不到回 nu
   assert.ok(Math.abs(back.cx - 623.5) < 1 && Math.abs(back.bottom - 59.16) < 1);
   assert.equal(us.subPosPixels({ x: 0.5, b: 0.1 }, { W: 0, H: 10 }), null);
   assert.equal(us.subPosPixels(null, f), null);
-  // Prime Video：範圍＝容器（字幕層座標），左右黑邊 200px
   const pv = { W: 1200, H: 900, area: { left: -200, top: 0, right: 1400, bottom: 900 } };
   assert.deepEqual(us.subPosRatio(-200 + 160, 9, pv), { x: 0.1, b: 0.01 });
   assert.deepEqual(us.subPosPixels({ x: 0.1, b: 0.01 }, pv), { cx: -40, bottom: 9 });
@@ -492,7 +459,6 @@ test('live| 鍵的存檔範圍只擋壞值：有限數字、絕對值 ≤ 100 �
   for (const e of [{ x: 101, b: 0 }, { x: 0.5, b: -100.01 }, { x: Infinity, b: 0 }, { x: 0.5, b: NaN }, { x: '0.5', b: 0 }, { x: 0.5, b: null }]) {
     assert.equal(us.readSubPos({ v: 1, sites: { [K]: e } }, K), null, `${String(e.x)} ${String(e.b)}`);
   }
-  // writeSubPos：直播筆數在新範圍內的保留、超出的丟掉；pv 照舊；別的網站保留
   const raw = JSON.stringify({ v: 1, sites: { [K]: { x: -2, b: 1.5, at: 1 }, 'live|m.twitch.tv': { x: 200, b: 0, at: 2 },
     'pv|www.primevideo.com': { x: 1.5, b: 0, at: 3 }, 'pv|www.amazon.com': { x: 0.5, b: -1, at: 4 } } });
   const out = JSON.parse(us.writeSubPos(raw, 'live|www.youtube.com', { x: 0.5, b: -3.25 }, 9));
@@ -519,14 +485,12 @@ test('subPosAnchorRatio／subPosAnchorPixels：比例相對錨點（影片可見
 });
 
 test('subPosClamp（直播不給 minBottom）：框比可停留範圍高 → 底邊貼齊範圍底（離邊 4px）、頂端溢出；比範圍寬 → 水平置中', () => {
-  // 視窗 1200×800，影片在 (100,100)–(740,460)：字幕層座標的範圍 left -100、top -100、right 1100、bottom 700
   const o = { W: 640, H: 360, area: { left: -100, top: -100, right: 1100, bottom: 700 } };
   assert.deepEqual(us.subPosClamp({ ...o, boxW: 300, boxH: 900, cx: 320, bottom: 100 }), { cx: 320, bottom: 360 - 700 + 4 }, '底邊＝範圍底＋4');
   assert.deepEqual(us.subPosClamp({ ...o, boxW: 1300, boxH: 50, cx: 10, bottom: 100 }), { cx: 500, bottom: 100 }, '水平置中（範圍正中）');
 });
 
 test('subPosAvoidBand：框和控制列帶左右、上下都重疊 → 放到較近的一邊；放不進可停留範圍的那邊不用；兩邊都放不進就不移；左右不重疊、已在帶子上方或整個在播放器下方都不動；黑邊時用播放器底', () => {
-  // 影片＝播放器＝640×360，視窗很大：帶子＝播放器底往上 56px（底邊距離 0–56）
   const area = { left: -500, top: -500, right: 1500, bottom: 1500 };
   const base = { W: 640, H: 360, area, boxW: 300, boxH: 60, band: { left: 0, right: 640, bottom: 360 } };
   assert.deepEqual(us.subPosAvoidBand({ ...base, cx: 320, bottom: 40 }), { cx: 320, bottom: 56 }, '離上方近：底邊抬到帶子上緣');
@@ -536,16 +500,12 @@ test('subPosAvoidBand：框和控制列帶左右、上下都重疊 → 放到較
   assert.deepEqual(us.subPosAvoidBand({ ...base, cx: -151, bottom: 10 }), { cx: -151, bottom: 10 }, '在播放器左邊（左右不重疊）');
   assert.deepEqual(us.subPosAvoidBand({ ...base, cx: 791, bottom: 10 }), { cx: 791, bottom: 10 }, '在播放器右邊');
   assert.deepEqual(us.subPosAvoidBand({ ...base, cx: 320, bottom: 10, band: null }), { cx: 320, bottom: 10 }, '沒有帶子（量不到）');
-  // 下方放不進（播放器底貼近視窗底）→ 上方
   const lowArea = { left: -500, top: -500, right: 1500, bottom: 380 };
   assert.deepEqual(us.subPosAvoidBand({ ...base, area: lowArea, cx: 320, bottom: -10 }), { cx: 320, bottom: 56 });
-  // 上方放不進（播放器底貼近視窗頂：視窗只看得到播放器底下 30px 以上的地方）→ 下方
   const topArea = { left: -500, top: 330, right: 1500, bottom: 1500 };
   assert.deepEqual(us.subPosAvoidBand({ ...base, area: topArea, cx: 320, bottom: 40 }), { cx: 320, bottom: -64 });
-  // 兩邊都放不進 → 不移
   const tight = { left: -500, top: 320, right: 1500, bottom: 380 };
   assert.deepEqual(us.subPosAvoidBand({ ...base, area: tight, boxH: 50, cx: 320, bottom: 0 }), { cx: 320, bottom: 0 });
-  // 黑邊：播放器底比影片底低 40px（band.bottom 400）→ 帶子是底邊距離 -40–16
   const bars = { ...base, band: { left: -100, right: 740, bottom: 400 } };
   assert.deepEqual(us.subPosAvoidBand({ ...bars, cx: 320, bottom: 10 }), { cx: 320, bottom: 16 });
   assert.deepEqual(us.subPosAvoidBand({ ...bars, cx: 320, bottom: 20 }), { cx: 320, bottom: 20 }, '影片底上方 20px 已在帶子上方');
@@ -570,11 +530,10 @@ test('subPosPlace：視窗夾限 → 控制列帶避開 → 再夾一次；結�
     const p = us.subPosPlace(o);
     const fits = boxH + 2 * m <= vh && boxW + 2 * m <= vw;
     if (!fits) continue;
-    const top = H - p.bottom - boxH;   // 框頂（字幕層座標，往下為正）
+    const top = H - p.bottom - boxH;
     assert.ok(top >= area.top + m - 1e-6 && H - p.bottom <= area.bottom - m + 1e-6, JSON.stringify({ o, p }));
     assert.ok(p.cx - boxW / 2 >= area.left + m - 1e-6 && p.cx + boxW / 2 <= area.right - m + 1e-6, JSON.stringify({ o, p }));
   }
-  // 4c：播放器底貼近視窗頂（只剩底部 20px 在視窗內），存的位置壓在帶子上 → 留在視窗內
   const o = { W: 640, H: 360, area: { left: -100, top: 340, right: 1100, bottom: 1140 }, boxW: 300, boxH: 60, band: { left: 0, right: 640, bottom: 360 }, cx: 320, bottom: 30 };
   const p = us.subPosPlace(o);
   assert.ok(360 - p.bottom - 60 >= 340 + m - 1e-6, `框頂在視窗內：${JSON.stringify(p)}`);
@@ -621,7 +580,7 @@ test('liveRectVisible：影片完全在視窗外（上、下、左、右）→ f
 
 test('liveVisibleRatio：影片看得到的部分（再和視窗取交集）占錨點面積的比例——全部、一半、不到 1/4、0、視窗外、退化矩形、量不到', () => {
   const V = [1200, 800];
-  const A = { left: 100, top: 100, right: 740, bottom: 460 };   // 640×360
+  const A = { left: 100, top: 100, right: 740, bottom: 460 };
   assert.equal(us.LIVE_MIN_VISIBLE_RATIO, 0.25);
   assert.equal(us.liveVisibleRatio(A, A, ...V), 1, '全部看得到');
   assert.equal(us.liveVisibleRatio({ ...A, top: 280 }, A, ...V), 0.5, '裁切祖先裁掉上半');
@@ -656,7 +615,6 @@ test('性質（包 4）：放在視窗內任何位置（影片上方、左右、
     cases.push({ W, H, area: { left: -L, top: -T, right: vw - L, bottom: vh - T }, boxW: 40 + rnd() * W * 0.9, boxH: 20 + rnd() * 200,
       cx: (rnd() * 2 - 0.5) * vw - L, bottom: H - ((rnd() * 2 - 0.5) * vh - T) });
   }
-  // 小播放器 320×180 在 1920×1080 視窗的正中，放在四個角落
   for (const [x, y] of [[0, 0], [1920, 0], [0, 1080], [1920, 1080]]) {
     cases.push({ W: 320, H: 180, area: { left: -800, top: -450, right: 1120, bottom: 630 }, boxW: 200, boxH: 50, cx: x - 800, bottom: 180 - (y - 450) });
   }

@@ -1,5 +1,4 @@
 'use strict';
-// 直接執行 server.js（系統匣啟動器的用法）：實例檔、標準輸入的 stop 指令、標準輸入結束都走收尾並刪實例檔
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -20,13 +19,11 @@ function start(t, { control = true, prepare } = {}) {
   const runDir = path.join(dir, 'run');
   fs.mkdirSync(dir, { recursive: true });
   const configPath = path.join(dir, 'config.json');
-  // 3a 起通行碼缺了算錯（不自動補發），所以測試的設定檔自己帶一組
   fs.writeFileSync(configPath, JSON.stringify({ token: require('node:crypto').randomBytes(32).toString('hex'), claude: { command: FAKE, argsPrefix: [] } }));
   if (prepare) prepare(runDir);
   const child = spawn(process.execPath, [SERVER], {
     env: {
       ...process.env,
-      // IMT_TEST_MODE=1 是測試總開關：少了它，下面幾個覆寫一個都不會生效（會去動正式的 config.json 與 8787，所以這裡一定要帶）
       IMT_TEST_MODE: '1',
       IMT_RUN_DIR: runDir, IMT_TEST_CONFIG: configPath, IMT_TEST_CACHE: path.join(dir, 'cache'), IMT_TEST_PORT: '0',
       ...(control ? { IMT_TRAY_CONTROL: '1' } : { IMT_TRAY_CONTROL: '' }),
@@ -47,13 +44,10 @@ function start(t, { control = true, prepare } = {}) {
     }
   })();
   const listening = waitFor(/伺服器已啟動：http:\/\/127\.0\.0\.1:(\d+)/, '沒有啟動');
-  // 啟動時的兩輪隔離自檢（各開一個假 claude 子行程）都結束了。關機只等子行程 5 秒，整套測試負載重時
-  // 自檢的子行程可能來不及結束 → 伺服器照設計保留實例檔（下次啟動清），刪檔的斷言就會失敗。所以先等自檢跑完再送 stop。
   const settled = async () => {
     await waitFor(/隔離自檢(通過|不通過)/, '主要隔離自檢沒有結束');
     await waitFor(/預熱池的隔離自檢/, '預熱池的隔離自檢沒有結束');
   };
-  // 帶通行碼查 /api/status（通行碼由伺服器寫回暫存的 config.json）
   const status = async () => {
     const port = /伺服器已啟動：http:\/\/127\.0\.0\.1:(\d+)/.exec(out)[1];
     const { token } = JSON.parse(fs.readFileSync(configPath, 'utf8'));
@@ -99,7 +93,6 @@ test('測試用覆寫（IMT_TEST_CONFIG／CACHE／PORT）：沒有測試總開�
   assert.deepEqual(testOptionsFromEnv({ ...env, IMT_TEST_MODE: 'true' }), {});
   assert.deepEqual(testOptionsFromEnv({ ...env, IMT_TEST_MODE: '1' }), { configPath: 'C:\\t\\config.json', cacheDir: 'C:\\t\\cache', port: 0 });
   assert.deepEqual(testOptionsFromEnv({ IMT_TEST_MODE: '1' }), {});
-  // main() 真的走這個函式（不是另外自己讀環境變數）：main 用 startupPaths，startupPaths 最後疊 testOptionsFromEnv（測試覆寫最優先）
   const src = fs.readFileSync(SERVER, 'utf8');
   assert.equal(src.match(/process\.env\.IMT_TEST_/g), null);
   assert.match(src, /\.\.\.startupPaths\(process\.env\)/);
@@ -116,7 +109,6 @@ test('一般啟動：/api/status 的 instance.ok 是 true', { timeout: 60000 }, 
 });
 
 test('殘留沒清乾淨（這裡用讀不到的實例檔）：伺服器照常啟動，但不建立實例——log 與 /api/status 說明本機模型與語音辨識不會啟動', { timeout: 60000 }, async (t) => {
-  // 拿資料夾當實例檔：讀取失敗（不是「不存在」也不是「內容壞掉」）→ 清理回 ok=false
   const s = start(t, { prepare: (runDir) => fs.mkdirSync(path.join(runDir, 'instance-aaaaaaaaaaaa.json'), { recursive: true }) });
   await s.listening;
   assert.match(s.out(), /上次留下的子行程沒清乾淨（READ_INSTANCE: instance-aaaaaaaaaaaa\.json \w+），這次不啟動本機模型與語音辨識/);

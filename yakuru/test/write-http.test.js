@@ -1,6 +1,4 @@
 'use strict';
-// 寫作輔助的 HTTP 測試：POST /write（只有同步端點、沒有快取、不記翻譯紀錄、write.enabled 關著回 403）。
-// claude 指向假替身；用 FAKE_CLAUDE_HOLD_FILE 控制「還沒寫完」。寫法照 input-http.test.js。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -20,7 +18,7 @@ let root;
 const allServerLogs = [];
 const allTokens = [];
 const allTexts = new Set();
-const allResponses = []; // 這個檔不呼叫 GET /api/settings：任何回應都不該含通行碼（PUT /api/settings 的回應本來就帶通行碼，不收）
+const allResponses = [];
 
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-write-http-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
@@ -58,7 +56,7 @@ async function startServer(t, { env = {}, settings = {}, maxPending } = {}) {
   });
   t.after(() => srv.close());
   await srv.isolationReady;
-  await srv.claudeReady; // 啟動時的登入確認（claude auth status）也結束：子行程計數不受它影響
+  await srv.claudeReady;
   const port = srv.port;
   const s = {
     srv, port, token, logs, cacheDir,
@@ -73,7 +71,6 @@ async function startServer(t, { env = {}, settings = {}, maxPending } = {}) {
   s.webRaw = (body) => s.raw({ method: 'POST', path: '/translate/webpage', headers: s.auth(), body });
   s.put = (body) => s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body, record: false });
   s.status = async () => (await s.req({ path: '/api/status', headers: s.auth() })).json;
-  // 快取資料夾裡的檔案（資料夾不存在＝0 個）
   s.cacheFiles = () => {
     const out = [];
     const walk = (d) => {
@@ -120,7 +117,6 @@ function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body, r
 }
 
 let seq = 0;
-// 每筆用不同的草稿（與參考內容），並記下來檢查 log 不含輸入文字
 function msg(label = '寫作草稿', extra = {}) {
   seq += 1;
   const text = `${label}第${seq}段QZ`;
@@ -160,7 +156,6 @@ test('安全：沒通行碼／錯通行碼／只帶同源標頭／跨站來源 �
     const a = await s.write(msg(), c.headers);
     assert.equal(a.status, c.expect, c.label);
     if (c.code) assert.equal(a.json.error.code, c.code, c.label);
-    // 與輸入框翻譯端點的反應相同
     const b = await s.req({ method: 'POST', path: '/translate/input', headers: c.headers, body: msg() });
     assert.equal(b.status, a.status, `${c.label}：與輸入框端點不同`);
     assert.deepEqual(b.json, a.json, `${c.label}：錯誤內容與輸入框端點不同`);
@@ -173,7 +168,6 @@ test('安全：沒通行碼／錯通行碼／只帶同源標頭／跨站來源 �
   const get = await s.req({ path: PATH, headers: s.auth() });
   assert.equal(get.status, 405);
   assert.equal(get.headers.allow, 'POST');
-  // 沒通過檢查的都沒有啟動 claude：只有最後那筆帶通行碼的寫作請求
   assert.equal(s.launches().length, 1);
   assert.equal(s.launches()[0].task, 'write');
   for (const p of ['/write/submit', '/write/poll', '/translate/write']) {
@@ -186,23 +180,18 @@ test('總開關（修訂 15）：write.enabled 為 false → 403 FEATURE_DISABLE
   const r = await s.write(msg());
   assert.equal(r.status, 403, r.text);
   assert.deepEqual(r.json, { error: { code: 'FEATURE_DISABLED', message: '寫作輔助已在設定裡關閉' } });
-  // 請求內容不合法也是 403（先看開關，不驗內容）
   assert.equal((await s.write({ action: 'nope' })).json.error.code, 'FEATURE_DISABLED');
-  // 沒通行碼仍是 401、內容型別錯仍是 415
   assert.equal((await s.write(msg(), {})).status, 401);
   assert.equal((await s.write(msg(), s.auth({ 'Content-Type': 'text/plain' }))).status, 415);
   assert.equal(s.launches().length, 0, '關著時不呼叫 claude');
   assert.deepEqual((await s.status()).queue, { active: 0, pending: 0, maxConcurrency: 4 });
   assert.equal(s.logs.some((l) => /task=write/.test(l)), false, '不寫 task=write 的 log');
-  // 其他用途不受影響
   assert.equal((await s.req({ method: 'POST', path: '/translate/input', headers: s.auth(), body: msg() })).status, 200);
-  // 設定頁打開後下一筆就能用
   const put = await s.put({ write: { enabled: true } });
   assert.equal(put.status, 200, put.text);
   const ok = await s.write(msg());
   assert.equal(ok.status, 200, ok.text);
   assert.deepEqual(s.launches().map((x) => x.task), ['input', 'write']);
-  // 再關掉：馬上回 403
   assert.equal((await s.put({ write: { enabled: false } })).status, 200);
   assert.equal((await s.write(msg())).status, 403);
   assert.equal(s.launches().length, 2);
@@ -229,7 +218,6 @@ test('成功：200 只回 { text }、沒有 X-Cache；同一段再送照樣呼�
   assert.equal(st.cache.files, 0);
   assert.deepEqual(s.cacheFiles(), [], '快取資料夾 0 個檔案');
   assert.equal(s.srv.history.list().length, 0);
-  // log 有開始與結束那一行（task=write、動作、字數），不含草稿、參考內容與輸出
   const head = `task=write action=compose model=sonnet chars=${m.text.length} refChars=${m.reference.length}`;
   assert.ok(s.logs.some((l) => l.endsWith(`寫作開始 ${head}`)), s.logs.join('\n'));
   assert.ok(s.logs.some((l) => new RegExp(`寫作輔助 ${head} durationMs=\\d+ result=ok retried=false inputTokens=10 outputTokens=5$`).test(l)), s.logs.join('\n'));
@@ -280,7 +268,6 @@ test('預設語言與語氣：省略 → 設定的 write.targetLang／write.tone
   assert.deepEqual(pick(2), ['ja', 'casual']);
   assert.equal((await s.write(msg('草稿', { targetLang: null, tone: null }))).status, 200);
   assert.deepEqual(pick(3), ['en', 'formal']);
-  // 不合法的設定值存不進去
   assert.equal((await s.put({ write: { tone: 'angry' } })).status, 400);
   assert.equal((await s.put({ write: { shortcut: 'Alt+E' } })).status, 400);
 });
@@ -340,7 +327,6 @@ test('驗證：400（缺欄、型別、空白含全形空白、action／targetLa
   const emptyBody = await s.req({ method: 'POST', path: PATH, headers: s.auth({ 'Content-Type': 'application/json' }) });
   assert.equal(emptyBody.status, 400);
   assert.equal(s.launches().length, 0, '不合法的請求不啟動 claude');
-  // 上限本身合法
   const atLimit = await s.write({ action: 'compose', text: 'y'.repeat(4000), reference: 'z'.repeat(6000) });
   assert.equal(atLimit.status, 200, atLimit.text.slice(0, 200));
   assert.equal(atLimit.json.text, `寫:${'y'.repeat(4000)}`);
@@ -383,7 +369,6 @@ test('排隊滿（urgent 一樣被拒）→ 503 QUEUE_FULL 固定訊息', async 
 test('斷線：排隊中的寫作請求用戶端斷線 → job.cancel() 取消，假替身沒被啟動', async (t) => {
   const hold = holdPath();
   const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold }, settings: { concurrency: 1 } });
-  // 一般名額與臨時名額都佔住，第三筆才會排隊
   const a = s.rawWrite(msg());
   const b = s.rawWrite(msg());
   await until(() => s.launches().length === 2, '兩筆執行中');
@@ -407,7 +392,6 @@ test('逾時 → 504 TIMEOUT 固定訊息', async (t) => {
   assert.deepEqual(r.json, { error: { code: 'TIMEOUT', message: '寫作輔助超過時限' } });
 });
 
-// 外流測試：假 claude 把草稿與參考內容放進 stderr／錯誤結果／非 JSON 回覆／非外殼輸出
 const LEAK_MODES = ['leak-stderr', 'leak-result', 'leak-json', 'leak-envelope'];
 const FIXED_502_CODES = new Set(['CLAUDE_EXIT_ERROR', 'CLAUDE_ENVELOPE_ERROR', 'INVALID_MODEL_JSON', 'SCHEMA_MISMATCH']);
 
@@ -426,7 +410,6 @@ for (const mode of LEAK_MODES) {
       assert.ok(!st.text.includes(m), '/api/status 含輸入文字');
       for (const line of s.logs) assert.ok(!line.includes(m), `log 含輸入文字：${line}`);
     }
-    // 測試本身有效：標記真的送到了假 claude，而且跑在外流模式
     const l = s.launches();
     assert.ok(l.length >= 1);
     assert.ok(l.every((x) => x.mode === mode && x.task === 'write'));

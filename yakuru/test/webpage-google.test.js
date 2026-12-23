@@ -153,16 +153,13 @@ test('Google：純文字段落走 html，換行用 <br> 保住、實體解回；
 
 test('Google：摘要行最後面記 ep=（pa／free／pa+free）與 epFallback=（有退回才記）；三處呼叫（主翻譯、簡轉繁、切片重送）共用一份統計；全部命中快取不記 ep=；失敗行也記', async () => {
   const infoLine = (logs) => logs.info.find((l) => /網頁翻譯 task=/.test(l)) || '';
-  // 替身照真的 translator 的寫法累計 opts.stats
   const statsGoogle = (fn) => ({ translateBatch: async (texts, opts) => {
     assert.ok(opts.stats && typeof opts.stats === 'object', '每次呼叫都帶 stats');
     return fn(texts, opts, opts.stats);
   } });
-  // 只走主端點
   let d = makeDeps({ google: statsGoogle((texts, opts, s) => { s.pa += 1; return texts.map((t) => `譯:${t}`); }) });
   await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Hello' }] }, d.deps).promise;
   assert.match(infoLine(d.logs), / result=ok cached=false ep=pa$/);
-  // 主翻譯退回一次＋簡轉繁走主端點：同一份統計
   d = makeDeps({ google: statsGoogle((texts, opts, s) => {
     if (opts.sourceLang === 'zh-CN') { s.pa += 1; return texts.map((t) => t.replace('这', '這')); }
     s.pa += 1; s.free += 1; s.fallbacks += 1;
@@ -170,15 +167,12 @@ test('Google：摘要行最後面記 ep=（pa／free／pa+free）與 epFallback=
   }) });
   await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Hello' }] }, d.deps).promise;
   assert.match(infoLine(d.logs), / hant=1 .*result=ok cached=false ep=pa\+free epFallback=1$/);
-  // 只走免費端點（主端點冷卻中）
   d = makeDeps({ google: statsGoogle((texts, opts, s) => { s.free += 1; return texts.map((t) => `譯:${t}`); }) });
   await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Hello' }] }, d.deps).promise;
   assert.match(infoLine(d.logs), / cached=false ep=free$/);
-  // 全部命中快取：不記 ep=
   await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Hello' }] }, d.deps).promise;
   const cachedLine = d.logs.info.filter((l) => /網頁翻譯 task=/.test(l)).at(-1);
   assert.match(cachedLine, / cached=true$/);
-  // 失敗行
   d = makeDeps({ google: statsGoogle((texts, opts, s) => { s.pa += 1; s.free += 1; s.fallbacks += 1; throw Object.assign(new Error('x'), { code: 'GOOGLE_UNAVAILABLE' }); }) });
   await assert.rejects(translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Hello' }] }, d.deps).promise);
   assert.match(infoLine(d.logs), / result=GOOGLE_UNAVAILABLE ep=pa\+free epFallback=1$/);
@@ -289,15 +283,14 @@ test('Google 簡體轉繁體：第二次的結果要過和第一次同一套檢�
   const { deps, sets, logs } = makeDeps({ google });
   const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Plain' }, { id: 'b', text: 'Other' }, { id: 'c', text: src, units: 2 }] }, deps).promise;
   assert.deepEqual(out.items, [
-    { id: 'a', text: '这是刹车' },                                              // 第二次回空白：留第一次的
-    { id: 'b', text: '這样' },                                                  // 第二次合格：換上去
-    { id: 'c', text: `${M(1, '刹车')}在${M(2, '这里')}`, inline: true },        // 第二次掉了標記：留第一次的（本來合格）
+    { id: 'a', text: '这是刹车' },
+    { id: 'b', text: '這样' },
+    { id: 'c', text: `${M(1, '刹车')}在${M(2, '这里')}`, inline: true },
   ]);
   assert.equal(sets.length, 3, '三段都寫快取（沒有任何一段因為轉換壞掉而退回原文）');
   assert.ok(logs.info.some((l) => / fallback=0 hant=1 hantFail=2 /.test(l)), logs.info.join('\n'));
 });
 
-// Google 的轉換偶爾只轉前半句（真機看過：轉換那一次回來的字串後半仍是簡體、檢查照過）→ 還有簡體而且和送進去的不同就再轉，最多共 3 輪
 const convOnly = (seen) => seen.filter((c) => c.opts.sourceLang === 'zh-CN');
 const infoLine = (logs) => logs.info.find((l) => /網頁翻譯 task=/.test(l)) || '';
 
@@ -319,7 +312,6 @@ test('Google 簡體轉繁體：轉一輪後還有簡體字 → 再轉一輪，�
 });
 
 test('Google 簡體轉繁體：再轉的結果和送進去的一樣就停；每輪都有變也最多共 3 輪；轉完仍有簡體 → log 記 hantLeft、譯文照樣回', async () => {
-  // 第二輪沒變
   let seen = [];
   let google = { translateBatch: async (texts, opts) => {
     seen.push({ texts, opts });
@@ -331,7 +323,6 @@ test('Google 簡體轉繁體：再轉的結果和送進去的一樣就停；每�
   assert.deepEqual(out.items, [{ id: 'a', text: '這是刹车' }]);
   assert.equal(convOnly(seen).length, 2, '第二輪結果沒變就不送第三輪');
   assert.match(infoLine(d.logs), / hant=1 hantAgain=1 hantLeft=1 durationMs=/);
-  // 第一輪就沒變（譯文裡本來就該有的簡體字）：不再送
   seen = [];
   google = { translateBatch: async (texts, opts) => { seen.push({ texts, opts }); return texts.map((t) => (opts.sourceLang === 'zh-CN' ? t : '这是刹车')); } };
   d = makeDeps({ google });
@@ -340,7 +331,6 @@ test('Google 簡體轉繁體：再轉的結果和送進去的一樣就停；每�
   assert.equal(convOnly(seen).length, 1);
   assert.match(infoLine(d.logs), / hant=1 hantLeft=1 durationMs=/);
   assert.deepEqual(d.sets.map((s) => s.v.data.text), ['这是刹车'], '沒轉乾淨的譯文照樣寫快取（這次不改）');
-  // 每輪只轉掉一個字、永遠轉不完：最多共 3 輪
   seen = [];
   const one = { 这: '這', 们: '們', 个: '個', 过: '過', 还: '還' };
   const convertOne = (t) => { const ch = [...t].find((c) => one[c]); return ch ? t.replace(ch, one[ch]) : t; };
@@ -387,7 +377,6 @@ test('Google 簡體轉繁體：再轉那一輪用的是整個轉換剩下的時�
   const conv = convOnly(seen);
   assert.equal(conv.length, 2);
   assert.ok(conv[1].opts.timeoutMs > 0 && conv[1].opts.timeoutMs < conv[0].opts.timeoutMs, `${conv[0].opts.timeoutMs} → ${conv[1].opts.timeoutMs}`);
-  // 關機
   let m = 0;
   const g2 = { translateBatch: async (texts, opts) => {
     if (opts.sourceLang !== 'zh-CN') return texts.map(() => '这是刹车');
@@ -405,7 +394,6 @@ test('Google 簡體轉繁體：再轉那一輪不合格（掉了標記）或那�
   const src = `${M(1, 'brake')} is ${M(2, 'here')}`;
   const first = `${H(1, '刹车')}在${H(2, '这里')}`;
   const half = `${H(1, '煞車')}在${H(2, '这里')}`;
-  // 第二輪掉了標記
   let google = { translateBatch: async (texts, opts) => {
     if (opts.sourceLang !== 'zh-CN') return texts.map(() => first);
     return texts.map((t) => (t === first ? half : '煞車在這裡'));
@@ -415,7 +403,6 @@ test('Google 簡體轉繁體：再轉那一輪不合格（掉了標記）或那�
   assert.deepEqual(out.items, [{ id: 'c', text: `${M(1, '煞車')}在${M(2, '这里')}`, inline: true }]);
   assert.match(infoLine(d.logs), / fallback=0 hant=1 hantAgain=1 hantLeft=1 durationMs=/, '第二輪不合格不算 hantFail（第一輪已經轉成功）');
   assert.equal(d.sets.length, 1);
-  // 第二輪那次呼叫失敗
   let n = 0;
   google = { translateBatch: async (texts, opts) => {
     if (opts.sourceLang !== 'zh-CN') return texts.map(() => '这是刹车');
@@ -452,7 +439,6 @@ test('Google 簡體轉繁體：再轉那一輪進行中取消 → 整個請求 C
 });
 
 test('Google 簡體轉繁體：轉換那一次請求進行中取消／伺服器關機 → 整個請求以 CANCELLED／SHUTTING_DOWN 結束，還沒轉繁體的譯文不寫快取、不記成功（Codex 審 diff）', async () => {
-  // 取消
   let convSignal = null;
   const google = { translateBatch: (texts, opts) => {
     if (opts.sourceLang !== 'zh-CN') return Promise.resolve(texts.map(() => '这是刹车'));
@@ -468,7 +454,6 @@ test('Google 簡體轉繁體：轉換那一次請求進行中取消／伺服器�
   assert.equal(sets.length, 0, '沒轉繁體的譯文不寫快取');
   assert.equal(deps.history.list().length, 0, '取消不記紀錄');
   assert.ok(!logs.warn.some((l) => /簡體轉繁體失敗/.test(l)), '取消不算轉換失敗');
-  // 轉換的回應回來之後才發現已取消（請求沒有被中止）：一樣算取消
   let late = null;
   const g2 = { translateBatch: async (texts, opts) => {
     if (opts.sourceLang !== 'zh-CN') return texts.map(() => '这是刹车');
@@ -479,7 +464,6 @@ test('Google 簡體轉繁體：轉換那一次請求進行中取消／伺服器�
   late = translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Plain' }] }, d2.deps);
   await assert.rejects(late.promise, (e) => e.code === 'CANCELLED');
   assert.equal(d2.sets.length, 0);
-  // 關機
   const g3 = { translateBatch: async (texts, opts) => {
     if (opts.sourceLang === 'zh-CN') throw Object.assign(new Error('x'), { code: 'SHUTTING_DOWN' });
     return texts.map(() => '这是刹车');
@@ -491,7 +475,6 @@ test('Google 簡體轉繁體：轉換那一次請求進行中取消／伺服器�
 });
 
 // 字沒翻、只換了單位順序（plans/imt-lite-google-pa.md 審查紀錄）：主端點對方法簽名這種不翻譯的段落會打亂標籤順序
-//（真機 docs.python.org Data Structures 頁，順序 1,2,4,6,3,5，還併掉了一個逗號）→ 帶 units、inlineOk 合格、字母數字沒變、單位順序被換，才回原文原樣
 const SIG = `${M(1, 'list.')}${M(2, 'remove')}${M(3, '(')}${M(4, 'value')}, ${M(5, '/')}${M(6, ')')}`;
 const SIG_SCRAMBLED_HTML = `${H(1, 'list.remove')} ${H(2, '(')} ${H(4, 'value')} ${H(6, ')')} ${H(3, '(')} ${H(5, '/')}`;
 const SIG_SCRAMBLED = `${M(1, 'list.remove')} ${M(2, '(')} ${M(4, 'value')} ${M(6, ')')} ${M(3, '(')} ${M(5, '/')}`;
@@ -573,7 +556,7 @@ test('Google 沒翻只換單位順序：簡體中文段落（目標 zh-TW）第�
   const seen = [];
   const google = { translateBatch: async (texts, opts) => {
     seen.push({ texts, opts });
-    if (opts.sourceLang === 'zh-CN') return texts.slice();   // 簡轉繁原樣回
+    if (opts.sourceLang === 'zh-CN') return texts.slice();
     return texts.map((t) => (t === toHtml(src) ? scrambled : `譯:${t}`));
   } };
   const { deps, sets, logs } = makeDeps({ google });
@@ -598,9 +581,9 @@ test('Google 沒翻只換單位順序：第一次不合格（掉了標籤）→ 
   const swap = { 1: 2, 2: 1, 3: 4, 4: 3 };
   const pieces = [];
   const google = { translateBatch: async (texts) => texts.map((t) => {
-    if (t === toHtml(src)) return t.replace(/<\/?a[^>]*>/g, '');   // 整段：標籤全掉 → inlineOk 不合格
+    if (t === toHtml(src)) return t.replace(/<\/?a[^>]*>/g, '');
     pieces.push(t);
-    return t.replace(/<a i=(\d+)>/g, (m, k) => `<a i=${swap[k]}>`);   // 每片：字沒翻、只把兩個單位的編號對調
+    return t.replace(/<a i=(\d+)>/g, (m, k) => `<a i=${swap[k]}>`);
   }) };
   const { deps, sets, logs } = makeDeps({ google });
   const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: src, units: 4 }] }, deps).promise;
@@ -661,7 +644,6 @@ test('Google 沒翻只換單位順序（對照，同 HEAD）：有翻譯又換�
     { id: 'a', text: `由${M(2, '鋼')}製成的${M(1, '水壺')}。`, inline: true },
     { id: 'b', text: `${M(1, 'Tokyo')} and${M(2, 'Kyoto')}`, inline: true },
   ]);
-  // 同一批不能同時帶 marks 與 units：marks 另送
   const out2 = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'c', text: marked, marks: 2 }] }, deps).promise;
   assert.deepEqual(out2.items, [{ id: 'c', text: `${M(1, 'red car of')} ${M(2, 'my friend')}` }]);
   assert.equal(sets.length, 3);
@@ -680,7 +662,7 @@ test('Google 沒翻只換單位順序（對照）：快取編輯頁改過的譯�
 
 test('Google 沒翻只換單位順序：只套 Google——Claude、PLaMo 讀到同樣打亂的快取照舊（不換成原文）', async () => {
   const { deps, store } = makeDeps({ models: { webpage: 'haiku' } });
-  deps.ensureIsolation = async () => {};   // 全部命中快取：不會呼叫 Claude
+  deps.ensureIsolation = async () => {};
   store.set(paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: SIG, kind: 'label', units: 6 }), SIG_SCRAMBLED);
   const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: SIG, units: 6, kind: 'label' }] }, deps).promise;
   assert.deepEqual(out.items, [{ id: 'a', text: SIG_SCRAMBLED, inline: true }]);
@@ -692,7 +674,6 @@ test('Google 沒翻只換單位順序：只套 Google——Claude、PLaMo 讀到
 });
 
 // 常見介面短字對照表（plans/imt-lite-ui-words.md）：Google、目標 zh-TW、純文字、kind 是 nav／button／label、整段剛好是表裡的字
-// → 讀快取之前就用表的譯文：不讀快取、不送 Google、不寫快取；摘要行記 ui=N（0 不記），在既有計數之後、durationMs= 之前
 const countGets = (deps) => {
   const gets = [];
   const get = deps.cache.get;
@@ -752,12 +733,10 @@ test('Google 介面字表：混合批次——表（批內重複只算一次）�
   assert.deepEqual(seen, [['World']]);
   assert.deepEqual(d.sets.map((s) => s.v.data.text), ['譯:World'], '表的譯文不寫快取');
   assert.match(infoLine(d.logs), / items=4 hits=1 misses=1 fallback=0 ui=1 durationMs=\d+ result=ok cached=false ep=pa$/);
-  // 同一批有 moved：ui= 接在 moved= 後面
   const m = makeDeps({ google: stats((texts) => texts.map((t) => (t === toHtml(SIG) ? SIG_SCRAMBLED_HTML : `譯:${t}`))) });
   const outM = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: SIG, units: 6, kind: 'label' }, { id: 'b', text: 'Dark', kind: 'button' }] }, m.deps).promise;
   assert.deepEqual(outM.items, [{ id: 'a', text: SIG, inline: true }, { id: 'b', text: '深色' }]);
   assert.match(infoLine(m.logs), / hits=0 misses=1 fallback=0 moved=1 ui=1 durationMs=\d+ result=ok cached=false ep=pa$/);
-  // 失敗行
   const f = makeDeps({ google: { translateBatch: async (texts, opts) => { opts.stats.pa += 1; throw Object.assign(new Error('x'), { code: 'GOOGLE_UNAVAILABLE' }); } } });
   await assert.rejects(translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Auto', kind: 'label' }, { id: 'b', text: 'World' }] }, f.deps).promise, (e) => e.code === 'GOOGLE_UNAVAILABLE');
   assert.match(infoLine(f.logs), / items=2 hits=0 ui=1 durationMs=\d+ result=GOOGLE_UNAVAILABLE ep=pa$/);
@@ -791,7 +770,7 @@ test('Google 介面字表：不套用的情況照舊讀快取、送 Google、寫
 
 test('Google 介面字表：只套 Google——Claude、PLaMo 讀到快取裡的譯文照舊（不換成表的譯文）', async () => {
   const { deps, store, logs } = makeDeps({ models: { webpage: 'haiku' } });
-  deps.ensureIsolation = async () => {};   // 全部命中快取：不會呼叫 Claude
+  deps.ensureIsolation = async () => {};
   store.set(paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: 'Auto', kind: 'label' }), '汽車');
   const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'Auto', kind: 'label' }] }, deps).promise;
   assert.deepEqual(out.items, [{ id: 'a', text: '汽車' }]);
@@ -804,7 +783,6 @@ test('Google 介面字表：只套 Google——Claude、PLaMo 讀到快取裡的
 });
 
 // 單獨短字（plans/imt-lite-short-words.md）：對照表認得頭尾箭頭、限定 kind 的 Run、Bookmarks／Premium；
-// 全大寫 2–10 字母的單字（任何 kind）在查表之後、讀快取之前原樣回傳，摘要行記 caps=N（接在 ui= 後面，0 不記）
 test('Google 全大寫單字：NASA（heading／nav／沒帶 kind）都回原文、不讀快取、不送 Google、不寫快取；摘要行 caps=3', async () => {
   const { deps, sets, calls, logs } = makeDeps();
   const gets = countGets(deps);
@@ -908,7 +886,7 @@ test('Google 箭頭與加字：Run ❯（button）→ 執行 ❯、Premium（nav
 
 test('Google 全大寫單字：只套 Google——Claude、PLaMo 讀到快取裡的 NASA→在 照舊（不換成原文），摘要行沒有 caps=', async () => {
   const { deps, store, logs } = makeDeps({ models: { webpage: 'haiku' } });
-  deps.ensureIsolation = async () => {};   // 全部命中快取：不會呼叫 Claude
+  deps.ensureIsolation = async () => {};
   store.set(paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: 'NASA', kind: 'heading' }), '在');
   const out = await translateWebpage({ targetLang: 'zh-TW', items: [{ id: 'a', text: 'NASA', kind: 'heading' }] }, deps).promise;
   assert.deepEqual(out.items, [{ id: 'a', text: '在' }]);

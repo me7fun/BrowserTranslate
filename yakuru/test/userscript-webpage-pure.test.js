@@ -1,22 +1,19 @@
 'use strict';
 // 第三階段網頁文字翻譯：腳本純邏輯（plans/imt-lite-m3-webpage.md「測試方式」第 5 項）。
-// Node 直接 require 純邏輯段；傳輸層用假的 request 與假計時器驅動（寫法同 userscript-transport.test.js）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const us = require('../userscript/translate.user.js');
 
 const flush = () => new Promise((r) => setImmediate(r));
-const tk = (n) => n.toString(16).padStart(24, '0');   // 合法的號碼牌
+const tk = (n) => n.toString(16).padStart(24, '0');
 const HOUR = 60 * 60 * 1000;
 
-// 追蹤 promise 的結果：state = pending｜resolved｜rejected
 function track(handle) {
   const t = { handle, state: 'pending', value: undefined };
   handle.promise.then((v) => { t.state = 'resolved'; t.value = v; }, (e) => { t.state = 'rejected'; t.value = e; });
   return t;
 }
 
-// 假的 request＋假計時器；transportOpts 給 createTicketTransport 的額外參數（undefined＝不建傳輸層）
 function rig(transportOpts, senderOpts = {}) {
   const reqs = [];
   const timers = new Map();
@@ -47,7 +44,6 @@ const WEB_TRANSPORT = { submitPath: us.WEB_SUBMIT_PATH, pollPath: us.WEB_POLL_PA
 const BODY = (n) => ({ items: [{ id: `p${n}`, text: `Hello ${n}` }], targetLang: 'zh-TW' });
 
 // ---------------------------------------------------------------------------
-// 傳輸層參數化（createTicketTransport）
 // ---------------------------------------------------------------------------
 
 test('常數：網頁端點路徑與結果欄位', () => {
@@ -70,7 +66,6 @@ test('createTicketTransport：自訂 submitPath／pollPath／resultField——�
   assert.equal(a.state, 'resolved');
   assert.deepEqual(a.value, { items: [{ id: 'p1', text: '你好 1' }], cached: false });
 
-  // 交件就完成（200 done）也用 items；X-Cache: HIT → cached
   const b = track(h.transport.send(BODY(2)));
   h.answer(h.last(), { status: 200, json: { status: 'done', items: [{ id: 'p2', text: '你好 2' }] }, xCache: 'HIT' });
   await flush();
@@ -117,7 +112,6 @@ test('createTicketTransport：網頁路徑的交件 404 → unsupported（與字
 });
 
 // ---------------------------------------------------------------------------
-// createWebSender：號碼牌 → 同步 → 舊伺服器
 // ---------------------------------------------------------------------------
 
 test('createWebSender：交件／取件成功 → { items, cached, via: ticket }；promote 轉給傳輸層', async () => {
@@ -126,14 +120,14 @@ test('createWebSender：交件／取件成功 → { items, cached, via: ticket }
   assert.equal(h.last().path, '/translate/webpage/submit');
   assert.equal(h.last().body.urgent, true);
   h.answer(h.last(), { status: 202, json: { status: 'pending', ticket: tk(1) } });
-  assert.equal(h.last().path, '/translate/webpage/poll');   // 取件 #1 在飛
+  assert.equal(h.last().path, '/translate/webpage/poll');
   const b = h.send(BODY(2));
-  b.handle.promote();   // 還在排隊 → 交件時帶 urgent
+  b.handle.promote();
   h.answer(h.last(), { status: 200, json: { results: [{ ticket: tk(1), status: 'pending' }] } });
   assert.equal(h.last().path, '/translate/webpage/submit');
   assert.equal(h.last().body.urgent, true);
   h.answer(h.last(), { status: 202, json: { status: 'pending', ticket: tk(2) } });
-  b.handle.promote();   // 已拿到號碼牌 → 下一筆取件帶 urgent
+  b.handle.promote();
   h.answer(h.last(), { status: 200, json: { results: [{ ticket: tk(1), status: 'pending' }, { ticket: tk(2), status: 'pending' }] } });
   assert.equal(h.last().path, '/translate/webpage/poll');
   assert.deepEqual(h.last().body.urgent, [tk(2)]);
@@ -181,13 +175,12 @@ test('createWebSender：交件 404＋同步也 404 → { kind: outdated }：停�
   assert.equal(us.webStopReasonOf(a.value), 'outdated');
   assert.equal(us.webStopMessageKey(us.webStopReasonOf(a.value)), 'serverOutdated');
   assert.equal(h.reqs.length, 2, '沒有再送任何請求');
-  // 字幕的分類不受影響（字幕從來不會產生這個 kind）
   assert.equal(us.classifyError({ kind: 'outdated' }), 'fail');
   assert.equal(us.stopReasonOf({ kind: 'outdated' }), null);
 });
 
 test('createWebSender：同步端點的其他錯誤與傳輸層同形狀，分類照字幕', async () => {
-  const h = rig(undefined);   // 沒有傳輸層 → 只走同步
+  const h = rig(undefined);
   const a = h.send(BODY(1));
   assert.equal(h.last().path, '/translate/webpage');
   h.answer(h.last(), { status: 503, json: { error: { code: 'QUEUE_FULL', message: 'x' } }, keyHash: 'kh1' });
@@ -234,9 +227,8 @@ test('createWebSender：abort → 立刻以 abort 結束、底層被中止；晚
   a.handle.abort();
   await flush();
   assert.deepEqual(a.value, { kind: 'abort' });
-  a.handle.promote();   // 作廢後不做事、不拋例外
+  a.handle.promote();
 
-  // 同步階段的 abort：底層請求被中止，晚到的 200 不會變成成功
   const h2 = rig(undefined);
   const b = h2.send(BODY(2));
   const r = h2.last();
@@ -246,7 +238,6 @@ test('createWebSender：abort → 立刻以 abort 結束、底層被中止；晚
   await flush();
   assert.deepEqual(b.value, { kind: 'abort' });
 
-  // 交件在飛時 abort，之後交件才回 404：不會退回同步送法
   const n = h.reqs.length;
   h.answer(submit, { status: 404, json: null });
   await flush();
@@ -265,7 +256,6 @@ test('matchWebItems：數量、順序、id 都要對上；text 要是字串', ()
 });
 
 // ---------------------------------------------------------------------------
-// 語言判定與文字過濾
 // ---------------------------------------------------------------------------
 
 test('normalizeWebText：連續空白（換行、全形空白、不換行空白）壓成一個半形空白、去頭尾', () => {
@@ -359,7 +349,6 @@ test('webTextSkipReason：過短、網址、@帳號、純數字／標點／表�
 
 test('webTextSkipReason：純表情符號序列（含 Unicode 歸為字母的 ℹ、變體選擇符、膚色、ZWJ、旗幟、鍵帽）略過；文字＋表情符號照翻', () => {
   const opt = { targetLang: 'zh-TW' };
-  // ℹ（U+2139）在 Unicode 屬於字母類，加上 U+FE0F 後是表情符號
   assert.equal(us.webTextSkipReason('\u2139\uFE0F', {}), 'no-letters', 'ℹ️');
   assert.equal(us.webTextSkipReason('\u2122\uFE0F', opt), 'no-letters', '™️');
   assert.equal(us.webTextSkipReason('\u{1F44D}\u{1F3FD}', opt), 'no-letters', '👍🏽（膚色修飾）');
@@ -373,7 +362,6 @@ test('webTextSkipReason：純表情符號序列（含 Unicode 歸為字母的 �
 });
 
 // ---------------------------------------------------------------------------
-// 分批
 // ---------------------------------------------------------------------------
 
 const P = (id, chars, urgent) => (urgent === undefined ? { id, chars } : { id, chars, urgent });
@@ -400,7 +388,6 @@ test('planWebBatches：合計字元上限（預設 1600）——剛好等於上�
   assert.deepEqual(r2.batches.map((b) => b.ids), [['a'], ['b']]);
   const r4 = us.planWebBatches([P('s', 10), P('big', 3000), P('t', 10)]);
   assert.deepEqual(r4.batches.map((b) => b.ids), [['s'], ['big'], ['t']], '1601～4000 字的單段自己一批');
-  // 指定上限 2500 時同理
   const r3 = us.planWebBatches([P('a', 1000), P('b', 1500), P('c', 1)], { maxChars: 2500 });
   assert.deepEqual(r3.batches.map((b) => b.chars), [2500, 1]);
 });
@@ -411,7 +398,6 @@ test('planWebBatches：單段 2500／2501／4000／4001 字元的邊界（批次
   assert.deepEqual(batches.map((b) => b.ids), [['s'], ['x2500'], ['x2501'], ['y'], ['x4000'], ['z']]);
   assert.deepEqual(batches.map((b) => b.chars), [10, 2500, 2501, 10, 4000, 10]);
   assert.deepEqual(skipped, ['x4001'], '超過 4000 略過並回報');
-  // 2500 本身不超過上限，可以和後面的小段同批（只要合計不超過）；2501–4000 一律自己一批
   const r = us.planWebBatches([P('x2500', 2500), P('t', 0), P('x2501', 2501), P('u', 0)], C);
   assert.deepEqual(r.batches.map((b) => b.ids), [['x2500', 't'], ['x2501'], ['u']]);
 });
@@ -438,7 +424,6 @@ test('planWebBatches：maxItems／maxChars 可調；不合法用預設；沒給 
 });
 
 // ---------------------------------------------------------------------------
-// 連續翻譯清單
 // ---------------------------------------------------------------------------
 
 const A = 'https://example.com';
@@ -475,7 +460,6 @@ test('activeSites：已存在時只延 until、不動 hardUntil；12 小時硬�
   }
   assert.equal(us.activeSitesHas(s, A, 12 * HOUR - 1), true);
   assert.equal(us.activeSitesHas(s, A, 12 * HOUR), false, 'until 還沒到但 hardUntil 到了');
-  // 過期後再加入：是新的一筆（hardUntil 重新算）
   const again = us.activeSitesAdd(s, A, 12 * HOUR);
   assert.deepEqual(again[A], { until: 14 * HOUR, hardUntil: 24 * HOUR });
 });
@@ -500,7 +484,6 @@ test('activeSites：最多 50 筆，超過丟 until 最早的', () => {
   assert.equal(us.activeSitesHas(s, 'https://s0.example', 51), false, '最舊的被丟掉');
   assert.equal(us.activeSitesHas(s, 'https://s1.example', 51), true);
   assert.equal(us.activeSitesHas(s, 'https://s50.example', 51), true);
-  // 存的資料本身超過 50 筆：讀的時候也只留 50 筆
   const big = {};
   for (let i = 0; i < 60; i++) big[`https://b${i}.example`] = { until: 1000 + i, hardUntil: 9999 };
   const parsed = us.parseActiveSites(big);
@@ -528,7 +511,6 @@ test('activeSites：壞資料當成空的；JSON 字串也能讀；壞的筆略�
   assert.deepEqual(us.parseActiveSites(JSON.stringify({ [A]: { until: 5, hardUntil: 6 } })), { [A]: { until: 5, hardUntil: 6 } });
   assert.deepEqual(us.parseActiveSites('{"__proto__":{"until":1,"hardUntil":2}}'), {});
   assert.equal(us.activeSitesHas({ toString: { until: 9, hardUntil: 9 } }, 'toString', 0), false);
-  // origin 或時間不合法：不加入、不拋例外
   assert.deepEqual(us.activeSitesAdd({}, 'null', 0), {});
   assert.deepEqual(us.activeSitesAdd({}, 'file:///C:/x', 0), {});
   assert.deepEqual(us.activeSitesAdd({}, A, NaN), {});
@@ -540,7 +522,6 @@ test('activeSites：壞資料當成空的；JSON 字串也能讀；壞的筆略�
 });
 
 // ---------------------------------------------------------------------------
-// 每頁用量上限
 // ---------------------------------------------------------------------------
 
 test('createPageBudget：累計剛好 100000 不暫停、超過就暫停；再點（resume）重新計數', () => {
@@ -570,7 +551,6 @@ test('createPageBudget：自訂上限；不合法的字元數不計', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 懸浮球位置
 // ---------------------------------------------------------------------------
 
 test('懸浮球：百分比夾在 0–100，不合法用預設 50', () => {
@@ -581,7 +561,6 @@ test('懸浮球：百分比夾在 0–100，不合法用預設 50', () => {
 });
 
 test('懸浮球：ballTopPx 夾在上下各留 8px 的範圍；視窗太矮時貼上緣留邊', () => {
-  // 視窗 800、球 40：可放範圍 8–752
   assert.equal(us.ballTopPx(50, 800, 40), 400);
   assert.equal(us.ballTopPx(0, 800, 40), 8);
   assert.equal(us.ballTopPx(100, 800, 40), 752);
@@ -614,7 +593,6 @@ test('懸浮球：位移超過 5px 才算拖曳，剛好 5px 是點擊', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 設定檢視、設定快照、網站規則
 // ---------------------------------------------------------------------------
 
 const DEFAULT_WEB_VIEW = {
@@ -696,19 +674,17 @@ test('settingsCacheFrom：結果絕對沒有通行碼或像通行碼的欄位（
     schema: 1,
     general: { targetLang: 'en', uiLang: 'ja', displayMode: 'translation', disabledSites: ['a.com'] },
     concurrency: 2,
-    models: { webpage: 'haiku', write: '' },   // 只留網頁模型（懸浮球面板的下拉要顯示目前的值）與寫作模型（寫作面板選 Google 時停用潤飾）；沒設定寫作模型是空字串
+    models: { webpage: 'haiku', write: '' },
     webpage: { ...DEFAULT_WEB_VIEW.webpage, scope: 'all' },
     floatingBall: { ...DEFAULT_WEB_VIEW.floatingBall, side: 'left', hiddenSites: ['b.com'] },
     selection: { enabled: false, trigger: 'hover', blockedSites: ['c.com'], translateSameLang: true },
-    input: { enabled: false, targetLang: 'ja', shortcut: 'Alt+K', blockedSites: ['d.com'], triggerSpaces: false },   // 已退役的鍵固定補 false（給還開著的 0.9.5 分頁）
-    write: null,   // 這份設定沒有 write 區塊（寫作輔助的快照另有測試：userscript-write-pure.test.js）
-    image: null,   // 這份設定沒有 image 區塊（圖片翻譯）
-    live: null,    // 這份設定沒有 live 區塊（直播字幕的快照另有測試：userscript-live.test.js）
+    input: { enabled: false, targetLang: 'ja', shortcut: 'Alt+K', blockedSites: ['d.com'], triggerSpaces: false },
+    write: null,
+    image: null,
+    live: null,
   });
-  // 伺服器沒有 input 區塊（舊伺服器）→ 快照記 null（讀回時當成「不知道」，不補預設）
   const { input: _drop, ...noInput } = s; // eslint-disable-line no-unused-vars
   assert.equal(us.settingsCacheFrom(noInput).input, null);
-  // 結果是可存的純資料（JSON 來回不變），且不和輸入共用陣列
   assert.deepEqual(JSON.parse(json), c);
   c.general.disabledSites.push('z.com');
   assert.deepEqual(s.general.disabledSites, ['a.com']);
@@ -728,7 +704,6 @@ test('settingsCacheView：讀回快照（物件或 JSON 字串）＝ webSettings
   for (const bad of [undefined, null, '', 'not json', 42, [], '[]', { schema: 2, floatingBall: { side: 'left' } }, { floatingBall: { side: 'left' } }]) {
     assert.deepEqual(us.settingsCacheView(bad), DEFAULT_WEB_VIEW, JSON.stringify(bad));
   }
-  // 快照裡個別欄位壞掉：那一欄用預設，其他照用
   const broken = { ...cache, floatingBall: { ...cache.floatingBall, opacity: 'x' } };
   const v = us.settingsCacheView(broken);
   assert.equal(v.floatingBall.opacity, 85);
@@ -746,13 +721,11 @@ test('webSiteDecision：停用網站不掛球也不聽快捷鍵；不顯示懸�
   const off = us.webSettingsView({ floatingBall: { enabled: false } });
   assert.deepEqual(us.webSiteDecision('en.wikipedia.org', off), { active: true, showBall: false, reason: 'ball-off' });
   assert.deepEqual(us.webSiteDecision('en.wikipedia.org', null), { active: true, showBall: true, reason: 'enabled' }, '沒有設定用預設');
-  // 停用優先於不顯示懸浮球
   const both = us.webSettingsView({ general: { disabledSites: ['x.com'] }, floatingBall: { hiddenSites: ['x.com'] } });
   assert.equal(us.webSiteDecision('x.com', both).reason, 'site-disabled');
 });
 
 // ---------------------------------------------------------------------------
-// 提示文字
 // ---------------------------------------------------------------------------
 
 test('MESSAGES：網頁翻譯的新鍵三語都有', () => {
@@ -770,7 +743,6 @@ test('MESSAGES：網頁翻譯的新鍵三語都有', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 其他網站實測的修正（F1、F3、F4(b)）
 // ---------------------------------------------------------------------------
 
 test('isTransparentColor：transparent、第四個值是 0 的 rgba／rgb(… / 0)／hsla 算透明；三個值結尾是 0、半透明、壞輸入不算', () => {
@@ -886,39 +858,29 @@ test('0.9.4 ballPanelPos：球在右 → 面板在球左邊、球在左 → 在�
   const bottom = us.ballPanelPos(ball(752), 'right', 1200, 800, 264, 300);
   assert.equal(bottom.top, 800 - m - 300, '貼底');
   for (const p of [r, l, top, bottom]) assert.ok(inside(p, 1200, 800), JSON.stringify(p));
-  // 可視區太小：寬高被限制（面板內部捲動），仍整塊在畫面內
   const tiny = us.ballPanelPos(ball(100, 'right', 200), 'right', 200, 180, 264, 400);
   assert.deepEqual([tiny.width, tiny.height], [200 - 2 * m, 180 - 2 * m]);
   assert.ok(inside(tiny, 200, 180), JSON.stringify(tiny));
   const tinyL = us.ballPanelPos(ball(100, 'left'), 'left', 200, 180, 264, 400);
   assert.ok(inside(tinyL, 200, 180), JSON.stringify(tinyL));
-  // 怪值不丟例外
   const odd = us.ballPanelPos(null, 'x', NaN, undefined, 264, 300);
   assert.deepEqual(odd, { left: m, top: m, width: 0, height: 0 });
 });
 
 test('0.9.4 webAutoSiteState：「這個網站總是翻譯」開關的五種狀態（全域開著、上層網域涵蓋、在停用網站裡、清單有、清單沒有）＋主機名稱不能用', () => {
   const v = (webpage = {}, general = {}) => us.webSettingsView({ general, webpage });
-  // 全域開著：顯示開、不能按、說明
   assert.deepEqual(us.webAutoSiteState('news.example', v({ autoTranslate: true })), { kind: 'all', on: true, locked: true, note: 'webAutoAll' });
-  // 只被上層網域涵蓋：顯示開、說明直接顯示、可以按（按了不送）
   assert.deepEqual(us.webAutoSiteState('en.wikipedia.org', v({ autoTranslateSites: ['wikipedia.org'] })), { kind: 'parent', on: true, locked: false, note: 'webAutoParent' });
-  // 清單裡有（網址形式、大小寫照正規化比對）
   assert.deepEqual(us.webAutoSiteState('www.example.com', v({ autoTranslateSites: ['https://WWW.example.com/path'] })), { kind: 'on', on: true, locked: false, note: '' });
   assert.deepEqual(us.webAutoSiteState('WWW.Example.com', v({ autoTranslateSites: ['www.example.com'] })).kind, 'on');
-  // 清單裡沒有
   assert.deepEqual(us.webAutoSiteState('www.example.com', v({ autoTranslateSites: ['example.org', 'shop.www.example.com'] })), { kind: 'off', on: false, locked: false, note: '' });
-  // 在停用的網站清單裡：多一行說明（開關照清單）
   assert.deepEqual(us.webAutoSiteState('bank.example', v({ autoTranslateSites: ['bank.example'] }, { disabledSites: ['bank.example'] })),
     { kind: 'on', on: true, locked: false, note: 'webAutoBlocked' });
   assert.deepEqual(us.webAutoSiteState('www.bank.example', v({}, { disabledSites: ['bank.example'] })), { kind: 'off', on: false, locked: false, note: 'webAutoBlocked' });
-  // 全域開著時主機名稱算不出來也照「全域開著」（那一頁照樣會自動翻）
   assert.equal(us.webAutoSiteState('[::1]', v({ autoTranslate: true })).kind, 'all');
-  // 主機名稱算不出來（IPv6、非英文網域）：不能按
   for (const h of ['[::1]', 'bücher.example', '']) {
     assert.deepEqual(us.webAutoSiteState(h, v({ autoTranslateSites: ['x.com'] })), { kind: 'nohost', on: false, locked: true, note: 'webAutoNoHost' }, h);
   }
-  // 自動翻譯的判斷：全域開著，或這個網站在清單裡（上層網域涵蓋子網域，比對同其他網站清單）
   assert.equal(us.webAutoWanted('a.example', { autoTranslate: true, autoTranslateSites: [] }), true);
   assert.equal(us.webAutoWanted('shop.example.com', { autoTranslate: false, autoTranslateSites: ['example.com'] }), true);
   assert.equal(us.webAutoWanted('example.com', { autoTranslate: false, autoTranslateSites: ['shop.example.com'] }), false);
@@ -1000,7 +962,6 @@ test('planWebBatches：marks（一段的標記數）算進每批標記總數—�
   assert.deepEqual(us.planWebBatches([M('a', 10), M('b', 14), M('c', 1)]).batches.map((b) => b.ids), [['a', 'b'], ['c']]);
   assert.deepEqual(us.planWebBatches([M('a', 10), M('b', 15)]).batches.map((b) => b.ids), [['a'], ['b']]);
   assert.deepEqual(us.planWebBatches([M('s', 0), M('big', 30), M('t', 0)]).batches.map((b) => b.ids), [['s'], ['big'], ['t']]);
-  // 不帶標記的段落（marks 0／沒給）不受影響：照段數 8 切
   assert.deepEqual(us.planWebBatches([M('a', 20), ...Array.from({ length: 7 }, (_, i) => M(`p${i}`, 0)), M('z', 0)]).batches.map((b) => b.ids.length), [8, 1]);
   assert.deepEqual(us.planWebBatches([M('a', 3), M('b', 3), M('c', 3)], { maxMarks: 6 }).batches.map((b) => b.ids), [['a', 'b'], ['c']]);
   assert.deepEqual(us.planWebBatches([M('a', 20), M('b', 4)], { maxMarks: 0 }).batches.map((b) => b.ids), [['a', 'b']], 'maxMarks 不合法 → 預設 24');
@@ -1012,7 +973,6 @@ test('planWebBatches：n（一段實際送幾筆，逐節點退路用）算進�
     { id: 'a', chars: 10, n: 8 }, { id: 'b', chars: 10, n: 8 }, { id: 'c', chars: 10, n: 8 }, { id: 'd', chars: 10, n: 30 }, { id: 'e', chars: 10 },
   ], { maxItems: 20 });
   assert.deepEqual(p.batches.map((b) => b.ids), [['a', 'b'], ['c'], ['d'], ['e']]);
-  // 預設每批 8 筆：一段 30 筆（逐節點退路）照樣自己一批送出（伺服器上限 60）
   const d = us.planWebBatches([{ id: 'a', chars: 10, n: 3 }, { id: 'b', chars: 10, n: 30 }, { id: 'c', chars: 10, n: 5 }, { id: 'e', chars: 10, n: 4 }]);
   assert.deepEqual(d.batches.map((b) => b.ids), [['a'], ['b'], ['c'], ['e']]);
   const q = us.planWebBatches([{ id: 'x', chars: 5 }, { id: 'y', chars: 5 }], { maxItems: 2 });
@@ -1020,7 +980,6 @@ test('planWebBatches：n（一段實際送幾筆，逐節點退路用）算進�
 });
 
 // ---------------------------------------------------------------------------
-// 短字串的位置類別（webKindOf）：chain[0]＝包住這段字的最內層元素，之後是祖先
 // ---------------------------------------------------------------------------
 
 const el = (tag, extra = {}) => ({ tag, role: null, cls: null, label: null, link: false, ...extra });
@@ -1029,7 +988,6 @@ test('webKindOf：四種類別各自的判斷（標籤、role、麵包屑的 cla
   assert.equal(us.WEB_KIND_MAX_CHARS, 30);
   assert.equal(us.WEB_KIND_LEVELS, 12);
   const kind = (text, ...chain) => us.webKindOf({ text, chain });
-  // nav：nav／role=navigation／header／footer 裡、麵包屑容器裡、或整段就是連結
   assert.equal(kind('ホーム', el('LI'), el('UL'), el('NAV')), 'nav');
   assert.equal(kind('ホーム', el('DIV'), el('DIV', { role: 'navigation' })), 'nav');
   assert.equal(kind('会社概要', el('P'), el('FOOTER')), 'nav');
@@ -1038,16 +996,12 @@ test('webKindOf：四種類別各自的判斷（標籤、role、麵包屑的 cla
   assert.equal(kind('ホーム', el('LI'), el('DIV', { label: 'Breadcrumb' })), 'nav', 'aria-label 含 breadcrumb（不分大小寫）');
   assert.equal(kind('ホーム', el('A', { link: true }), el('LI'), el('UL'), el('DIV')), 'nav', '整段就是連結');
   assert.equal(kind('ホーム', el('A'), el('LI')), undefined, '沒有 href 的 <a> 不算連結');
-  // button：button／role=button／summary
   assert.equal(kind('カートに入れる', el('SPAN'), el('BUTTON'), el('FORM')), 'button');
   assert.equal(kind('追加', el('DIV', { role: 'Button' })), 'button');
   assert.equal(kind('詳細', el('SUMMARY'), el('DETAILS')), 'button');
-  // label：label／legend／th／dt／caption／option
   for (const tag of ['LABEL', 'LEGEND', 'TH', 'DT', 'CAPTION', 'OPTION']) assert.equal(kind('数量', el(tag), el('DIV')), 'label', tag);
-  // heading：h1–h6／role=heading
   for (const tag of ['H1', 'H2', 'H3', 'H4', 'H5', 'H6']) assert.equal(kind('商品説明', el(tag), el('SECTION')), 'heading', tag);
   assert.equal(kind('商品説明', el('DIV', { role: 'heading' })), 'heading');
-  // 標籤大小寫不拘
   assert.equal(kind('数量', el('label')), 'label');
 });
 
@@ -1067,7 +1021,6 @@ test('webKindOf：優先順序 button > label > heading > nav（看整條鏈，�
 test('webKindOf：一般內文、太長的文字、空白、超過層數上限、輸入不對 → undefined（不帶 kind）', () => {
   assert.equal(us.webKindOf({ text: '本文です', chain: [el('P'), el('ARTICLE'), el('MAIN')] }), undefined, '內文');
   assert.equal(us.webKindOf({ text: '本文です', chain: [] }), undefined);
-  // 30 個字以內才帶（壓過空白後、依字元數算）
   const nav = [el('LI'), el('NAV')];
   assert.equal(us.webKindOf({ text: 'あ'.repeat(30), chain: nav }), 'nav');
   assert.equal(us.webKindOf({ text: 'あ'.repeat(31), chain: nav }), undefined, '31 個字');
@@ -1078,7 +1031,6 @@ test('webKindOf：一般內文、太長的文字、空白、超過層數上限�
   assert.equal(us.webKindShort('   '), false);
   assert.equal(us.webKindShort(undefined), false);
   assert.equal(us.webKindOf({ text: '', chain: [el('BUTTON')] }), undefined);
-  // 只看前 12 層
   const deep = (n) => [...Array.from({ length: n }, () => el('DIV')), el('NAV')];
   assert.equal(us.webKindOf({ text: 'ホーム', chain: deep(11) }), 'nav', '第 12 層');
   assert.equal(us.webKindOf({ text: 'ホーム', chain: deep(12) }), undefined, '第 13 層不看');
@@ -1088,7 +1040,6 @@ test('webKindOf：一般內文、太長的文字、空白、超過層數上限�
 });
 
 // ---------------------------------------------------------------------------
-// 0.15.2 輸入框的提示字（webPlaceholderWanted）：哪些欄位的 placeholder 可以送翻
 // ---------------------------------------------------------------------------
 
 test('webPlaceholderWanted：只收 <input>／<textarea> 的非空提示字；密碼、隱藏與沒有文字框的類型不收（屬性或 .type 任一個是就不收）', () => {
@@ -1123,12 +1074,10 @@ test('webPlaceholderWanted：名稱像敏感欄位（name／id／placeholder／a
 });
 
 // ---------------------------------------------------------------------------
-// 0.15.6：框架（iframe）工作階段的純邏輯
 // ---------------------------------------------------------------------------
 
 test('框架訊息：frameMsg／frameMsgOf 只認四種形狀（A126 多了 frame-toggle）；sid、nonce 是 32 個十六進位字元、序號 1–6', () => {
   const sid = 'ab'.repeat(16);
-  // 每則訊息都帶 v: 1（永遠是 1）與這一版的選配能力 caps；解析結果多一欄 caps（對方宣告的）
   const caps = ['caps', 'toggle'];
   assert.deepEqual(us.FRAME_CAPS, caps);
   assert.deepEqual(us.frameMsg('hello'), { imtLite: 'frame-hello', v: 1, caps });
@@ -1137,7 +1086,6 @@ test('框架訊息：frameMsg／frameMsgOf 只認四種形狀（A126 多了 fram
   assert.deepEqual(us.frameMsgOf(us.frameMsg('hello')), { type: 'hello', caps });
   assert.deepEqual(us.frameMsgOf(us.frameMsg('ping')), { type: 'ping', caps });
   assert.deepEqual(us.frameMsgOf(us.frameMsg('sid', sid, 6)), { type: 'sid', sid, n: 6, caps });
-  // A126：同源大框架裡按 Alt+A → frame-toggle 只帶一次性號碼（nonce），不帶 sid／序號
   assert.deepEqual(us.frameMsg('toggle', sid), { imtLite: 'frame-toggle', v: 1, nonce: sid, caps });
   assert.deepEqual(us.frameMsgOf(us.frameMsg('toggle', sid)), { type: 'toggle', nonce: sid, caps });
   assert.deepEqual(us.frameMsgOf({ imtLite: 'frame-toggle', v: 1, nonce: sid }), { type: 'toggle', nonce: sid, caps: [] });
@@ -1145,7 +1093,6 @@ test('框架訊息：frameMsg／frameMsgOf 只認四種形狀（A126 多了 fram
     assert.equal(us.frameMsgOf({ imtLite: 'frame-toggle', v: 1, nonce }), null, JSON.stringify(nonce));
   }
   assert.equal(us.frameMsgOf({ imtLite: 'frame-toggle', v: 2, nonce: sid }), null);
-  // 基線（舊版送的，不帶 caps）照樣合格；caps 格式不對的當沒帶，不影響握手
   assert.deepEqual(us.frameMsgOf({ imtLite: 'frame-hello', v: 1 }), { type: 'hello', caps: [] });
   assert.deepEqual(us.frameMsgOf({ imtLite: 'frame-sid', v: 1, sid, n: 2 }), { type: 'sid', sid, n: 2, caps: [] });
   for (const junk of ['caps', { 0: 'caps' }, 7, null, [1, null, {}, 'UPPER', 'has space', 'x'.repeat(25), '']]) {
@@ -1154,7 +1101,6 @@ test('框架訊息：frameMsg／frameMsgOf 只認四種形狀（A126 多了 fram
   assert.deepEqual(us.frameCapsOf(['caps', 'ack-1', 'caps', 'x'.repeat(24)]), ['caps', 'ack-1', 'x'.repeat(24)], '不重複');
   assert.equal(us.frameCapsOf(Array.from({ length: 40 }, (_, i) => `c${i}`)).length, 16, '最多 16 項');
   assert.deepEqual([us.frameCapsHas(['caps'], 'caps'), us.frameCapsHas([], 'caps'), us.frameCapsHas(undefined, 'caps'), us.frameCapsHas(['caps'], 'ack')], [true, false, false, false]);
-  // v 不是 1 的一律丟棄（所以新能力不可以靠 v 升號宣告）
   for (const v of [2, '1', undefined, 0]) assert.equal(us.frameMsgOf({ imtLite: 'frame-hello', v, caps }), null);
   for (const bad of [null, undefined, 'frame-hello', 1, [], {}, { imtLite: 'frame-hello' }, { imtLite: 'frame-hello', v: 2 }, { imtLite: 'other', v: 1 },
     us.frameMsg('sid', sid, 0), us.frameMsg('sid', sid, 7), us.frameMsg('sid', sid, 1.5), us.frameMsg('sid', sid.toUpperCase(), 1),
@@ -1188,10 +1134,8 @@ test('A126 同源大框架：frameAreaOk 佔最上層視窗一半以上才算（
   assert.equal(ok(39, 39, 50, 50), false, '再大也要先過 40px 的最小尺寸');
   assert.equal(ok(45, 45, 60, 60), true);
   assert.equal(ok('1200', '800', '1200', '800'), true, '數字字串照數字算');
-  // 沒有工作階段的 sid：格式合格（舊版內層照樣收）、不會是最上層產生的
   assert.equal(us.FRAME_NULL_SID, '0'.repeat(32));
   assert.equal(us.isFrameSid(us.FRAME_NULL_SID), true);
-  // 憑證
   const nonce = 'ab'.repeat(16);
   const topId = 'cd'.repeat(16);
   const T = 1750000000000;
@@ -1202,7 +1146,6 @@ test('A126 同源大框架：frameAreaOk 佔最上層視窗一半以上才算（
     rec({ ts: undefined }), rec({ ts: 'now' }), rec({ ts: null })]) {
     assert.equal(us.parseFrameToggle(bad), null, String(bad));
   }
-  // 過期：只認最上層等憑證的那段時間（交 sid 的重送時間點的最後一個＝請求過期的時間點，不另訂時間）內寫的；未來的時間也不認
   assert.equal(us.FRAME_TOGGLE_FRESH_MS, Math.max(...us.FRAME_SID_RESEND_MS));
   assert.equal(us.FRAME_TOGGLE_FRESH_MS, 4000);
   const p = us.parseFrameToggle(rec());
@@ -1231,7 +1174,6 @@ test('框架工作階段紀錄：parseFrameSession 格式不對回 null；frameS
   assert.equal(live({}, 'https://shop.example', now + 120001), false, '超過 2 分鐘沒更新');
   assert.equal(live({ ts: now + 120001 }), false, '比現在晚太多（時鐘被調過）也不算');
   assert.equal(us.frameSessionLive(null, 'https://shop.example', now), false);
-  // 最上層來源
   assert.equal(us.frameTopOrigin(['https://mid.example', 'https://shop.example'], 'https://shop.example'), 'https://shop.example');
   assert.equal(us.frameTopOrigin(['https://shop.example'], 'https://evil.example'), '', '訊息的來源不是最上層');
   assert.equal(us.frameTopOrigin(undefined, 'https://shop.example'), 'https://shop.example', '沒有 ancestorOrigins 的瀏覽器：用訊息的來源');
@@ -1262,7 +1204,6 @@ test('框架狀態與索引：parseFrameStat 清成空字串＝沒有；frameInd
 });
 
 // ---------------------------------------------------------------------------
-// 0.15.7：圖示字型的連字
 // ---------------------------------------------------------------------------
 
 test('圖示字型：webIconClass 認 material-icons／material-symbols（含變體）；webIconFamily 只看第一個字族；webIconTextShape 只是量樣式前的篩子', () => {
@@ -1340,7 +1281,6 @@ test('webPageTitleOf：控制字元換空白、壓空白、去開頭未讀數（
   for (const v of [undefined, null, 5, {}, []]) assert.equal(us.webPageTitleOf(v), '');
   const long = 'あ'.repeat(250);
   assert.equal(us.webPageTitleOf(long), 'あ'.repeat(200));
-  // 第 200 個 UTF-16 單位是代理對的前半：整個字不要
   const pair = `${'a'.repeat(199)}😀tail`;
   assert.equal(us.webPageTitleOf(pair), 'a'.repeat(199));
   assert.equal(us.webPageTitleOf(`${'a'.repeat(198)}😀tail`), `${'a'.repeat(198)}😀`);
