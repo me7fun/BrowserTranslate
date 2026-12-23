@@ -1722,3 +1722,157 @@ test('小視窗：讀回設定說關掉了 → 面板關、短提示也在小視
   assert.equal(env.clock.timers.size, 0);
   cleanRun(env);
 });
+
+// 焦點不在小視窗裡、但小視窗開著（plans/yakuru-hosts-in-dialogs.md 步驟 3）
+const VIEW = { left: 0, top: 0, right: 1200, bottom: 800, width: 1200, height: 800 };
+const area = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+function paint(env, layers) {
+  env.dom.document.elementsFromPoint = (x, y) => layers.filter((e) => x >= e.rect.left && x < e.rect.right && y >= e.rect.top && y < e.rect.bottom);
+  env.ctx.getComputedStyle = (e) => ({ display: 'block', visibility: 'visible', contentVisibility: 'visible', fontSize: '16px', lineHeight: '24px', position: e.pos || 'static' });
+}
+function modalEnv({ attrs = { role: 'dialog', 'aria-modal': 'true' }, rect = area(300, 200, 600, 400), backdrop = true, wrap = false, tag = 'div', field = 'textarea' } = {}) {
+  const env = makeEnv({ gmStore: known(), page: boxPage(tag, attrs, { field }) });
+  const { dom } = env;
+  dom.box.rect = rect;
+  dom.input.rect = area(rect.left + 5, rect.top + 5, 40, 20);
+  const layers = [dom.input, dom.box];
+  if (backdrop) {
+    dom.back = new dom.El('div');
+    dom.back.rect = VIEW;
+    dom.back.pos = 'fixed';
+    dom.body.appendChild(dom.back);
+    if (wrap) dom.back.appendChild(dom.box);
+    layers.push(dom.back);
+  }
+  const main = dom.body.children[0];
+  main.rect = VIEW;
+  dom.body.rect = VIEW;
+  dom.html.rect = VIEW;
+  env.layers = [...layers, main, dom.body, dom.html];
+  paint(env, env.layers);
+  return env;
+}
+const closedBack = (env, note) => {
+  press(env, env.dom.document.activeElement, ESC);
+  assert.ok(!shown(env), note);
+  atHtml(env, note);
+  cleanRun(env);
+};
+
+test('小視窗：焦點在小視窗的外層容器（MUI 按 Esc 之後）→ 宿主搬進裡面看得見的小視窗，Esc 只關面板', () => {
+  for (const attrs of [{ role: 'dialog', 'aria-modal': 'true' }, { role: 'dialog' }]) {
+    const env = modalEnv({ attrs, wrap: true });
+    env.dom.back.focus();
+    const seen = keys(env);
+    altW(env, env.dom.back);
+    seen.length = 0;
+    assert.ok(shown(env));
+    assert.equal(host(env).parentNode, env.dom.box);
+    assert.equal(env.dom.document.activeElement, host(env));
+    press(env, draft(env), ESC);
+    assert.deepEqual(seen, [], 'Esc 不傳給網站');
+    assert.ok(!shown(env));
+    atHtml(env, '關掉後');
+    cleanRun(env);
+  }
+});
+
+test('小視窗：焦點在 body、html 或沒有焦點 → 搬進看得見的 modal：原生 showModal、aria-modal、蓋住頁面的 role=dialog（中心沒被小視窗佔到也算）', () => {
+  const cases = [
+    ['aria-modal 置中', {}],
+    ['aria-modal 在右上角、有背景', { rect: area(680, 5, 480, 280) }],
+    ['role=dialog 有背景', { attrs: { role: 'dialog' } }],
+    ['role=dialog 被背景包著', { attrs: { role: 'dialog' }, wrap: true }],
+    ['showModal', { tag: 'dialog', attrs: { open: '' }, backdrop: false }],
+  ];
+  for (const [name, o] of cases) {
+    for (const focus of ['body', 'html', 'none']) {
+      const env = modalEnv(o);
+      env.dom.box._modal = o.tag === 'dialog';
+      env.dom.document.activeElement = focus === 'none' ? null : env.dom[focus];
+      altW(env, env.dom.body);
+      assert.ok(shown(env), name);
+      assert.equal(host(env).parentNode, env.dom.box, `${name}／${focus}`);
+      closedBack(env, name);
+    }
+  }
+});
+
+test('小視窗：焦點在 body 或整頁容器時，cookie 橫幅、聊天小工具、看不見的小視窗都不搬', () => {
+  const banner = area(0, 680, 1200, 120);
+  const cases = [
+    ['橫幅 role=dialog', { attrs: { role: 'dialog' }, rect: banner, backdrop: false }],
+    ['橫幅自稱 aria-modal 但沒擋住頁面', { rect: banner, backdrop: false }],
+    ['橫幅 aria-modal=false', { attrs: { role: 'dialog', 'aria-modal': 'false' }, rect: banner, backdrop: false }],
+    ['聊天小工具', { attrs: { role: 'dialog' }, rect: area(800, 400, 360, 380), backdrop: false }],
+    ['置中的非 modal', { attrs: { role: 'dialog' }, backdrop: false }],
+    ['非 modal 的 dialog open', { tag: 'dialog', attrs: { open: '' }, backdrop: false }],
+    ['畫不出來的 modal', { hide: true }],
+  ];
+  for (const [name, o] of cases) {
+    for (const focus of ['body', 'main']) {
+      const env = modalEnv(o);
+      const main = env.dom.body.children[0];
+      if (focus === 'main') main.appendChild(env.dom.box);
+      if (o.hide) { env.dom.box.noBox = true; paint(env, env.layers.filter((e) => e !== env.dom.box && e !== env.dom.input)); }
+      env.dom.document.activeElement = focus === 'main' ? main : env.dom.body;
+      altW(env, env.dom.document.activeElement);
+      assert.ok(shown(env), name);
+      atHtml(env, `${name}／${focus}`);
+      assert.equal(env.pop.calls.length, 0, name);
+      cleanRun(env);
+    }
+  }
+});
+
+test('小視窗：好幾層時搬進最上面那個（疊在上面的、包在裡面的），不看文件順序；上面還蓋著 cookie 橫幅也照樣認得', () => {
+  for (const how of ['later', 'earlier', 'nested', 'banner']) {
+    const env = modalEnv();
+    const { dom } = env;
+    const top = new dom.El('div');
+    top.setAttribute('role', 'dialog');
+    if (how !== 'banner') top.setAttribute('aria-modal', 'true');
+    top.rect = how === 'banner' ? area(900, 600, 290, 190) : area(400, 300, 400, 200);
+    if (how === 'nested') dom.box.appendChild(top);
+    else dom.body.appendChild(top);
+    if (how === 'earlier') { dom.body.removeChild(dom.box); dom.body.appendChild(dom.box); }
+    paint(env, [top, ...env.layers]);
+    dom.document.activeElement = dom.body;
+    altW(env, dom.body);
+    assert.equal(host(env).parentNode, how === 'banner' ? dom.box : top, how);
+    closedBack(env, how);
+  }
+});
+
+test('小視窗：焦點在頁面的欄位（不在小視窗裡）→ 就算有 modal 開著也照舊在最外層', () => {
+  const env = modalEnv();
+  byId(env, 'in').focus();
+  altW(env, byId(env, 'in'));
+  assert.ok(shown(env));
+  atHtml(env, '頁面欄位');
+  cleanRun(env);
+});
+
+test('小視窗：從小視窗裡不能插入的欄位（email）叫出 → Esc、關閉鈕都把焦點還給它，再叫出一樣正常；不在小視窗裡的 email 欄照舊不還', () => {
+  for (const how of ['esc', 'button']) {
+    const env = modalEnv({ field: 'input' });
+    const el = env.dom.input;
+    el.setAttribute('type', 'email');
+    for (let i = 0; i < 2; i++) {
+      el.focus();
+      altW(env, el);
+      assert.equal(host(env).parentNode, env.dom.row);
+      if (how === 'esc') press(env, draft(env), ESC);
+      else click(env, btn(env, 'wrtClose'));
+      assert.ok(!shown(env));
+      assert.equal(env.dom.document.activeElement, el, how);
+    }
+    const page = byId(env, 'email');
+    page.focus();
+    altW(env, page);
+    atHtml(env, '一般頁面');
+    press(env, draft(env), ESC);
+    assert.equal(env.dom.document.activeElement, host(env), '一般頁面：不碰焦點');
+    cleanRun(env);
+  }
+});

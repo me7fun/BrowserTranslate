@@ -6526,6 +6526,8 @@ function elementOf(node) {
 // 網站小視窗裡的宿主：搬進使用者剛操作的元素、放最上層，關掉就搬回 <html>（plans/yakuru-sel-dialog.md A–E、plans/yakuru-hosts-in-dialogs.md）
 const HOME_CHECK_MS = 250;
 const HOME_NO_CHILD_TAGS = new Set(['IMG', 'PICTURE', 'CANVAS', 'VIDEO']);
+const HOME_BOX_SELECTOR = 'dialog[open],[popover],[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
+const HOME_LAYER_MAX_NODES = 300;
 function createDialogHome({ doc, computed, host: hostOf, diag, name, onLost, topLayerOnly }) {
   let hostHome = null;
   let homeBox = null;
@@ -6590,6 +6592,93 @@ function createDialogHome({ doc, computed, host: hostOf, diag, name, onLost, top
       n = n.parentNode;
     }
     return found && found.parent ? found : null;
+  }
+
+  function rootOf(node) {
+    try { return (node && typeof node.getRootNode === 'function' && node.getRootNode()) || doc; } catch (_) { return doc; }
+  }
+
+  function hitAt(root, x, y) {
+    let list = [];
+    try { list = root.elementsFromPoint(x, y) || []; } catch (_) { list = []; }
+    return Array.prototype.find.call(list, (e) => !/^yakuru-/.test(e.id)) || null;
+  }
+
+  function fillsView(el) {
+    const r = el.getBoundingClientRect();
+    return r.left <= 2 && r.top <= 2 && r.right >= window.innerWidth - 20 && r.bottom >= window.innerHeight - 20;
+  }
+
+  function floats(el) {
+    for (let n = el; n && n.nodeType === 1 && n !== doc.body; n = n.parentNode) {
+      const cs = computed(n);
+      if (cs && (cs.position === 'fixed' || cs.position === 'absolute')) return true;
+    }
+    return false;
+  }
+
+  function onlyHolds(layer, box) {
+    const todo = Array.prototype.slice.call(layer.childNodes || []);
+    for (let seen = 0; todo.length; seen++) {
+      if (seen >= HOME_LAYER_MAX_NODES) return false;
+      const n = todo.pop();
+      if (n === box) continue;
+      if (n.nodeType === 3 && String(n.nodeValue || '').trim()) return false;
+      if (n.nodeType !== 1 || /^(STYLE|SCRIPT|TEMPLATE|NOSCRIPT)$/.test(tagOf(n))) continue;
+      if (/^(INPUT|TEXTAREA|SELECT|IMG|VIDEO|IFRAME)$/.test(tagOf(n))) return false;
+      todo.push(...Array.prototype.slice.call(n.childNodes || []));
+    }
+    return true;
+  }
+
+  function blocksPage(box, view) {
+    if (isModal(box)) return true;
+    const claim = attrOfEl(box, 'aria-modal');
+    if (claim === 'false') return false;
+    if (claim === 'true' && view[0].box === box) return true;
+    let back = null;
+    for (const h of view) {
+      if (h.box) continue;
+      if (!h.el || (back && h.el !== back)) return false;
+      back = h.el;
+    }
+    if (!back) return view.every((h) => h.box === box);
+    if (back === doc.body || back === doc.documentElement || !fillsView(back) || !floats(back)) return false;
+    return claim === 'true' || ((view[0].box === box || view.every((h) => !h.box || h.box === box)) && onlyHolds(back, box));
+  }
+
+  function frontBoxIn(scope) {
+    const root = rootOf(scope);
+    const look = (x, y) => { const el = hitAt(root, x, y); return { el, box: el ? boxOf(el) : null }; };
+    let boxes = [];
+    try { boxes = Array.prototype.filter.call((scope || doc).querySelectorAll(HOME_BOX_SELECTOR), (n) => dialogKind(n) && !/^yakuru-/.test(n.id)); } catch (_) { return null; }
+    if (!boxes.length) return null;
+    const [w, h] = [window.innerWidth, window.innerHeight];
+    const view = [[w / 2, h / 2], [8, 8], [w / 2, 8], [w - 24, 8], [8, h / 2], [w - 24, h / 2], [8, h - 8], [w / 2, h - 8], [w - 24, h - 8]].map(([x, y]) => look(x, y));
+    let front = null;
+    for (const box of boxes) {
+      let faded = false;
+      try { faded = typeof box.checkVisibility === 'function' && !box.checkVisibility({ opacityProperty: true, visibilityProperty: true }); } catch (_) { faded = false; }
+      if (faded) continue;
+      const r = box.getBoundingClientRect();
+      const [l, t, rr, b] = [Math.max(r.left, 0), Math.max(r.top, 0), Math.min(r.right, w), Math.min(r.bottom, h)];
+      const over = rr > l && b > t ? [[.5, .5], [.25, .25], [.75, .25], [.25, .75], [.75, .75]].map(([x, y]) => look(l + (rr - l) * x, t + (b - t) * y)) : view;
+      const own = [...over, ...view].filter((k) => k.box === box);
+      if (!own.length || !(blocksPage(box, view) || (scope && onlyHolds(scope, box)))) continue;
+      if (front && over.some((k) => k.box === front.box) && !front.over.some((k) => k.box === box)) continue;
+      front = { box, over, at: (own.find((k) => !fillsView(k.el)) || own[0]).el };
+    }
+    return front;
+  }
+
+  function anchorOf(node) {
+    const el = node && node !== doc.body && node !== doc.documentElement ? node : null;
+    if (el && boxOf(el)) return node;
+    const front = frontBoxIn(el);
+    if (!front) return node;
+    let n = front.at;
+    while (n !== front.box && (/^(IFRAME|OBJECT|EMBED)$/.test(tagOf(n)) || /svg$/.test(String(n.namespaceURI || '')))) n = n.parentNode;
+    return n;
   }
 
   function popoverOpen() {
@@ -6714,7 +6803,7 @@ function createDialogHome({ doc, computed, host: hostOf, diag, name, onLost, top
 
   function holds(node) { return hostHome !== null && boxOf(node) === homeBox; }
 
-  return { boxOf, holds, isLive, homeFor, back: homeBack, evicted: homeEvicted, inside: () => hostHome !== null, focused, keepClickInside };
+  return { boxOf, holds, isLive, anchorOf, actsOnClick, rootOf, homeFor, back: homeBack, evicted: homeEvicted, inside: () => hostHome !== null, focused, keepClickInside };
 }
 
 // 框架裡（plans/imt-lite-web-embedded.md 第 4 項）：平常只向最上層打一聲招呼、聽它的回覆，其他什麼都不做
@@ -11816,6 +11905,8 @@ const IMG_SLOW_STEP_MS = 5000;
 const IMG_PARTIAL_MS = 3500;
 const IMG_OCC_STEP_PX = 32;
 const IMG_OCC_MAX_POINTS = 430;
+const IMG_SPOT_MS = 250;
+const IMG_SPOTS = 4;
 
 const IMG_CSS = [
   '.btn{position:fixed;z-index:2;box-sizing:border-box;width:26px;height:26px;border-radius:50%;background:#7c3aed;color:#fff;display:flex;'
@@ -11899,6 +11990,7 @@ function startImage(diag, loaderHost) {
   let blindAsk = null;
   let tipFn = null;
   const home = createDialogHome({ doc, computed, host: () => host, diag, name: 'img', topLayerOnly: true });
+  const spotOfBox = new WeakMap();
 
   function pageKey() { return location.pathname + location.search; }
   function uiLang() { return pickUiLang(view.uiLang || readStored('uiLang', ''), navigatorLang()); }
@@ -11983,7 +12075,10 @@ function startImage(diag, loaderHost) {
     const cur = hovered ? ents.get(hovered) : null;
     const needs = (e) => e === cur || e === onBtn || e.phase === 'loading' || !!e.st || !!e.ov;
     if (!home.isLive() || ![...ents.values()].some((e) => needs(e) && home.holds(e.img))) home.back();
-    if (cur && !home.holds(cur.img) && home.boxOf(cur.img)) home.homeFor(cur.img);
+    if (cur && !home.holds(cur.img) && home.boxOf(cur.img)) {
+      home.homeFor(cur.img);
+      if (home.inside()) place(cur);
+    }
   }
 
   function mk(tag, cls) {
@@ -12256,10 +12351,11 @@ function startImage(diag, loaderHost) {
     const vh = finiteOr(win.innerHeight, 0);
     const { left: l, top: t, right: rr, bottom: bb } = clipBoxOf(sib || img, box, sib ? computed(sib) : cs);
     const vis = rr > l && bb > t && rr > 0 && bb > 0 && l < vw && t < vh;
-    const bl = Math.min(rr, vw) - 32;
-    const bt = Math.max(t, 0) + 6;
-    const under = home.inside() && !home.holds(img);
-    show(ent.btn, vis && (!under || hovered === img) && (ent.phase === 'loading' || hovered === img || !!ent.st));
+    const within = home.holds(img);
+    const under = home.inside() && !within;
+    const on = vis && (!under || hovered === img) && (ent.phase === 'loading' || hovered === img || !!ent.st);
+    const [bl, bt] = spotAt(within && on ? freeSpot(ent, l, t, rr, bb, vw, vh) : 0, l, t, rr, bb, vw, vh);
+    show(ent.btn, on);
     px(ent.btn, 'left', bl);
     px(ent.btn, 'top', bt);
     if (ent.st) {
@@ -12268,6 +12364,44 @@ function startImage(diag, loaderHost) {
       px(ent.st, 'top', (Math.max(t, 0) + Math.min(bb, vh)) / 2);
     }
     if (ent.ov) placeOverlay(ent, cs, sib ? null : box, { left: l, top: t, right: rr, bottom: bb }, vis && !under, vw, vh);
+  }
+
+  function spotAt(i, l, t, rr, bb, vw, vh) {
+    return [i < 2 ? Math.min(rr, vw) - 32 : Math.max(l, 0) + 6, i % 2 ? Math.min(bb, vh) - 32 : Math.max(t, 0) + 6];
+  }
+
+  // 燈箱裡「譯」蓋得過網站的工具列：這個角被可點的東西擋住才換，換過就不搬回（plans/yakuru-hosts-in-dialogs.md 步驟 4）
+  function freeSpot(ent, l, t, rr, bb, vw, vh) {
+    const box = home.boxOf(ent.img);
+    const at = [l, t, rr, bb, vw, vh].map(Math.round).join(',');
+    const now = performance.now();
+    const s = ent.spot || (ent.spot = { i: spotOfBox.get(box) || 0, bad: new Set(), at, seen: at, when: -Infinity });
+    const still = s.seen === at;
+    s.seen = at;
+    if (onBtn === ent || !still || now - s.when < IMG_SPOT_MS) return s.i;
+    s.when = now;
+    if (s.at !== at) s.bad.clear();
+    s.at = at;
+    while (s.bad.size < IMG_SPOTS && spotBlocked(ent.img, spotAt(s.i, l, t, rr, bb, vw, vh))) {
+      s.bad.add(s.i);
+      s.i = [0, 1, 2, 3].find((i) => !s.bad.has(i)) || 0;
+    }
+    spotOfBox.set(box, s.i);
+    return s.i;
+  }
+
+  function spotBlocked(img, [x, y]) {
+    const root = home.rootOf(img);
+    return [[13, 13], [2, 2], [24, 2], [2, 24], [24, 24]].some(([dx, dy]) => {
+      let list = [];
+      try { list = root.elementsFromPoint(x + dx, y + dy) || []; } catch (_) { list = []; }
+      for (const el of list) {
+        if (/^yakuru-/.test(el.id)) continue;
+        if (el === img || el.contains(img)) return false;
+        for (let n = el; n && n.nodeType === 1 && !n.contains(img); n = n.parentNode) if (home.actsOnClick(n)) return true;
+      }
+      return false;
+    });
   }
 
   function clipBoxOf(el, box, cs) {
@@ -14809,6 +14943,7 @@ function startWrite(diag, loaderHost, field) {
   let statusErr = false;
   let hostReadds = 0;
   let anchor = null;
+  let backTo = null;
   let escHeld = false;
   const home = createDialogHome({ doc, computed, host: () => host, diag, name: 'wrt', onLost: g(onHomeLost, 'wrt-home') });
 
@@ -15143,7 +15278,9 @@ function startWrite(diag, loaderHost, field) {
   function openPanel(ctx, shortcut, v, fresh) {
     if (!ensureHost()) return;
     hideToast();
-    anchor = ctx.target ? ctx.target.el : activeDeep();
+    const from = ctx.target ? ctx.target.el : activeDeep();
+    backTo = ctx.target || (inAnyField(from) && home.boxOf(from)) ? from : null;
+    anchor = home.anchorOf(from);
     home.homeFor(anchor);
     open = true;
     const my = ++openSeq;
@@ -15196,7 +15333,8 @@ function startWrite(diag, loaderHost, field) {
     abortReq(b);
     latest = null;
     settingsState = 'idle';
-    const tg = target;
+    const el = backTo;
+    backTo = null;
     target = null;
     if (panelEl) {
       panelEl.className = 'panel';
@@ -15206,10 +15344,10 @@ function startWrite(diag, loaderHost, field) {
       resSec.hidden = true;
     }
     setStatus('', false);
-    const refocus = !!(restore && hadFocus && tg && tg.el.isConnected !== false);
+    const refocus = !!(restore && hadFocus && el && el.isConnected !== false);
     diag('wrt-close', { why, refocus });
     if (refocus) {
-      try { tg.el.focus({ preventScroll: true }); } catch (_) { }
+      try { el.focus({ preventScroll: true }); } catch (_) { }
     }
     anchor = null;
     home.back();

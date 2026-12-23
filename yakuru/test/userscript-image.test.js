@@ -7782,3 +7782,121 @@ test('燈箱＋分享分頁：要求分享的那一刻先搬回（呼叫 getDisp
   assert.equal(host(env).parentNode, slide, '分享結束後');
   noErr(env);
 });
+
+// 燈箱裡「譯」避開網站的控制項（plans/yakuru-hosts-in-dialogs.md 步驟 4）
+function toolbar(env, slide, { tag = 'button', rect = rectAt(460, 100, 60, 46), css = {} } = {}) {
+  const el = env.dom.document.createElement(tag);
+  el.rect = rect;
+  el.css = css;
+  slide.appendChild(el);
+  return el;
+}
+function layered(env, els) {
+  const calls = [];
+  env.at = (x, y) => {
+    calls.push([x, y]);
+    return els().filter((e) => x >= e.rect.left && x < e.rect.right && y >= e.rect.top && y < e.rect.bottom);
+  };
+  return calls;
+}
+const spot = (env) => ['left', 'top'].map((k) => parseFloat(btn(env).style.getPropertyValue(k)));
+const later = (env, ms = 1000) => { env.t += ms; frame(env); frame(env); };
+const TR = [468, 106];
+const BR = [468, 368];
+const TL = [106, 106];
+const BL = [106, 368];
+
+test('燈箱避讓：預設角被可點的控制項擋住 → 換下一個沒被擋的角；四角都擋 → 原位；圖的外層可點、不可點的裝飾不算擋', () => {
+  const at = (l, t) => rectAt(l - 5, t - 5, 60, 46);
+  const cases = [
+    ['右上', [{ rect: at(...TR) }], BR],
+    ['右上＋右下', [{ rect: at(...TR) }, { rect: at(...BR), tag: 'div', css: { cursor: 'pointer' } }], TL],
+    ['只剩左下', [{ rect: at(...TR) }, { rect: at(...BR) }, { rect: at(...TL) }], BL],
+    ['四角', [TR, BR, TL, BL].map((p) => ({ rect: at(...p) })), TR],
+    ['只壓到一點點', [{ rect: rectAt(490, 90, 40, 20) }], BR],
+    ['不可點的裝飾', [{ rect: at(...TR), tag: 'div' }], TR],
+    ['沒有控制項', [], TR],
+  ];
+  for (const [name, bars, want] of cases) {
+    const env = makeEnv({ gmStore: paired(), fakeNow: true });
+    const { box, slide } = lightbox(env);
+    slide.css = { cursor: 'pointer' };
+    slide.rect = box.rect = rectAt(0, 0, 1200, 800);
+    const img = addImg(env, { parent: slide });
+    const els = bars.map((b) => toolbar(env, slide, b));
+    layered(env, () => [host(env), ...els, img, slide, box].filter(Boolean));
+    hover(env, img);
+    assert.deepEqual(spot(env), want, `${name}：第一次出現就在對的位置`);
+    for (let i = 0; i < 5; i++) { later(env); assert.deepEqual(spot(env), want, name); }
+    noErr(env);
+  }
+});
+
+test('燈箱避讓：控制項裡面的圖示、縮圖也算；圖本身被連結包著不算', () => {
+  const env = makeEnv({ gmStore: paired(), fakeNow: true });
+  const { slide } = lightbox(env);
+  const link = env.dom.document.createElement('a');
+  link.setAttribute('href', '/x');
+  slide.appendChild(link);
+  const img = addImg(env, { parent: link });
+  const bar = toolbar(env, slide);
+  const icon = env.dom.document.createElement('img');
+  icon.rect = bar.rect;
+  bar.appendChild(icon);
+  let on = [img, link];
+  layered(env, () => on);
+  hover(env, img);
+  assert.deepEqual(spot(env), TR);
+  on = [icon, bar, img, link];
+  later(env);
+  assert.deepEqual(spot(env), BR);
+  noErr(env);
+});
+
+test('燈箱避讓：工具列淡出再出現、換下一張 → 位置不來回跳；游標在按鈕上時不搬走；滑鼠一直動也不一直做命中測試', () => {
+  const env = makeEnv({ gmStore: paired(), fakeNow: true });
+  const { slide } = lightbox(env);
+  const img = addImg(env, { parent: slide });
+  const bar = toolbar(env, slide);
+  let on = [img];
+  const calls = layered(env, () => on);
+  hover(env, img);
+  assert.deepEqual(spot(env), TR, '工具列還沒出現');
+  on = [bar, img];
+  dispatch(env, btn(env), 'pointerenter');
+  later(env);
+  assert.deepEqual(spot(env), TR, '游標在按鈕上');
+  dispatch(env, btn(env), 'pointerleave');
+  later(env);
+  assert.deepEqual(spot(env), BR);
+  for (let i = 0; i < 4; i++) {
+    on = i % 2 ? [bar, img] : [img];
+    later(env);
+    assert.deepEqual(spot(env), BR, '淡出、再出現');
+  }
+  calls.length = 0;
+  for (let i = 0; i < 100; i++) { env.t += 5; hover(env, img); }
+  assert.ok(calls.length <= 15, `半秒 100 次移動：${calls.length} 次命中`);
+  const next = addImg(env, { url: 'https://upload.example.org/next.jpg', parent: slide });
+  on = [bar, next];
+  hover(env, next);
+  assert.deepEqual(spot(env), BR, '下一張一開始就在同一角');
+  later(env);
+  assert.deepEqual(spot(env), BR);
+  noErr(env);
+});
+
+test('燈箱避讓：沒搬家時（一般頁面、role=dialog）位置照舊、不做命中測試', () => {
+  for (const role of [false, true]) {
+    const env = makeEnv({ gmStore: paired(), fakeNow: true });
+    const parent = role ? lightbox(env, { tag: 'div', attrs: { role: 'dialog' }, modal: false }).slide : env.dom.body;
+    const img = addImg(env, { parent });
+    const bar = toolbar(env, parent);
+    const calls = layered(env, () => [bar, img]);
+    hover(env, img);
+    for (let i = 0; i < 4; i++) later(env);
+    assert.deepEqual(spot(env), TR);
+    assert.equal(calls.length, 0);
+    noErr(env);
+  }
+});
