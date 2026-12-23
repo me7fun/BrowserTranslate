@@ -338,7 +338,7 @@ test('會依所選模型而不同的說明不指名 Claude，但仍寫明送給�
 test('開始使用第 4 步：短，寫出沒有 Claude 可改用 GPT、Gemini、Google 翻譯，Google 的寫作只能翻譯，圖片只能用 Claude', () => {
   const max = { 'zh-TW': 130, en: 360, ja: 180 };
   const image = { 'zh-TW': /圖片翻譯只能用 Claude/, en: /Image translation only works with Claude/, ja: /画像翻訳は Claude だけ/ };
-  const write = { 'zh-TW': /寫作輔助用 Google 只能翻譯/, en: /with Google, the writing assistant can only translate/, ja: /Google の文章作成アシストは翻訳のみ/ };
+  const write = { 'zh-TW': /寫作輔助用 Google 只能翻譯/, en: /with Google, the writing assistant can only translate/, ja: /文章作成アシストは Google では翻訳のみ/ };
   for (const lang of Object.keys(max)) {
     const s = I18N[lang]['gs.s4Desc'];
     for (const w of ['Claude Code', 'GPT', 'Gemini', 'Google', 'NVIDIA']) assert.ok(s.includes(w), `${lang} 缺 ${w}`);
