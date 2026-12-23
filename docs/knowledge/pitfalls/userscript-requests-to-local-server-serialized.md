@@ -15,7 +15,7 @@ sources:
 ## 規則
 
 1. **預設會排隊**：腳本「同時」送出 N 筆 `GM_xmlhttpRequest`（含 Promise 版 `GM.xmlHttpRequest`）時，一次只有一筆真的到達伺服器，其餘在瀏覽器端依交出順序排隊。腳本的「同時在飛幾筆」不等於伺服器同時處理幾筆。
-2. **解法**：Tampermonkey 5.3.2 以上，每筆請求帶 `redirect: 'manual'`，**而且每筆的網址都不同**（例如加一個不重複的查詢參數，伺服器只看路徑），請求才會真的並行。兩個條件缺一不可：只帶 `redirect: 'manual'` 但網址完全相同，照樣排隊。
+2. **解法**：Tampermonkey 5.3.2 以上，每筆請求帶 `redirect: 'manual'`，**而且每筆的網址都不同**（例如加一個不重複的查詢參數，伺服器只看路徑），請求才會真的並行。兩個條件缺一不可：只帶 `redirect: 'manual'` 但網址完全相同，照樣排隊。腳本裡不准繞過共用的送出函式直接呼叫 `GM_xmlhttpRequest`，由測試 `code-rules.test.js` 負責。
 3. 帶了 `redirect: 'manual'` 之後，Tampermonkey 不會自己跟隨轉址；收到 3xx 要自己處理。送往不會轉址的本機伺服器時，當成一般非 2xx 回應即可。
 4. 不能用解法的環境（舊版 Tampermonkey、其他腳本管理器），沿用退路：
    - 想讓某一筆先到，要把比它早交出去的請求取消（`abort()`）；只重排「還沒送」的清單沒有用。

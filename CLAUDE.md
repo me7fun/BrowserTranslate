@@ -15,13 +15,10 @@
 
 ## 長期規則（使用者指定）
 - 只用繁體中文回覆，不要中途換成英文。
-- 主資料夾（`C:\Work\SideProject\BrowserTranslate`）只允許 `git pull --ff-only` 跟上 origin/main；commit、merge、checkout、reset 等其他 git 寫入都在 `.claude/worktrees/` 的 worktree 裡做。
-- 不准結束 8787 伺服器與它的子行程；其他 node 行程要先列出命令列給我確認。
-- 每隻 agent 都寫明模型與思考量。
-- commit 訊息不加署名行。
-- 開 GitHub Release、打 tag 前要先得到使用者同意。
+- 主資料夾只准 `git pull --ff-only`，其他 git 寫入都在 `.claude/worktrees/` 的 worktree 裡做（hook 會擋）。
+- 不准結束 8787 伺服器與它的子行程（hook 會擋）；其他 node 行程要先列出命令列給我確認。
+- 開 GitHub Release、打 tag 前要先得到使用者同意（hook 會跳確認）。
 - 回覆結尾附一行 wiki 評估（這輪有沒有該進知識庫的、為什麼）。
-- 要使用者決定的事一定列進報告的「待決策」，不能只寫在摘要或提案裡。
 
 <!-- wiki-plugin:start -->
 ## 知识体系入口（常驻；规则细节在手册，不在本档）

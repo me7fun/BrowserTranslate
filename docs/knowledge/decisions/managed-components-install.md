@@ -24,7 +24,7 @@ sources:
 
 ## 操作上定下的規則
 
-- **pip 一律加 `--no-cache-dir`**：實測不加會在 `%LOCALAPPDATA%\pip\Cache` 留下 1.48 GB。
+- **pip 的 `--no-cache-dir`**（由測試 `components.test.js` 負責）：不加會在使用者的 `%LOCALAPPDATA%\pip\Cache` 留下 1.48 GB。
 - **暫存與備份用專用名稱**（`.imt-new-<tag>`、`.imt-old-<tag>`），引擎只動紀錄裡記下的檔與資料夾；既有資料夾沒有紀錄、又不是空的，一律拒絕安裝（`TARGET_EXISTS`），不覆蓋。
 - **暖機放在提交之後**（原因與做法見 [gpu-binary-first-run-compile-cache](../pitfalls/gpu-binary-first-run-compile-cache.md)）。
 - **下載只走清單裡的網址**，限 https，轉址後的主機也要在寫死的允許清單內；雜湊或大小不符就丟掉。

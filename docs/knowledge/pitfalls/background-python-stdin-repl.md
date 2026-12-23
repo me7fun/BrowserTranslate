@@ -1,7 +1,7 @@
 ---
 type: Pitfall
 title: 背景執行的指令不要用 heredoc 把程式餵給 python：寫壞會卡在互動模式、輸出檔無限長大
-description: 在 Windows 的 Git Bash 裡，heredoc 寫壞或指令串多出一個空的 python - 時，Python 會進入互動模式；背景執行沒有主控台，互動模式每次讀輸入都報錯又重試，永遠不結束、輸出檔每小時長約 5 GB、還佔一個 CPU 核心。程式先寫成檔再執行，派工指令裡明寫。
+description: 在 Windows 的 Git Bash 裡，heredoc 寫壞或指令串多出一個空的 python - 時，Python 會進入互動模式；背景執行沒有主控台，互動模式每次讀輸入都報錯又重試，永遠不結束、輸出檔每小時長約 5 GB、還佔一個 CPU 核心。程式先寫成檔再執行。
 tags: [windows, git-bash, python, background-task, agent, heredoc, repl, stdin]
 status: stable
 sources:
@@ -14,9 +14,7 @@ sources:
 
 ## 規則
 
-1. **要跑的程式先寫成檔，再用 `python <檔>` 執行。** 不要用 heredoc 從標準輸入餵給直譯器（`python - <<EOF … EOF`）。
-2. **不要執行不帶腳本、不帶 `-c` 的直譯器**（單獨一個 `python` 或 `python -`）。一行就能寫完的可以用 `python -c "…"`，它跑完就結束、不進互動模式。
-3. **派工給 agent 的指令裡明寫這一條。** agent 很常為了「跑一小段檢查」順手寫 heredoc，它自己不會想到背景沒有主控台。
+要跑的程式先寫成檔，再用 `python <檔>` 執行；一行寫得完的用 `python -c "…"`。Claude 背景執行的指令由 hook `guard-commands.js` 負責擋；hook 不管前景執行，也看不到腳本檔裡面的指令，那些照這條做。
 
 ## 現象
 
