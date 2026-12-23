@@ -20,7 +20,7 @@
 - [tampermonkey-sandbox-not-isolated](/pitfalls/tampermonkey-sandbox-not-isolated.md) — Tampermonkey 的 @sandbox 設定不保證把腳本和網頁隔開：在 Edge 上實測沒隔開，設計時當成同一個環境，並用三個指標實測
 - [tests-that-always-skip-a-step-never-run-it](/pitfalls/tests-that-always-skip-a-step-never-run-it.md) — 所有測試都帶同一個跳過參數（不啟動、不連網、不寫系統設定）時，被跳過的那段程式從沒執行過：拆成判斷與動作，動作換成替身實際跑一次，替身要和真的對象一樣會拒絕
 - [userscript-gm-storage-lags-across-frames](/pitfalls/userscript-gm-storage-lags-across-frames.md) — 油猴腳本剛寫的儲存值，別的框架馬上去讀可能還讀不到：寫完就發訊息叫對方讀是賽跑；讀的一方要能重試，或寫的一方隔一下重送
-- [userscript-loader-cannot-change-metadata](/pitfalls/userscript-loader-cannot-change-metadata.md) — 油猴腳本的載入器換得了程式、換不了標頭：@match／@grant／@connect 的改動仍要重裝，不准動態執行的網頁只跑安裝的那一版
+- [userscript-loader-cannot-change-metadata](/pitfalls/userscript-loader-cannot-change-metadata.md) — 油猴腳本的載入器換得了程式、換不了標頭：@match／@grant／@connect 的改動仍要重裝，不准動態執行的網頁只跑安裝的那一版（YouTube 例外）
 - [userscript-pairs-with-last-opened-settings-page](/pitfalls/userscript-pairs-with-last-opened-settings-page.md) — 開了別的埠的設定頁，所有網頁的腳本都會改連那個埠：用臨時埠驗收完要再開一次正式埠的設定頁；連不上時先看 pair-result 的 origin；連到測試埠不保證跑它的新版腳本，要加高版號並讀 data-imt-loader 確認
 - [userscript-requests-to-local-server-serialized](/pitfalls/userscript-requests-to-local-server-serialized.md) — 油猴腳本同時送給本機伺服器的請求預設一筆一筆排隊：帶 redirect:'manual' 且每筆網址不同才會真的並行；舊環境退回交件與取件拆成短請求
 - [verify-on-real-sites-not-own-fixtures](/pitfalls/verify-on-real-sites-not-own-fixtures.md) — 會改別人網頁的功能，自製測試頁全過不能當驗收通過：驗收拿真實網站、含語序不同的語言組合，自製頁只做重現與回歸；怪譯文先讀網站原文；bug 按問題類型歸類、改完每類看一頁代表頁

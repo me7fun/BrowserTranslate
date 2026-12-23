@@ -1,7 +1,7 @@
 ---
 type: Decision
-title: 圖片翻譯只用 Claude 讀圖，不用本機找字（OCR）＋機器翻譯
-description: 本機 OCR＋Google／PLaMo 快很多，但在商業網站圖上會把圖示當字、把並排按鈕併成一塊、擦不乾淨描邊大字，短字又容易誤譯；照「9 張至少 6 張合格、0 張不合格」的門檻試過不合格，所以圖片翻譯維持 Claude 讀圖。
+title: 非漫畫圖片的翻譯只用 Claude 讀圖，不用本機找字（OCR）＋機器翻譯
+description: 本機 OCR＋Google／PLaMo 快很多，但在商業網站圖上會把圖示當字、把並排按鈕併成一塊、擦不乾淨描邊大字，短字又容易誤譯；照「9 張至少 6 張合格、0 張不合格」的門檻試過不合格，所以非漫畫圖片（商業網站圖等）的翻譯維持 Claude 讀圖。
 tags: [image-translation, ocr, rapidocr, plamo, google-translate, claude, local-model]
 status: stable
 sources:
@@ -9,11 +9,13 @@ sources:
   - 實測：9 張商業網站樣本圖的原圖／Claude 版／OCR＋Google／OCR＋PLaMo 並排比對（樣本在 repo 外，不進版控）
 ---
 
-# 圖片翻譯只用 Claude 讀圖，不用本機找字（OCR）＋機器翻譯
+# 非漫畫圖片的翻譯只用 Claude 讀圖，不用本機找字（OCR）＋機器翻譯
 
 ## 決定
 
-圖片翻譯維持「把圖交給 Claude，一次讀字、分塊、翻譯、給出位置」。不另外提供「本機 OCR 找字 → Google 或 PLaMo 翻譯」的路線，設定頁的圖片翻譯也不出現本機選項。
+非漫畫圖片（商業網站圖等）的翻譯維持「把圖交給 Claude，一次讀字、分塊、翻譯、給出位置」。不另外提供「本機 OCR 找字 → Google 或 PLaMo 翻譯」的路線，設定頁的圖片翻譯也不出現本機選項。
+
+漫畫頁不在這個決定的範圍，另見 [manga-two-stage](manga-two-stage.md)，本機管線的選型見 [manga-local-text-detector](manga-local-text-detector.md)、[manga-local-ocr-model](manga-local-ocr-model.md)、[manga-local-inpaint](manga-local-inpaint.md)。
 
 ## 為什麼不用本機 OCR
 
