@@ -13,7 +13,7 @@
 - [injected-ui-inside-site-dialogs](/pitfalls/injected-ui-inside-site-dialogs.md) — 掛在整頁最外層的浮動圖示與面板，在網站「點外面就關閉」的小視窗裡會被當成外面而把小視窗關掉：搬進選取所在的元素（不是標了對話框的外層）、避開連結按鈕、擋點擊冒泡、用 popover 放最上層，失敗退回原做法
 - [injected-text-style-and-hiding-original](/pitfalls/injected-text-style-and-hiding-original.md) — 往別人的網頁插文字：字級與字色從實際帶字的那一層量，字色依所在位置底色的對比決定；藏原文用「畫面上看不到」的寫法並避開帶圖示的元素
 - [json-parse-error-quotes-input](/pitfalls/json-parse-error-quotes-input.md) — JSON.parse 的錯誤訊息會引用出錯位置前後約 10 個字的原文：不要放進回應、紀錄檔、給模型的重試提示，改用固定文字；測外洩的標記要短、放在出錯處
-- [llm-per-slot-output-must-allow-empty](/pitfalls/llm-per-slot-output-must-allow-empty.md) — 請模型把譯文填回原文的每個小格子時不能規定每格必填：會逼模型拆詞；哪些格子可以空由程式照結構判斷並交給模型與寫快取的那一層，提示詞明說可以留空
+- [llm-per-slot-output-must-allow-empty](/pitfalls/llm-per-slot-output-must-allow-empty.md) — 請模型把譯文填回原文的每個小格子時不能規定每格必填：會逼模型拆詞；哪些格子可以空由程式照結構判斷並交給模型與寫快取的那一層，提示詞明說可以留空；只有標點的小元素（引號）不要當成單位送，會被擺到別處
 - [llm-short-strings-latitude-needs-meaning-guard](/pitfalls/llm-short-strings-latitude-needs-meaning-guard.md) — 讓模型對短字串「不要照字面」時要同時寫明意思不變、數字符號每個都留、半句話只翻那幾個字，並用真實失敗的字串實測
 - [overlay-on-third-party-images](/pitfalls/overlay-on-third-party-images.md) — 疊譯圖時要用伺服器量到的實際寬高定位、照背景圖的 cover 幾何算位置、CSP 擋 blob 與 data 時改用 createImageBitmap 加 canvas、canvas 被污染時改請瀏覽器分享這個分頁，捲動時疊層比頁面慢一拍是已知限制。
 - [local-model-runtime](/pitfalls/local-model-runtime.md) — transformers 5 載模型會去找 kernels 套件，沒裝就失敗，要先設 USE_HUB_KERNELS=NO；CUDA_VISIBLE_DEVICES 是空字串時 is_available() 仍可能回 True，要一併看 device_count()。
