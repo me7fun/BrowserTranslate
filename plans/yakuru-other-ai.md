@@ -64,7 +64,7 @@ codex exec --json 整批完成才給文字；agy stream-json 會逐段給。兩�
 
 ## 對話紀錄
 - codex 帶 --ephemeral，不留對話檔。
-- agy 每次都會留。拿到 init 的 conversation_id 就先記進 Yakuru 自己的待刪清單檔，這次呼叫結束後背景執行 `agy conversations clean <id> --yes`，成功才從清單拿掉；伺服器啟動時補刪清單裡剩下的。只刪清單上的編號，永遠不用 --older-than 這類範圍刪除。清除失敗不影響翻譯。
+- agy 每次都會留。拿到 init 的 conversation_id 就先記進 Yakuru 自己的待刪清單檔，這次呼叫結束後背景執行 `agy conversations clean --yes <id>`，成功才從清單拿掉；伺服器啟動時補刪清單裡剩下的。只刪清單上的編號，永遠不用 --older-than 這類範圍刪除。清除失敗不影響翻譯。
 - 實作時先查清 clean 之後 history、brain、log 是否還留有原文；留得下來又刪不掉的，寫進啟用前的告知。
 
 ## 使用者看到的
@@ -73,7 +73,7 @@ codex exec --json 整批完成才給文字；agy stream-json 會逐段給。兩�
 - README 加一張表（照現有語言版本一起更新），每格幾個字：AI、模型、大約幾秒、譯文、適合（影片／文章）、要先準備。表下只有一行：測試日期、樣本少、速度會隨電腦和網路不同。沒有數據寫「沒測過」，不估。不寫任何人的帳號、方案、額度、路徑。
 - 啟用前確認框（每個 AI 第一次；按確認才寫 accepted，取消就維持原本的 AI）。三語都是 2～3 個短句，附條款連結：
   - GPT：「內容會送到 OpenAI，用你的 ChatGPT 額度。官方沒寫明能不能這樣用。」
-  - Gemini：「內容會送到 Google，可能被用來改進產品；會留對話紀錄，Yakuru 會刪自己的。官方沒寫明能不能這樣用，違規可能被停用 Antigravity。工具已設定擋下，但無法自動確認全部關好。」
+  - Gemini：「內容會送到 Google，可能被用來改進產品；對話紀錄會留在這台電腦，刪不乾淨。官方沒寫明能不能這樣用，違規可能被停用 Antigravity。工具已設定擋下，但無法自動確認全部關好。」
 - 沒裝／沒登入：選單旁顯示狀態與做法（裝哪支、在終端機執行 codex login 或 agy login），附「重新檢查」。登入只由使用者做。檢查用 `codex login status`、`agy models`，不花翻譯額度。
 - 沒裝／沒登入時翻譯：沿用現有「暫時改用 Google／PLaMo」與一次性提示，文案換成目前 AI 的名字。
 - 等待：GPT 沒有逐段顯示，等待提示寫「GPT 會整批翻完再一起顯示」；Gemini 逐段顯示，但隔離失敗時要收回：發 onReset 清掉已顯示的部分、回終態錯誤、不寫快取。先顯示後收回的短暫時間接受，因為工具在執行前就被擋，顯示過的只會是譯文，不會有檔案內容。
@@ -116,3 +116,12 @@ API 金鑰直連（報告 A3 另外決定）；圖片與直播字幕；加速（
 
 ## 審查紀錄
 - Codex 審計畫 1 次，5 條全部採納：agy 改成執行前硬擋並讓自檢驗得到、列出呼叫前的 Claude 專用關卡、設定不合時不換到別家、逐段顯示後隔離失敗的收回方式、圖片沒有替代引擎。
+
+## 實作時定案
+- agy 的 clean 只刪對話檔，brain/<編號> 的逐字紀錄與摘要檔仍有原文：照實告知，不去刪 agy 自己的資料夾（報告 A4）。
+- codex 會送出使用者的全域 AGENTS.md，關不掉：自檢不過就不能用 GPT，設定頁說明原因（報告 A5）。
+- 設定檔組合不合而且沒同意：models.<用途> 讀成 'ai-disabled'，任何一家都不送。
+- codex 用 API 金鑰登入也算可用，設定頁註明「照 API 用量收費」。
+- agy 自檢通過的結果照「版本＋旗標」存檔，伺服器重啟不重花額度；失敗不存檔。
+- 介面（只收設定頁同源請求，同 /api/claude-credit）：GET /api/ai、POST /api/ai/provider {provider, accept?}、POST /api/ai/recheck {provider}，都回同一份 view：
+  `{ provider, accepted:{gpt,gemini}, providers:{ gpt:{state, reasonCode, loginMethod, probing}, gemini:{同左} }, models:{claude:[…],gpt:[…],gemini:[…]}, tasks:{webpage:{provider,model,disabled,reason},…} }`。state 是 null（還沒查）、ok、missing、not-logged-in、unusable；reasonCode 例如 USER_INSTRUCTIONS。沒同意就切換 → 409 AI_NOT_ACCEPTED。GET 只回目前知道的，不主動啟動 CLI；沒選到的那家只在按「重新檢查」時才查。同意之前的檢查只看有沒有裝、有沒有登入，不跑會送內容或花額度的自檢。
