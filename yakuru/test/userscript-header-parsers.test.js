@@ -1,7 +1,4 @@
 'use strict';
-// 腳本標頭多了 @name:xx（Tampermonkey 依瀏覽器語言顯示的名稱）與 @icon／@icon64（很長的 PNG data URI）：
-// 每個讀標頭的地方拿真的 userscript/translate.user.js 都還讀得出同一個 @version、伺服器下載時只換埠號、名稱與圖示原樣送出。
-// 系統匣（ImtTray.cs）的兩種讀法另外在 tray.test.js、tray-update.test.js 用真的腳本檔測（只在 Windows 跑）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -44,7 +41,6 @@ test('打包工具 readScriptVersion：真的腳本讀出 @version、沒有問�
 
 test('腳本 parseUserscriptHeader／checkLoaderCode（載入器驗新版）：@version 只有一個；0.15.18 安裝版的同名函式（舊外殼拿它驗新版）讀出一樣的 @version', () => {
   assert.deepEqual(us.parseUserscriptHeader(SOURCE).version, [VERSION]);
-  // checkLoaderCode 沒有匯出：走 validateUpdateResponse（裡面先跑 checkLoaderCode，標頭版本不符回 header-mismatch）
   const token = 'k'.repeat(64);
   const signature = crypto.createHmac('sha256', token).update(SOURCE, 'utf8').digest('hex');
   const ok = us.validateUpdateResponse({ version: VERSION, code: SOURCE, signature }, { builtinVersion: '0.15.18', token });
@@ -72,7 +68,6 @@ test('伺服器 /userscript/translate.user.js 送真的腳本：只換 @download
     warmPool: { disabled: true },
     releaseJsonPath: path.join(dir, 'release.json'), packageJsonPath: path.join(dir, 'package.json'),
   });
-  // 先關伺服器再刪暫存資料夾（Windows 上檔案還開著時刪不掉；刪失敗也不能讓 srv.close 沒跑、行程結束不了）
   t.after(async () => {
     try { await srv.close(); } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
   });

@@ -1,5 +1,4 @@
 'use strict';
-// 帶行內標記（marks）、位置類別（kind）的網頁段落經 HTTP 端點：交件／取件與同步端點都原樣收下 marks、系統提示接上標記規則、結果照回
 // （plans/imt-lite-web-redesign.md 修訂 2；腳本先試交件、404 才走同步）。claude 指向假替身（test-fixtures/fake-claude.js）。
 const test = require('node:test');
 const assert = require('node:assert/strict');

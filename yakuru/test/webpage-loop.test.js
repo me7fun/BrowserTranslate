@@ -1,7 +1,6 @@
 'use strict';
 
 // 網頁翻譯：擋下「模型繞圈重複」的譯文（plans/imt-lite-loop-check.md）
-// 真實案例：英文維基 Kettle 字源段，Google（html 模式）把同一句重複 7 次、標記都還在 → 結構檢查看不出來
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -15,7 +14,6 @@ const M = (n, s) => `⟦${n}⟧${s}⟦/${n}⟧`;
 const toTag = (t) => t.replace(/⟦(\d+)⟧/g, '<a i=$1>').replace(/⟦\/\d+⟧/g, '</a>');
 
 const KETTLE_SRC = `The word ${M(1, 'kettle')} originates from ${M(2, 'Old Norse')} ${M(3, 'ketill')}, "cauldron". The ${M(4, 'Old English')} spelling was ${M(5, 'cetel')} with initial ${M(6, 'che-')} [tʃ] like 'cherry', Middle English (and dialectal) was ${M(7, 'chetel')}, both come (together with German ${M(8, 'Kessel')} "cauldron") ultimately from Germanic ${M(9, '*katilaz')}, that was borrowed from Latin ${M(10, 'catillus')}, diminutive form of ${M(11, 'catinus')} "deep vessel for serving or cooking food",${M(12, '[1]')} which in various contexts is translated as "bowl", "deep dish", or "funnel".`;
-// Google 實際回來的內容（換回 ⟦k⟧ 之後）
 const KETTLE_LOOP = `${M(1, '水壺')}一詞源自${M(2, '古挪威語')}${M(3, 'ketill')} ，意為「大鍋」。${M(4, '古英語')}拼字是${M(5, 'cetel')} ，首字母${M(6, 'che-')} [tʃ] 就像“櫻桃”，中古英語（和方言）是${M(7, 'chetel')} ，首字母che- [tʃ] 就像“櫻桃”，中古英語（和方言）是${M(10, 'chetel')} ，首字母che- [tʃ] 就像“櫻桃”，中古${M(8, '英語')}（和方言）是chetel ，首字母che- [tʃ] 就像“櫻桃”，中古英語（和方言${M(12, '）')}是${M(9, 'chetel')} ，首字母che- [tʃ] 就像“${M(11, '櫻桃')}”，中古英語（和方言）是chetel ，首字母che- [tʃ] 就像“櫻桃”，中古英語（和方言）是chetel ，首字母che- [tʃ] 就像“櫻桃”，中古英語（和方言）是chetel ，兩者最終都來自日耳曼語*katilaz ，它藉用自拉丁語catillus ，catinus的小型形式“用於盛放或烹飪食物的深容器”，[1]在各種情況下被深放為“碗中”，“漏斗”。`;
 const KETTLE_GOOD = `${M(1, '水壺')}一詞源自${M(2, '古諾斯語')}的 ${M(3, 'ketill')}，意為「大鍋」。${M(4, '古英語')}拼作 ${M(5, 'cetel')}，字首 ${M(6, 'che-')} [tʃ] 的發音像 cherry，中古英語（及方言）作 ${M(7, 'chetel')}，兩者（連同德語的 ${M(8, 'Kessel')}「大鍋」）最終都來自日耳曼語 ${M(9, '*katilaz')}，借自拉丁語 ${M(10, 'catillus')}，是 ${M(11, 'catinus')}「盛裝或烹煮食物的深容器」的指小形式，${M(12, '[1]')}在不同語境下譯為「碗」、「深盤」或「漏斗」。`;
 
@@ -41,7 +39,7 @@ function makeDeps(overrides = {}) {
 const googleKey = (text, units) => paragraphKey({ model: 'google', targetLang: 'zh-TW', text, units });
 
 test('loopTimes：同一段字（至少 8 個字、含字母）連續出現幾份；標記與空白不算字；分隔線不算；沒有重複回 1', () => {
-  const unit = '這一句話一直重複，';   // 9 個字
+  const unit = '這一句話一直重複，';
   assert.equal(loopTimes('一般的句子，沒有任何重複的地方。The quick brown fox jumps over the lazy dog.'), 1);
   assert.equal(loopTimes(`開頭${unit.repeat(3)}結尾`), 3);
   assert.equal(loopTimes(`開頭${unit.repeat(7)}結尾`), 7);
@@ -76,7 +74,6 @@ test('loopsBadly（Codex 審 diff）：原文三連只差在標點或大小寫�
   assert.equal(loopsBadly('THANK YOU. Thank you! thank you?', '非常感謝你的幫忙。'.repeat(3)), false, '大小寫不同也算同一句');
   assert.equal(loopsBadly(src, en.repeat(9)), true, '原文 3 份、譯文 9 份：擋');
   assert.equal(loopsBadly('Merci beaucoup pour le thé.', en.repeat(3)), true, '原文沒有重複：擋');
-  // 每一句各在一對標記裡
   const M = (k, s) => `⟦${k}⟧${s}⟦/${k}⟧`;
   const msrc = `${M(1, 'Merci beaucoup !')} ${M(2, 'Merci beaucoup !')} ${M(3, 'Merci beaucoup.')}`;
   const mout = `${M(1, 'Thank you very much!')} ${M(2, 'Thank you very much!')} ${M(3, 'Thank you very much!')}`;

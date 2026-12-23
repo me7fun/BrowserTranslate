@@ -1,7 +1,5 @@
 'use strict';
 // 腳本 0.15.62：各功能可選 Google 翻譯（plans/yakuru-google-all-tasks.md 步驟 4）——反白、輸入框、寫作輔助的錯誤提示、
-// 影片字幕停下時的提示、直播字幕的終止錯誤、寫作設定帶 model、設定快照多存 models.write、新提示鍵三語都有。只測純函式；
-// 寫作面板選 Google 時的按鈕停用在 userscript-write-browser.test.js。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -21,7 +19,6 @@ test('反白、輸入框、寫作：GOOGLE_UNAVAILABLE／GOOGLE_BAD_RESPONSE →
     assert.equal(fn(http(503, 'GOOGLE_RATE_LIMITED')).key, 'googleRateLimited', fn.name);
     assert.equal(fn(http(503, 'GOOGLE_RATE_LIMITED')).code, 'GOOGLE_RATE_LIMITED', fn.name);
   }
-  // 其他照舊
   assert.equal(us.selectionOutcome(http(504, 'TIMEOUT')).key, 'selTimeout');
   assert.equal(us.inputOutcome(http(503, 'QUEUE_FULL')).key, 'inpBusy');
   assert.equal(us.writeOutcome(http(502, 'CLAUDE_EXIT_ERROR')).key, 'wrtFailed');
@@ -68,7 +65,6 @@ test('新提示鍵三語都有：googleRateLimited、wrtGoogleOnlyTranslate、li
     }
   }
   assert.match(us.t('wrtGoogleOnlyTranslate', 'zh-TW'), /Google/);
-  // D4：參考內容可以貼但不送出，面板狀態列（也是 WRITE_ACTION_NEEDS_CLAUDE 的提示）要說明
   assert.match(us.t('wrtGoogleOnlyTranslate', 'zh-TW'), /只能用「翻譯」.*需要 Claude；參考內容不會送出。$/);
   assert.match(us.t('wrtGoogleOnlyTranslate', 'en'), /Reference text isn't sent\.$/);
   assert.match(us.t('wrtGoogleOnlyTranslate', 'ja'), /参考内容は送られません。$/);

@@ -1,9 +1,4 @@
 'use strict';
-// 按兩下用的 install.cmd、uninstall.cmd：轉交給同資料夾的 install.ps1／uninstall.ps1，結束代碼照 PowerShell 的；
-// 成功（0）時倒數 5 秒自己關（timeout；輸入被導向時它立刻失敗，要安靜、不改結束代碼），失敗時停住（pause）。
-// 一律用 cmd.exe 實際執行、標準輸入接 NUL（pause、timeout 不會卡住）、LOCALAPPDATA 指到暫存資料夾、捷徑放暫存資料夾（-StartMenuDir）、
-// 安裝一律 -NoStart、移除一律帶假的開機啟動項登錄路徑（-RunKey）、解除安裝登記一律寫到 HKCU:\Software\yakuru-test-<隨機>\…
-// （-UninstallKey；每個暫存的 LOCALAPPDATA 一個，測試結束整個刪掉）；不下載任何東西（PATH 上有夠新的 node）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -16,24 +11,15 @@ const win = process.platform === 'win32';
 const IMT = path.join(__dirname, '..');
 const INSTALL_CMD = path.join(IMT, 'install.cmd');
 const UNINSTALL_CMD = path.join(IMT, 'uninstall.cmd');
-const FAKE_RUNKEY = 'HKCU:\\Software\\yakuru-test-does-not-exist-3b';   // 和 install.test.js 相同
-// 解除安裝登記的測試位置（絕不寫真的 HKCU\…\Uninstall\Yakuru）：newLocal() 給每個暫存安裝一個子機碼，test.after 整個刪掉
+const FAKE_RUNKEY = 'HKCU:\\Software\\yakuru-test-does-not-exist-3b';
 const KEY_ROOT_NAME = `yakuru-test-${crypto.randomBytes(6).toString('hex')}`;
 const KEY_ROOT = `HKCU:\\Software\\${KEY_ROOT_NAME}`;
 const MENU_REMOVE = '移除 Yakuru.lnk';
 const UNZIP_HINT = '請先把 zip 全部解壓縮，再到解出來的資料夾按兩下';
-// cmd 讀不到已經刪掉的批次檔時的訊息（英文、繁中、日文介面）
 const BATCH_GONE = /batch file cannot be found|找不到批次檔|バッチ ファイルが見つかりません/i;
-// pause 的提示（英文、繁中、日文介面）。結尾一定帶「 . . .」（中間有空白的三個點）：日文的 timeout 倒數也有「続行するには何かキーを押してください」，
-// 但結尾是「...」，所以比對到結尾才不會把倒數誤認成 pause
 const PAUSE_PROMPT = /(Press any key to continue|請按任意鍵繼續|続行するには何かキーを押してください) \. \. \./;
-// timeout 在輸入被導向（測試一律接 NUL）時的錯誤（英文、繁中、日文介面），以及 PATH 上 Git 的 Unix timeout 或假的 timeout 被叫到時的輸出。
-// 倒數本身的文字（例如繁中的「等候 5 秒後，請按任何一個鍵繼續 ...」）只有接真的主控台輸入才會出現，NUL 輸入下永遠看不到，所以這裡不比對；
-// 「倒數有沒有真的執行」改由靜態檢查（兩個 .cmd 都用完整路徑叫系統的 timeout.exe）與手動開視窗實測把關
 const TIMEOUT_TRACE = /Input redirection is not supported|不支援輸入重新導向|入力のリダイレクトはサポートされていません|timeout: |FAKE-TIMEOUT/i;
-// 成功時倒數用的那一段（兩個 .cmd 一字不差）
 const TIMEOUT_CALL = '"%SystemRoot%\\System32\\timeout.exe" /t 5';
-// install.ps1／register.ps1 遇到「設定 → 應用程式」裡已經有別的安裝的同名登記時印的說明；uninstall.ps1 遇到不是這個安裝的捷徑時印的說明
 const REG_CONFLICT = '已經有另一個同名的項目';
 const LINK_NOT_OURS = /捷徑不是指向這個安裝，不刪|讀不到捷徑的內容，不刪/;
 
@@ -41,7 +27,7 @@ let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-install-cmd-test-')); });
 test.after(() => {
   fs.rmSync(root, { recursive: true, force: true });
-  try { execFileSync('reg.exe', ['delete', `HKCU\\Software\\${KEY_ROOT_NAME}`, '/f'], { stdio: 'ignore', windowsHide: true }); } catch { /* 沒有建過 */ }
+  try { execFileSync('reg.exe', ['delete', `HKCU\\Software\\${KEY_ROOT_NAME}`, '/f'], { stdio: 'ignore', windowsHide: true }); } catch { }
 });
 
 function baseEnv(extra = {}) {
@@ -56,9 +42,6 @@ function write(base, rel, content) {
   fs.writeFileSync(p, content);
 }
 
-// 用 cmd.exe /d /s /c "<"批次檔" 參數…>" 執行（/s：只拿掉最外層那一對引號，路徑與參數各自的引號原樣保留）。
-// local：這次的 LOCALAPPDATA，一定要在暫存資料夾裡（絕不碰真的 %LOCALAPPDATA%）。pre：在批次檔之前先跑的指令（例如 chcp 950）
-// envExtra：額外的環境變數（例如在 PATH 最前面放一個假的 timeout）
 function runCmd(file, args, { local, cwd, pre, envExtra = {}, timeout = 180000 } = {}) {
   assert.ok(local && path.resolve(local).startsWith(root + path.sep), `LOCALAPPDATA 必須在暫存資料夾裡：${local}`);
   const q = (s) => (/[\s&()^!%,;=]/.test(s) || s === '' ? `"${s}"` : s);
@@ -81,7 +64,6 @@ function runCmd(file, args, { local, cwd, pre, envExtra = {}, timeout = 180000 }
   });
 }
 
-// 假的 Release（解開 zip 後的資料夾）：真的 install.ps1／uninstall.ps1／launch.vbs／install.cmd／uninstall.cmd／register.ps1／uninstall-entry.ps1＋幾個假檔＋release.json
 function fakeRelease(version = '1.2.3', { parent = root, name } = {}) {
   const dir = name ? path.join(parent, name) : fs.mkdtempSync(path.join(parent, 'rel-'));
   fs.mkdirSync(dir, { recursive: true });
@@ -115,7 +97,6 @@ function assertTestKey(key) { assert.ok(key && key.startsWith(KEY_ROOT + '\\'), 
 const installCmd = (dir, L, opts = {}) => { assertTestKey(L.key); return runCmd(path.join(dir, 'install.cmd'), ['-NoStart', '-StartMenuDir', L.sm, '-UninstallKey', L.key], { local: L.local, ...opts }); };
 const uninstallArgs = (L) => { assertTestKey(L.key); return ['-Components', 'keep', '-Data', 'keep', '-StartMenuDir', L.sm, '-RunKey', FAKE_RUNKEY, '-UninstallKey', L.key]; };
 
-// 登記的所有值（名稱 → 值）；機碼不存在回 null。輸出用 UTF-8（路徑有中文）
 function regGet(key) {
   assertTestKey(key);
   const script = `[Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -140,20 +121,17 @@ function assertInstalled(L, version, files) {
   assert.ok(fs.existsSync(path.join(L.app, 'uninstall.cmd')) && fs.existsSync(path.join(L.app, 'uninstall.ps1')), '固定移除入口');
 }
 
-// 成功（結束代碼 0）：走 timeout 倒數，不停住；輸入是 NUL 時 timeout 立刻失敗，但不能留下任何訊息
 function assertAutoClose(r, label = '') {
   assert.doesNotMatch(r.stdout + r.stderr, PAUSE_PROMPT, `${label}成功時不停在「按任意鍵」：${r.stdout}`);
   assert.doesNotMatch(r.stdout + r.stderr, TIMEOUT_TRACE, `${label}沒有 timeout 的錯誤訊息：${r.stdout}${r.stderr}`);
 }
 
-// 失敗（結束代碼非 0）：停住（pause 的提示），不倒數
 function assertWaits(r, label = '') {
   assert.match(r.stdout, PAUSE_PROMPT, `${label}失敗時停住讓人看說明：${r.stdout}`);
   assert.doesNotMatch(r.stdout + r.stderr, TIMEOUT_TRACE, `${label}失敗時不倒數：${r.stdout}${r.stderr}`);
 }
 
 // ---------------------------------------------------------------------------
-// 檔案格式
 // ---------------------------------------------------------------------------
 
 test('install.cmd、uninstall.cmd：CRLF 換行、沒有 BOM；中文只出現在 :noscript 之後（合法的 UTF-8），前面的指令全是 ASCII', () => {
@@ -172,7 +150,6 @@ test('install.cmd、uninstall.cmd：CRLF 換行、沒有 BOM；中文只出現�
 });
 
 // ---------------------------------------------------------------------------
-// 同資料夾沒有 ps1（沒解壓縮、直接在 zip 預覽裡按兩下）
 // ---------------------------------------------------------------------------
 
 test('install.cmd、uninstall.cmd 單獨放在空資料夾：印出「請先把 zip 全部解壓縮」的說明（不是亂碼）、結束代碼非 0、不建任何東西', { skip: !win, timeout: 60000 }, async () => {
@@ -197,13 +174,11 @@ test('沒有 ps1 的說明：主控台字碼頁是 950（繁中）、437（英�
   const L = newLocal();
   for (const name of ['install.cmd', 'uninstall.cmd']) {
     for (const cp of ['950', '437', '932']) {
-      // 先把主控台設成那個字碼頁再執行批次檔（輸出導向時 cmd 照當時的字碼頁編碼；說明那一句是切到 65001 才印的）
       const r = await runCmd(path.join(lonely, name), [], { local: L.local, cwd: lonely, pre: `chcp ${cp} >nul` });
       assert.ok(r.stdout.includes(UNZIP_HINT), `${name} @${cp}：${r.stdout}`);
       assert.equal(r.stderr, '', `${name} @${cp}：${r.stderr}`);
     }
   }
-  // 字碼頁換回原本的：批次檔之後在同一個 cmd 裡再跑 chcp，看到的要是一開始設的 950
   const r = await new Promise((resolve) => {
     const child = spawn('cmd.exe', [`/d /s /c "chcp 950 >nul & "${path.join(lonely, 'install.cmd')}" & chcp"`], {
       windowsVerbatimArguments: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: baseEnv({ LOCALAPPDATA: L.local }), cwd: lonely,
@@ -216,7 +191,6 @@ test('沒有 ps1 的說明：主控台字碼頁是 950（繁中）、437（英�
 });
 
 // ---------------------------------------------------------------------------
-// 從解壓縮的資料夾安裝、從兩個位置移除
 // ---------------------------------------------------------------------------
 
 test('install.cmd：在解壓縮的資料夾按兩下（目前目錄＝那個資料夾）→ 裝進暫存的 LOCALAPPDATA，版本資料夾裡有 uninstall.cmd、結束代碼 0；參數原樣轉交（-NoStart、-StartMenuDir）', { skip: !win, timeout: 180000 }, async () => {
@@ -295,7 +269,6 @@ test('成功時的倒數用系統內建的 timeout（完整路徑）：PATH 最�
 });
 
 // ---------------------------------------------------------------------------
-// 結束代碼照 PowerShell 的
 // ---------------------------------------------------------------------------
 
 test('結束代碼傳回來、失敗時停住不倒數：更新鎖被佔住時 install.cmd 與（已安裝位置的）uninstall.cmd 都回 2、不動檔；來源不完整時 install.cmd 回 1', { skip: !win, timeout: 240000 }, async () => {
@@ -341,7 +314,7 @@ test('從固定移除入口移除（app\\uninstall.cmd -Yes …）：路徑含�
     const i = await installCmd(dir, L, { cwd: dir });
     assert.equal(i.code, 0, `${name}: ${i.stdout}${i.stderr}`);
     assert.ok(await regGet(L.key), `${name}：登記在`);
-    fs.rmSync(dir, { recursive: true, force: true });   // 解壓縮的資料夾已經刪掉
+    fs.rmSync(dir, { recursive: true, force: true });
     const u = await runCmd(path.join(L.app, 'uninstall.cmd'), ['-Yes', ...uninstallArgs(L)], { local: L.local, cwd: L.local });
     assert.equal(u.code, 0, `${name}: ${u.stdout}${u.stderr}`);
     assert.doesNotMatch(u.stdout + u.stderr, BATCH_GONE, name);
@@ -400,7 +373,6 @@ test('從固定移除入口移除、拿不到更新鎖 → 結束代碼 2、什�
 });
 
 // ---------------------------------------------------------------------------
-// 做完了但有需要使用者看的訊息（結束代碼 0 但印了警告）：從 .cmd 執行時 ps1 回 10，.cmd 停住、對外交出 0；直接執行 ps1 結束代碼不變
 // ---------------------------------------------------------------------------
 
 function runPs1(file, args, L, envExtra = {}) {
@@ -416,7 +388,6 @@ function runPs1(file, args, L, envExtra = {}) {
   });
 }
 
-// 在測試用的登錄位置先放一筆別的安裝的登記（InstallLocation 指向別處）：安裝時登記會衝突、不覆寫，安裝照樣算完成
 function seedForeignRegistration(key) {
   assertTestKey(key);
   const k = key.replace(/^HKCU:\\/, 'HKCU\\');
@@ -424,7 +395,6 @@ function seedForeignRegistration(key) {
   execFileSync('reg.exe', ['add', k, '/v', 'InstallLocation', '/d', 'C:\\Somewhere\\Else\\app', '/f'], { stdio: 'ignore', windowsHide: true });
 }
 
-// 在暫存的開始功能表資料夾放一個舊位置的同名捷徑（指向別處）：移除時不刪它、說明一句，移除照樣算完成
 function seedForeignShortcut(sm) {
   assert.ok(path.resolve(sm).startsWith(root + path.sep), sm);
   const lnk = path.join(sm, 'Yakuru.lnk');
@@ -474,7 +444,6 @@ test('移除成功但有警告（開始功能表舊位置有一個不是這個�
 });
 
 // ---------------------------------------------------------------------------
-// 倒數真的會執行（靜態）、各種結束代碼的對應（假的 ps1）
 // ---------------------------------------------------------------------------
 
 test('兩個 .cmd 成功時都用完整路徑叫系統的 timeout.exe 倒數 5 秒（一字不差），而且這台的 %SystemRoot%\\System32\\timeout.exe 存在', () => {
@@ -507,7 +476,6 @@ test('結束代碼對應（旁邊放只有 exit 的假 ps1）：-5 → 停住、
   }
 });
 
-// 最後檢查（只讀）：真的 HKCU\…\Uninstall\Yakuru（若存在）與真的開始功能表的 Yakuru 捷徑都不是指向測試的暫存資料夾
 test('防呆（只讀）：真的解除安裝登記與真的開始功能表沒有被測試寫到', { skip: !win, timeout: 60000 }, async () => {
   const script = `[Console]::OutputEncoding = [Text.Encoding]::UTF8
 $r = @()

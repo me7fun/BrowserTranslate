@@ -1,5 +1,4 @@
 'use strict';
-// 瀏覽器腳本（關卡版）：靜態檢查＋純邏輯段的行為。TTML 樣本是自己寫的仿真內容，不是真字幕。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -8,7 +7,6 @@ const path = require('node:path');
 const SCRIPT = path.join(__dirname, '..', 'userscript', 'translate.user.js');
 const SOURCE = fs.readFileSync(SCRIPT, 'utf8');
 
-// require 時若跑了瀏覽器段，會呼叫到這些全域；用間諜確認沒有被呼叫
 const GM_NAMES = ['GM_registerMenuCommand', 'GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue'];
 const calls = [];
 for (const n of GM_NAMES) globalThis[n] = (...a) => { calls.push(n); return undefined; };
@@ -29,7 +27,6 @@ const SAMPLE = [
   '</tt>',
 ].join('\n');
 
-// 輸入框翻譯段：標題註解到分流之間（反白翻譯段到它為止）
 const INPUT_SECTION_MARK = '// 輸入框翻譯（輸入框打好字';
 function inputSection() {
   const start = SOURCE.indexOf(INPUT_SECTION_MARK);
@@ -38,7 +35,6 @@ function inputSection() {
   return SOURCE.slice(start, end);
 }
 
-// 載入器（外層啟動器）段：兩個標記註解之間
 function loaderSection() {
   const start = SOURCE.indexOf('// 載入器（外層啟動器）');
   const end = SOURCE.indexOf('// 載入器（外層啟動器）到此');
@@ -68,7 +64,6 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
     assert.equal(typeof us[k], 'number', k);
   }
   assert.equal(typeof us.MESSAGES, 'object');
-  // 純邏輯段＝「純邏輯段」標題到「瀏覽器段」標題之間；去掉註解後檢查
   const start = SOURCE.indexOf('// 純邏輯段');
   const end = SOURCE.indexOf('// 瀏覽器段');
   assert.ok(start > 0 && end > start);
@@ -77,7 +72,6 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
     /\brequestAnimationFrame\b/, /\bconsole\./, /\blocation\b/, /\bnavigator\b/]) {
     assert.ok(!re.test(pureCode), `純邏輯段出現 ${re}`);
   }
-  // fetch 只能出現在 createFetchWrapper（包裝函式本身）
   const fetchUses = pureCode.split('\n').filter((l) => /\bfetch\b/.test(l));
   assert.ok(fetchUses.every((l) => /fetch\(input\)|origFetch|holder\.fetch|fetch 的第一個參數/.test(l)), fetchUses.join('\n'));
 });
@@ -88,20 +82,17 @@ test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計�
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['Yakuru']);
   assert.deepEqual(h.namespace, ['yakuru']);
-  // Tampermonkey 選單與管理頁顯示的名稱（依瀏覽器語言挑 @name:xx）；基本的 @name 與 @namespace 不變
   assert.deepEqual(h['name:zh-TW'], ['Yakuru - 網頁、字幕、圖片翻譯']);
   assert.deepEqual(h['name:zh-CN'], ['Yakuru - 网页、字幕、图片翻译']);
   assert.deepEqual(h['name:ja'], ['Yakuru - ウェブ・字幕・画像翻訳']);
   assert.deepEqual(h['name:en'], ['Yakuru - web page, subtitle & image translation']);
   assert.deepEqual(h.connect, ['127.0.0.1']);
   assert.deepEqual(h.grant, ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'unsafeWindow']);
-  // 第三階段：網頁翻譯要在所有網站執行（Prime Video 頁改由 isPrimeVideoPage 在腳本裡判斷）
   assert.deepEqual(h.match, ['http://*/*', 'https://*/*']);
   assert.deepEqual(h.include, ['/^http:\\/\\/127\\.0\\.0\\.1:\\d+\\/settings/']);
   assert.deepEqual(h['run-at'], ['document-start']);
   assert.deepEqual(h.downloadURL, ['http://127.0.0.1:8787/userscript/translate.user.js']);
   assert.deepEqual(h.updateURL, ['http://127.0.0.1:8787/userscript/translate.user.js']);
-  // 沒有計畫以外的標頭
   assert.deepEqual(Object.keys(h).sort(), ['connect', 'downloadURL', 'grant', 'icon', 'icon64', 'include', 'match', 'name', 'name:en', 'name:ja', 'name:zh-CN', 'name:zh-TW', 'namespace', 'run-at', 'updateURL', 'version'].sort());
 });
 
@@ -167,7 +158,6 @@ test('標頭守衛：除了 @version 那一行，標頭逐行和寫死的清單�
     '// ==/UserScript==',
   ]);
   assert.equal(header.indexOf(versionLines[0]), 3, '@version 仍在第 4 行（只改數字）');
-  // 沒有多要剪貼簿等權限（複製譯文用 navigator.clipboard／execCommand，不靠 GM）
   assert.ok(!/GM_setClipboard|GM\.setClipboard|GM_download|GM_openInTab|GM_notification/.test(SOURCE));
 });
 
@@ -180,7 +170,6 @@ test('0.9.4 靜態：腳本大小不超過載入器與伺服器的上限（524,2
 });
 
 test('靜態：腳本檔不含 CR（換行固定 LF；.gitattributes 釘住 yakuru/userscript/*.user.js text eol=lf）', () => {
-  // 伺服器送出去的是磁碟上這份：CRLF 會比測試量到的大小多出一萬多位元組，超過上限時載入器會默默不更新
   const raw = fs.readFileSync(SCRIPT);
   assert.equal(raw.indexOf(0x0d), -1, '腳本檔含 CR：請在乾淨的工作區刪掉這個檔再 git checkout -- 取出（.gitattributes 會用 LF）');
   const attrs = fs.readFileSync(path.join(__dirname, '..', '..', '.gitattributes'), 'utf8');
@@ -202,11 +191,9 @@ test('靜態：沒有 innerHTML、沒有改 XHR 原型、沒有注入 script、c
   assert.ok(!/\beval\s*\(/.test(SOURCE));
   const consoleLines = SOURCE.split(/\r?\n/).filter((l) => /console\./.test(l) && !/^\s*\/\//.test(l));
   assert.equal(consoleLines.length, 1, consoleLines.join('\n'));
-  // 印診斷的行不可出現通行碼相關的變數（只允許布林旗標 hasCredential）
   for (const l of SOURCE.split(/\r?\n/)) {
     if (/console\.|diag\(/.test(l)) assert.ok(!/token|credential/i.test(l.replace(/hasCredential/g, '')), l);
   }
-  // unsafeWindow 上只動 fetch
   const uwAssign = SOURCE.match(/pageWin\.\w+\s*=(?!=)/g) || [];
   assert.deepEqual(uwAssign, ['pageWin.fetch =']);
   assert.ok(!/unsafeWindow\.\w+\s*=(?!=)/.test(SOURCE));
@@ -218,13 +205,11 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   const end = SOURCE.indexOf('// 分流');
   assert.ok(start > 0 && end > start);
   const code = SOURCE.slice(start, end).split(/\r?\n/).filter((l) => !/^\s*\/\//.test(l)).join('\n');
-  // unsafeWindow／pageWin 上只換 fetch，不掛任何東西、不用 Object.defineProperty／Object.assign 動它
   assert.deepEqual(code.match(/pageWin\.\w+\s*=(?!=)/g) || [], ['pageWin.fetch =']);
   assert.ok(!/pageWin\[/.test(code));
   assert.ok(!/(?:defineProperty|defineProperties|assign)\(\s*(?:pageWin|unsafeWindow)/.test(code));
   assert.ok(!/\bexportFunction\b|\bcloneInto\b/.test(code));
   // 頁面訊息只用在框架握手（plans/imt-lite-web-embedded.md 第 4 項；之前是「完全不用」）：送出的一律是 frameMsg(...)
-  // （只有類型、sid、序號；A126 的 toggle 只有一次性號碼），聽 message 的只有三處（框架裡的載入器、框架模式、最上層收招呼）；仍然不聽自訂事件
   const posts = code.match(/\.postMessage\([^\n]*/g) || [];
   assert.equal(posts.length, 4);
   for (const p of posts) assert.match(p, /^\.postMessage\(frameMsg\('(?:hello|sid|ping|toggle)'/);
@@ -232,14 +217,11 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   assert.equal((SOURCE.match(/host\.on\(window, 'message',/g) || []).length, 1);
   assert.equal((SOURCE.match(/listen\(idleListeners, win, 'message', (?:onFrameSid|onFrameHello)\)/g) || []).length, 2);
   assert.equal((SOURCE.match(/['"]message['"]/g) || []).length, 3);
-  // 不發自訂事件；dispatchEvent 只在輸入框翻譯的備援寫回一處（原生 input 事件，讓網站的框架收到新值）
   assert.ok(!/new\s+CustomEvent/.test(code));
   const dispatches = code.split('\n').filter((l) => /dispatchEvent\(/.test(l));
   assert.equal(dispatches.length, 1, dispatches.join('\n'));
   assert.ok(dispatches[0].includes("el.dispatchEvent(new EventCtor('input', { bubbles: true, composed: true }))"), dispatches[0]);
   assert.ok(inputSection().includes(dispatches[0]), 'dispatchEvent 不在 startInput 裡');
-  // 動態執行只在載入器：探測（空字串）一行，加上共用編譯函式 compileLoaderFn 裡的 new Function 一行與 Trusted Types 備援的間接 eval 一行；
-  // compileLoaderFn 只有兩個呼叫處：執行框架啟動片段、執行覆蓋版（都先驗過簽章）。沒有直接 eval
   assert.ok(!/\beval\s*\(/.test(SOURCE));
   const loaderCodeLines = SOURCE.split(/\r?\n/).filter((l) => !/^\s*\/\//.test(l));
   const dyn = loaderCodeLines.filter((l) => /new\s+Function\b/.test(l));
@@ -257,7 +239,6 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   assert.deepEqual(compileCalls.map((l) => l.trim()), ["const c = compileLoaderFn(['host'], rec.code);", 'const c = compileLoaderFn(LOADER_PARAMS, rec.code);'],
     'compileLoaderFn 只用在執行框架啟動片段與執行覆蓋版');
   assert.ok(!/setTimeout\(\s*['"`]/.test(SOURCE));
-  // 字幕層的 shadow root 是 open（主對話要用 JS 讀它驗證）；例外是懸浮球、反白翻譯、輸入框翻譯提示、寫作面板的宿主（closed，只當樣式封裝）
   const shadows = code.match(/attachShadow\(\s*\{[^}]*\}\s*\)/g) || [];
   assert.ok(shadows.length >= 5);
   assert.equal(shadows.filter((s) => /mode:\s*'closed'/.test(s)).length, 6, '只有懸浮球、反白宿主、輸入框提示宿主、寫作面板宿主、圖片翻譯宿主與直播字幕層是 closed');
@@ -269,16 +250,12 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   for (const s of shadows) assert.match(s, /mode:\s*'(?:open|closed)'/);
   const layerShadow = code.slice(code.indexOf('function mountHost'), code.indexOf('function unmountHost'));
   assert.match(layerShadow, /attachShadow\(\s*\{\s*mode:\s*'open'\s*\}\s*\)/, '字幕層仍是 open');
-  // 隱藏原生字幕與原版擴充功能字幕框的選擇器
   assert.ok(SOURCE.includes('#dv-web-player p:has(.atvwebplayersdk-captions-text){display:none !important}'));
   assert.ok(SOURCE.includes('#immersive-translate-caption-window{display:none !important}'));
-  // 外殼先 all:initial 再設其他行內樣式（都帶 important）
   assert.ok(/setImportant\(h, \{ all: 'initial' \}\);\s*\n\s*setImportant\(h, \{/.test(SOURCE));
-  // 關卡版的四項檢查（含每集多送一次的 1 句翻譯）已移除
   for (const gone of ['runChecks', 'check-translate', 'checks-done', 'captions-fallback-classes', 'firstCueText(']) {
     assert.ok(!code.includes(gone), gone);
   }
-  // 版本字串只在標頭與 VERSION 常數
   assert.equal((SOURCE.match(/0\.15\.79\b/g) || []).length, 2);
   assert.equal((SOURCE.match(/0\.15\.78\b/g) || []).length, 0, '上一版（0.15.78）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.14\.\d/g) || []).length, 0, '上一版（0.14.x）的版本字串不殘留');
@@ -286,14 +263,12 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   assert.equal((SOURCE.match(/0\.1[12]\.\d/g) || []).length, 0, '上一版（0.11.x、0.12.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.10\.\d/g) || []).length, 0, '上一版（0.10.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.9\.[0123]/g) || []).length, 0, '上一版（0.9.0／0.9.1／0.9.2／0.9.3）的版本字串不殘留');
-  // 0.9.4～0.9.9：註解裡記的是功能出現在哪一版（例如反白邊翻邊顯示），不算殘留；只看程式行
   const codeLines = SOURCE.split(/\r?\n/).map((l) => l.replace(/^\s*\/\/.*$/, '')).join('\n');
   assert.equal((codeLines.match(/0\.9\.[456789]/g) || []).length, 0, '上一版（0.9.4～0.9.9）的版本字串不殘留在程式裡');
   assert.equal((SOURCE.match(/0\.8\.\d/g) || []).length, 0, '上一版（0.8.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.7\.\d/g) || []).length, 0, '上一版（0.7.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.[34]\.\d/g) || []).length, 0, '舊版本字串不殘留');
   assert.equal((SOURCE.match(/0\.6\.\d/g) || []).length, 0, '上一版的版本字串不殘留');
-  // 原本的啟動探針已併入載入器
   assert.ok(!SOURCE.includes('probeRuntime'));
 });
 
@@ -305,11 +280,9 @@ test('靜態（人名對照表）：常數值、對照表請求只在一處、�
   assert.equal((SOURCE.match(/'\/translate\/glossary'/g) || []).length, 1, '只有一個地方送對照表請求');
   const diagLines = SOURCE.split(/\r?\n/).filter((l) => /\bdiag\(/.test(l) && !/^\s*\/\//.test(l));
   for (const l of diagLines) {
-    // 說話者只能記數量；對照表內容只能記雜湊
     const sp = l.replace(/\bspeakers:/g, '');
     assert.ok(!/\bspeakers\b(?!\.length)/.test(sp), l);
     assert.ok(!/\b(?:S|sess)\.glossary\b(?!State)/.test(l), l);
-    // entries（對照表內容）只能用來判斷有沒有、算筆數、算雜湊
     const en = l.replace(/!!entries\b|\bentries \?|\bentries\.length\b|glossaryHash\(entries\)/g, '');
     assert.ok(!/\bentries\b/.test(en), l);
   }
@@ -324,7 +297,6 @@ test('靜態（反白翻譯）：診斷不印選取文字／上下文／譯文�
   assert.ok(start > 0 && end > start);
   const sel = SOURCE.slice(start, end);
   const selCode = sel.split(/\r?\n/).filter((l) => !/^\s*\/\//.test(l)).join('\n');
-  // 診斷事件名都以 sel- 開頭；只能放長度（.length）、狀態、毫秒、原因鍵，不放內容
   const diagLines = selCode.split('\n').filter((l) => /\bdiag\(/.test(l));
   assert.ok(diagLines.length >= 8, String(diagLines.length));
   for (const l of diagLines) {
@@ -333,36 +305,27 @@ test('靜態（反白翻譯）：診斷不印選取文字／上下文／譯文�
     assert.ok(!/\b(?:text|raw|context|translation|reading|senses|meaning|resultText|value|body|settings|href|origin|json)\b/.test(stripped), l);
     assert.ok(!/token|credential/i.test(l), l);
   }
-  // startBrowser 裡啟動失敗的那一行也一樣
   assert.ok(SOURCE.includes("diag('sel-error', { where: 'start', message: errMsg(e) });"));
-  // 反白請求只在一處送出、路徑常數只定義一次
   assert.equal((selCode.match(/SELECTION_PATH/g) || []).length, 1);
   assert.equal((SOURCE.match(/'\/translate\/selection'/g) || []).length, 1);
-  // 宿主：id、closed shadow root、all:initial
   assert.ok(SOURCE.includes("const SELECTION_HOST_ID = 'yakuru-selection';"));
   assert.match(selCode, /setImportant\(h, \{ all: 'initial' \}\);/);
-  // 浮層文字：只用 textContent（全檔另有 innerHTML／outerHTML 守衛）；不解析標記
   assert.ok(!/insertAdjacentHTML|DOMParser|createContextualFragment|\.srcdoc|document\.write/.test(SOURCE));
-  // 整頁翻譯的 skipOf／isOwnNode 認得反白宿主（不翻浮層裡的字、浮層的變動不觸發重掃）
   const web = SOURCE.slice(SOURCE.indexOf('function startWebpage'), start);
   const skipOf = web.slice(web.indexOf('function skipOf'), web.indexOf('function isHiddenEl'));
   assert.match(skipOf, /id === SELECTION_HOST_ID/);
   const own = web.slice(web.indexOf('function isOwnNode'), web.indexOf('function onMutations'));
   assert.match(own, /n\.id === SELECTION_HOST_ID/);
-  // 請求選項與標頭用無原型物件；不包裝 history.pushState
   assert.match(selCode, /const headers = noProto\(\);/);
   assert.match(selCode, /const opts = noProto\(\);/);
   assert.ok(!/pushState|replaceState/.test(selCode));
-  // 外觀：樣式自帶（深淺色跟著 prefers-color-scheme）、圖示 24px 圓形、浮層寬度上限 360px
   const css = SOURCE.slice(SOURCE.indexOf('const SEL_CSS = ['), SOURCE.indexOf('function startSelection'));
   assert.ok(css.includes('@media (prefers-color-scheme: dark)'));
   assert.match(css, /\.icon\{[^}]*width:24px;height:24px;border-radius:50%/);
   assert.ok(css.includes('max-width:${SEL_PANEL_MAX_W}px'));
   assert.ok(SOURCE.includes('const SEL_PANEL_MAX_W = 360;'));
   assert.ok(SOURCE.includes('const SEL_ICON_PX = 24;'));
-  // 閒置不排計時器：setTimeout 只出現在 hover 觸發、取件的等待與整體時限（0.9.5，只在交件拿到編號之後）三處
   assert.equal((selCode.match(/\bsetTimeout\(/g) || []).length, 3);
-  // 0.9.5：交件／取件／取消的路徑常數各定義一次
   for (const p of ['start', 'poll', 'cancel']) assert.equal((SOURCE.match(new RegExp(`'/translate/selection/${p}'`, 'g')) || []).length, 1, p);
   assert.equal((selCode.match(/\bsetInterval\(|requestAnimationFrame\(/g) || []).length, 0);
 });
@@ -370,7 +333,6 @@ test('靜態（反白翻譯）：診斷不印選取文字／上下文／譯文�
 test('靜態（輸入框翻譯）：診斷不印原文／譯文／欄位內容；只有一處送輸入框請求；其他模組認得提示宿主；提示文字都用 textContent；閒置不排計時器', () => {
   const inp = inputSection();
   const code = inp.split(/\r?\n/).filter((l) => !/^\s*\/\//.test(l)).join('\n');
-  // 診斷事件名都以 inp- 開頭；只能放長度（.length）、狀態、毫秒、原因鍵，不放內容
   const diagLines = code.split('\n').filter((l) => /\bdiag\(/.test(l));
   assert.ok(diagLines.length >= 12, String(diagLines.length));
   for (const l of diagLines) {
@@ -380,29 +342,23 @@ test('靜態（輸入框翻譯）：診斷不印原文／譯文／欄位內容�
     assert.ok(!/token|credential/i.test(l), l);
   }
   assert.ok(SOURCE.includes("diag('inp-error', { where: 'start', message: errMsg(e) });"));
-  // 請求只在一處送出、路徑常數只定義一次；選項與標頭用無原型物件
   assert.equal((code.match(/INPUT_PATH/g) || []).length, 1);
   assert.equal((SOURCE.match(/'\/translate\/input'/g) || []).length, 1);
   assert.match(code, /const headers = noProto\(\);/);
   assert.match(code, /const opts = noProto\(\);/);
-  // 宿主：id、closed shadow root、all:initial；文字只用 textContent
   assert.ok(SOURCE.includes("const INPUT_HOST_ID = 'yakuru-input';"));
   assert.match(code, /setImportant\(h, \{ all: 'initial' \}\);/);
   assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML/.test(inp));
-  // 不搶焦點、不用 Esc、不用 keyCode 229 排除輸入法
   assert.ok(!/\.focus\(/.test(code), '不呼叫 focus() 搶焦點');
   assert.ok(!/Escape|'Esc'/.test(code), '復原不用 Esc');
   assert.ok(!/keyCode/.test(code), '不看 keyCode');
   assert.match(code, /e\.isTrusted !== true/);
   assert.match(code, /e\.isComposing === true \|\| composing/);
   assert.match(code, /e\.composedPath\(\)/);
-  // 計時器只有兩處：觸發後延一拍、提示自己收掉；閒置不排
   assert.equal((code.match(/\bsetTimeout\(/g) || []).length, 2);
-  // 0.9.6 拿掉三下空白：觸發只剩快捷鍵，數空白、等輸入法送字、診斷事件都不在了（字樣用拼接，免得這一行自己被全目錄搜尋搜到）
   for (const gone of ['INPUT_SPACE' + '_GAP_MS', "'inp-" + "ime'", 'caret' + 'AtEnd', 'function on' + 'Space', 'function reset' + 'Spaces']) {
     assert.ok(!SOURCE.includes(gone), gone);
   }
-  // 舊鍵只剩一處：寫設定快照時補 false 給還開著的 0.9.5 分頁（inputCacheBlock 與它上面的註解）；其他地方都不讀不寫
   const OLD = 'trigger' + 'Spaces';
   const cbStart = SOURCE.indexOf('// 快照的 input 區塊：');
   const cbEnd = SOURCE.indexOf('\n}\n', SOURCE.indexOf('function inputCacheBlock(settings) {')) + 3;
@@ -416,18 +372,15 @@ test('靜態（輸入框翻譯）：診斷不印原文／譯文／欄位內容�
   assert.match(code, /function onCompositionStart\(\) \{ composing = true; \}/);
   assert.match(code, /function onCompositionEnd\(\) \{ composing = false; \}/);
   assert.equal((code.match(/\bsetInterval\(|requestAnimationFrame\(|MutationObserver|IntersectionObserver/g) || []).length, 0);
-  // 寫回：選取範圍＋insertText；原生 setter 是 document-start 時留住的那一份
   assert.match(code, /el\.setSelectionRange\(p\.replaceStart, String\(el\.value\)\.length\);/);
   assert.match(code, /execCmd\.call\(doc, 'insertText', false, translation\)/);
   assert.match(code, /Object\.getOwnPropertyDescriptor\(proto, 'value'\)/);
-  // 整頁翻譯的 skipOf／isOwnNode 與反白翻譯的 blockedReason／skipForContext 都認得提示宿主
   const web = SOURCE.slice(SOURCE.indexOf('function startWebpage'), SOURCE.indexOf('function startSelection'));
   assert.match(web.slice(web.indexOf('function skipOf'), web.indexOf('function isHiddenEl')), /id === INPUT_HOST_ID/);
   assert.match(web.slice(web.indexOf('function isOwnNode'), web.indexOf('function onMutations')), /n\.id === INPUT_HOST_ID/);
   const sel = SOURCE.slice(SOURCE.indexOf('function startSelection'), SOURCE.indexOf(INPUT_SECTION_MARK));
   assert.match(sel.slice(sel.indexOf('function blockedReason'), sel.indexOf('function focusInEditable')), /id === INPUT_HOST_ID/);
   assert.match(sel.slice(sel.indexOf('function skipForContext'), sel.indexOf('function hiddenEl')), /id === INPUT_HOST_ID/);
-  // startBrowser 掛上輸入框翻譯並轉播放器開關
   const sb = SOURCE.slice(SOURCE.indexOf('function startBrowser'), SOURCE.indexOf('function registerMenu'));
   assert.match(sb, /inp = startInput\(diag, host\);/);
   assert.match(sb, /if \(inp\) inp\.setSitePlayerOpen\(open\);/);
@@ -439,7 +392,6 @@ test('靜態（寫作輔助）：診斷不印草稿／參考內容／結果；�
   assert.ok(start > 0 && end > start, '找不到寫作輔助段的標記');
   const wrt = SOURCE.slice(start, end);
   const code = wrt.split(/\r?\n/).filter((l) => !/^\s*\/\//.test(l)).join('\n');
-  // 診斷事件名都以 wrt- 開頭；只能放長度（.length）、狀態、毫秒、代碼、原因，不放內容
   const diagLines = code.split('\n').filter((l) => /\bdiag\(/.test(l));
   assert.ok(diagLines.length >= 14, String(diagLines.length));
   for (const l of diagLines) {
@@ -448,11 +400,9 @@ test('靜態（寫作輔助）：診斷不印草稿／參考內容／結果；�
     assert.ok(!/\b(?:text|str|raw|draft|ref|reference|result|value|body|settings|href|origin|json|ctx)\b/.test(stripped), l);
     assert.ok(!/token|credential/i.test(l), l);
   }
-  // diag 是多行寫法的那一處（wrt-open）也一樣
   const open = code.slice(code.indexOf("diag('wrt-open'"), code.indexOf('});', code.indexOf("diag('wrt-open'")));
   assert.ok(!/\b(?:draft|ref|text|value)\b(?!\.length|Chars|Trimmed)/.test(open.replace(/target\.value\.length|ctx\.ref\.length|ctx\.refTrimmed/g, '')), open);
   assert.ok(SOURCE.includes("diag('wrt-error', { where: 'start', message: errMsg(e) });"));
-  // 請求只在一處送出、路徑常數只定義一次；選項與標頭用無原型物件
   assert.equal((code.match(/WRITE_PATH/g) || []).length, 1);
   assert.equal((SOURCE.match(/'\/write'/g) || []).length, 1);
   assert.match(code, /const headers = noProto\(\);/);
@@ -462,25 +412,20 @@ test('靜態（寫作輔助）：診斷不印草稿／參考內容／結果；�
   assert.ok(puts.length >= 1 && puts.every((l) => l.includes('writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)))')
     || l.trim() === "if (uiNow) writeStored('uiLang', uiNow);"), puts.join('\n'));
   assert.ok(puts.some((l) => l.includes('SETTINGS_CACHE_KEY')));
-  // 宿主：id、一個 closed shadow root、all:initial；文字只用 textContent
   assert.ok(SOURCE.includes("const WRITE_HOST_ID = 'yakuru-write';"));
   assert.equal((code.match(/attachShadow\(\s*\{\s*mode:\s*'closed'\s*\}\s*\)/g) || []).length, 1);
   assert.match(code, /setImportant\(h, \{ all: 'initial' \}\);/);
   assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML/.test(wrt));
-  // 只有一層按鍵攔截（修訂 8、20）：keydown／keyup／keypress 只在 window 捕獲階段註冊一次；面板元素只聽 click／input／change
   for (const t of ['keydown', 'keyup', 'keypress']) {
     assert.equal((code.match(new RegExp(`listen\\(win, '${t}', \\w+, true\\);`, 'g')) || []).length, 1, t);
   }
   assert.ok(!/addEventListener\(\s*'key/.test(code), '面板元素不聽按鍵事件');
   assert.match(code, /e\.stopImmediatePropagation\(\)/);
   assert.match(code, /e\.isTrusted === true && !\(e\.isComposing === true \|\| composing\)/);
-  // 計時器只有一處：關面板後的提示自己收掉；閒置不排
   assert.equal((code.match(/\bsetTimeout\(/g) || []).length, 1);
   assert.equal((code.match(/\bsetInterval\(|requestAnimationFrame\(|MutationObserver|IntersectionObserver/g) || []).length, 0);
-  // 寫入與復原借用輸入框翻譯的工具：這一段沒有 insertText、沒有 dispatchEvent、不碰網頁欄位的 value setter
   assert.ok(!/insertText|dispatchEvent|\b(?:tg|target|a)\.el\.value\s*=(?!=)|\ba\.value\s*=(?!=)/.test(code), '寫入一律經 replaceValue');
   assert.match(code, /tools\.replaceValue\(tg\.el, str, tg\.value\)/);
-  // 其他模組認得面板宿主（修訂 9）：網頁翻譯的 skipOf／isOwnNode／Alt+A、反白翻譯的 blockedReason／skipForContext／evaluate、輸入框翻譯的按鍵
   const web = SOURCE.slice(SOURCE.indexOf('function startWebpage'), SOURCE.indexOf('function startSelection'));
   assert.match(web.slice(web.indexOf('function skipOf'), web.indexOf('function isHiddenEl')), /id === WRITE_HOST_ID/);
   assert.match(web.slice(web.indexOf('function isOwnNode'), web.indexOf('function onMutations')), /n\.id === WRITE_HOST_ID/);
@@ -494,14 +439,12 @@ test('靜態（寫作輔助）：診斷不印草稿／參考內容／結果；�
   const inpKey = inp.slice(inp.indexOf('function onKeyDown'), inp.indexOf('function onCompositionStart'));
   assert.match(inpKey, /if \(isWriteHost\(targetOf\(e\)\) \|\| isWriteHost\(doc\.activeElement\)\) return;/);
   assert.ok(inpKey.indexOf('isWriteHost') < inpKey.indexOf('onUndoKey'), '先排除面板，再看復原鍵');
-  // 輸入框翻譯多回傳一組欄位小工具；復原多一條「此刻仍合格」（審查後修訂 17）
   assert.match(inp, /field: \{\s*eligible: g\(eligible, 'inp-field-eligible'\),\s*deepActive: g\(deepActive, 'inp-field-active'\),\s*replaceValue: g\(replaceValue, 'inp-field-replace'\),\s*resolveField: g\(resolveField, 'inp-field-resolve'\),\s*\}/);
   assert.match(inp.slice(inp.indexOf('function undoUsable'), inp.indexOf('function doUndo')), /&& eligible\(u\.el\);/);
   const rv = inp.slice(inp.indexOf('function replaceValue'), inp.indexOf('// ---- 復原'));
   assert.match(rv, /deepActive\(\) !== el \|\| !eligible\(el\) \|\| String\(el\.value\) !== expected/, '聚焦之後再驗一次');
   assert.match(rv, /ok = !!execCmd && deepActive\(\) === el && execCmd\.call\(doc, 'insertText', false, s\) === true;/, 'insertText 只在焦點在目標上時呼叫');
   assert.ok(!/\.focus\(|submit|Enter/.test(rv), '不搶焦點（由寫作面板 focus）、不送出表單、不模擬 Enter');
-  // startBrowser 掛上寫作輔助、轉播放器開關、把欄位小工具傳過去
   const sb = SOURCE.slice(SOURCE.indexOf('function startBrowser'), SOURCE.indexOf('function registerMenu'));
   assert.match(sb, /wrt = startWrite\(diag, host, inp && inp\.field \? inp\.field : null\);/);
   assert.match(sb, /if \(wrt\) wrt\.setSitePlayerOpen\(open\);/);
@@ -520,20 +463,17 @@ test('靜態（圖片翻譯）：診斷不印網址／原文／譯文；交件�
   for (const l of diagLines) {
     assert.match(l, /diag\('img-[a-z-]+'/, l);
     const stripped = l.replace(/diag\('img-[a-z-]+'/, '').replace(/[\w.]+\.length\b/g, '');
-    // res 只能拿來判斷有沒有（!!res、res ?）與算塊數（.length 已先拿掉）
     assert.ok(!/\b(?:url|src|currentSrc|dst|text|textContent|href|origin|json|body|settings|result)\b/.test(stripped), l);
     assert.ok(!/\bres\b/.test(stripped.replace(/!!res\b|\bres \?/g, '')), l);
     assert.ok(!/token|credential/i.test(l), l);
   }
   assert.ok(SOURCE.includes("diag('img-error', { where: 'start', message: errMsg(e) });"));
-  // 路徑常數各一次、交件／取件只經號碼牌傳輸層；請求選項與標頭用無原型物件
   assert.equal((SOURCE.match(/'\/translate\/image\/submit'/g) || []).length, 1);
   assert.equal((SOURCE.match(/'\/translate\/image\/poll'/g) || []).length, 1);
   assert.match(code, /createTicketTransport\(\{/);
   assert.match(code, /validResult: isObj,/);
   assert.match(code, /const headers = noProto\(\);/);
   assert.match(code, /const opts = noProto\(\);/);
-  // 宿主：id、一個 closed shadow root、all:initial、掛在 documentElement、層級低於其他浮層
   assert.ok(SOURCE.includes("const IMAGE_HOST_ID = 'yakuru-image';"));
   assert.equal((code.match(/attachShadow\(\s*\{\s*mode:\s*'closed'\s*\}\s*\)/g) || []).length, 1);
   assert.match(code, /setImportant\(h, \{ all: 'initial' \}\);/);
@@ -542,28 +482,22 @@ test('靜態（圖片翻譯）：診斷不印網址／原文／譯文；交件�
   assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML/.test(img));
   assert.ok(!/pushState|replaceState|unsafeWindow|pageWin/.test(code));
   assert.ok(!/\.focus\(|setAttribute\('tabindex'/.test(code), '不搶焦點、按鈕不進 Tab 順序');
-  // 按鈕：按下與點擊 preventDefault＋stopPropagation；點擊只認 isTrusted
   assert.match(code, /function stop\(e\) \{\s*e\.preventDefault\(\);\s*e\.stopPropagation\(\);\s*\}/);
   assert.match(code, /if \(e\.isTrusted !== true \|\|/);
-  // 計時器只有六處（游標離開的緩衝、失敗訊息、傳輸層的期限、譯圖網址驗證的期限、0.14.4 的等待文案更新與部分結果提示）；逐格檢查用 rAF；沒有 setInterval
   assert.equal((code.match(/\bsetTimeout\(/g) || []).length, 6);
-  // 換圖不用 innerHTML、不改 <img> 以外的網頁結構：只動 src／srcset／sizes、<source> 的 srcset、X 背景兄弟的 background-image
   const attrs = [...code.matchAll(/setAttr\([^,]+, '([a-z-]+)'/g)].map((m) => m[1]);
   assert.deepEqual([...new Set(attrs)].sort(), ['sizes', 'src', 'srcset']);
   assert.match(code, /s\.setProperty\('background-image', cssUrlOf\(c\.url\), 'important'\)/);
   assert.ok(!/setInterval\(/.test(code));
-  // 其他模組排除圖片翻譯的宿主：網頁翻譯的 skipOf／isOwnNode、反白翻譯的 blockedReason／skipForContext
   const web = SOURCE.slice(SOURCE.indexOf('function startWebpage'), SOURCE.indexOf('function startSelection'));
   assert.match(web.slice(web.indexOf('function skipOf'), web.indexOf('function isHiddenEl')), /id === IMAGE_HOST_ID/);
   assert.match(web.slice(web.indexOf('function isOwnNode'), web.indexOf('function onMutations')), /n\.id === IMAGE_HOST_ID/);
   const sel = SOURCE.slice(SOURCE.indexOf('function startSelection'), SOURCE.indexOf(INPUT_SECTION_MARK));
   assert.match(sel.slice(sel.indexOf('function blockedReason'), sel.indexOf('function focusInEditable')), /id === IMAGE_HOST_ID/);
   assert.match(sel.slice(sel.indexOf('function skipForContext'), sel.indexOf('function hiddenEl')), /id === IMAGE_HOST_ID/);
-  // startBrowser 掛上圖片翻譯並轉播放器開關
   const sb = SOURCE.slice(SOURCE.indexOf('function startBrowser'), SOURCE.indexOf('function registerMenu'));
   assert.match(sb, /img = startImage\(diag, host\);/);
   assert.match(sb, /if \(img\) img\.setSitePlayerOpen\(open\);/);
-  // 設定快照多 image 區塊
   assert.match(SOURCE, /image: imageBlockOf\(settings\),/);
 });
 
@@ -614,7 +548,6 @@ test('字幕小函式：<p 次數、xml:lang、第一句文字、是否為 TTML'
   assert.equal(us.getXmlLang("<tt xml:lang='en-US'><p>x</p></tt>"), 'en-US');
   assert.equal(us.getXmlLang('<tt><p xml:lang="ja">x</p></tt>'), null, '只看 <tt> 本身');
   assert.equal(us.getXmlLang('no tt here'), null);
-  // 第一個 <p> 去掉標籤後是空的 → 取下一個有文字的
   assert.equal(us.firstCueText(SAMPLE), '（テスト）\nこんにちは & さようなら');
   assert.equal(us.firstCueText('<tt><body><p begin="1">a&lt;b&#12354;</p></body></tt>'), 'a<bあ');
   assert.equal(us.firstCueText('<tt></tt>'), '');
@@ -677,7 +610,6 @@ test('readBodyBounded：正常讀完、宣告過大不讀、串流超過上限�
   const rb = await us.readBodyBounded(big, us.MAX_SUBTITLE_BYTES);
   assert.deepEqual(rb, { ok: false, reason: 'too-large-declared', bytes: us.MAX_SUBTITLE_BYTES + 1 });
 
-  // 串流超過上限：副本讀到上限就停（不是整份讀完才檢查）；原回應仍完整可讀
   const chunk = new Uint8Array(400).fill(120);
   const sr = streamResponse(Array.from({ length: 10 }, () => chunk));
   const rs = await us.readBodyBounded(sr, 1000);
@@ -686,14 +618,12 @@ test('readBodyBounded：正常讀完、宣告過大不讀、串流超過上限�
   assert.equal(rs.bytes, 1200, '第 3 塊就超過上限，不再往下讀');
   assert.equal((await sr.arrayBuffer()).byteLength, 4000, '播放器那份不受影響');
 
-  // 多位元組字元跨塊也能正確解碼（讀完才解）
   const bytes = enc.encode('あいう');
   const split = streamResponse([bytes.slice(0, 2), bytes.slice(2, 5), bytes.slice(5)]);
   const rm = await us.readBodyBounded(split, 100);
   assert.equal(rm.ok, true);
   assert.equal(rm.text, 'あいう');
 
-  // 已被讀過的回應：clone 失敗 → 回 read-error，不拋例外
   const used = new Response('abc');
   await used.text();
   const ru = await us.readBodyBounded(used, 100);
@@ -723,7 +653,6 @@ test('createFetchWrapper：保留 this 與參數、回傳同一個 Promise、觀
   assert.equal(inspected.length, 1);
   assert.equal(inspected[0][1], 'https://a/x.ttml2');
 
-  // 原請求失敗：同一個拒絕原樣傳給呼叫端，觀察者不被呼叫、也不多出未處理的拒絕
   const unhandled = [];
   const onUnhandled = (e) => unhandled.push(e);
   process.on('unhandledRejection', onUnhandled);
@@ -737,15 +666,12 @@ test('createFetchWrapper：保留 this 與參數、回傳同一個 Promise、觀
     process.off('unhandledRejection', onUnhandled);
   }
 
-  // 原 fetch 同步拋例外：原樣拋出（與原生行為一致）
   const sync = us.createFetchWrapper(() => { throw new TypeError('Illegal invocation'); }, () => {});
   assert.throws(() => sync('x'), /Illegal invocation/);
 
-  // 回傳不是 Promise 也不出錯
   const odd = us.createFetchWrapper(() => 42, () => {});
   assert.equal(odd('x'), 42);
 
-  // onCall：被呼叫的當下同步取值，原樣交給 inspect 的第三個參數（回應晚到時取的仍是當下的值）；onCall 出錯不影響
   let seq = 1;
   const tags = [];
   let resolveLate;
@@ -762,10 +688,6 @@ test('createFetchWrapper：保留 this 與參數、回傳同一個 Promise、觀
 });
 
 
-// ===========================================================================
-// 油猴腳本載入器：靜態規則＋純邏輯（SHA-256／HMAC、版本比較、覆蓋版檢查與啟動決策）
-// ===========================================================================
-
 const crypto = require('node:crypto');
 const nodeHmac = (key, data) => crypto.createHmac('sha256', key).update(data).digest('hex');
 const hexOf = (u8) => Buffer.from(u8).toString('hex');
@@ -775,12 +697,10 @@ test('靜態（載入器）：用到的每個 GM_* 與 unsafeWindow 都在 new F
   assert.ok(m, '找不到 LOADER_PARAMS');
   const params = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
   assert.equal(params[params.length - 1], '__IMT_LOADER__');
-  // 檔內（不含註解、標頭）用到的 GM_* 與 unsafeWindow
   const code = SOURCE.split(/\r?\n/).filter((l) => !/^\s*\/\//.test(l)).join('\n');
   const used = new Set(code.match(/\b(?:GM_\w+|unsafeWindow)\b/g));
   assert.ok(used.has('GM_info') && used.has('unsafeWindow') && used.has('GM_xmlhttpRequest'));
   for (const id of used) assert.ok(params.includes(id), `${id} 沒有傳給覆蓋版`);
-  // loaderArgs 的傳入順序＝參數名單順序（最後一個是 host）
   const body = SOURCE.match(/function loaderArgs\(host\) \{([\s\S]*?)\n\}/);
   assert.ok(body, '找不到 loaderArgs');
   const order = [...body[1].matchAll(/typeof (\w+) !== 'undefined' \? \1 : undefined/g)].map((x) => x[1]);
@@ -802,7 +722,6 @@ test('靜態（載入器）：檔尾分流三路、覆蓋版不再跑 bootLoader
   for (const l of diagLines) {
     assert.ok(!/token|credential|signature|\bcode\b|errMsg|message/i.test(l), l);
   }
-  // 外層不寫 console（共用 makeDiag）
   assert.ok(!/console\./.test(loader));
 });
 
@@ -867,7 +786,6 @@ test('parseSemver／compareVersions：嚴格 x.y.z、總長 ≤ 20、超大數�
   assert.equal(us.compareVersions('0.4.0', undefined), null);
 });
 
-// 測試用的覆蓋版紀錄：code 標頭的 @version 與紀錄一致、簽章用 node:crypto
 const TOK = 'c3'.repeat(32);
 const ORIGIN = 'http://127.0.0.1:8787';
 const codeOf = (version, extra = '') => `// ==UserScript==\n// @name Yakuru\n// @version      ${version}\n// ==/UserScript==\n'use strict';\n${extra}`;
@@ -905,7 +823,6 @@ test('validateOverrideRecord：合法 → ok；只有「沒配對（沒有通行
   bad(makeRecord({ origin: 'http://127.0.0.1:9999' }), {}, 'origin-mismatch');
   bad(makeRecord({ token: 'd4'.repeat(32) }), {}, 'bad-signature');
   bad(makeRecord({ signature: 'F'.repeat(64) }), {}, 'bad-signature');
-  // 簽章對、但內容被動過
   const rec = JSON.parse(makeRecord());
   rec.code += '\n// 改過';
   bad(JSON.stringify(rec), {}, 'bad-signature');
@@ -970,7 +887,6 @@ test('decideBoot：設定頁、停用、沒有、合法、保留、清除、被�
     { run: 'builtin', reason: 'quarantined', clearOverride: true });
   assert.equal(d({ record: good, bad: JSON.stringify({ signature: 'e'.repeat(64) }) }).run, 'override', '隔離的是別的簽章');
   assert.equal(d({ record: good, bad: '{broken' }).run, 'override', 'loader.bad 壞掉當作沒有');
-  // 清單格式：任何一筆是這個簽章就算被隔離
   const list = (...sigs) => JSON.stringify(sigs.map((signature, i) => ({ signature, version: '0.4.1', reason: 'boot-threw', at: i })));
   assert.deepEqual(d({ record: good, bad: list('e'.repeat(64), sig, 'f'.repeat(64)) }), { run: 'builtin', reason: 'quarantined', clearOverride: true });
   assert.equal(d({ record: good, bad: list('e'.repeat(64), 'f'.repeat(64)) }).run, 'override', '清單裡都是別的簽章');
@@ -979,31 +895,24 @@ test('decideBoot：設定頁、停用、沒有、合法、保留、清除、被�
 test('parseBadList／addBadEntry：最多 8 筆、新的在前、同一個簽章不重複；舊格式單一物件當一筆；壞資料當空清單', () => {
   const sig = (i) => i.toString(16).padStart(64, '0');
   const entry = (i) => ({ signature: sig(i), version: '0.4.1', reason: 'boot-threw', at: i });
-  // 壞資料 → 空清單
   for (const raw of ['', undefined, null, 0, '{broken', '"x"', '123', 'null', '{}', JSON.stringify({ signature: 5 }), JSON.stringify({ signature: 'XYZ' })]) {
     assert.deepEqual(us.parseBadList(raw), [], String(raw));
   }
-  // 舊格式（單一物件）→ 一筆
   assert.deepEqual(us.parseBadList(JSON.stringify(entry(1))), [entry(1)]);
-  // 清單：濾掉沒有合法簽章的元素；超過 8 筆只取前 8
   assert.deepEqual(us.parseBadList(JSON.stringify([entry(1), null, 'x', { signature: 'bad' }, entry(2)])), [entry(1), entry(2)]);
   const ten = Array.from({ length: 10 }, (_, i) => entry(i));
   assert.deepEqual(us.parseBadList(JSON.stringify(ten)), ten.slice(0, 8));
 
-  // 新的在前
   assert.deepEqual(us.addBadEntry('', entry(1)), [entry(1)]);
   assert.deepEqual(us.addBadEntry(JSON.stringify(entry(1)), entry(2)), [entry(2), entry(1)], '舊格式的那一筆保留');
-  // 第 9 筆進來：最舊的一筆被擠掉
   let raw = '';
   for (let i = 1; i <= 8; i += 1) raw = JSON.stringify(us.addBadEntry(raw, entry(i)));
   assert.deepEqual(JSON.parse(raw).map((e) => e.at), [8, 7, 6, 5, 4, 3, 2, 1]);
   const nine = us.addBadEntry(raw, entry(9));
   assert.deepEqual(nine.map((e) => e.at), [9, 8, 7, 6, 5, 4, 3, 2], '最舊的 1 被擠掉');
-  // 同一個簽章不重複：移到最前面、換成新的這筆
   const again = us.addBadEntry(raw, { ...entry(3), reason: 'runtime-crash', at: 99 });
   assert.equal(again.length, 8);
   assert.deepEqual(again.map((e) => e.signature), [sig(3), sig(8), sig(7), sig(6), sig(5), sig(4), sig(2), sig(1)]);
   assert.equal(again[0].reason, 'runtime-crash');
-  // 壞資料上加一筆：當空清單
   assert.deepEqual(us.addBadEntry('{broken', entry(1)), [entry(1)]);
 });
