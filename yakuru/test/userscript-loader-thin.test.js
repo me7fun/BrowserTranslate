@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const crypto = require('node:crypto');
+const { shellRegions, shellHash } = require('../test-fixtures/shell-hash.js');
 
 const SCRIPT = path.join(__dirname, '..', 'userscript', 'translate.user.js');
 const SOURCE = fs.readFileSync(SCRIPT, 'utf8');
@@ -632,21 +633,6 @@ for (const [mode, run] of Object.entries(RUNNERS)) {
 
 const SHELL_HISTORY = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'shell-hash.json'), 'utf8'));
 
-// 標記範圍（// [shell-begin] … // [shell-end]，共三段）的內容與雜湊
-function shellRegions(src) {
-  const lines = src.replace(/\r\n/g, '\n').split('\n');
-  const regions = [];
-  let cur = null;
-  for (const l of lines) {
-    if (/^\/\/ \[shell-begin\]/.test(l)) { assert.equal(cur, null, '標記不可巢狀'); cur = []; continue; }
-    if (/^\/\/ \[shell-end\]/.test(l)) { assert.ok(cur, '多出來的結束標記'); regions.push(cur.join('\n')); cur = null; continue; }
-    if (cur) cur.push(l);
-  }
-  assert.equal(cur, null, '有開頭沒結尾的標記');
-  return regions;
-}
-const shellHash = (src) => crypto.createHash('sha256').update(shellRegions(src).join('\n// ----\n'), 'utf8').digest('hex');
-
 test('外殼範圍：三段標記框住載入器的純邏輯、外層啟動器與檔尾分流；frameProto／frameBootMain、發佈片段、SHELL_NEEDED 都在外面', () => {
   const regions = shellRegions(SOURCE);
   assert.equal(regions.length, 3);
@@ -706,6 +692,50 @@ test('外殼雜湊與 SHELL_VERSION：標記範圍的程式有改就要加一、
     assert.equal(shellHash(edited), hash);
     assert.equal(neededOf(edited), us.SHELL_NEEDED);
   }
+});
+
+test('外殼雜湊只認程式：改一行程式、字串、正規式、樣板字串或換行都會變；改註解、刪註解、空行與行尾空白不會變', () => {
+  const hash = shellHash(SOURCE);
+  const edit = (from, to) => {
+    assert.ok(shellRegions(SOURCE).join('\n').includes(from), from);
+    const edited = SOURCE.replace(from, () => to);
+    assert.notEqual(edited, SOURCE);
+    return shellHash(edited);
+  };
+  for (const [from, to] of [
+    ['const LOADER_BAD_MAX = 8;', 'const LOADER_BAD_MAX = 9;'],
+    ['const LOADER_BAD_MAX = 8;', '// const LOADER_BAD_MAX = 8;'],
+    ["'loader.override'", "'loader.overridE'"],
+    ["'loader.override'", "'loader. override'"],
+    ['const HEX64_RE = /^[0-9a-f]{64}$/;', 'const HEX64_RE = /^[0-9a-f]{63}$/;'],
+    ['`${origin}/userscript/latest`', '`${origin}/userscript//latest`'],
+  ]) assert.notEqual(edit(from, to), hash, `${from} → ${to}`);
+  for (const [from, to] of [
+    ['const LOADER_BAD_MAX = 8;', 'const LOADER_BAD_MAX = 8; // 新註解'],
+    ['const LOADER_BAD_MAX = 8;', '/* 新\n註解 */\n\nconst LOADER_BAD_MAX = 8;  \t'],
+  ]) assert.equal(edit(from, to), hash, `${from} → ${to}`);
+
+  const of = (code) => shellHash(`// [shell-begin]\n${code}\n// [shell-end]\n`);
+  const same = (a, b) => assert.equal(of(a), of(b), `${a} ＝ ${b}`);
+  const differ = (a, b) => assert.notEqual(of(a), of(b), `${a} ≠ ${b}`);
+  same('f(); // c', 'f();');
+  same('try { f(); } catch (_) { /* c */ }', 'try { f(); } catch (_) { }');
+  same('// c\n\nf();\n// d', 'f();');
+  same('f(/* c */ a, b /* d */);', 'f(a, b);');
+  same('a = `x${ /* c */ b }y`;', 'a = `x${b}y`;');
+  same('a = b /* c\n d */ + e;', 'a = b\n+ e;');
+  differ('a = "x // b";', 'a = "x // c";');
+  differ("a = 'x /* b */';", "a = 'x ';");
+  differ('a = `x // b`;', 'a = `x // c`;');
+  differ('a = `x\n\ny`;', 'a = `x\ny`;');
+  differ('a = `x \ny`;', 'a = `x\ny`;');
+  differ('a = `${`// ${b}`}`;', 'a = `${`// ${c}`}`;');
+  differ('a = /[/]\\/\\/b/;', 'a = /[/]\\/\\/c/;');
+  differ('if (a) /[/*]b/.test(c);', 'if (a) /[/*]d/.test(c);');
+  differ('a = (b) / c / d; // x', 'a = (b) / c / e; // x');
+  differ('return\na;', 'return a;');
+  differ('a = b + +c;', 'a = b ++c;');
+  for (const broken of ['a = `x', "a = 'x", '/* x', 'a = {} / 2;', 'f(a;', 'a = \\u0061;']) assert.throws(() => of(broken), /外殼雜湊/, broken);
 });
 
 test('SHELL_NEEDED：寫法固定（伺服器用同一個樣式從檔案讀）、不超過這一版自己的外殼版本；這一版要第 3 版外殼（YouTube 的 Trusted Types 備援），設定頁提示重裝一次', () => {
