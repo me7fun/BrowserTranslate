@@ -917,6 +917,8 @@ const STOP_REASON_BY_CODE = Object.freeze({
 });
 // GPT／Gemini（plans/yakuru-other-ai.md「使用者看到的」）：停止原因就是提示鍵；限流與額度也停下，不自動重送
 const AI_STOP_REASONS = Object.freeze(['aiNotFound', 'aiNotLoggedIn', 'aiModel', 'aiQuota', 'aiRateLimited', 'aiNotAccepted', 'aiDisabled']);
+// 換掉這個用途的模型就會消失的停止原因：換了模型要解除停止（plans/yakuru-settings-live-apply.md）；連不上、通行碼、版本太舊不算
+const MODEL_STOP_REASONS = Object.freeze([...AI_STOP_REASONS, 'claudeLogin', 'claudeMissing', 'isolation', 'plamo', 'google']);
 const PLAMO_UNAVAILABLE_CODES = Object.freeze(['PLAMO_MISSING', 'PLAMO_LOAD_FAILED', 'PLAMO_CRASHED', 'PLAMO_NOT_READY']);
 // 反白、輸入框、寫作輔助選了 Google 翻譯（plans/yakuru-google-all-tasks.md）：錯誤碼 → 提示鍵；其他回 null
 function googleIssueKey(code) {
@@ -8671,6 +8673,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
 
   let view = null;
   let subtitlesModel = '';
+  let failedModel = '';
   let nextView = null;
   let ownMark = '';
   let renderEpoch = 0;
@@ -9103,11 +9106,19 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     } else {
       const st = S.scheduler.getState();
       if (st.state === 'translating') return;
-      if (!force && !(st.state === 'idle' || (st.state === 'stopped' && !st.stopReason))) return;
+      if (!force && !(st.state === 'idle' || (st.state === 'stopped' && (!st.stopReason || modelMoved(st.stopReason))))) return;
     }
     clearHealthPoll();
     clearAuthWatch();
     S.scheduler.start(S.chunks, currentChunk(), { done: S.doneChunks });
+  }
+
+  function modelMoved(reason) {
+    return MODEL_STOP_REASONS.indexOf(reason) !== -1 && subtitlesModel !== '' && subtitlesModel !== 'ai-disabled' && subtitlesModel !== failedModel;
+  }
+
+  function noteFailedModel(gen, err, model) {
+    if (S.gen === gen && MODEL_STOP_REASONS.indexOf(stopReasonOf(err)) !== -1) failedModel = model;
   }
 
   function requestGlossary() {
@@ -9260,6 +9271,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (transport.supported() === false) return sendChunkSync(chunk, gen);
     const body = chunkBody(chunk);
     const t1 = performance.now();
+    const model = subtitlesModel;
     let dead = false;
     let inner = null;
     const wantFirstLines = S.gen === gen && S.firstLinesArmed && !S.firstLinesReq && !adOn
@@ -9293,6 +9305,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         const code = typeof e.code === 'string' && e.code ? e.code : null;
         if (S.gen === gen) S.chunkMeta.set(chunk.index, { ms, xCache: null });
         if (S.gen === gen && stopReasonOf(e) === 'auth' && typeof e.keyHash === 'string') authKeyHash = e.keyHash;
+        noteFailedModel(gen, e, model);
         if (e.kind !== 'abort') {
           diag('chunk-reply', { gen, chunk: chunk.index, status, failure: e.kind === 'http' ? null : e.kind, code, ms, xCache: null, via: 'ticket' });
         }
@@ -9386,6 +9399,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     let ctrl = null;
     let dead = false;
     const sentKeyHash = keyHashNow();
+    const model = subtitlesModel;
     const promise = new Promise((resolve, reject) => {
       ctrl = gmRequest('POST', '/translate/subtitles', body, TRANSLATE_TIMEOUT_MS, 'translate', (r) => {
         if (dead) { reject({ kind: 'abort' }); return; }
@@ -9405,7 +9419,9 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
           noteEngine(gen, r.json);
           resolve({ cues: r.json.cues, cached: r.xCache === 'HIT' });
         } else {
-          reject({ kind: 'http', status: r.status, code: code || '' });
+          const e = { kind: 'http', status: r.status, code: code || '' };
+          noteFailedModel(gen, e, model);
+          reject(e);
         }
       });
     });
@@ -9449,6 +9465,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       ensureTranslating(true);
       return;
     }
+    if (st.state === 'stopped' && modelMoved(st.stopReason) && canTranslate()) { ensureTranslating(false); return; }
     const key = toastKeyForStatus(st);
     if (key && key !== 'translating') showToastOnce(key);
     if (st.state === 'stopped' && (st.stopReason === 'unreachable' || st.stopReason === 'shutdown')) startHealthPoll();
@@ -9571,6 +9588,9 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       subtitlesModel = taskModelOf(settings, 'subtitles');
       renderEpoch++;
       diag('settings-applied', { gen: S.gen });
+      const st = S.scheduler ? S.scheduler.getState() : null;
+      if (st && st.stopReason === 'aiDisabled' && subtitlesModel === 'ai-disabled') failedModel = subtitlesModel;
+      if (st && st.state === 'stopped' && modelMoved(st.stopReason)) ensureTranslating(false);
       refresh();
     },
   });
@@ -15498,6 +15518,25 @@ function startWrite(diag, loaderHost, field) {
     setStatus(issue, true);
   }
 
+  // 面板開著時設定頁換了 AI（plans/yakuru-settings-live-apply.md）：只換模式與說明，草稿、參考內容、結果不動；產生中、還在讀第一次設定時先等
+  const reloadSettings = createSettingsReload({
+    target: () => (!open ? undefined : generating || waitingSend || settingsState === 'pending' ? null : openSeq),
+    get: (cb) => wrtRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, cb),
+    use: (settings) => {
+      const v = writeSettingsView(settings);
+      if (v.model === panelModel) return;
+      const was = googleMode();
+      if (latest) latest = { ...latest, timeoutMs: v.timeoutMs };
+      applyModel(v.model);
+      if (was !== googleMode() || AI_STOP_REASONS.indexOf(statusKey) !== -1) {
+        statusKey = hintKey();
+        statusErr = false;
+      }
+      diag('wrt-settings', { saved: true, google: googleMode() });
+      applyTexts();
+    },
+  });
+
   function inputProblem(draft, ref) {
     if (!draft.trim()) return 'wrtEmpty';
     if (draft.length > WRITE_MAX_CHARS) return 'wrtDraftTooLong';
@@ -15552,6 +15591,7 @@ function startWrite(diag, loaderHost, field) {
       const ms = Math.round(nowMs() - t0);
       const out = writeOutcome(r);
       if (navCheck()) return;
+      reloadSettings(false);
       if (!out.ok) {
         renderButtons();
         if (out.key === null) return;
@@ -15578,6 +15618,7 @@ function startWrite(diag, loaderHost, field) {
     renderButtons();
     setStatus('wrtCancelled', false);
     diag('wrt-cancel', { why });
+    reloadSettings(false);
   }
 
   function toggleGenerate() {
@@ -15850,6 +15891,7 @@ function startWrite(diag, loaderHost, field) {
   listen(win, 'popstate', onNavEvent);
   listen(win, 'hashchange', onNavEvent);
   listen(doc, 'fullscreenchange', onFullscreen);
+  watchSettings(g(reloadSettings, 'wrt-saved'));
 
   return {
     isDead: () => dead,
@@ -16039,6 +16081,8 @@ function startWebpage(diag, loaderHost, live) {
   let dead = false;
   let state = 'off';
   let halted = null;
+  let haltModel = null;
+  let haltCut = [];
   let gen = 0;
   let startSeq = 0;
   let pageKey = '';
@@ -16144,6 +16188,7 @@ function startWebpage(diag, loaderHost, live) {
   let settingsEpoch = 0;
   let reading = null;
   let savedKey = toJson(cacheView);
+  let savedStamp = settingsStampNow();
   let savedPending = false;
   let savedHeld = false;
   let wired = false;
@@ -18862,8 +18907,16 @@ function startWebpage(diag, loaderHost, live) {
     const parts = errorParts(e);
     const cls = classifyWebError(e);
     if (cls === 'stop') {
+      const reason = webStopReasonOf(e) || 'unreachable';
+      const now = view().webpageModel;
       retractBatch(rec);
-      halt(webStopReasonOf(e) || 'unreachable', parts);
+      if (now && now !== rec.model && MODEL_STOP_REASONS.indexOf(reason) !== -1) {
+        for (const P of rec.ps) if (P.batch === rec) { P.batch = null; P.state = 'idle'; enqueue(P, rec.urgent); }
+        refreshBall();
+        return;
+      }
+      haltModel = rec.model;
+      halt(reason, parts);
       return;
     }
     let delay = null;
@@ -18945,8 +18998,9 @@ function startWebpage(diag, loaderHost, live) {
 
   function halt(reason, parts) {
     halted = reason;
-    abortInflight();
     for (const P of paras.values()) if (P.provisional) dropProvisional(P);
+    haltCut = [...paras.values()].filter((P) => P.state === 'sending' || P.state === 'queued' || P.state === 'waiting');
+    abortInflight();
     clearQueues();
     disconnectObservers();
     unlistenAll(activeListeners);
@@ -18955,6 +19009,31 @@ function startWebpage(diag, loaderHost, live) {
     frameNote('halted', String(reason || ''));
     showBubble(webStopMessageKey(reason) || 'serverDown');
     refreshBall();
+  }
+
+  // 停止後這個用途的模型換了（plans/yakuru-settings-live-apply.md）：接回觀察，只接著翻還沒翻成功的；翻好的不動，同一次更換只做一次
+  function resumeHalted() {
+    const to = view().webpageModel;
+    if (halted === 'aiDisabled' && !to) haltModel = null;
+    if (!halted || !to || to === haltModel || !decision.active || MODEL_STOP_REASONS.indexOf(halted) === -1) return;
+    diag('web-resume', { reason: halted, from: haltModel, to });
+    halted = null;
+    const cut = new Set(haltCut);
+    haltCut = [];
+    hideBubble();
+    watchPage();
+    sessBegin();
+    if (checkNav()) return;
+    for (const P of [...paras.values()]) {
+      if (P.state === 'done' || P.state === 'skip') continue;
+      if (!paraAlive(P)) { dropPara(P); continue; }
+      const again = P.state === 'failed' || cut.has(P);
+      P.batch = null;
+      P.state = 'idle';
+      if (again || !ioWatch(P)) enqueue(P, false);
+    }
+    scanAll(false);
+    pump();
   }
 
   function abortInflight() {
@@ -19749,21 +19828,7 @@ function startWebpage(diag, loaderHost, live) {
 
   function isUserTrigger(trigger) { return trigger === 'ball' || trigger === 'key' || trigger === 'menu'; }
 
-  function begin(trigger, restart) {
-    state = 'on';
-    halted = null;
-    gen++;
-    startTrigger = trigger;
-    pageKey = currentPageKey();
-    budget.resume();
-    pausedNotified = false;
-    inlineOff = '';
-    injectStyle();
-    const w = view().webpage;
-    if (w.continuous && !restart) {
-      if (isUserTrigger(trigger)) addActiveSite();
-      else if (trigger === 'continuous') extendActiveSite();
-    }
+  function watchPage() {
     if (typeof IntersectionObserver === 'function') {
       io = new IntersectionObserver(g(onIntersections, 'web-io'), { rootMargin: WEB_IO_MARGIN });
     }
@@ -19785,6 +19850,24 @@ function startWebpage(diag, loaderHost, live) {
     listen(activeListeners, doc, 'toggle', onDetailsToggle, true);
     listen(activeListeners, doc, 'mouseover', onRevealHint, { capture: true, passive: true });
     listen(activeListeners, doc, 'focusin', onRevealHint, { capture: true, passive: true });
+  }
+
+  function begin(trigger, restart) {
+    state = 'on';
+    halted = null;
+    gen++;
+    startTrigger = trigger;
+    pageKey = currentPageKey();
+    budget.resume();
+    pausedNotified = false;
+    inlineOff = '';
+    injectStyle();
+    const w = view().webpage;
+    if (w.continuous && !restart) {
+      if (isUserTrigger(trigger)) addActiveSite();
+      else if (trigger === 'continuous') extendActiveSite();
+    }
+    watchPage();
     diag('web-start', { trigger, scope: w.scope, mode: view().displayMode, memo: memo.size });
     sessBegin();
     hiddenSeen.clear();
@@ -19861,9 +19944,19 @@ function startWebpage(diag, loaderHost, live) {
     const next = settingsCacheView(readStored(SETTINGS_CACHE_KEY, ''));
     if (!wired) { cacheView = next; return; }
     const key = toJson(next);
-    if (key === savedKey) return;
-    savedKey = key;
-    applySaved(next);
+    const stamp = settingsStampNow();
+    const stamped = stamp !== savedStamp;
+    savedStamp = stamp;
+    if (key !== savedKey) {
+      savedKey = key;
+      applySaved(next);
+    } else if (stamped && saving) savedHeld = true;
+    else if (stamped) rereadPanel();
+  }
+
+  // 面板開著時存檔（換 AI）：模型清單只在伺服器的回應裡，快照沒有，要重讀一次（plans/yakuru-settings-live-apply.md）。
+  function rereadPanel() {
+    if (panelEl && webModels !== null && pairedOrigin() && readCredential() !== '') readSettings(onPanelRead, true);
   }
 
   function applySaved(next) {
@@ -19882,8 +19975,8 @@ function startWebpage(diag, loaderHost, live) {
     if (uiLang() !== oldLang) relangBall(oldLang);
     if (doc.readyState !== 'loading') syncBall();
     refreshBall();
-    // 面板開著時存檔（換 AI）：模型清單只在伺服器的回應裡，快照沒有，要重讀一次（plans/yakuru-settings-live-apply.md）
-    if (panelEl && webModels !== null && pairedOrigin() && readCredential() !== '') readSettings(onPanelRead, true);
+    if (state === 'on') resumeHalted();
+    rereadPanel();
   }
 
   function settleSaved() {
@@ -19913,7 +20006,7 @@ function startWebpage(diag, loaderHost, live) {
     if (uiNow) writeStored('uiLang', uiNow);
     decision = decide(liveView);
     if (uiLang() !== oldLang) relangBall(oldLang);
-    if (quiet) { syncMemoEngine('settings'); return; }
+    if (quiet) { syncMemoEngine('settings'); resumeHalted(); return; }
     if (memoModel !== undefined && (memoModel !== liveView.webpageModel || (memoMixed && state !== 'on'))) {
       diag('web-model', { from: memoModel, to: liveView.webpageModel, state, memo: memo.size });
       memo.clear();

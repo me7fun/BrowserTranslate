@@ -1876,3 +1876,142 @@ test('小視窗：從小視窗裡不能插入的欄位（email）叫出 → Esc�
     cleanRun(env);
   }
 });
+
+// ---- 面板開著時換 AI（plans/yakuru-settings-live-apply.md、plans/yakuru-other-ai.md）----
+let savedNo = 0;
+const look = (env) => env.dom.fire(env.dom.document, 'visibilitychange');
+const saveWrite = (env, settings) => {
+  env.gmStore.settingsCache = JSON.stringify(us.settingsCacheFrom(settings.settings));
+  env.gmStore.settingsStamp = `w${++savedNo}`;
+  look(env);
+};
+const openVisible = async (model, text) => {
+  const s = withModel(SETTINGS(), model);
+  const env = makeEnv({ gmStore: paired({ settingsCache: JSON.stringify(us.settingsCacheFrom(s.settings)) }) });
+  env.dom.document.visibilityState = 'visible';
+  look(env);
+  await openOn(env, 'in', text, s);
+  return env;
+};
+const fields = (env) => [draft(env)._value, ref(env)._value, res(env)._value];
+const modeOf = (env) => ({ polish: !actBtn(env, 'wrtActPolish').disabled, compose: !actBtn(env, 'wrtActCompose').disabled, tone: !selects(env)[1].disabled, google: !!actBtn(env, 'wrtActTranslateGoogle') });
+const AI_MODE = { polish: true, compose: true, tone: true, google: false };
+const GOOGLE_MODE = { polish: false, compose: false, tone: false, google: true };
+
+test('面板開著時換 AI（Google→GPT→Gemini→Google→停用）：模式與說明跟著換；草稿、參考內容、結果都留著；0 翻譯請求、不迴圈', async () => {
+  const env = await openVisible('google', '草稿文字');
+  typeIn(env, ref(env), '參考內容');
+  assert.deepEqual(modeOf(env), GOOGLE_MODE);
+  reply(generate(env), 200, { text: '結果文字' });
+  const kept = fields(env);
+  assert.deepEqual(kept, ['草稿文字', '參考內容', '結果文字']);
+  const n = writeReqs(env).length;
+  for (const [model, mode] of [['gpt-astra', AI_MODE], ['gemini-helium', AI_MODE], ['google', GOOGLE_MODE], ['ai-disabled', AI_MODE], ['google', GOOGLE_MODE]]) {
+    const next = withModel(SETTINGS(), model);
+    const reads = settingsReqs(env).length;
+    saveWrite(env, next);
+    assert.equal(settingsReqs(env).length, reads + 1, model);
+    reply(lastLive(env, '/api/settings'), 200, next);
+    assert.deepEqual(modeOf(env), mode, model);
+    if (model !== 'gemini-helium') assert.equal(statusText(env), T(mode === GOOGLE_MODE ? 'wrtGoogleOnlyTranslate' : 'wrtHint'), model);
+    assert.deepEqual(fields(env), kept, model);
+    for (let i = 0; i < 5; i++) env.clock.runTimers(2000);
+    assert.equal(settingsReqs(env).length, reads + 1, '不迴圈');
+    assert.ok(shown(env));
+  }
+  assert.equal(writeReqs(env).length, n);
+  cleanRun(env);
+});
+
+test('面板開著時換 AI：換好後送的是新模式——Google→GPT 可以潤飾並帶參考內容；GPT→Google 固定翻譯、不帶', async () => {
+  const env = await openVisible('google', 'draft');
+  typeIn(env, ref(env), 'reference');
+  saveWrite(env, withModel(SETTINGS(), 'gpt-astra'));
+  reply(lastLive(env, '/api/settings'), 200, withModel(SETTINGS(), 'gpt-astra'));
+  click(env, actBtn(env, 'wrtActPolish'));
+  const a = generate(env);
+  assert.deepEqual([a.body.action, a.body.reference], ['polish', 'reference']);
+  reply(a, 200, { text: 'ok' });
+  saveWrite(env, withModel(SETTINGS(), 'google'));
+  reply(lastLive(env, '/api/settings'), 200, withModel(SETTINGS(), 'google'));
+  const b = generate(env);
+  assert.deepEqual([b.body.action, b.body.reference], ['translate', undefined]);
+  cleanRun(env);
+});
+
+test('面板開著時換 AI：產生中不打斷，完成（或取消）後才更新；結果留著', async () => {
+  for (const end of ['done', 'cancel']) {
+    const env = await openVisible('gpt-astra', 'draft');
+    const post = generate(env);
+    const reads = settingsReqs(env).length;
+    const next = withModel(SETTINGS(), 'google');
+    saveWrite(env, next);
+    env.clock.runTimers(2000);
+    assert.equal(post.aborted, false);
+    assert.deepEqual([settingsReqs(env).length, modeOf(env)], [reads, AI_MODE], '產生中：不讀、不換');
+    if (end === 'done') reply(post, 200, { text: 'the result' });
+    else click(env, btn(env, 'wrtCancel'));
+    assert.equal(settingsReqs(env).length, reads + 1);
+    reply(lastLive(env, '/api/settings'), 200, next);
+    assert.deepEqual(modeOf(env), GOOGLE_MODE);
+    assert.deepEqual(fields(env), ['draft', '', end === 'done' ? 'the result' : '']);
+    assert.equal(statusText(env), T('wrtGoogleOnlyTranslate'));
+    assert.equal(writeReqs(env).length, 1);
+    cleanRun(env);
+  }
+});
+
+test('面板開著時換 AI：讀設定途中按了產生 → 先不套，產生完再讀；剛開面板還在讀時存檔 → 讀完再讀一次', async () => {
+  const env = await openVisible('gpt-astra', 'draft');
+  const next = withModel(SETTINGS(), 'google');
+  saveWrite(env, next);
+  const read = lastLive(env, '/api/settings');
+  const post = generate(env);
+  reply(read, 200, next);
+  assert.deepEqual(modeOf(env), AI_MODE, '產生中不換');
+  reply(post, 200, { text: 'r' });
+  reply(lastLive(env, '/api/settings'), 200, next);
+  assert.deepEqual(modeOf(env), GOOGLE_MODE);
+  cleanRun(env);
+
+  const early = makeEnv({ gmStore: known() });
+  early.dom.document.visibilityState = 'visible';
+  look(early);
+  focusType(early, byId(early, 'in'), 'draft');
+  altW(early, byId(early, 'in'));
+  const old = lastLive(early, '/api/settings');
+  saveWrite(early, next);
+  assert.equal(live(early, '/api/settings').length, 1);
+  reply(old, 200, withModel(SETTINGS(), 'sonnet'));
+  early.clock.runTimers(2000);
+  reply(lastLive(early, '/api/settings'), 200, next);
+  assert.deepEqual(modeOf(early), GOOGLE_MODE);
+  cleanRun(early);
+});
+
+test('面板開著時存別的設定（模型沒變、連寫作輔助都關掉）→ 面板、語言、語氣、說明都不動；沒開面板時存檔不讀設定', async () => {
+  const env = await openVisible('gpt-astra', 'draft');
+  const next = withModel(SETTINGS({ write: { enabled: false, targetLang: 'ja', tone: 'formal' } }), 'gpt-astra');
+  const before = [selects(env).map((x) => x.value), statusText(env), modeOf(env), fields(env)];
+  saveWrite(env, next);
+  reply(lastLive(env, '/api/settings'), 200, next);
+  assert.ok(shown(env));
+  assert.deepEqual([selects(env).map((x) => x.value), statusText(env), modeOf(env), fields(env)], before);
+  click(env, btn(env, 'wrtClose'));
+  const n = settingsReqs(env).length;
+  saveWrite(env, withModel(SETTINGS(), 'google'));
+  for (let i = 0; i < 3; i++) env.clock.runTimers(2000);
+  assert.equal(settingsReqs(env).length, n);
+  cleanRun(env);
+});
+
+test('換 AI 前的額度提示：面板開著換了 AI → 換成新模式的說明，不留舊 AI 的錯誤', async () => {
+  const env = await openVisible('gpt-astra', 'draft');
+  reply(generate(env), 503, { error: { code: 'AI_QUOTA', message: 'x' } });
+  assert.equal(statusText(env), T('aiQuota'));
+  saveWrite(env, withModel(SETTINGS(), 'gemini-helium'));
+  reply(lastLive(env, '/api/settings'), 200, withModel(SETTINGS(), 'gemini-helium'));
+  assert.equal(statusText(env), T('wrtHint'));
+  assert.ok(!q(env, 'status').classList.contains('err'));
+  cleanRun(env);
+});

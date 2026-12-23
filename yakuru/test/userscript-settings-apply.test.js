@@ -961,6 +961,365 @@ test('Prime Video：換 AI 存檔後，「暫時改用」的提示指名新的 A
   }
 });
 
+// 換 AI 後開著的頁面（plans/yakuru-settings-live-apply.md、plans/yakuru-other-ai.md）
+test('懸浮球面板：網頁用途是 Google／PLaMo（模型沒變）時換 AI → 開著的面板重讀一次、清單是新 AI 的；反覆比對不再讀、0 翻譯請求；面板關著不讀', async () => {
+  for (const model of ['google', 'plamo']) {
+    for (const started of [false, true]) {
+      const env = webEnv({ page: WEB.manyPage(3), cache: onAi('claude', model) });
+      if (started) { await WEB.trigger(env, onAi('claude', model), 'key'); await WEB.answerAll(env, WEB.markEcho); }
+      await WEB.openReady(env, onAi('claude', model));
+      assert.deepEqual(listed(env), AI_LISTS.claude);
+      const n = sent(env);
+      const before = WEB.pageSnap(env);
+      for (const ai of ['gpt', 'gemini']) {
+        const next = onAi(ai, model);
+        const reads = WEB.settingsReqs(env).length;
+        await webSave(env, next);
+        assert.equal(WEB.settingsReqs(env).length, reads + 1, `${model} ${ai}：重讀一次`);
+        WEB.reply(WEB.settingsReqs(env).at(-1), 200, next);
+        await WEB.settle(env);
+        assert.deepEqual(listed(env), AI_LISTS[ai]);
+        assert.equal(WEB.inPanel(env, 'model').value, model);
+        for (let i = 0; i < 6; i++) { env.clock.runTimers(2000); await WEB.settle(env); }
+        assert.equal(WEB.settingsReqs(env).length, reads + 1, '讀完寫快照不會再觸發');
+      }
+      const reads = WEB.settingsReqs(env).length;
+      WEB.closePanelEsc(env);
+      await webSave(env, onAi('claude', model));
+      assert.equal(WEB.settingsReqs(env).length, reads, '面板關著：不讀');
+      assert.equal(sent(env), n);
+      assert.equal(WEB.pageSnap(env), before);
+      noErr(env);
+    }
+  }
+});
+
+test('懸浮球面板：讀回來的設定和快照不同（自己改寫了快照）→ 不會讀設定、寫快照一直循環', async () => {
+  const env = webEnv({ page: WEB.manyPage(3), cache: onAi('claude', 'google') });
+  await WEB.openReady(env, onAi('claude', 'google'));
+  await webSave(env, onAi('gpt', 'google'));
+  const other = onAi('gpt', 'google');
+  other.settings.write = { enabled: false };
+  for (let i = 0; i < 8; i++) {
+    for (const r of WEB.settingsReqs(env).filter((x) => !x.replied && !x.aborted)) WEB.reply(r, 200, other);
+    env.clock.runTimers(2000);
+    await WEB.settle(env);
+  }
+  assert.equal(WEB.settingsReqs(env).length, 2, '開面板一次、存檔一次');
+  assert.equal(sent(env), 0);
+  noErr(env);
+});
+
+const FAIL = (code, status = 503) => ({ status, json: { error: { code, message: 'x' } } });
+const MODEL_STOPS = [
+  ['AI_NOT_FOUND', 'aiNotFound'], ['AI_NOT_LOGGED_IN', 'aiNotLoggedIn'], ['AI_MODEL_UNAVAILABLE', 'aiModel'], ['AI_QUOTA', 'aiQuota'],
+  ['AI_RATE_LIMITED', 'aiRateLimited'], ['AI_NOT_ACCEPTED', 'aiNotAccepted'], ['AI_DISABLED', 'aiDisabled'],
+  ['CLAUDE_NOT_LOGGED_IN', 'claudeLogin'], ['CLAUDE_NOT_FOUND', 'claudeMissing'], ['ISOLATION_CHECK_FAILED', 'isolation'], ['SPAWN_ERROR', 'isolation'],
+  ['PLAMO_MISSING', 'plamo'], ['GOOGLE_UNAVAILABLE', 'google'],
+];
+const OTHER_STOPS = [['UNAUTHORIZED', 'auth', 401], ['SHUTTING_DOWN', 'shutdown', 503], ['SCRIPT_TOO_OLD', 'scriptOld', 426]];
+const PARA = (i) => `Short paragraph number ${i} here`;
+const nums = (texts) => texts.map((s) => Number(/number (\d+) here/.exec(s)[1])).sort((a, b) => a - b);
+const stopAt = async (start, code, status) => {
+  const env = webEnv({ page: WEB.manyPage(20), cache: start });
+  await WEB.trigger(env, start, 'key');
+  const [a, b] = env.live();
+  assert.ok(a && b, '前提：兩批在路上，第三批排隊');
+  WEB.reply(a, 200, WEB.markEcho(a));
+  await WEB.settle(env);
+  const f = FAIL(code, status);
+  WEB.reply(b, f.status, f.json);
+  await WEB.settle(env);
+  assert.equal(env.by('web-stop').length, 1, `前提：${code} 停下`);
+  const done = nums(a.body.items.map((it) => it.text));
+  return { env, done, rest: Array.from({ length: 20 }, (_, i) => i).filter((i) => !done.includes(i)) };
+};
+const since = (env, n) => WEB.sentTexts(env).slice(n);
+
+test('網頁翻譯：因 AI 停止後換了 AI → 只送沒翻過的、各一次；已翻好的不動；之後的新段落照翻；同一次更換只恢復一次', async () => {
+  const pairs = [[onAi('claude', 'haiku'), onAi('gpt', 'gpt-luna')], [onAi('gpt', 'gpt-luna'), onAi('gemini', 'gemini-helium')], [onAi('gpt', 'gpt-luna'), onAi('gpt', 'gpt-astra')], [onAi('gpt', 'gpt-luna'), onAi('gpt', 'google')]];
+  for (const [i, [code, reason]] of MODEL_STOPS.entries()) {
+    const [from, to] = pairs[i % pairs.length];
+    const { env, done, rest } = await stopAt(from, code);
+    assert.deepEqual(env.by('web-stop').map((d) => d.reason), [reason]);
+    const html = WEB.byId(env, `m${done[0]}`).parentNode.childNodes.slice(0, 2);
+    const n = WEB.sentTexts(env).length;
+    await webSave(env, to);
+    await WEB.settle(env);
+    await WEB.answerAll(env, WEB.markEcho);
+    assert.deepEqual(nums(since(env, n)), rest, `${code}：只送沒翻過的`);
+    for (let k = 0; k < 20; k++) assert.ok(WEB.nextTr(WEB.byId(env, `m${k}`)), `${code}：第 ${k} 段有譯文`);
+    assert.deepEqual(WEB.byId(env, `m${done[0]}`).parentNode.childNodes.slice(0, 2), html, '已翻好的節點沒換掉');
+    assert.equal(restarts(env), 1, '不是整頁重來');
+    const m = WEB.sentTexts(env).length;
+    for (let k = 0; k < 4; k++) { env.clock.runTimers(2000); await WEB.settle(env); }
+    await webSave(env, to);
+    assert.equal(WEB.sentTexts(env).length, m, '同一次更換不再送');
+    await addPara(env);
+    assert.deepEqual(since(env, m), ['A brand new paragraph appears here.']);
+    noErr(env);
+  }
+});
+
+test('網頁翻譯：因 AI 停止後，模型沒變時存別的設定、開面板、只有戳記變 → 不恢復、0 翻譯請求', async () => {
+  const from = onAi('gpt', 'gpt-luna');
+  const { env } = await stopAt(from, 'AI_QUOTA');
+  const n = sent(env);
+  await webSave(env, { settings: { ...from.settings, floatingBall: { ...from.settings.floatingBall, side: 'left' } } });
+  await webSave(env, from);
+  await webSave(env, onAi('gpt', 'gpt-luna'));
+  await WEB.openReady(env, from);
+  await nudge(env);
+  assert.equal(sent(env), n);
+  assert.equal(env.by('web-stop').length, 1);
+  noErr(env);
+});
+
+test('網頁翻譯：不是 AI 造成的停止（通行碼、伺服器關閉、腳本太舊）換模型也不恢復，和以前一樣', async () => {
+  for (const [code, reason, status] of OTHER_STOPS) {
+    const { env } = await stopAt(onAi('claude', 'haiku'), code, status);
+    assert.deepEqual(env.by('web-stop').map((d) => d.reason), [reason]);
+    const n = sent(env);
+    await webSave(env, onAi('gpt', 'gpt-luna'));
+    await nudge(env);
+    assert.equal(sent(env), n, reason);
+    noErr(env);
+  }
+});
+
+test('網頁翻譯：換了之後新的 AI 也停 → 再停一次就不動，不反覆送；停著時換成停用不送，再換別的 AI 才接著翻', async () => {
+  const { env, rest } = await stopAt(onAi('gpt', 'gpt-luna'), 'AI_QUOTA');
+  let n = WEB.sentTexts(env).length;
+  await webSave(env, onAi('gpt', 'ai-disabled'));
+  await nudge(env);
+  assert.equal(WEB.sentTexts(env).length, n, '停用：不送');
+  await webSave(env, onAi('gemini', 'gemini-helium'));
+  await WEB.settle(env);
+  const f = FAIL('AI_NOT_LOGGED_IN');
+  WEB.reply(env.live()[0], f.status, f.json);
+  await WEB.settle(env);
+  assert.equal(env.by('web-stop').length, 2);
+  n = WEB.sentTexts(env).length;
+  for (let k = 0; k < 4; k++) { env.clock.runTimers(2000); await WEB.settle(env); }
+  await webSave(env, onAi('gemini', 'gemini-helium'));
+  assert.equal(WEB.sentTexts(env).length, n, '模型沒再變：不送');
+  await webSave(env, onAi('gpt', 'gpt-luna'));
+  await WEB.settle(env);
+  await WEB.answerAll(env, WEB.markEcho);
+  assert.deepEqual(nums(since(env, n)), rest);
+  noErr(env);
+});
+
+test('網頁翻譯：換成停用後的新段落 → 送一次、停在「還沒選模型」；選了 AI 後只補那一段', async () => {
+  const env = await onPage('dual', WEB.manyPage(4));
+  await webSave(env, onAi('gpt', 'ai-disabled'));
+  const n = WEB.sentTexts(env).length;
+  env.dom.body.querySelector('main').appendChild(env.h('p', {}, 'A brand new paragraph appears here.'));
+  await nudge(env);
+  const f = FAIL('AI_DISABLED');
+  assert.equal(env.live().length, 1);
+  WEB.reply(env.live()[0], f.status, f.json);
+  await WEB.settle(env);
+  assert.deepEqual(env.by('web-stop').map((d) => d.reason), ['aiDisabled']);
+  await nudge(env);
+  assert.equal(WEB.sentTexts(env).length, n + 1);
+  await webSave(env, onAi('gpt', 'gpt-luna'));
+  await WEB.settle(env);
+  await WEB.answerAll(env, WEB.markEcho);
+  assert.deepEqual(since(env, n + 1), ['A brand new paragraph appears here.']);
+  noErr(env);
+});
+
+test('網頁翻譯：停止期間才出現的段落 → 換 AI 後接著翻；還沒捲到的段落仍等捲到才送', async () => {
+  const from = BASE({ models: { webpage: 'gpt-luna' }, webpage: { immediateChars: 40 } });
+  const env = webEnv({ page: WEB.manyPage(6), cache: from });
+  await WEB.trigger(env, from, 'key');
+  const f = FAIL('AI_QUOTA');
+  const first = nums(WEB.sentTexts(env));
+  WEB.reply(env.live()[0], f.status, f.json);
+  await WEB.settle(env);
+  env.dom.body.querySelector('main').appendChild(env.h('p', { id: 'late' }, 'A brand new paragraph appears here.'));
+  await nudge(env);
+  const n = WEB.sentTexts(env).length;
+  await webSave(env, BASE({ models: { webpage: 'gemini-helium' }, webpage: { immediateChars: 40 } }));
+  await WEB.settle(env);
+  await WEB.answerAll(env, WEB.markEcho);
+  assert.deepEqual(nums(since(env, n)), first, '停止當下失敗的接著翻，沒捲到的不送');
+  env.ioFire((el) => el.id === 'late' || el.id === 'm5');
+  await WEB.settle(env);
+  await WEB.answerAll(env, WEB.markEcho);
+  assert.deepEqual(since(env, n + first.length).sort(), ['A brand new paragraph appears here.', PARA(5)]);
+  noErr(env);
+});
+
+test('網頁翻譯：舊 AI 的請求還在路上就換了 AI、回來才說額度用完 → 用新的 AI 接著翻一次，不停下；新的也失敗才停', async () => {
+  const env = webEnv({ page: WEB.manyPage(4), cache: onAi('gpt', 'gpt-luna') });
+  await WEB.trigger(env, onAi('gpt', 'gpt-luna'), 'key');
+  await webSave(env, onAi('gemini', 'gemini-helium'));
+  const f = FAIL('AI_QUOTA');
+  WEB.reply(env.live()[0], f.status, f.json);
+  await WEB.settle(env);
+  assert.equal(env.by('web-stop').length, 0);
+  assert.equal(env.live().length, 1, '接著送一次');
+  WEB.reply(env.live()[0], f.status, f.json);
+  await WEB.settle(env);
+  assert.equal(env.by('web-stop').length, 1);
+  assert.equal(env.syncs().length, 2);
+  noErr(env);
+});
+
+test('Prime Video：因 AI 停止後換了字幕的 AI → 還沒翻的段落接著翻、翻好的不重送；模型沒變或停用不恢復；停用、別的停止原因照舊', async () => {
+  const withModel = (subtitles, general) => { const s = pvSettings(general); s.settings.models = { ...s.settings.models, subtitles }; return s; };
+  const save = async (env, next) => {
+    store(env, next.settings);
+    look(env);
+    PV.reply(pvReads(env).at(-1), 200, next);
+    await PV.settle(env);
+  };
+  const firsts = (env, n) => PV.trOf(env).slice(n).map((r) => r.body.cues[0].id);
+  const stopped = (env) => env.by('sched-status').map((d) => d.data).filter((d) => d.state === 'stopped').map((d) => d.stopReason);
+  const start = async (code, status = 503) => {
+    const env = pvNew(PV.MANY);
+    await PV.openPlaying(env, PV_KEY);
+    await (await env.win.fetch('https://h.example/a.ttml2')).text();
+    await PV.settle(env);
+    turnVisible(env);
+    const [a, b] = PV.trOf(env);
+    assert.deepEqual(firsts(env, 0), ['c1', 'c31'], '前提：兩段在路上');
+    PV.okReply(a);
+    await PV.settle(env);
+    PV.reply(b, status, { error: { code, message: 'x' } });
+    await PV.settle(env);
+    return env;
+  };
+  for (const [code, reason] of MODEL_STOPS) {
+    const env = await start(code);
+    assert.deepEqual(stopped(env), [reason], code);
+    let n = PV.trOf(env).length;
+    await save(env, withModel('haiku', { displayMode: 'translation' }));
+    await save(env, withModel('ai-disabled'));
+    assert.equal(PV.trOf(env).length, n, `${code}：模型沒變、停用都不送`);
+    await save(env, withModel('gpt-luna'));
+    assert.deepEqual(firsts(env, n).sort(), ['c31', 'c61'], code);
+    for (const r of PV.trOf(env).slice(n)) PV.okReply(r);
+    await PV.settle(env);
+    n = PV.trOf(env).length;
+    await save(env, withModel('gpt-luna', { displayMode: 'translation' }));
+    for (let i = 0; i < 4; i++) env.clock.runTimers(2000);
+    assert.equal(PV.trOf(env).length, n, '只恢復一次');
+    assert.equal(env.by('sched-status').at(-1).data.state, 'done');
+    assert.deepEqual(env.by('error'), []);
+  }
+  const auth = await start('UNAUTHORIZED', 401);
+  const n = PV.trOf(auth).length;
+  await save(auth, withModel('gpt-luna'));
+  assert.deepEqual([stopped(auth), PV.trOf(auth).length], [['auth'], n]);
+});
+
+test('停用是別的分頁剛改的（這一頁還以為是原本的模型）→ 停一次、不反覆送；之後選回同一個模型 → 接著翻一次', async () => {
+  const { env, rest } = await stopAt(onAi('gpt', 'gpt-luna'), 'AI_DISABLED');
+  const n = WEB.sentTexts(env).length;
+  await webSave(env, onAi('gpt', 'ai-disabled'));
+  await nudge(env);
+  assert.equal(WEB.sentTexts(env).length, n);
+  await webSave(env, onAi('gpt', 'gpt-luna'));
+  await WEB.settle(env);
+  await WEB.answerAll(env, WEB.markEcho);
+  assert.deepEqual(nums(since(env, n)), rest);
+  noErr(env);
+
+  const pv = pvNew();
+  await PV.openPlaying(pv, PV_KEY);
+  await (await pv.win.fetch('https://h.example/a.ttml2')).text();
+  await PV.settle(pv);
+  turnVisible(pv);
+  PV.reply(PV.trOf(pv)[0], 503, { error: { code: 'AI_DISABLED', message: 'x' } });
+  await PV.settle(pv);
+  assert.equal(PV.trOf(pv).length, 1, '這一頁的模型沒變：不自己重送');
+  for (const [model, total] of [['ai-disabled', 1], ['haiku', 2]]) {
+    const next = pvSettings();
+    next.settings.models = { ...next.settings.models, subtitles: model };
+    store(pv, next.settings);
+    look(pv);
+    PV.reply(pvReads(pv).at(-1), 200, next);
+    await PV.settle(pv);
+    assert.equal(PV.trOf(pv).length, total, model);
+  }
+  assert.deepEqual(pv.by('error'), []);
+});
+
+test('網頁翻譯：最上層因 AI 停止 → 跟隨的框架照以前還原；換 AI 後最上層只補沒翻過的，框架重新跟上', async () => {
+  const from = onAi('gpt', 'gpt-luna');
+  const clk = WEB.frameClock();
+  const top = WEB.makeTop(clk, [[760, 125]], { gmStore: WEB.paired({ settingsCache: RAW(from.settings) }) });
+  const frame = WEB.makeFrame(top, clk, 0);
+  for (const e of [top, frame]) turnVisible(e);
+  await WEB.trigger(top, from);
+  await WEB.answerAll(top, WEB.markEcho);
+  await WEB.serveFrames(top, [frame], from, WEB.markEcho);
+  const add = async (text) => { (top.dom.body.querySelector('main') || top.dom.body).appendChild(top.h('p', {}, text)); await WEB.settle(top); top.clock.runTimers(1500); top.ioFire(); await WEB.settle(top); };
+  await add('A brand new paragraph appears here.');
+  const f = FAIL('AI_QUOTA');
+  assert.equal(top.live().length, 1);
+  WEB.reply(top.live()[0], f.status, f.json);
+  await WEB.settle(top);
+  for (let i = 0; i < 3; i++) await WEB.frameTicks(top, [frame]);
+  assert.equal(frame.dom.document.querySelectorAll('[data-imt-tr]').length, 0, '框架跟著停（和以前一樣）');
+  const n = WEB.sentTexts(top).length;
+  const m = WEB.sentTexts(frame).length;
+  const to = onAi('gemini', 'gemini-helium');
+  store(top, to.settings);
+  look(top);
+  await WEB.settle(top);
+  await WEB.answerAll(top, WEB.markEcho);
+  await WEB.serveFrames(top, [frame], to, WEB.markEcho);
+  assert.deepEqual(since(top, n), ['A brand new paragraph appears here.']);
+  assert.ok(WEB.nextTr(WEB.byId(frame, 'fp1')), '框架又有譯文');
+  const texts = since(frame, m);
+  assert.equal(new Set(texts).size, texts.length, '框架每段最多送一次');
+  for (const e of [top, frame]) noErr(e);
+});
+
+test('Prime Video：換了之後新的 AI 也停 → 不反覆送；播放器關著時換 AI → 再打開才接著翻；舊 AI 的失敗晚到 → 用新的接著翻', async () => {
+  const withModel = (subtitles) => { const s = pvSettings(); s.settings.models = { ...s.settings.models, subtitles }; return s; };
+  const save = async (env, next) => { store(env, next.settings); look(env); PV.reply(pvReads(env).at(-1), 200, next); await PV.settle(env); };
+  const boot = async () => {
+    const env = pvNew();
+    const parts = await PV.openPlaying(env, PV_KEY);
+    await (await env.win.fetch('https://h.example/a.ttml2')).text();
+    await PV.settle(env);
+    turnVisible(env);
+    return { env, ...parts };
+  };
+  const quota = async (env) => { PV.reply(PV.trOf(env).at(-1), 503, { error: { code: 'AI_QUOTA', message: 'x' } }); await PV.settle(env); };
+  const a = await boot();
+  await quota(a.env);
+  await save(a.env, withModel('gpt-luna'));
+  assert.equal(PV.trOf(a.env).length, 2);
+  await quota(a.env);
+  for (let i = 0; i < 4; i++) a.env.clock.runTimers(2000);
+  await save(a.env, withModel('gpt-luna'));
+  assert.equal(PV.trOf(a.env).length, 2, '新的也停：不再送');
+
+  const b = await boot();
+  await quota(b.env);
+  b.player.classList.remove('dv-player-fullscreen');
+  await PV.settle(b.env);
+  await save(b.env, withModel('gpt-luna'));
+  assert.equal(PV.trOf(b.env).length, 1, '播放器關著：不送');
+  b.player.classList.add('dv-player-fullscreen');
+  await PV.settle(b.env);
+  assert.equal(PV.trOf(b.env).length, 2, '打開後接著翻');
+
+  const c = await boot();
+  await save(c.env, withModel('gpt-luna'));
+  await quota(c.env);
+  assert.equal(PV.trOf(c.env).length, 2, '舊 AI 的失敗晚到');
+  await quota(c.env);
+  assert.equal(PV.trOf(c.env).length, 2);
+  for (const { env } of [a, b, c]) assert.deepEqual(env.by('error'), []);
+});
+
 test('分頁計時器：可見的分頁所有功能共用一個 2 秒計時器，隱藏就沒有；反覆比對不排出第二個、不發請求', () => {
   const env = webEnv();
   const every2s = () => [...env.clock.timers.values()].filter((t) => t.ms === 2000).length;
