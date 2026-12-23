@@ -915,12 +915,15 @@ const QUOTES = {
   '註腳有數字、連結只有標點：仍是單位': [(h) => [L(h, 'l1', 'first page'), Q(h, 'q1', "'"), Q(h, 'n', '[23]'), L(h, 'dot', '…'), Q(h, 'q2', "'")], `${M(2, 'first page')}'${M(3, '[23]')}${M(4, '…')}'`, ['q1', 'q2'], [3, 4]],
   '裡面含連結、按鈕角色的標點：仍是單位': [(h) => [L(h, 'l1', 'first page'), h('span', {}, L(h, 'dot', '…')), Q(h, 'b', '+', { role: 'button' }), L(h, 'l2', 'second page')], `${M(2, 'first page')}${M(3, '…')}${M(4, '+')}${M(5, 'second page')}`, [], [3, 4]],
   '夾在中間的符號': [(h) => [L(h, 'l1', 'first page'), Q(h, 'q1', '+'), L(h, 'l2', 'second page')], `${M(2, 'first page')}+${M(3, 'second page')}`, ['q1']],
+  '夾在中間、有 role=checkbox＋tabindex：仍是單位': [(h) => [L(h, 'l1', 'first page'), Q(h, 'q1', '+', { role: 'checkbox', tabindex: '0' }), L(h, 'l2', 'second page')], `${M(2, 'first page')}${M(3, '+')}${M(4, 'second page')}`, [], [3], undefined, 'q1'],
+  '夾在中間、只有 tabindex：仍是單位': [(h) => [L(h, 'l1', 'first page'), Q(h, 'q1', '+', { tabindex: '0' }), L(h, 'l2', 'second page')], `${M(2, 'first page')}${M(3, '+')}${M(4, 'second page')}`, [], [3], undefined, 'q1'],
+  '夾在中間、role=presentation：當一般文字': [(h) => [L(h, 'l1', 'first page'), Q(h, 'q1', '+', { role: 'presentation' }), L(h, 'l2', 'second page')], `${M(2, 'first page')}+${M(3, 'second page')}`, ['q1']],
   '兩端的符號：仍是單位': [(h) => [Q(h, 'star', '★'), L(h, 'l1', 'first page'), ' and ', L(h, 'l2', 'second page')], `${M(2, '★')}${M(3, 'first page')} and ${M(4, 'second page')}`, [], [2]],
   '引號外側還有字：那一端的引號仍是單位': [(h) => ['(', Q(h, 'q1', "'"), ' see ', L(h, 'l1', 'first page'), ' and ', L(h, 'l2', 'second page'), Q(h, 'q2', "'"), ')'], `(${M(2, "'")} see ${M(3, 'first page')} and ${M(4, 'second page')}')`, ['q2'], [2]],
   '引號有框：仍是單位': [(h) => gloss(h, { css: { paddingLeft: '4px' } }), GLOSS_UNITS, [], [3, 5]],
   '引號有偽元素：仍是單位': [(h) => gloss(h, { pseudo: { '::before': '"x"' } }), GLOSS_UNITS, [], [3, 5]],
 };
-for (const [what, [kids, want, gone, asIs, models = ['plamo', 'google']]] of Object.entries(QUOTES)) {
+for (const [what, [kids, want, gone, asIs, models = ['plamo', 'google'], kept]] of Object.entries(QUOTES)) {
   test(`外包一層裡只有標點的元素：${what}`, async () => {
     for (const model of models) {
       const o = await flatEnv(flatPara(kids), { model, out: (it) => zi(it.text) });
@@ -928,6 +931,7 @@ for (const [what, [kids, want, gone, asIs, models = ['plamo', 'google']]] of Obj
       assert.deepEqual([text, as], [sentText(want), asIs], model);
       assert.equal(sentItems(o.env).length, 1);
       for (const id of gone) assert.deepEqual([byId(o.env, id).parentNode, byId(o.env, id).textContent], [o.w, '']);
+      if (kept) assert.deepEqual([byId(o.env, kept).parentNode, byId(o.env, kept).textContent], [o.w, '+']);
       assert.equal(o.w.textContent.replace(/\s+/g, ''), zi(want).replace(/⟦\/?\d+⟧|\s+/g, ''));
       await flatRestored(o);
     }
@@ -1004,6 +1008,7 @@ const BARE = {
   '括號：仍是單位': [between('(', ')'), asUnits('(', ')'), [], [1, 3]],
   '註腳：仍是單位': [between('[23]', '[24]'), asUnits('[23]', '[24]'), [], [1, 3]],
   '連結裡的引號：仍是單位': [(h) => ['It means ', L(h, 'q1', "'"), L(h, 'l1', 'first page'), L(h, 'q2', "'"), ...END(h)], asUnits("'", "'"), [], [1, 3]],
+  '引號帶 tabindex：仍是單位': [between("'", "'", { tabindex: '0' }), asUnits("'", "'"), [], [1, 3]],
 };
 for (const [what, [kids, want, gone, asIs]] of Object.entries(BARE)) {
   test(`段落直屬的標點元素：${what}`, async () => {
