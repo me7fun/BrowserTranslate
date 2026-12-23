@@ -10,6 +10,7 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 
 const { createServer } = require('../server');
+const { fastKill } = require('../test-fixtures/process-check');
 const { defaultConfig, deepMerge, ISOLATION_FLAGS } = { ...require('../config'), ...require('../claude') };
 const { ImageError } = require('../image-fetch');
 const { imageStats } = require('../image');
@@ -81,7 +82,7 @@ async function startServer(t, { env = {}, settings = {}, fetcher = fakeFetcher()
   const log = { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) };
   const srv = await createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: path.join(dir, 'settings.html'), userscriptPath: scriptPath,
-    port: 0, log, submitGraceMs, claudeCwd: path.join(dir, 'cwd'),
+    port: 0, log, submitGraceMs, claudeCwd: path.join(dir, 'cwd'), killTree: fastKill,
     fetchImage: useRealFetch ? undefined : fetcher.fn,
     childEnv: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: 'fake-1.0.0', FAKE_CLAUDE_IMAGE_BLOCKS: JSON.stringify(BLOCKS), ...env },
   });

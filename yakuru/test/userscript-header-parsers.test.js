@@ -9,10 +9,12 @@ const crypto = require('node:crypto');
 
 const SCRIPT = path.join(__dirname, '..', 'userscript', 'translate.user.js');
 const SOURCE = fs.readFileSync(SCRIPT, 'utf8');
+const FAKE_CLAUDE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const OLD_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'test-fixtures', 'translate-0.15.18.user.js'), 'utf8');
 const { createServer, parseUserscriptVersion, parseUserscriptShellNeeded } = require('../server');
 const { readScriptVersion } = require('../tools/make-release');
 const { defaultConfig, deepMerge } = require('../config');
+const { fastKill } = require('../test-fixtures/process-check');
 
 const GM_NAMES = ['GM_registerMenuCommand', 'GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue'];
 for (const n of GM_NAMES) globalThis[n] = () => undefined;
@@ -58,12 +60,12 @@ test('伺服器 /userscript/translate.user.js 送真的腳本：只換 @download
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-header-parsers-'));
   const configPath = path.join(dir, 'config.json');
   const token = crypto.randomBytes(32).toString('hex');
-  fs.writeFileSync(configPath, JSON.stringify(deepMerge(defaultConfig(), { token, userscriptAutoUpdate: true })));
+  fs.writeFileSync(configPath, JSON.stringify(deepMerge(defaultConfig(), { token, userscriptAutoUpdate: true, claude: { command: process.execPath, argsPrefix: [FAKE_CLAUDE] } })));
   const htmlPath = path.join(dir, 'settings.html');
   fs.writeFileSync(htmlPath, '<!doctype html><title>t</title>');
   const srv = await createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: htmlPath, userscriptPath: SCRIPT, port: 0,
-    log: { info() {}, warn() {} }, claudeCwd: path.join(dir, 'cwd'),
+    log: { info() {}, warn() {} }, claudeCwd: path.join(dir, 'cwd'), killTree: fastKill,
     livePlamoAvailability: () => ({ serverPath: '', modelPath: '', serverFound: false, modelFound: false }),
     warmPool: { disabled: true },
     releaseJsonPath: path.join(dir, 'release.json'), packageJsonPath: path.join(dir, 'package.json'),

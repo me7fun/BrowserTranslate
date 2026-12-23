@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 
 const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
+const { killTreeFor } = require('../test-fixtures/process-check');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 
@@ -33,7 +34,7 @@ async function until(cond, label, timeoutMs = 8000) {
 let holdSeq = 0;
 const holdPath = () => path.join(root, `hold-${process.pid}-${Date.now()}-${(holdSeq += 1)}`);
 
-async function startServer(t, { env = {}, settings = {}, maxPending, ticketLimits, submitGraceMs, ticketMode = true } = {}) {
+async function startServer(t, { env = {}, killTree = killTreeFor(env), settings = {}, maxPending, ticketLimits, submitGraceMs, ticketMode = true } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'srv-'));
   const configPath = path.join(dir, 'config.json');
   const token = crypto.randomBytes(32).toString('hex');
@@ -48,7 +49,7 @@ async function startServer(t, { env = {}, settings = {}, maxPending, ticketLimit
   const log = { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) };
   const srv = await createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: path.join(dir, 'settings.html'), userscriptPath: scriptPath,
-    port: 0, log, maxPending, ticketLimits, submitGraceMs, claudeCwd: path.join(dir, 'cwd'),
+    port: 0, log, maxPending, ticketLimits, submitGraceMs, claudeCwd: path.join(dir, 'cwd'), killTree,
     childEnv: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: 'fake-1.0.0', ...env },
   });
   t.after(() => srv.close());

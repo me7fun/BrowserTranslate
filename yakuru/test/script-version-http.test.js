@@ -11,6 +11,7 @@ const crypto = require('node:crypto');
 const server = require('../server');
 const { createServer, FEATURE_PATHS, MIN_SCRIPT_VERSION, SCRIPT_VERSION_INTRODUCED, scriptTooOld } = server;
 const { defaultConfig, deepMerge } = require('../config');
+const { fastKill } = require('../test-fixtures/process-check');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 
@@ -34,7 +35,7 @@ async function startServer(t, { minScriptVersion, release, pkg } = {}) {
   const log = { info() {}, warn() {} };
   const srv = await createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: htmlPath, userscriptPath: scriptPath, port: 0, log,
-    claudeCwd: path.join(dir, 'cwd'), childEnv: { FAKE_CLAUDE_LOG: path.join(dir, 'fake.log') },
+    claudeCwd: path.join(dir, 'cwd'), killTree: fastKill, childEnv: { FAKE_CLAUDE_LOG: path.join(dir, 'fake.log') },
     livePlamoAvailability: () => ({ serverPath: '', modelPath: '', serverFound: false, modelFound: false }),
     warmPool: { disabled: true }, releaseJsonPath, packageJsonPath,
     ...(minScriptVersion ? { minScriptVersion } : {}),

@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 
 const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
+const { fastKill } = require('../test-fixtures/process-check');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const SCRIPT = path.join(__dirname, '..', 'userscript', 'translate.user.js');
@@ -32,7 +33,7 @@ async function startServer(t, { userscriptPath, settings = {}, reuse } = {}) {
   const log = { info: (...a) => logs.push(a.join(' ')), warn: (...a) => logs.push(a.join(' ')) };
   const opts = {
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: htmlPath, port: 0, log,
-    claudeCwd: path.join(dir, 'cwd'),
+    claudeCwd: path.join(dir, 'cwd'), killTree: fastKill,
     childEnv: { FAKE_CLAUDE_LOG: path.join(dir, 'fake.log'), FAKE_CLAUDE_VERSION: 'fake-9.9.9' },
   };
   if (userscriptPath !== undefined) opts.userscriptPath = userscriptPath;

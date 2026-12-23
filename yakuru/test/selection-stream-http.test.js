@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 
 const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
+const { killTreeFor, CLEAN_SHUTDOWN } = require('../test-fixtures/process-check');
 const { PUBLIC_ERRORS } = require('../selection');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
@@ -39,7 +40,7 @@ async function until(cond, label, timeoutMs = 8000) {
 let holdSeq = 0;
 const holdPath = () => path.join(root, `hold-${process.pid}-${Date.now()}-${(holdSeq += 1)}`);
 
-async function startServer(t, { env = {}, settings = {}, maxPending, limits, submitGraceMs } = {}) {
+async function startServer(t, { env = {}, killTree = killTreeFor(env), shutdownWaitMs, settings = {}, maxPending, limits, submitGraceMs } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'srv-'));
   const configPath = path.join(dir, 'config.json');
   const token = crypto.randomBytes(32).toString('hex');
@@ -54,7 +55,7 @@ async function startServer(t, { env = {}, settings = {}, maxPending, limits, sub
   const log = { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) };
   const srv = await createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: path.join(dir, 'settings.html'), userscriptPath: scriptPath,
-    port: 0, log, maxPending, claudeCwd: path.join(dir, 'cwd'), selectionStreamLimits: limits,
+    port: 0, log, maxPending, claudeCwd: path.join(dir, 'cwd'), killTree, shutdownWaitMs, selectionStreamLimits: limits,
     ...(submitGraceMs !== undefined ? { submitGraceMs } : {}),
     childEnv: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: 'fake-1.0.0', ...env },
   });
@@ -466,7 +467,7 @@ for (const mode of LEAK_MODES) {
 
 test('關機：執行中的串流工作被收掉、沒有留下行程；訂閱表清空、計時器停掉', async (t) => {
   const sh = holdPath();
-  const s = await startServer(t, { env: { FAKE_CLAUDE_STREAM_HOLD_FILE: sh } });
+  const s = await startServer(t, { ...CLEAN_SHUTDOWN, env: { FAKE_CLAUDE_STREAM_HOLD_FILE: sh } });
   const r = await s.start(sentence());
   assert.equal(r.status, 202);
   await until(async () => (await s.poll(r.json.id)).json.text !== null, '執行中');
