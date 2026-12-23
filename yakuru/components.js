@@ -50,6 +50,8 @@
 // - 漫畫本機翻譯（plans/yakuru-manga-local.md 第 6 節）：
 //   manga-local（kind pip＋模型資料夾）：鎖定檔 requirements-manga.txt（CUDA 版 torch／torchvision 從 pipExtraIndex 的 PyTorch 索引下載，
 //   其餘從 PyPI；pip install 一樣只用下載好的 wheels）＋找字、讀字、擦字的模型檔放 models\manga-local\{detector,manga-ocr,lama}\。
+//   擦字的網路程式在 repo 裡（render/mangalocal/lama_net.py），只下載權重。以前的清單多一個 lama\big-lama.pt：那時裝的仍算「已安裝」、
+//   照常能用（引擎不比對清單版本），多的檔留到移除時跟著整個資料夾刪掉。
 //   manga-ocr-vl（kind models：只有模型檔，放 models\manga-ocr-vl\；依賴 manga-local）。兩者的模型資料夾都照 Whisper 的做法：
 //   引擎寫 installed.json（{model, files}）當認領記號，Python 環境重建時紀錄作廢、資料夾憑記號認回（可以重裝，不會卡在 TARGET_EXISTS）；
 //   受管模型資料夾的位置、必要檔與「完整」的判斷在 component-paths.js 的 MANAGED_MODELS，和 worker 共用。

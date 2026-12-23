@@ -219,8 +219,7 @@ def main():
         E = None
     inpainter = None
     if args.lama and E is not None:
-        inpainter = E.Inpainter(os.path.join(MODELS, 'p34-inpaint', 'lama', 'big-lama.pt'),
-                                os.path.join(MODELS, 'p34-inpaint', 'mit', 'ckpt', 'lama_large_512px.ckpt'), args.device)
+        inpainter = E.Inpainter(os.path.join(MODELS, 'p34-inpaint', 'mit', 'ckpt', 'lama_large_512px.ckpt'), args.device)
     for pid in args.pages:
         rec = run_page(args.root, pid, args, inpainter, E)
         st = {k: v for k, v in rec['stats'].items() if v}

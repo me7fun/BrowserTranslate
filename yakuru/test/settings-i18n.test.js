@@ -5898,8 +5898,8 @@ test('確認框：元件另外列的來源與授權（extraSources）在來源�
   assert.equal(row2.all().filter((n) => n.className === 'imt-comp-cf-line').length, 4);
 });
 
-test('確認框（漫畫本機翻譯）：按下安裝前多一行說明（內容、非官方來源的提醒），放在「另外會下載」上面；三語都點名 big-lama.pt 與 lama_large_512px.ckpt', () => {
-  const extraSources = [{ name: 'big-lama.pt: unofficial repack (enesmsahin/simple-lama-inpainting)', url: 'https://github.com/enesmsahin/simple-lama-inpainting', license: 'Apache-2.0' }];
+test('確認框（漫畫本機翻譯）：按下安裝前多一行說明（內容、非官方來源的提醒），放在「另外會下載」上面；三語都點名個人帳號發佈的 lama_large_512px.ckpt、不再提 big-lama.pt', () => {
+  const extraSources = [{ name: 'lama_large_512px.ckpt: unofficial, personal upload (dreMaz/AnimeMangaInpainting)', url: 'https://huggingface.co/dreMaz/AnimeMangaInpainting', license: 'MIT (model card)' }];
   for (const id of ['manga-local', 'manga-ocr-vl']) {
     const c = compBase({ id, features: ['image'], sourcePage: 'https://pytorch.org/', licensePage: 'https://github.com/pytorch/pytorch/blob/main/LICENSE', extraSources, actions: { install: true, remove: false, cancel: false } });
     const h = compHarness({ state: { compConfirm: { id, action: 'install' } } });
@@ -5921,7 +5921,10 @@ test('確認框（漫畫本機翻譯）：按下安裝前多一行說明（內�
   }
   for (const lang of LANGS) {
     const d = I18N[lang];
-    assert.ok(d['comp.cfNoteMangaLocal'].includes('big-lama.pt') && d['comp.cfNoteMangaLocal'].includes('lama_large_512px.ckpt'), `${lang} 點名兩個非官方來源的檔`);
+    assert.ok(d['comp.cfNoteMangaLocal'].includes('lama_large_512px.ckpt') && !d['comp.cfNoteMangaLocal'].includes('big-lama'), `${lang} 只點名漫畫版權重`);
+    assert.match(d['comp.cfNoteMangaLocal'], { 'zh-TW': /由個人帳號發佈，不是原作者的官方來源/, en: /published by a personal account, not by the original authors/, ja: /個人アカウントの公開で、原作者の公式配布ではありません/ }[lang], lang);
+    // 環境頁「顯示卡」的說明：本機模式會用到顯示卡（沒有也能跑），不能說圖片翻譯一律不需要
+    assert.match(d['env.gpuDesc'], { 'zh-TW': /圖片翻譯用「本機」時有顯示卡會快很多、沒有也能用，用 Claude 時不需要/, en: /Image translation set to "This computer" is much faster with one but works without it; with Claude it does not need one/, ja: /「このパソコン」で行う場合はあるとずっと速くなり（なくても使えます）、Claude を使う場合は不要/ }[lang], lang);
     assert.ok(d['comp.cfNoteMangaLocal'].includes(d['comp.cfExtra'].replace(/[：:]\s*$/, '')), `${lang} 說明裡指到的「另外會下載」和那一行的標籤同一個詞`);
     assert.ok(/PaddleOCR-VL/.test(d['comp.nameMangaOcrVl']), lang);
     // PaddleOCR-VL 的說明照實測：整體和內建的差不多準（不說「比較準」），強項是對話框外的字與橫排字；寫出約 4.6 GB

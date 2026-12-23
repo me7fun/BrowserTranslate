@@ -226,11 +226,10 @@ class Spy:
 
 def lama_args(d):
     """在 d（呼叫端的 TemporaryDirectory，用完就刪）放假的模型檔，回 worker 參數。"""
-    pt, ck = os.path.join(d, 'big-lama.pt'), os.path.join(d, 'lama.ckpt')
-    for p in (pt, ck):
-        with open(p, 'wb') as f:
-            f.write(b'x')
-    return {'detector_dir': d, 'ocr_dir': d, 'lama_pt': pt, 'lama_ckpt': ck, 'vl_dir': None,
+    ck = os.path.join(d, 'lama.ckpt')
+    with open(ck, 'wb') as f:
+        f.write(b'x')
+    return {'detector_dir': d, 'ocr_dir': d, 'lama_ckpt': ck, 'vl_dir': None,
             'reader': 'manga-ocr', 'device': 'cuda'}
 
 

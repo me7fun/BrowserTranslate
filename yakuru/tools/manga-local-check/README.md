@@ -64,12 +64,12 @@ set SET=C:\Work\SideProject\yakuru-image-samples\manga-local
 
 | 子指令 | 做什麼 | 寫到哪 |
 |---|---|---|
-| `net` | repo 內建的網路（`render/mangalocal/lama_net.py`，直接載漫畫版權重）對舊載法（`big-lama.pt` 這個 TorchScript 檔換上漫畫版權重；程式留在本工具，產品改掉後照樣能比）。同一批 crop、補邊與整頁流程，比 8 位元、浮點、整頁，並核對 crop 清單和 `out\p35-erase-fix1\pixel.json` 是同一批 | `out\p35b-erase\net-<裝置>.json` |
-| `speed --net` | 載入時間、暖機後每頁擦字時間，量舊載法或內建網路；量的時候不要同時跑別的 | `out\p35b-erase\speed-<裝置>-<old\|new>.json` |
+| `net` | 產品的 `erase.Inpainter`（網路是 `render/mangalocal/lama_net.py`）對舊載法（`big-lama.pt` 這個 TorchScript 檔換上漫畫版權重；產品已經不用，程式只留在本工具比對用）。同一批 crop、補邊與整頁流程，比 8 位元、浮點、整頁，並核對 crop 清單和 `out\p35-erase-fix1\pixel.json` 是同一批 | `out\p35b-erase\net-<裝置>.json` |
+| `speed --net` | 載入時間、暖機後每頁擦字時間，量舊載法（old）或產品的 Inpainter（new）；量的時候不要同時跑別的 | `out\p35b-erase\speed-<裝置>-<old\|new>.json` |
 
 - `net` 先跑完舊的、放掉顯存再跑新的，兩個網路不會同時佔顯示卡；記憶體不夠直接失敗（結束碼 3），不退 CPU。
   結果檔的 `summary` 記輸出實際在哪個裝置（`devicesUsed`）與 `cpu_retries`。
-- `net` 要 `big-lama.pt`（預設 `manga-local-models\p34-inpaint\lama\`）；內建網路本身不讀它。
+- `net` 要 `big-lama.pt`（預設 `manga-local-models\p34-inpaint\lama\`）；產品與其他子指令（`speed --net old` 除外）不讀它。
 
 ### 結果（2026-12-23，RTX 5070 Ti Laptop、torch 2.11.0+cu128）
 
@@ -85,4 +85,4 @@ set SET=C:\Work\SideProject\yakuru-image-samples\manga-local
 | cuda 顯存峰值 allocated／reserved | 951／1456 MiB | 1104／1610 MiB |
 
 - 顯存是真的多用：單一 1136×1016 的 crop，allocated 1060 → 1236 MiB（峰值在第一層下採樣）。`net` 結果檔的 `maxReserved`
-  （約 2.0 → 2.4 GiB）差得更多，那是跑完 44 頁的最高保留量，含 PyTorch 留著備用的快取。
+  （約 2.0 → 2.4 GiB）差得更多：`Inpainter.run` 每頁結束就清快取，所以那是最重那一頁的保留量，含尺寸不同的 crop 之間 PyTorch 留著備用的快取。

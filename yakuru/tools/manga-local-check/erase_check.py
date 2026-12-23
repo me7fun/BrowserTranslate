@@ -3,11 +3,11 @@
 
 子指令（樣本、模型、結果都在 repo 外；用 manga-local-venv 的 python，要 torch）：
   pixel  使用者指定的驗收：同一批 crop、同樣補邊（往右下 reflect 補到 8 的倍數、不拉伸）、fp32，
-         產品 Inpainter 的載入方式（big-lama.pt＋漫畫版權重 key 加前綴 model.generator.）對它原程式
+         產品 Inpainter（lama_net.py 的網路＋漫畫版權重）對它原程式
          （manga-image-translator 的 clone，只在執行時從 repo 外匯入、當黑盒）逐像素比對，8 位元輸出要完全相同。
          兩邊的浮點輸出都用 erase.to_u8（夾 0–1、×255、四捨五入）轉 8 位元。另把整頁流程（crop→補邊→模型→裁回→
          灰階→貼回）用兩邊的輸出各跑一次比整頁。印每個 crop 的最大差與是否全等，寫 out\\p35-erase\\pixel.json。
-  net    repo 內建的網路（render/mangalocal/lama_net.py）對 big-lama.pt（TorchScript）換權重的舊載法，逐像素比對：同 pixel 的
+  net    產品 Inpainter（網路是 render/mangalocal/lama_net.py）對 big-lama.pt（TorchScript）換權重的舊載法，逐像素比對：同 pixel 的
          crop、補邊與整頁流程，兩邊都走 Inpainter.forward_u8。同一個裝置先跑完舊的、放掉顯存再跑新的（兩個網路不同時佔
          顯示卡）。cuda 記憶體不夠直接失敗（不退 CPU）。舊載法的程式留在這裡（_OldNet），不跟著產品改。
          比 8 位元、浮點最大差、餵進去的輸入、整頁結果，另核對 crop 清單和 --crops-ref 那份 pixel.json 是同一批。
@@ -17,7 +17,7 @@
   count  56 頁全部框跑 probe（不用模型）：solid／ink2 各幾塊；另算和 P3-4 框內字填色試驗（boxed_check.py，
          ogkalu-t04 的 text_bubble 框對上要翻的參考塊：385 塊裡 373 填色）可比的子集。寫 out\\p35-erase\\count.json。
   speed  有框外字的頁（預設 10 頁），cuda 與 cpu 各量：載入時間、暖機後每頁 erase 秒數（重複 3 次取中位數；probe 另記）、
-         cuda 顯存峰值。寫 out\\p35-erase\\speed-<裝置>.json。加 --net old|new 改量舊載法／內建網路，
+         cuda 顯存峰值。寫 out\\p35-erase\\speed-<裝置>.json。加 --net old|new 改量舊載法／產品的 Inpainter，
          寫 out\\p35b-erase\\speed-<裝置>-<old|new>.json。
 
 GPL：manga-image-translator 的程式一行都不進 repo。這裡只在執行時用 importlib 載入 clone 的
@@ -275,12 +275,13 @@ def git_commit(repo):
         return None
 
 
-def model_paths(a):
+def model_paths(a, old=False):
+    """(big-lama.pt, 漫畫版權重, clone)；big-lama.pt 只有要跑舊載法（old）時才要在。"""
     models = a.models or os.path.join(os.path.dirname(os.path.abspath(a.root)), 'manga-local-models')
     pt = os.path.join(models, 'p34-inpaint', 'lama', 'big-lama.pt')
     ck = os.path.join(models, 'p34-inpaint', 'mit', 'ckpt', 'lama_large_512px.ckpt')
     repo = a.repo or os.path.join(models, 'p34-inpaint', 'mit', 'repo')
-    for p in (pt, ck):
+    for p in ((pt, ck) if old else (ck,)):
         if not os.path.isfile(p):
             raise SystemExit('找不到模型檔 %s' % p)
     return pt, ck, repo
@@ -306,8 +307,8 @@ def devices_of(a):
 class _Dual(E.Inpainter):
     """產品 Inpainter（照產品的載入方式與 forward_u8），每個 crop 另用原程式算一次、記差；回傳產品的輸出。"""
 
-    def __init__(self, pt, ck, device, ref_fwd, rows, ctx):
-        super().__init__(pt, ck, device)
+    def __init__(self, ck, device, ref_fwd, rows, ctx):
+        super().__init__(ck, device)
         self.ref_fwd = ref_fwd
         self.rows = rows
         self.ctx = ctx
@@ -341,7 +342,7 @@ class _Replay(E.Inpainter):
     """把原程式的輸出照順序餵回同一個整頁流程（比整頁結果）。"""
 
     def __init__(self, outs):
-        super().__init__('-', '-', 'cpu')
+        super().__init__('-', 'cpu')
         self.outs = list(outs)
 
     def load(self):
@@ -356,12 +357,11 @@ class _Replay(E.Inpainter):
 def cmd_pixel(a):
     import torch
     root = a.root
-    pt, ck, repo = model_paths(a)
+    _, ck, repo = model_paths(a)
     pages = load_pages(root)
     pids = a.pages.split(',') if a.pages else free_pages(root, sorted(pages))
     res = {'rule': ('同一批 crop、同樣補邊（往右下 reflect 補到 8 的倍數、不拉伸、長邊 > 1280 才縮）、fp32；產品＝erase.Inpainter.forward_u8'
-                    '（torch.jit.load(big-lama.pt)＋漫畫版 gen_state_dict 的 key 加 model.generator.、strict=True、inference_mode、'
-                    'jit.optimized_execution(False)）；原程式＝clone 的 load_lama_mpe(use_mpe=False, large_arch=True)，輸入 img·(1−mask)；'
+                    '（lama_net.build_net(漫畫版 gen_state_dict)、strict、inference_mode）；原程式＝clone 的 load_lama_mpe(use_mpe=False, large_arch=True)，輸入 img·(1−mask)；'
                     '兩邊浮點輸出都用 erase.to_u8（夾 0–1、×255、四捨五入）。整頁＝同一個整頁流程分別用兩邊的 crop 輸出。'),
            'blocks': '每頁 runs/%s 的全部框當 block（每框一塊），probe 判成不是單色的塊的遮罩聯集＝要給模型補的' % RUN,
            'repo': repo, 'repoCommit': git_commit(repo), 'torch': torch.__version__, 'devices': {}, 'rows': [], 'pages': []}
@@ -395,7 +395,7 @@ def cmd_pixel(a):
                                'note': PAGE_NOTE.get(pid), 'feat': feat})
             # 每個 crop 的 ctx 照 plan_crops 的順序（inpaint_crops 也照這個順序呼叫 _infer）
             seq = iter(labels)
-            dual =_Dual(pt, ck, dev, ref, rows, {})
+            dual = _Dual(ck, dev, ref, rows, {})
             if prod is not None:
                 dual._nets = prod._nets          # 同一份已載入的網路（載入方式就是產品的 build）
                 dual._torch = prod._torch
@@ -439,10 +439,14 @@ def cmd_pixel(a):
 
 
 # ---------------------------------------------------------------------------
-# net：內建網路對舊載法（TorchScript 檔換權重）
+# net：產品的 Inpainter 對舊載法（TorchScript 檔換權重）
 # ---------------------------------------------------------------------------
 class _OldNet(E.Inpainter):
-    """舊載法：big-lama.pt（TorchScript）當網路，漫畫版權重的 key 加前綴載進去。寫在這裡，產品改掉後照樣能比。"""
+    """舊載法：big-lama.pt（TorchScript）當網路，漫畫版權重的 key 加前綴載進去。產品不用了，只留在這裡比對用。"""
+
+    def __init__(self, pt, ck, device):
+        super().__init__(ck, device)
+        self.lama_pt = pt
 
     def build(self, device):
         import torch
@@ -458,18 +462,11 @@ class _OldNet(E.Inpainter):
         return fwd
 
 
-class _NewNet(E.Inpainter):
-    """內建網路（lama_net.py）直接載漫畫版權重；不讀 big-lama.pt。"""
-
-    def build(self, device):
-        import torch
-        from mangalocal import lama_net
-        self._torch = torch
-        ck = torch.load(self.lama_ckpt, map_location='cpu', weights_only=True)
-        return lama_net.build_net(ck['gen_state_dict'], device)
+NETS = {'old': _OldNet, 'new': E.Inpainter}      # new＝產品的載入方式，原封不動
 
 
-NETS = {'old': _OldNet, 'new': _NewNet}
+def net_args(name, pt, ck, device):
+    return (pt, ck, device) if name == 'old' else (ck, device)
 
 
 def recording(cls):
@@ -524,7 +521,7 @@ def sha256_file(p):
 def cmd_net(a):
     import torch
     root = a.root
-    pt, ck, _ = model_paths(a)
+    pt, ck, _ = model_paths(a, old=True)
     pages = load_pages(root)
     data = net_pages(root, pages, a.pages.split(',') if a.pages else free_pages(root, sorted(pages)))
     crops = [(pid, c['crop']) for pid, _, M in data for c in E.plan_crops(M)]
@@ -541,7 +538,7 @@ def cmd_net(a):
                 torch.cuda.empty_cache()
                 torch.cuda.reset_peak_memory_stats()
                 mem[name] = {'allocatedBefore': torch.cuda.memory_allocated(), 'gpuFreeBefore': torch.cuda.mem_get_info()[0]}
-            inp = recording(NETS[name])(pt, ck, dev)
+            inp = recording(NETS[name])(*net_args(name, pt, ck, dev))
             try:
                 outs = [inp.run(img, M) for _, img, M in data]
             except Exception as e:
@@ -582,7 +579,7 @@ def cmd_net(a):
         s['allEqual'] = bool(ok)
         ok_all &= ok
         write_json(os.path.join(root, 'out', OUT_NET, 'net-%s.json' % dev), {
-            'rule': '舊＝torch.jit.load(big-lama.pt) 換漫畫版權重；新＝lama_net.build_net(gen_state_dict)。兩邊都走 '
+            'rule': '舊＝torch.jit.load(big-lama.pt) 換漫畫版權重；新＝產品的 erase.Inpainter（lama_net.build_net(gen_state_dict)）。兩邊都走 '
                     'Inpainter.forward_u8（fp32、四捨五入成 8 位元），各跑一次完整的整頁流程',
             'summary': s, 'files': files, 'torch': torch.__version__,
             'gpu': torch.cuda.get_device_name(0) if dev == 'cuda' else None, 'mem': mem or None,
@@ -641,10 +638,10 @@ def side_by_side(panels, labels, max_h=None, scale=None):
 
 def cmd_page(a):
     root = a.root
-    pt, ck, _ = model_paths(a)
+    _, ck, _ = model_paths(a)
     pages = load_pages(root)
     pids = a.pages.split(',') if a.pages else PAGE_SET
-    inp = E.Inpainter(pt, ck, a.device)
+    inp = E.Inpainter(ck, a.device)
     od = os.path.join(root, 'out', OUT, 'pages')
     summ = []
     for pid in pids:
@@ -738,7 +735,7 @@ def cmd_count(a):
 def cmd_speed(a):
     import torch
     root = a.root
-    pt, ck, _ = model_paths(a)
+    pt, ck, _ = model_paths(a, old=a.net == 'old')
     pages = load_pages(root)
     pids = a.pages.split(',') if a.pages else free_pages(root, sorted(pages))[:10]
     data = []
@@ -750,7 +747,7 @@ def cmd_speed(a):
         if dev == 'cuda':
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats()
-        inp = NETS.get(a.net, E.Inpainter)(pt, ck, dev)
+        inp = NETS[a.net or 'new'](*net_args(a.net, pt, ck, dev))
         t = time.perf_counter()
         inp.load()
         if dev == 'cuda':
@@ -809,7 +806,7 @@ def main():
     ap.add_argument('--device', default='cuda', choices=['cuda', 'cpu', 'both'])
     ap.add_argument('--pages', default=None)
     ap.add_argument('--repeat', type=int, default=3)
-    ap.add_argument('--net', default=None, choices=sorted(NETS), help='speed：改量舊載法或內建網路（預設量產品的 Inpainter）')
+    ap.add_argument('--net', default=None, choices=sorted(NETS), help='speed：改量舊載法（old）；new 和不給一樣是產品的 Inpainter，只差寫到哪個檔')
     ap.add_argument('--crops-ref', default=None, help='net：核對 crop 清單的 pixel.json')
     a = ap.parse_args()
     a.root = os.path.abspath(a.root)

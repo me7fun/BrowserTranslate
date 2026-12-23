@@ -308,7 +308,7 @@ async function startLocalServer(t, { mode = '', hangMs, childEnv = {}, extra = {
     settings: { image: { enabled: true, manga: true, mangaEngine: 'local', mangaTranslator: 'google' } },
     childEnv: { FAKE_ML_LOG: mlLog, FAKE_ML_MODE: mode, ...(hangMs ? { FAKE_ML_HANG_MS: String(hangMs) } : {}), ...childEnv },
     mangaLocal: {
-      resolve: () => ({ complete: true, vlComplete: false, python: process.execPath, detectorDir: 'D', ocrDir: 'O', lamaPt: 'P', lamaCkpt: 'C', vlDir: null }),
+      resolve: () => ({ complete: true, vlComplete: false, python: process.execPath, detectorDir: 'D', ocrDir: 'O', lamaCkpt: 'C', vlDir: null }),
       workerCommand: (setup, { reader }) => ({ command: process.execPath, args: [FAKE_ML, '--reader', reader] }),
     },
     extra: { fetchImage: fakeImage, googleFetch, warmPool: { disabled: true }, ...extra },

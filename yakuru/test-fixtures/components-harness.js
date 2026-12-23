@@ -73,7 +73,7 @@ const REQS = {
 const MANGA_LOCAL_TARGETS = [
   'detector/config.json', 'detector/preprocessor_config.json', 'detector/model.safetensors',
   'manga-ocr/config.json', 'manga-ocr/preprocessor_config.json', 'manga-ocr/pytorch_model.bin', 'manga-ocr/vocab.txt', 'manga-ocr/tokenizer_config.json',
-  'lama/big-lama.pt', 'lama/lama_large_512px.ckpt',
+  'lama/lama_large_512px.ckpt',
 ];
 const MANGA_OCR_VL_TARGETS = ['config.json', 'generation_config.json', 'preprocessor_config.json', 'chat_template.jinja', 'tokenizer.json', 'tokenizer_config.json', 'model.safetensors'];
 const mangaName = (target) => target.replace(/\//g, '-');
@@ -129,7 +129,7 @@ function fullManifest() {
       'plamo-8b': { ...common('q4'), minVramMb: 16000, files: [fileEntry('huggingface.co', '/p/8b.gguf', FILES.plamo8b, 'plamo-8b.gguf')] },
       'manga-local': {
         ...common('torch-2.11.0+cu128'), downloadSize: 700, requirements: 'requirements-manga.txt',
-        files: MANGA_LOCAL_TARGETS.map((t) => fileEntry(t.startsWith('lama/big') ? 'github.com' : 'huggingface.co', `/manga/r1/${t}`, MANGA_BUFS[mangaName(t)], mangaName(t), { target: t })),
+        files: MANGA_LOCAL_TARGETS.map((t) => fileEntry('huggingface.co', `/manga/r1/${t}`, MANGA_BUFS[mangaName(t)], mangaName(t), { target: t })),
       },
       'manga-ocr-vl': {
         ...common('1.5'),

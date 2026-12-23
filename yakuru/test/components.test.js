@@ -1980,7 +1980,7 @@ const CP = require('../component-paths');
 const MANGA_DIR = (env) => P(env, 'models', 'manga-local');
 const VL_DIR = (env) => P(env, 'models', 'manga-ocr-vl');
 
-test('漫畫 真實清單：兩個元件的檔案＝worker 要的最小集合、網址釘 commit／tag；鎖定檔＝gen-pylock 的漫畫閉包（CUDA 版 torch、不含 fugashi 等）、下載大小相符', () => {
+test('漫畫 真實清單：兩個元件的檔案＝worker 要的最小集合、網址釘 commit；鎖定檔＝gen-pylock 的漫畫閉包（CUDA 版 torch、不含 fugashi 等）、下載大小相符', () => {
   const v = C.validateManifest(realManifest(), { readRequirements: readRealReq });
   assert.equal(v.ok, true, JSON.stringify(v.errors));
   const ml = v.manifest.components['manga-local'];
@@ -1989,15 +1989,16 @@ test('漫畫 真實清單：兩個元件的檔案＝worker 要的最小集合、
   assert.deepEqual(vl.files.map((f) => f.target).sort(), [...CP.MANGA_OCR_VL_FILES].sort());
   for (const f of [...ml.files, ...vl.files]) {
     const u = new URL(f.url);
-    if (u.hostname === 'huggingface.co') assert.match(u.pathname, /^\/[^/]+\/[^/]+\/resolve\/[0-9a-f]{40}\//, f.url);
-    else assert.match(f.url, /^https:\/\/github\.com\/enesmsahin\/simple-lama-inpainting\/releases\/download\/v0\.1\.0\/big-lama\.pt$/);
+    assert.equal(u.hostname, 'huggingface.co', f.url);
+    assert.match(u.pathname, /^\/[^/]+\/[^/]+\/resolve\/[0-9a-f]{40}\//, f.url);
   }
   // manga-ocr 上游沒有 safetensors：用 pytorch_model.bin；special_tokens_map.json 不用
   assert.ok(ml.files.some((f) => f.target === 'manga-ocr/pytorch_model.bin'));
   assert.ok(!ml.files.some((f) => /special_tokens_map/.test(f.target)));
-  // 第三方重新打包、個人帳號發佈的兩個權重：確認框看得到來源與授權
-  assert.ok(ml.extraSources.some((x) => /big-lama\.pt/.test(x.name) && /unofficial/i.test(x.name) && x.license === 'Apache-2.0'));
-  assert.ok(ml.extraSources.some((x) => /lama_large_512px\.ckpt/.test(x.name) && /personal/i.test(x.name) && /MIT/.test(x.license)));
+  // 擦字：不再有 big-lama.pt；確認框看得到個人帳號發佈的權重（標明不是官方）與改自官方的網路程式（標明附在 Yakuru 裡）
+  assert.ok(!/big-lama|simple-lama/.test(JSON.stringify(ml)));
+  assert.ok(ml.extraSources.some((x) => /included in Yakuru/.test(x.name) && x.url === 'https://github.com/advimman/lama' && x.license === 'Apache-2.0'));
+  assert.ok(ml.extraSources.some((x) => /lama_large_512px\.ckpt/.test(x.name) && /unofficial, personal/i.test(x.name) && /MIT/.test(x.license)));
   for (const n of ['NVIDIA', 'torchvision', 'Transformers', 'ogkalu', 'manga-ocr']) assert.ok(ml.extraSources.some((x) => x.name.includes(n)), n);
   assert.equal(vl.license, 'Apache-2.0');
   // 鎖定檔
@@ -2032,7 +2033,7 @@ test('漫畫 清單驗證：模型檔缺 worker 要的檔、沒有 target、targ
     assert.equal(v.ok, false, String(re));
     assert.ok(v.errors.some((e) => re.test(e.path) && (!msgRe || msgRe.test(e.message))), `${re} ${JSON.stringify(v.errors)}`);
   };
-  bad((m) => { m.components['manga-local'].files = m.components['manga-local'].files.filter((f) => f.target !== 'lama/big-lama.pt'); }, /manga-local\.files$/, /big-lama\.pt/);
+  bad((m) => { m.components['manga-local'].files = m.components['manga-local'].files.filter((f) => f.target !== 'lama/lama_large_512px.ckpt'); }, /manga-local\.files$/, /lama_large_512px\.ckpt/);
   bad((m) => { m.components['manga-ocr-vl'].files = m.components['manga-ocr-vl'].files.filter((f) => f.target !== 'chat_template.jinja'); }, /manga-ocr-vl\.files$/, /chat_template/);
   bad((m) => { delete m.components['manga-ocr-vl'].files[0].target; }, /manga-ocr-vl\.files$/, /target/);
   bad((m) => { m.components['manga-ocr-vl'].files[0].target = 'installed.json'; }, /manga-ocr-vl\.files$/, /installed\.json/);
@@ -2078,7 +2079,7 @@ test('漫畫 安裝與移除：Python 環境 → 譯圖 → manga-local（pip �
   assert.equal(CP.mangaLocalComplete(env.root), true);
   const mp = CP.mangaLocalPaths(env.root);
   assert.equal(mp.detectorDir, path.join(MANGA_DIR(env), 'detector'));
-  assert.ok(fs.existsSync(mp.lamaPt) && fs.existsSync(mp.lamaCkpt) && fs.existsSync(path.join(mp.ocrDir, 'pytorch_model.bin')));
+  assert.ok(fs.existsSync(mp.lamaCkpt) && fs.existsSync(path.join(mp.ocrDir, 'pytorch_model.bin')));
   assert.ok(noEngineTemp(MANGA_DIR(env)));
   // 套件歸屬：已經有的 numpy、pillow 不記在漫畫名下
   const rec = readState(env).components['manga-local'];
@@ -2152,7 +2153,7 @@ test('漫畫 假工具會拒絕：模型雜湊不符、下載中斷、pip 安裝
   ctl.fail.delete('import-torch');
   assert.equal((await statusOf(comp, 'manga-local')).errorCode, 'COMPONENT_SELFTEST_FAILED');
   clean('真匯入失敗');
-  assert.ok(fs.existsSync(P(env, 'downloads', 'manga-local-lama-big-lama.pt')), '驗過的模型檔留著');
+  assert.ok(fs.existsSync(P(env, 'downloads', 'manga-local-lama-lama_large_512px.ckpt')), '驗過的模型檔留著');
   const hitsFrom = fake.hits.length;
   await run(comp, 'install', 'manga-local');
   assert.equal((await statusOf(comp, 'manga-local')).status, 'installed');
@@ -2214,7 +2215,7 @@ test('漫畫 狀態：記錄還在但模型檔少一個或大小不對 → 損�
   await run(comp, 'install', 'manga-local');
   await run(comp, 'install', 'manga-ocr-vl');
   fs.appendFileSync(path.join(VL_DIR(env), 'model.safetensors'), 'x');
-  fs.rmSync(path.join(MANGA_DIR(env), 'lama', 'big-lama.pt'));
+  fs.rmSync(path.join(MANGA_DIR(env), 'lama', 'lama_large_512px.ckpt'));
   const comp2 = make();
   for (const id of ['manga-local', 'manga-ocr-vl']) {
     const s = await statusOf(comp2, id);
@@ -2232,6 +2233,72 @@ test('漫畫 狀態：記錄還在但模型檔少一個或大小不對 → 損�
   await run(comp2, 'install', 'manga-ocr-vl');
   assert.equal((await statusOf(comp2, 'manga-ocr-vl')).status, 'installed');
   assert.equal(CP.mangaOcrVlComplete(env.root), true);
+});
+
+// 以前的清單多一個 lama/big-lama.pt（擦字網路後來改成 repo 裡的 lama_net.py）。用舊清單裝好，再換成現在的清單
+async function withOldMangaLocal(t) {
+  const old = H.fullManifest();
+  const e = old.components['manga-local'];
+  const body = Buffer.from('OLD-TORCHSCRIPT');
+  e.version = 'old';
+  e.files.push(H.fileEntry('github.com', '/old/big-lama.pt', body, 'big-lama.pt', { target: 'lama/big-lama.pt' }));
+  withRoutes(t, [['github.com/old/big-lama.pt', { body }]]);
+  const s = setup(t);
+  const comp0 = s.make({ manifest: old });
+  for (const id of ['python-env', 'image-render', 'manga-local']) await run(comp0, 'install', id);
+  const pt = path.join(MANGA_DIR(s.env), 'lama', 'big-lama.pt');
+  assert.ok(fs.existsSync(pt));
+  assert.equal((await statusOf(comp0, 'manga-local')).status, 'installed');
+  return { ...s, comp: s.make(), pt };
+}
+
+// 引擎沒有「更新」：狀態只看必要檔與 installed.json，不比對清單版本。這裡釘住實際行為，之後要加更新提示時從這裡改
+test('漫畫 升級（舊清單裝的、installed.json 還列著 big-lama.pt）：仍是已安裝、照常能用、沒有重裝按鈕，舊檔留著；移除再安裝＝新的一份、舊檔不留，要整包重新下載', async (t) => {
+  const { env, ctl, comp, pt } = await withOldMangaLocal(t);
+  let s = await statusOf(comp, 'manga-local');
+  assert.equal(s.status, 'installed');
+  assert.equal(s.version, 'old', '列的是裝的那一版');
+  assert.notEqual(s.availableVersion, s.version);
+  assert.deepEqual({ install: s.actions.install, remove: s.actions.remove }, { install: false, remove: true });
+  await expectHttp(comp.request('install', { id: 'manga-local', confirm: true }), 409, 'COMPONENT_ALREADY_PRESENT');
+  assert.equal(CP.mangaLocalComplete(env.root), true, 'worker 照常能用');
+  assert.ok(!('lamaPt' in CP.mangaLocalPaths(env.root)));
+  assert.ok(fs.existsSync(pt), '不會自己清掉');
+  // 裝了 manga-ocr-vl 時要先移除它，才能移除 manga-local
+  await run(comp, 'install', 'manga-ocr-vl');
+  assert.equal((await statusOf(comp, 'manga-local')).actions.remove, false);
+  await run(comp, 'remove', 'manga-ocr-vl');
+  // 移除：整個資料夾（含舊檔）、套件、紀錄都不留
+  await run(comp, 'remove', 'manga-local');
+  assert.ok(!fs.existsSync(MANGA_DIR(env)) && noEngineTemp(MANGA_DIR(env)) && downloadsEmpty(env));
+  assert.ok(!readState(env).components['manga-local'] && !H.readSite(env.root).torch);
+  const hits = fake.hits.length;
+  const pipDl = () => H.toolLog(ctl).filter((l) => l.tool === 'pip-download').length;
+  const pip0 = pipDl();
+  await run(comp, 'install', 'manga-local');
+  s = await statusOf(comp, 'manga-local');
+  assert.equal(s.status, 'installed');
+  assert.equal(s.version, s.availableVersion);
+  assert.ok(!fs.existsSync(pt), '舊檔不留');
+  assert.ok(!JSON.parse(fs.readFileSync(path.join(MANGA_DIR(env), 'installed.json'), 'utf8')).files.some((f) => /big-lama/.test(f.path)));
+  assert.equal(fake.hits.length - hits, CP.MANGA_LOCAL_FILES.length, '沒變的模型檔也重新下載（移除時沒有留下可沿用的）');
+  assert.equal(pipDl() - pip0, 1, 'pip 套件也重新下載');
+});
+
+test('漫畫 升級：使用者自己刪掉舊安裝的 big-lama.pt → 對不上 installed.json，變成損壞（worker 不能用）；按「再試一次」直接重裝就好、舊檔不留', async (t) => {
+  const { env, comp, make, pt } = await withOldMangaLocal(t);
+  fs.rmSync(pt);
+  const s = await statusOf(comp, 'manga-local');
+  assert.deepEqual([s.status, s.errorCode, s.actions.install], ['failed', 'COMPONENT_DAMAGED', true]);
+  assert.equal(CP.mangaLocalComplete(env.root), false);
+  await run(comp, 'install', 'manga-local');
+  const s2 = await statusOf(make(), 'manga-local');
+  assert.deepEqual([s2.status, s2.version], ['installed', s2.availableVersion]);
+  assert.equal(CP.mangaLocalComplete(env.root), true);
+  assert.ok(!fs.existsSync(pt) && noEngineTemp(MANGA_DIR(env)));
+  // 重裝後移除：套件歸屬還在（torch 記在它名下），移除乾淨
+  await run(comp, 'remove', 'manga-local');
+  assert.ok(!H.readSite(env.root).torch && !fs.existsSync(MANGA_DIR(env)));
 });
 
 test('漫畫 復原：manga-ocr-vl 換上之後、提交之前行程死掉 → 下次啟動還原（資料夾拿掉、暫存清乾淨、模型檔搬回 downloads\\）', async (t) => {
@@ -2261,7 +2328,6 @@ test('漫畫 component-paths：五個路徑函式（沒有根目錄 → null／f
   assert.deepEqual(CP.mangaLocalPaths(root), {
     detectorDir: path.join(root, 'models', 'manga-local', 'detector'),
     ocrDir: path.join(root, 'models', 'manga-local', 'manga-ocr'),
-    lamaPt: path.join(root, 'models', 'manga-local', 'lama', 'big-lama.pt'),
     lamaCkpt: path.join(root, 'models', 'manga-local', 'lama', 'lama_large_512px.ckpt'),
   });
   assert.equal(CP.mangaLocalPaths(null), null);

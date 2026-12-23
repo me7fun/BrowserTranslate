@@ -83,7 +83,7 @@ function whisperModelComplete(dir) {
 
 // ---- 漫畫本機翻譯（plans/yakuru-manga-local.md 第 6 節）----
 // 兩個元件各擁有一個頂層模型資料夾、各寫自己的 installed.json（認領記號＝元件代號）：
-//   manga-local：<根>\models\manga-local\{detector,manga-ocr,lama}\（找字 ogkalu、讀字 manga-ocr、擦字兩個 LaMa 權重）
+//   manga-local：<根>\models\manga-local\{detector,manga-ocr,lama}\（找字 ogkalu、讀字 manga-ocr、擦字的漫畫版 LaMa 權重；擦字的網路程式在 render/mangalocal/lama_net.py，不用下載）
 //   manga-ocr-vl：<根>\models\manga-ocr-vl\（PaddleOCR-VL 1.5，只在有 NVIDIA 顯示卡時用）
 // worker（manga-local-host.js）用 mangaLocalPaths 給命令列參數、用 *Complete 判斷能不能用（只看檔案，不跑 Python）。
 // 檔案清單＝實測過「少一個就載不起來或結果不同」的最小集合（C:\…\compfacts 的查證；manga-ocr 上游沒有 safetensors，用 pytorch_model.bin）
@@ -91,7 +91,7 @@ const MANGA_LOCAL_MODEL = 'manga-local';
 const MANGA_LOCAL_FILES = Object.freeze([
   'detector/config.json', 'detector/preprocessor_config.json', 'detector/model.safetensors',
   'manga-ocr/config.json', 'manga-ocr/preprocessor_config.json', 'manga-ocr/pytorch_model.bin', 'manga-ocr/vocab.txt', 'manga-ocr/tokenizer_config.json',
-  'lama/big-lama.pt', 'lama/lama_large_512px.ckpt',
+  'lama/lama_large_512px.ckpt',
 ]);
 const MANGA_OCR_VL_MODEL = 'manga-ocr-vl';
 const MANGA_OCR_VL_FILES = Object.freeze([
@@ -100,14 +100,13 @@ const MANGA_OCR_VL_FILES = Object.freeze([
 
 function mangaLocalDir(root) { return under(root, 'models', 'manga-local'); }
 function mangaOcrVlDir(root) { return under(root, 'models', 'manga-ocr-vl'); }
-// worker 的命令列參數（--detector-dir --ocr-dir --lama-pt --lama-ckpt）；沒有根目錄 → null
+// worker 的命令列參數（--detector-dir --ocr-dir --lama-ckpt）；沒有根目錄 → null
 function mangaLocalPaths(root) {
   const d = mangaLocalDir(root);
   if (!d) return null;
   return {
     detectorDir: path.join(d, 'detector'),
     ocrDir: path.join(d, 'manga-ocr'),
-    lamaPt: path.join(d, 'lama', 'big-lama.pt'),
     lamaCkpt: path.join(d, 'lama', 'lama_large_512px.ckpt'),
   };
 }

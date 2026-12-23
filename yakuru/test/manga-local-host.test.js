@@ -50,7 +50,7 @@ function makeHost({ env = {}, limits = {}, complete = true, vlComplete = false, 
     log: { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) },
     env: { FAKE_ML_LOG: logFile, ...env },
     limits: { idleMs: 60000, ...limits },
-    resolve: () => ({ complete, vlComplete, python: process.execPath, detectorDir: 'D', ocrDir: 'O', lamaPt: 'P', lamaCkpt: 'C', vlDir: vlComplete ? 'V' : null }),
+    resolve: () => ({ complete, vlComplete, python: process.execPath, detectorDir: 'D', ocrDir: 'O', lamaCkpt: 'C', vlDir: vlComplete ? 'V' : null }),
     workerCommand: (s, { reader }) => ({ command: process.execPath, args: [FAKE, '--reader', reader] }),
     spawn: (cmd, args, o) => { spawns.push({ cmd, args, opts: o }); return realSpawn(cmd, args, o); },
     ...(childMarker ? { childMarker } : {}),
@@ -91,9 +91,9 @@ test('啟動參數：cwd 暫存資料夾、不經 shell、隱藏視窗；環境�
 });
 
 test('真的命令列（defaultWorkerCommand）：python -I -B worker 與四個路徑；PaddleOCR-VL 齊才帶 --vl-dir；--reader 照要求、--device auto', () => {
-  const s = { python: 'C:\\r\\whisper-venv\\Scripts\\python.exe', detectorDir: 'D', ocrDir: 'O', lamaPt: 'P.pt', lamaCkpt: 'C.ckpt', vlDir: null };
+  const s = { python: 'C:\\r\\whisper-venv\\Scripts\\python.exe', detectorDir: 'D', ocrDir: 'O', lamaCkpt: 'C.ckpt', vlDir: null };
   assert.deepEqual(defaultWorkerCommand(s, { reader: 'manga-ocr' }), {
-    command: s.python, args: ['-I', '-B', WORKER_SCRIPT, '--detector-dir', 'D', '--ocr-dir', 'O', '--lama-pt', 'P.pt', '--lama-ckpt', 'C.ckpt', '--reader', 'manga-ocr', '--device', 'auto'],
+    command: s.python, args: ['-I', '-B', WORKER_SCRIPT, '--detector-dir', 'D', '--ocr-dir', 'O', '--lama-ckpt', 'C.ckpt', '--reader', 'manga-ocr', '--device', 'auto'],
   });
   assert.deepEqual(defaultWorkerCommand({ ...s, vlDir: 'V' }, { reader: 'paddle' }).args.slice(-6), ['--vl-dir', 'V', '--reader', 'paddle', '--device', 'auto']);
   assert.equal(path.basename(WORKER_SCRIPT), 'manga_local_worker.py');
@@ -297,7 +297,7 @@ test('路徑：測試模式的 JSON 整組取代（檔都在才算齊；vlDir �
   const mk = (p, dirOnly) => { if (dirOnly) fs.mkdirSync(p, { recursive: true }); else { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, 'x'); } return p; };
   const j = {
     python: mk(path.join(dir, 'py', 'python.exe')), detectorDir: mk(path.join(dir, 'det'), true), ocrDir: mk(path.join(dir, 'ocr'), true),
-    lamaPt: mk(path.join(dir, 'lama', 'big-lama.pt')), lamaCkpt: mk(path.join(dir, 'lama', 'x.ckpt')), vlDir: path.join(dir, 'vl'),
+    lamaCkpt: mk(path.join(dir, 'lama', 'x.ckpt')), vlDir: path.join(dir, 'vl'),
   };
   const jf = path.join(dir, 'ml.json');
   fs.writeFileSync(jf, JSON.stringify(j));
@@ -344,14 +344,14 @@ test('元件根目錄（沒有測試 JSON）：路徑與「完整」照 componen
   let s = resolveSetup({ root: r });
   assert.equal(s.complete, true);
   assert.equal(s.vlComplete, false);
-  assert.deepEqual({ detectorDir: s.detectorDir, ocrDir: s.ocrDir, lamaPt: s.lamaPt, lamaCkpt: s.lamaCkpt }, cp.mangaLocalPaths(r));
+  assert.deepEqual({ detectorDir: s.detectorDir, ocrDir: s.ocrDir, lamaCkpt: s.lamaCkpt }, cp.mangaLocalPaths(r));
   assert.equal(s.python, py);
   put(cp.mangaOcrVlDir(r), cp.MANGA_OCR_VL_MODEL, cp.MANGA_OCR_VL_FILES);
   s = resolveSetup({ root: r });
   assert.equal(s.vlComplete, true);
   assert.equal(s.vlDir, cp.mangaOcrVlDir(r));
   assert.equal(createMangaLocalHost({ root: r }).readerWanted(), 'paddle');
-  fs.rmSync(path.join(cp.mangaLocalDir(r), 'lama', 'big-lama.pt'));
+  fs.rmSync(path.join(cp.mangaLocalDir(r), 'lama', 'lama_large_512px.ckpt'));
   assert.equal(resolveSetup({ root: r }).complete, false, '少一個檔就不能用');
   assert.equal(createMangaLocalHost({ root: r }).readerWanted(), 'manga-ocr', '主元件不齊時不要求 paddle');
 });

@@ -77,7 +77,7 @@ test('(a) 真的啟動 worker：壞 JSON、沒 hello 的 analyze、不認得的 
     JSON.stringify({ rid: 5, cmd: 'shutdown' }),
     JSON.stringify({ rid: 6, cmd: 'hello' }),   // shutdown 之後不該再處理
   ].join('\n') + '\n';
-  const r = await runPy([WORKER, '--detector-dir', nope, '--ocr-dir', nope, '--lama-pt', path.join(nope, 'a.pt'),
+  const r = await runPy([WORKER, '--detector-dir', nope, '--ocr-dir', nope, 
     '--lama-ckpt', path.join(nope, 'b.ckpt'), '--device', 'cpu'], { input });
   assert.equal(r.code, 0, r.stderr);
   const lines = r.stdout.split('\n').filter((s) => s.length);

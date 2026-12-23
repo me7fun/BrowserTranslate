@@ -4,8 +4,8 @@
 職責：
   probe(rgb, block, others, keep=None)  不動圖、不用模型：判斷這塊的底是不是單色，算出要擦的遮罩、原字顏色、深底淺字。
                              keep＝這次不畫的塊的字框（硬禁區，和自己的框重疊的地方也不擦；見 probe）。
-  Inpainter(lama_pt, lama_ckpt, device)  擦字模型：漫畫版 LaMa 權重（lama_large_512px.ckpt）載進 Apache-2.0 的
-                             big-lama.pt（TorchScript）網路；第一次 run 才載入。
+  Inpainter(lama_ckpt, device)  擦字模型：漫畫版 LaMa 權重（lama_large_512px.ckpt）載進同資料夾 lama_net.py 的網路
+                             （改自 LaMa 官方程式，Apache-2.0）；第一次 run 才載入。
   erase(rgb, probes, inpainter)  單色底的塊直接填底色，其餘聯集成一張遮罩交給 Inpainter（None → OpenCV TELEA）。
   另有可單測的純函式：plan_groups／crop_box／prepare／restore／is_gray_crop／feather_alpha／paste／inpaint_crops。
 
@@ -29,13 +29,12 @@
      遮罩 INTER_AREA 後 > 0 算洞）；往右下 reflect 補到 8 的倍數（**不拉伸**：拉伸再縮回會把網點補糊）；
      輸出 0–1 ×255 四捨五入成 8 位元、裁回、（有縮才）INTER_CUBIC 放大；遮罩外是灰階的 crop 把補出來的轉灰階；
      貼回＝遮罩內往內羽化 2px；最後斷言遮罩外不變。
-  4. 模型：torch.jit.load(big-lama.pt) → torch.load(ckpt, weights_only=True)['gen_state_dict'] 的 key 加前綴
-     'model.generator.' → load_state_dict(strict=True)；fp32、torch.inference_mode()、關掉 TorchScript 的最佳化執行
-     （crop 尺寸每次不同，也避免融合運算讓浮點結果和一般執行不同）。cuda 記憶體不夠時這個 crop 改用 CPU 重跑一次。
+  4. 模型：torch.load(ckpt, weights_only=True)['gen_state_dict'] → lama_net.build_net（key 原樣、strict）；fp32、
+     torch.inference_mode()。cuda 記憶體不夠時這個 crop 改用 CPU 重跑一次。
      驗收：同一批 crop、同樣補邊、fp32，對 manga-image-translator 原程式（repo 外的 clone 當黑盒）8 位元輸出完全相同
-     （tools/manga-local-check/erase_check.py pixel）。
+     （tools/manga-local-check/erase_check.py pixel）；對以前的載法（big-lama.pt 這個 TorchScript 檔換權重）也逐像素相同（同工具的 net）。
 
-匯入：本模組只在頂層匯入 numpy、cv2；torch 只在 Inpainter 載入時才匯入（純影像的測試在沒有 torch 的 venv 跑）。
+匯入：本模組只在頂層匯入 numpy、cv2；torch 與 lama_net（它頂層就匯入 torch）只在 Inpainter 載入時才匯入（純影像的測試在沒有 torch 的 venv 跑）。
 stdout 不印任何東西。
 """
 import time
@@ -108,9 +107,7 @@ FEATHER = 2
 GRAY_P90 = 4            # 灰階 crop：遮罩外「各通道最大差」第 90 百分位 ≤ 4、第 99 百分位 ≤ 24
 GRAY_P99 = 24
 
-# 模型（README「漫畫版權重不用它的程式也能跑」；arch_diff.py／swap_check.py 查證）
-KEY_PREFIX = 'model.generator.'     # 漫畫版 gen_state_dict 的 key 加這個前綴＝big-lama.pt 的 key
-CKPT_KEY = 'gen_state_dict'
+CKPT_KEY = 'gen_state_dict'     # lama_large_512px.ckpt 裡生成器權重的項目名
 TELEA_RADIUS = 3
 
 
@@ -1023,10 +1020,9 @@ def _is_oom(e, torch):
 
 
 class Inpainter:
-    """漫畫版 LaMa（lama_large_512px.ckpt 的權重）＋ big-lama.pt（TorchScript）的網路。延後載入：第一次 run 才載。"""
+    """漫畫版 LaMa（lama_large_512px.ckpt 的權重）＋ lama_net.py 的網路。延後載入：第一次 run 才載。"""
 
-    def __init__(self, lama_pt, lama_ckpt, device):
-        self.lama_pt = lama_pt
+    def __init__(self, lama_ckpt, device):
         self.lama_ckpt = lama_ckpt
         self.device = 'cuda' if device == 'cuda' else 'cpu'
         self._torch = None
@@ -1036,18 +1032,15 @@ class Inpainter:
         self.last_log = []
 
     def build(self, device):
-        """建一份網路（device 上）：jit.load big-lama.pt → 漫畫版權重 key 加前綴 → load_state_dict(strict=True)。"""
+        """建一份網路（device 上）：讀權重檔 → lama_net.build_net（strict）。"""
         import torch
+        from . import lama_net
         self._torch = torch
-        net = torch.jit.load(self.lama_pt, map_location=device)
         ck = torch.load(self.lama_ckpt, map_location='cpu', weights_only=True)
         sd = ck.get(CKPT_KEY) if isinstance(ck, dict) else None
         if not isinstance(sd, dict) or not sd:
             raise RuntimeError('lama-ckpt-format')
-        net.load_state_dict({KEY_PREFIX + k: v for k, v in sd.items()}, strict=True)
-        del ck, sd
-        net.eval()
-        return net
+        return lama_net.build_net(sd, device)
 
     def net(self, device=None):
         device = device or self.device
@@ -1064,13 +1057,13 @@ class Inpainter:
 
     def forward_u8(self, x, m, device=None):
         """x：H×W×3 uint8（邊長 8 的倍數）；m：H×W bool（True＝洞）→ 模型輸出 H×W×3 uint8（0–1 夾住、×255 四捨五入）。
-        big-lama.pt 的 forward(image, mask) 自己會把洞清 0、接上遮罩，並輸出 mask·pred＋(1−mask)·image。"""
+        網路的 forward(image, mask) 自己會把洞清 0、接上遮罩，並輸出 mask·pred＋(1−mask)·image。"""
         device = device or self.device
         net = self.net(device)
         torch = self._torch
         xt = torch.from_numpy(np.ascontiguousarray(x)).to(device).permute(2, 0, 1)[None].float().div_(255.0)
         mt = torch.from_numpy(np.ascontiguousarray(m).astype(np.float32)).to(device)[None, None]
-        with torch.inference_mode(), torch.jit.optimized_execution(False):
+        with torch.inference_mode():
             y = net(xt, mt)
         return to_u8(y[0].permute(1, 2, 0), torch)
 

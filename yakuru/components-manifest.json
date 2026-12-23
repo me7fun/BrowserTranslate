@@ -206,7 +206,7 @@
     },
     "manga-local": {
       "available": true,
-      "version": "torch-2.11.0+cu128",
+      "version": "torch-2.11.0+cu128-r2",
       "sourcePage": "https://pytorch.org/",
       "licensePage": "https://github.com/pytorch/pytorch/blob/main/LICENSE",
       "license": "BSD-3-Clause",
@@ -242,20 +242,20 @@
           "licenseUrl": "https://huggingface.co/kha-white/manga-ocr-base"
         },
         {
-          "name": "big-lama.pt: unofficial repack (enesmsahin/simple-lama-inpainting)",
-          "url": "https://github.com/enesmsahin/simple-lama-inpainting",
+          "name": "LaMa network code: included in Yakuru, adapted from advimman/lama",
+          "url": "https://github.com/advimman/lama",
           "license": "Apache-2.0",
           "licenseUrl": "https://github.com/advimman/lama/blob/main/LICENSE"
         },
         {
-          "name": "lama_large_512px.ckpt: personal upload (dreMaz/AnimeMangaInpainting)",
+          "name": "lama_large_512px.ckpt: unofficial, personal upload (dreMaz/AnimeMangaInpainting)",
           "url": "https://huggingface.co/dreMaz/AnimeMangaInpainting",
           "license": "MIT (model card)",
           "licenseUrl": "https://huggingface.co/dreMaz/AnimeMangaInpainting"
         }
       ],
       "downloadSize": 2824389608,
-      "installedSize": 5900000000,
+      "installedSize": 5700000000,
       "requirements": "requirements-manga.txt",
       "files": [
         {
@@ -313,13 +313,6 @@
           "size": 486,
           "name": "ocr-tokenizer_config.json",
           "target": "manga-ocr/tokenizer_config.json"
-        },
-        {
-          "url": "https://github.com/enesmsahin/simple-lama-inpainting/releases/download/v0.1.0/big-lama.pt",
-          "sha256": "7ba7aa7ac37a4d41fdbbeba3a2af7ead18058552997e3a3cd1a3b2210c9e6b4c",
-          "size": 205803670,
-          "name": "big-lama.pt",
-          "target": "lama/big-lama.pt"
         },
         {
           "url": "https://huggingface.co/dreMaz/AnimeMangaInpainting/resolve/2953a4e935bf01ad1471f6cbfd26ab81abeeb92d/lama_large_512px.ckpt",

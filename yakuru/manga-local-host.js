@@ -64,25 +64,25 @@ function interpreterOf(root) {
   return typeof root === 'string' && root ? path.join(path.resolve(root), 'whisper-venv', 'Scripts', 'python.exe') : null;
 }
 
-// 測試模式的 JSON：{ python, detectorDir, ocrDir, lamaPt, lamaCkpt, vlDir? }（字串）。讀不到或格式不對 → null（元件不可用）
+// 測試模式的 JSON：{ python, detectorDir, ocrDir, lamaCkpt, vlDir? }（字串；多的鍵不看）。讀不到或格式不對 → null（元件不可用）
 function readTestJson(file) {
   if (typeof file !== 'string' || !file) return null;
   let v;
   try { v = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
-  const need = ['python', 'detectorDir', 'ocrDir', 'lamaPt', 'lamaCkpt'];
+  const need = ['python', 'detectorDir', 'ocrDir', 'lamaCkpt'];
   if (!need.every((k) => typeof v[k] === 'string' && v[k] !== '')) return null;
   if (v.vlDir !== undefined && v.vlDir !== null && typeof v.vlDir !== 'string') return null;
-  return { python: v.python, detectorDir: v.detectorDir, ocrDir: v.ocrDir, lamaPt: v.lamaPt, lamaCkpt: v.lamaCkpt, vlDir: v.vlDir || null };
+  return { python: v.python, detectorDir: v.detectorDir, ocrDir: v.ocrDir, lamaCkpt: v.lamaCkpt, vlDir: v.vlDir || null };
 }
 
-// 現在的設定：{ python, detectorDir, ocrDir, lamaPt, lamaCkpt, vlDir（null＝沒有）, complete, vlComplete }
+// 現在的設定：{ python, detectorDir, ocrDir, lamaCkpt, vlDir（null＝沒有）, complete, vlComplete }
 // testJson：測試模式的 JSON 路徑（有給就整組取代；只在 IMT_TEST_MODE=1 時由 server.js 給）
 function resolveSetup({ root, testJson } = {}) {
   if (testJson) {
     const t = readTestJson(testJson);
     if (!t) return { complete: false, vlComplete: false };
-    const complete = isFile(t.python) && isDir(t.detectorDir) && isDir(t.ocrDir) && isFile(t.lamaPt) && isFile(t.lamaCkpt);
+    const complete = isFile(t.python) && isDir(t.detectorDir) && isDir(t.ocrDir) && isFile(t.lamaCkpt);
     const vlComplete = Boolean(t.vlDir && isDir(t.vlDir));
     return { ...t, vlDir: vlComplete ? t.vlDir : null, complete, vlComplete };
   }
@@ -100,7 +100,7 @@ function resolveSetup({ root, testJson } = {}) {
 // 真的 worker 的命令列
 function defaultWorkerCommand(setup, { reader }) {
   const args = ['-I', '-B', WORKER_SCRIPT, '--detector-dir', setup.detectorDir, '--ocr-dir', setup.ocrDir,
-    '--lama-pt', setup.lamaPt, '--lama-ckpt', setup.lamaCkpt];
+    '--lama-ckpt', setup.lamaCkpt];
   if (setup.vlDir) args.push('--vl-dir', setup.vlDir);
   args.push('--reader', reader, '--device', 'auto');
   return { command: setup.python, args };

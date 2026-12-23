@@ -1962,7 +1962,7 @@ function componentsRootFromEnv(env) {
   return defaultComponentsRoot(env);
 }
 
-// 漫畫本機 worker 的路徑：測試總開關開著時才認 IMT_TEST_MANGA_LOCAL_JSON（一個 JSON 檔：{python, detectorDir, ocrDir, lamaPt,
+// 漫畫本機 worker 的路徑：測試總開關開著時才認 IMT_TEST_MANGA_LOCAL_JSON（一個 JSON 檔：{python, detectorDir, ocrDir,
 // lamaCkpt, vlDir}，整組取代由元件根目錄推得的路徑；開發時指到 repo 外的試驗 venv 與模型）。正式環境一律回空物件
 function mangaLocalOptionsFromEnv(env) {
   if (!env || env.IMT_TEST_MODE !== '1' || !env.IMT_TEST_MANGA_LOCAL_JSON) return {};

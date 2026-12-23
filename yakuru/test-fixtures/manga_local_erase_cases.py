@@ -443,7 +443,7 @@ def case_pad_reflect():
 
 
 def case_no_torch():
-    inp = E.Inpainter('nope.pt', 'nope.ckpt', 'cuda')
+    inp = E.Inpainter('nope.ckpt', 'cuda')
     return {'torchImported': 'torch' in sys.modules, 'device': inp.device, 'loaded': inp.load_ms}
 
 

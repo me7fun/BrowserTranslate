@@ -3,7 +3,7 @@
 # 為什麼常駐：匯入 torch 與載入找字／讀字模型要十幾秒以上，不能每張圖開一個行程。由 Node 第一次本機請求才啟動、
 #   閒置 5 分鐘由 Node 收掉；worker 自己只在 stdin 結束或收到 shutdown 時退出。
 #
-# 命令列：python -I -B manga_local_worker.py --detector-dir D --ocr-dir D --lama-pt F --lama-ckpt F
+# 命令列：python -I -B manga_local_worker.py --detector-dir D --ocr-dir D --lama-ckpt F
 #           [--vl-dir D] [--reader manga-ocr|paddle] [--device auto|cuda|cpu] --imt-instance=<marker>
 #   不認得的參數略過（--imt-instance= 是 instance.js 清殘留時認行程用的記號）。
 #
@@ -12,7 +12,7 @@
 #   錯誤一律 {rid, ok:false, code, reason}：code＝IMAGE_TOO_LARGE｜IMAGE_UNSUPPORTED｜RENDER_UNAVAILABLE｜RENDER_FAILED；
 #   reason 只放固定短標記或例外類別名。不印圖、原文、譯文、例外訊息（stderr 也一樣）。
 #   - {cmd:'hello'} → {ok, version:'manga-local-v2', device:'cuda'|'cpu', readers:[…], reader}
-#       這時才載入找字與讀字模型（擦字模型延後到第一次需要，但兩個擦字模型檔在不在這時就看：缺檔＝元件壞了，
+#       這時才載入找字與讀字模型（擦字模型延後到第一次需要，但擦字權重檔在不在這時就看：缺檔＝元件壞了，
 #       hello 直接回 RENDER_UNAVAILABLE/missing:inpainter，讓使用者早點看到；擦字模型檔在但載不起來＝第一次需要時
 #       回 RENDER_UNAVAILABLE/load:inpainter）。
 #       裝置：--device auto → 有 CUDA 且空的顯存 ≥ MIN_FREE_CUDA 用 cuda，否則 cpu。
@@ -54,8 +54,10 @@ MAX_DST_CHARS = 2000             # 同 image.js 的 MAX_DST_CHARS
 MAX_PARTS = 64                   # 一塊最多幾個成員字框（一個對話框好幾直行；超過＝資料壞了）
 MAX_NEIGHBORS = 16
 GB = 1024 ** 3
-MIN_FREE_CUDA = 3 * GB           # 找字 0.3 GB＋manga-ocr 約 0.5 GB＋擦字 2 GB（計畫「風險與未知」的顯存估計）
-MIN_FREE_VL = 6 * GB             # 再加 PaddleOCR-VL 約 4.6 GB（bf16）
+# 實測（44 頁跑找字＋manga-ocr＋擦字，另加 1280×1280 的最大 crop；擦字網路 lama_net.py）：真正用到的峰值 2.2 GB。不限制時 torch 會
+#   保留到 3.5 GB（多的是快取，不夠時自己還）；把這個行程限制在 3 GB 全部跑得完，沒有一個 crop 退 CPU
+MIN_FREE_CUDA = 3 * GB
+MIN_FREE_VL = 6 * GB             # 換成 PaddleOCR-VL（bf16）：同一批圖真正用到的峰值 3.5 GB、保留 4.9 GB，限制在 6 GB 跑得完；多的留給別的程式
 KINDS = ('bubble', 'free')
 DIRS = ('v', 'h')
 SKIPS = (None, 'empty', 'runaway', 'pageno', 'margin', 'sfx')
@@ -112,9 +114,9 @@ def protect_stdout():
 
 
 def parse_args(argv):
-    a = {'detector_dir': None, 'ocr_dir': None, 'lama_pt': None, 'lama_ckpt': None, 'vl_dir': None,
+    a = {'detector_dir': None, 'ocr_dir': None, 'lama_ckpt': None, 'vl_dir': None,
          'reader': 'manga-ocr', 'device': 'auto'}
-    keys = {'--detector-dir': 'detector_dir', '--ocr-dir': 'ocr_dir', '--lama-pt': 'lama_pt', '--lama-ckpt': 'lama_ckpt',
+    keys = {'--detector-dir': 'detector_dir', '--ocr-dir': 'ocr_dir', '--lama-ckpt': 'lama_ckpt',
             '--vl-dir': 'vl_dir', '--reader': 'reader', '--device': 'device'}
     i = 0
     while i < len(argv):
@@ -228,7 +230,7 @@ def make_reader(args, name, device):
 
 def make_inpainter(args, device):
     # Inpainter 本身延後載入；這裡直接觸發載入，檔案缺、壞在這裡就知道（不要拖到擦字中途變成 RENDER_FAILED）
-    return mod('erase').Inpainter(args['lama_pt'], args['lama_ckpt'], device).load()
+    return mod('erase').Inpainter(args['lama_ckpt'], device).load()
 
 
 class Models:
@@ -323,11 +325,10 @@ class State:
         for name in ('boxes', 'classify', 'erase', 'draw'):
             mod(name)
         manga_render()
-        # 擦字模型延後到第一次需要才載，但兩個檔在不在 hello 就看：缺檔＝元件壞了，hello 直接回錯
+        # 擦字模型延後到第一次需要才載，但權重檔在不在 hello 就看：缺檔＝元件壞了，hello 直接回錯
         #   （使用者早點看到「元件不完整」，不會等到某張圖剛好有非單色底的塊才失敗）
-        for k in ('lama_pt', 'lama_ckpt'):
-            if not (isinstance(args.get(k), str) and os.path.isfile(args[k])):
-                raise WorkerError('RENDER_UNAVAILABLE', 'missing:inpainter')
+        if not (isinstance(args.get('lama_ckpt'), str) and os.path.isfile(args['lama_ckpt'])):
+            raise WorkerError('RENDER_UNAVAILABLE', 'missing:inpainter')
         oom = False
         try:
             self.main = Models(args, device, want)
