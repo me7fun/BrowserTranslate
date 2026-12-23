@@ -8,12 +8,12 @@
                                   env 交給 claude.childEnv（值是 undefined＝刪掉）；含金鑰，不可寫進 log。gen 變了＝勾選或金鑰變過
      addCost(gen, usd)            這一次增加的費用；常駐行程的累計差額由呼叫者自己減
      exhausted(gen, reason)       額度用完：gen 是現在這一代才取消勾選並回 true；false＝別人已處理。兩種都該改用月費重送
-     noteApiError(gen, code)      其他 API 錯誤（claude.classifyApiError 的代碼），不取消勾選
+     noteApiError(gen, code)      其他 API 錯誤（claude.classifyApiError 的代碼），不取消勾選；auth 另放一次通知（同一個 gen 只放一次）
    給設定頁（非同步，失敗丟 CreditError，.status 是 HTTP 狀態碼）：
      setKey(key)、clearKey()、enable({ confirmed:true })、disable()、setPeriod({ amountUsd?, expiresOn?, restart?, confirm? })，都回 view()
      setPlan(plan)                claude.checkLogin 回的 plan；null＝讀不到
      view()                       可以整份回給設定頁，沒有完整金鑰
-   takeNotice()                'credit-exhausted'｜'credit-low'｜null，拿走就清掉
+   takeNotice()                'credit-exhausted'｜'credit-low'｜'credit-key-invalid'｜null，拿走就清掉（金鑰無效只在記憶體，排在前兩種後面）
    active()                    勾著而且有金鑰
    onChange({ type })          'key'｜'cleared'｜'enabled'｜'disabled'｜'exhausted'：每一種都要把預熱的閒置行程全部收掉
                                （池子的分組看不出「值是 undefined」的差別，存金鑰前後的月費行程會被當成同一組）
@@ -38,6 +38,7 @@ const SAVE_DELAY_MS = 1000;
 const LOW_RATIO = 0.1;
 const MAX_AMOUNT_USD = 100000;
 const NOTICES = Object.freeze(['credit-exhausted', 'credit-low']);
+const KEY_INVALID_NOTICE = 'credit-key-invalid';
 const AUTO_OFF_REASONS = Object.freeze(['credit-exhausted', 'key-unreadable']);
 const INELIGIBLE_PLANS = new Set(['free', 'pro', 'enterprise']);
 const ELIGIBLE_PLANS = new Set(['max', 'ultra', 'team']);
@@ -175,6 +176,8 @@ function createClaudeCredit({
   let gen = 0;
   let plan = null;
   let lastApiError = null;
+  let keyNoticePending = false;
+  let keyNoticeGen = null;
   let dirty = false;
   let timer = null;
   let writing = Promise.resolve();
@@ -206,6 +209,7 @@ function createClaudeCredit({
 
   function changed(type) {
     gen += 1;
+    keyNoticePending = false;
     if (typeof onChange === 'function') { try { onChange({ type }); } catch { } }
   }
   function serialize(fn) {
@@ -295,6 +299,9 @@ function createClaudeCredit({
   function noteApiError(g, code) {
     if (g !== gen) return;
     lastApiError = { at: iso(), code: Object.hasOwn(CREDIT_ERROR_MESSAGES, code) ? code : 'other' };
+    if (code !== 'auth' || keyNoticeGen === g || !active()) return;
+    keyNoticeGen = g;
+    keyNoticePending = true;
   }
 
   function view() {
@@ -414,8 +421,10 @@ function createClaudeCredit({
 
   function takeNotice() {
     const n = state.notice;
-    if (n !== null) { state.notice = null; saveSoon(); }
-    return n;
+    if (n !== null) { state.notice = null; saveSoon(); return n; }
+    if (!keyNoticePending) return null;
+    keyNoticePending = false;
+    return KEY_INVALID_NOTICE;
   }
 
   async function flush() {
@@ -432,4 +441,4 @@ function createClaudeCredit({
   return { load, lease, addCost, exhausted, noteApiError, setKey, clearKey, enable, disable, setPeriod, setPlan, view, takeNotice, active, flush, close };
 }
 
-module.exports = { createClaudeCredit, createDpapi, CreditError, NOTICES };
+module.exports = { createClaudeCredit, createDpapi, CreditError, NOTICES: Object.freeze([...NOTICES, KEY_INVALID_NOTICE]) };

@@ -245,6 +245,37 @@ test('最近一次 API 錯誤：只記代碼與時間；不認得的代碼記 ot
   assert.equal(m.credit.active(), true);
 });
 
+test('金鑰無效的通知：同一個 gen 只放一次、不取消勾選、其他錯誤不放；不蓋掉剩一成與用完；取消或換金鑰就清掉（plans/yakuru-api-credit.md）', async () => {
+  const m = await on();
+  const g = () => m.credit.lease().gen;
+  m.credit.noteApiError(g(), 'rate-limit');
+  assert.equal(m.credit.takeNotice(), null);
+  m.credit.noteApiError(g(), 'auth');
+  m.credit.noteApiError(g(), 'auth');
+  assert.equal(m.credit.takeNotice(), 'credit-key-invalid');
+  m.credit.noteApiError(g(), 'auth');
+  assert.equal(m.credit.takeNotice(), null, '同一把金鑰只提示一次');
+  assert.equal(m.credit.active(), true);
+
+  await m.credit.setKey(KEY2);
+  await m.credit.enable({ confirmed: true });
+  await m.credit.setPeriod({ amountUsd: 10 });
+  m.credit.noteApiError(g(), 'auth');
+  m.credit.addCost(g(), 9.5);
+  assert.deepEqual([m.credit.takeNotice(), m.credit.takeNotice(), m.credit.takeNotice()], ['credit-low', 'credit-key-invalid', null]);
+
+  await m.credit.disable();
+  await m.credit.enable({ confirmed: true });
+  m.credit.noteApiError(g(), 'auth');
+  assert.equal(m.credit.exhausted(g(), 'credit-exhausted'), true);
+  assert.deepEqual([m.credit.takeNotice(), m.credit.takeNotice()], ['credit-exhausted', null], '用完之後不再說金鑰無效');
+
+  await m.credit.enable({ confirmed: true });
+  m.credit.noteApiError(g(), 'auth');
+  await m.credit.disable();
+  assert.equal(m.credit.takeNotice(), null, '取消勾選後不再提示');
+});
+
 test('費用：累加、壞值忽略、取消勾選後才回來的那次照算；重新載入還在', async () => {
   const m = await on();
   const { gen } = m.credit.lease();

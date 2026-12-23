@@ -596,6 +596,27 @@
   .imt-comp-cf-line { font-size: 12px; line-height: 18px; color: var(--c-secondary); overflow-wrap: anywhere; }
   #env-notices:empty { display: none; }
 
+  /* ---------- API 額度（plans/yakuru-api-credit.md） ---------- */
+  .imt-credit .imt-row { flex-wrap: wrap; gap: 8px 24px; }
+  .imt-credit .imt-row-text { flex: 1 1 200px; overflow-wrap: anywhere; }
+  .imt-credit .imt-row-ctl { flex: 0 1 auto; flex-wrap: wrap; max-width: 100%; min-width: 0; margin-left: auto; }
+  .imt-credit .imt-input { flex: 1 1 180px; min-width: 0; width: 220px; max-width: 100%; }
+  .imt-date {
+    width: 150px; max-width: 100%; height: 40px; padding: 8px 12px;
+    border: 1px solid var(--c-control-border); border-radius: 8px;
+    background: var(--c-surface); font: inherit; color: var(--c-text);
+  }
+  .imt-dialog {
+    width: min(440px, calc(100vw - 32px)); padding: 0;
+    border: 0.5px solid var(--c-border); border-radius: 16px;
+    background: var(--c-surface); color: var(--c-text);
+  }
+  .imt-dialog::backdrop { background: rgba(0, 0, 0, .5); }
+  .imt-dialog-body { padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+  .imt-dialog-body p { margin: 0; }
+  .imt-dialog-body a { color: var(--c-accent-text); align-self: flex-start; }
+  .imt-dialog-body .imt-actions { flex-wrap: wrap; }
+
   /* ---------- 開始使用（安裝引導） ---------- */
   /* 步驟標題：編號圓點（沿用 .imt-model-dot）＋標題＋「已完成」 */
   .imt-gs-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
@@ -1898,6 +1919,66 @@
           </div>
           <div class="imt-status" id="st-env" role="status" aria-live="polite"></div>
         </section>
+        <!-- API 額度（plans/yakuru-api-credit.md）：走自己的 /api/claude-credit，不進 PUT /api/settings；舊伺服器沒有就整張藏著（renderCredit()） -->
+        <section aria-labelledby="h-credit" id="sec-credit" hidden>
+          <div class="imt-sec-head"><div>
+            <h2 class="imt-sec-title" id="h-credit" data-i18n="credit.title"></h2>
+          </div></div>
+          <div class="imt-card imt-credit">
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-credit" data-i18n="credit.use"></div>
+                <div class="imt-row-desc" data-i18n="credit.useDesc"></div>
+                <div class="imt-row-desc imt-row-warn" id="credit-plan" hidden></div>
+                <div class="imt-row-desc imt-row-warn" id="credit-nosub" data-i18n="credit.noSub" hidden></div>
+                <div class="imt-row-desc" id="credit-off" hidden></div>
+                <div class="imt-row-desc" id="credit-error" hidden></div>
+              </div>
+              <div class="imt-row-ctl"><button type="button" class="imt-switch" id="sw-credit" role="switch" aria-checked="false" aria-labelledby="lbl-credit"></button></div>
+            </div>
+            <div class="imt-confirm" id="credit-renewed" role="status" hidden>
+              <span data-i18n="credit.renewed"></span>
+              <div class="imt-actions"><button type="button" class="imt-btn" id="credit-renewed-ok" data-i18n="credit.renewedOk"></button></div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-credit-key" data-i18n="credit.key"></div>
+                <div class="imt-row-desc" id="credit-key-state"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <input type="password" class="imt-input" id="in-credit-key" maxlength="256" autocomplete="off" spellcheck="false" placeholder="sk-ant-…" aria-labelledby="lbl-credit-key">
+                <button type="button" class="imt-btn" id="credit-key-save" data-i18n="credit.save"></button>
+                <button type="button" class="imt-btn" id="credit-clear" data-i18n="credit.clear" hidden></button>
+              </div>
+            </div>
+            <div class="imt-group" id="credit-usage-box" hidden>
+              <div class="imt-row">
+                <div class="imt-row-text">
+                  <div class="imt-row-title" id="credit-usage"></div>
+                  <div class="imt-row-desc" data-i18n="credit.usageNote"></div>
+                  <div class="imt-row-desc" id="credit-period" hidden></div>
+                </div>
+                <div class="imt-row-ctl"><button type="button" class="imt-btn" id="credit-restart" data-i18n="credit.restart"></button></div>
+              </div>
+              <div class="imt-row">
+                <div class="imt-row-text">
+                  <div class="imt-row-title" id="lbl-credit-left" data-i18n="credit.left"></div>
+                  <div class="imt-row-desc" data-i18n="credit.leftDesc"></div>
+                </div>
+                <div class="imt-row-ctl"><input type="number" class="imt-num" id="in-credit-left" min="0.01" max="100000" step="0.01" inputmode="decimal" aria-labelledby="lbl-credit-left"></div>
+              </div>
+              <div class="imt-row">
+                <div class="imt-row-text">
+                  <div class="imt-row-title" id="lbl-credit-expiry" data-i18n="credit.expiry"></div>
+                  <div class="imt-row-desc" data-i18n="credit.expiryDesc"></div>
+                </div>
+                <div class="imt-row-ctl"><input type="date" class="imt-date" id="in-credit-expiry" aria-labelledby="lbl-credit-expiry"></div>
+              </div>
+              <div class="imt-actions"><button type="button" class="imt-btn" id="credit-period-save" data-i18n="credit.savePeriod"></button></div>
+            </div>
+          </div>
+          <div class="imt-status" id="st-credit" role="status" aria-live="polite"></div>
+        </section>
         <section aria-labelledby="h-comp">
           <div class="imt-sec-head"><div>
             <h2 class="imt-sec-title" id="h-comp" data-i18n="comp.title"></h2>
@@ -2148,6 +2229,20 @@
     </div>
   </main>
 </div>
+
+<!-- 勾選 API 額度前的確認框（plans/yakuru-api-credit.md「做法」9）：放在分頁之外，換分頁時才不會變成看不見的對話框 -->
+<dialog class="imt-dialog" id="credit-dialog" aria-labelledby="credit-dialog-title">
+  <div class="imt-dialog-body">
+    <h2 class="imt-sec-title" id="credit-dialog-title" data-i18n="credit.use"></h2>
+    <p data-i18n="credit.confirm1"></p>
+    <p data-i18n="credit.confirm2"></p>
+    <a id="credit-billing" target="_blank" rel="noopener noreferrer" data-i18n="credit.billing"></a>
+    <div class="imt-actions">
+      <button type="button" class="imt-btn" id="credit-cancel" data-i18n="credit.cancel"></button>
+      <button type="button" class="imt-btn imt-btn--primary" id="credit-ok" data-i18n="credit.ok"></button>
+    </div>
+  </div>
+</dialog>
 
 <script>
 (function () {
@@ -2644,6 +2739,56 @@
       "env.fallbackGoogle": "{task}→Google 翻譯",
       "env.fallbackPlamo": "{task}→本機模型",
       "env.fallbackJoin": "；",
+      "credit.title": "API 額度",
+      "credit.use": "使用贈送的 API 額度",
+      "credit.useDesc": "Claude 翻譯改扣每月贈送的 API 額度，用完自動改回月費。",
+      "credit.ineligible": "目前方案沒有贈送 API 額度。",
+      "credit.planUnknown": "讀不到方案，請自行確認有沒有額度。",
+      "credit.noSub": "月費沒登入，目前用 API 額度翻譯。",
+      "credit.offExhausted": "{time} API 額度已用完，已改用月費",
+      "credit.offKey": "{time} 金鑰解不開，已改用月費",
+      "credit.error": "{time} API 錯誤：{reason}",
+      "credit.eExhausted": "額度已用完",
+      "credit.eSpend": "已到你自設的花費上限",
+      "credit.eAuth": "金鑰無效",
+      "credit.eBilling": "帳單有問題",
+      "credit.ePermission": "這把金鑰沒有權限",
+      "credit.eRate": "請求太頻繁",
+      "credit.eOverloaded": "API 過載",
+      "credit.eServer": "API 伺服器出錯",
+      "credit.eConnection": "連不上 API",
+      "credit.eOther": "其他錯誤",
+      "credit.renewed": "新的一期，請到帳單頁確認額度已進來。",
+      "credit.renewedOk": "已確認",
+      "credit.key": "API 金鑰",
+      "credit.keyNone": "還沒設定",
+      "credit.keySet": "已設定，末四碼 {last4}",
+      "credit.save": "儲存",
+      "credit.clear": "清除金鑰",
+      "credit.usage": "這期已用約 US${used}，估計剩 US${left}",
+      "credit.usageOnly": "這期已用約 US${used}",
+      "credit.usageNote": "估計值，不含其他程式用掉的。",
+      "credit.since": "從 {date} 起算",
+      "credit.until": "{date} 到期",
+      "credit.restart": "從今天重新計算",
+      "credit.left": "剩餘金額（US$）",
+      "credit.leftDesc": "填帳單頁現在的剩餘金額，會從今天重新計算。",
+      "credit.expiry": "到期日",
+      "credit.expiryDesc": "照帳單頁填，可不填。",
+      "credit.savePeriod": "儲存金額與到期日",
+      "credit.confirm1": "請先到帳單頁看剩餘額度。",
+      "credit.confirm2": "確認沒有儲值、沒開自動加值，也不是後付帳單，否則用完會繼續扣錢，也不會通知。",
+      "credit.billing": "開啟帳單頁",
+      "credit.ok": "確認勾選",
+      "credit.cancel": "取消",
+      "err.INVALID_KEY": "金鑰格式不對，要用 Console 建立的 API 金鑰（sk-ant- 開頭）。",
+      "err.NOT_CONFIRMED": "還沒確認，沒有勾選。",
+      "err.INVALID_PERIOD": "金額要大於 0，到期日不能早於今天。",
+      "err.NO_KEY": "還沒有金鑰，不能勾選。",
+      "err.PLAN_NOT_ELIGIBLE": "目前方案沒有贈送 API 額度，不能勾選。",
+      "err.ENCRYPT_FAILED": "Windows 加密失敗，金鑰沒有存。",
+      "err.UNSUPPORTED_PLATFORM": "只有 Windows 能存金鑰，這次沒有存。",
+      "err.SAVE_FAILED": "寫入失敗，請確認磁碟空間後再試。",
       "env.gpuTitle": "顯示卡",
       "env.gpuDesc": "直播字幕的語音辨識與本機翻譯模型會用到 NVIDIA 顯示卡；圖片翻譯不需要",
       "env.gpuValue": "{name}（顯示卡記憶體 {vram}）",
@@ -3637,6 +3782,56 @@
       "env.fallbackGoogle": "{task} → Google Translate",
       "env.fallbackPlamo": "{task} → local model",
       "env.fallbackJoin": "; ",
+      "credit.title": "API credit",
+      "credit.use": "Use the included API credit",
+      "credit.useDesc": "Claude translation uses your monthly API credit, then switches back to your subscription.",
+      "credit.ineligible": "Your current plan doesn't include API credit.",
+      "credit.planUnknown": "Couldn't read your plan. Please check that you have credit.",
+      "credit.noSub": "Your subscription isn't logged in; translating with API credit.",
+      "credit.offExhausted": "{time} API credit is used up. Switched to your subscription",
+      "credit.offKey": "{time} The key couldn't be decrypted. Switched to your subscription",
+      "credit.error": "{time} API error: {reason}",
+      "credit.eExhausted": "credit used up",
+      "credit.eSpend": "your own spend limit was reached",
+      "credit.eAuth": "invalid key",
+      "credit.eBilling": "billing problem",
+      "credit.ePermission": "this key has no permission",
+      "credit.eRate": "too many requests",
+      "credit.eOverloaded": "API overloaded",
+      "credit.eServer": "API server error",
+      "credit.eConnection": "can't reach the API",
+      "credit.eOther": "other error",
+      "credit.renewed": "New period. Check the billing page to confirm the credit has arrived.",
+      "credit.renewedOk": "Confirmed",
+      "credit.key": "API key",
+      "credit.keyNone": "Not set",
+      "credit.keySet": "Set, ends in {last4}",
+      "credit.save": "Save",
+      "credit.clear": "Remove key",
+      "credit.usage": "Used about US${used} this period, about US${left} left",
+      "credit.usageOnly": "Used about US${used} this period",
+      "credit.usageNote": "Estimate. Doesn't include other apps.",
+      "credit.since": "Counting from {date}",
+      "credit.until": "Expires {date}",
+      "credit.restart": "Restart from today",
+      "credit.left": "Remaining credit (US$)",
+      "credit.leftDesc": "Enter what the billing page shows now; counting restarts today.",
+      "credit.expiry": "Expiry date",
+      "credit.expiryDesc": "As shown on the billing page. Optional.",
+      "credit.savePeriod": "Save amount and date",
+      "credit.confirm1": "First check your remaining credit on the billing page.",
+      "credit.confirm2": "Make sure you have no prepaid balance, no auto-reload, and no invoiced billing. Otherwise you'll keep being charged after it runs out, with no notice.",
+      "credit.billing": "Open the billing page",
+      "credit.ok": "Turn on",
+      "credit.cancel": "Cancel",
+      "err.INVALID_KEY": "Invalid key format. Use an API key created in the Console (starts with sk-ant-).",
+      "err.NOT_CONFIRMED": "Not confirmed, so it wasn't turned on.",
+      "err.INVALID_PERIOD": "The amount must be above 0 and the expiry date can't be in the past.",
+      "err.NO_KEY": "Add a key first.",
+      "err.PLAN_NOT_ELIGIBLE": "Your current plan doesn't include API credit.",
+      "err.ENCRYPT_FAILED": "Windows encryption failed. The key wasn't saved.",
+      "err.UNSUPPORTED_PLATFORM": "Keys can only be saved on Windows. Nothing was saved.",
+      "err.SAVE_FAILED": "Couldn't write the file. Check disk space and try again.",
       "env.gpuTitle": "Graphics card",
       "env.gpuDesc": "Live-caption speech recognition and the local translation model use an NVIDIA graphics card; image translation does not",
       "env.gpuValue": "{name} ({vram} video memory)",
@@ -4630,6 +4825,56 @@
       "env.fallbackGoogle": "{task}→Google 翻訳",
       "env.fallbackPlamo": "{task}→ローカルモデル",
       "env.fallbackJoin": "；",
+      "credit.title": "API クレジット",
+      "credit.use": "付与された API クレジットを使う",
+      "credit.useDesc": "Claude 翻訳で毎月付与される API クレジットを使い、なくなると自動でサブスクリプションに戻ります。",
+      "credit.ineligible": "現在のプランには API クレジットが付いていません。",
+      "credit.planUnknown": "プランを読み取れません。クレジットの有無をご確認ください。",
+      "credit.noSub": "サブスクリプションは未ログインのため、API クレジットで翻訳しています。",
+      "credit.offExhausted": "{time} API クレジットを使い切ったため、サブスクリプションに切り替えました",
+      "credit.offKey": "{time} キーを復号できないため、サブスクリプションに切り替えました",
+      "credit.error": "{time} API エラー：{reason}",
+      "credit.eExhausted": "クレジット切れ",
+      "credit.eSpend": "自分で設定した利用上限に達しました",
+      "credit.eAuth": "キーが無効です",
+      "credit.eBilling": "請求に問題があります",
+      "credit.ePermission": "このキーには権限がありません",
+      "credit.eRate": "リクエストが多すぎます",
+      "credit.eOverloaded": "API が混み合っています",
+      "credit.eServer": "API サーバーのエラー",
+      "credit.eConnection": "API に接続できません",
+      "credit.eOther": "その他のエラー",
+      "credit.renewed": "新しい期間です。請求ページでクレジットの付与をご確認ください。",
+      "credit.renewedOk": "確認しました",
+      "credit.key": "API キー",
+      "credit.keyNone": "未設定",
+      "credit.keySet": "設定済み（末尾 {last4}）",
+      "credit.save": "保存",
+      "credit.clear": "キーを削除",
+      "credit.usage": "今期の使用額は約 US${used}、残りは推定 US${left}",
+      "credit.usageOnly": "今期の使用額は約 US${used}",
+      "credit.usageNote": "推定値です。ほかのアプリの使用分は含みません。",
+      "credit.since": "{date} から集計",
+      "credit.until": "{date} に期限切れ",
+      "credit.restart": "今日から数え直す",
+      "credit.left": "残額（US$）",
+      "credit.leftDesc": "請求ページの現在の残額を入力すると、今日から数え直します。",
+      "credit.expiry": "有効期限",
+      "credit.expiryDesc": "請求ページの日付を入力します（任意）。",
+      "credit.savePeriod": "残額と期限を保存",
+      "credit.confirm1": "まず請求ページで残りのクレジットをご確認ください。",
+      "credit.confirm2": "チャージ残高、自動チャージ、後払い請求のいずれもないことをご確認ください。ある場合、使い切った後も通知なしで課金が続きます。",
+      "credit.billing": "請求ページを開く",
+      "credit.ok": "オンにする",
+      "credit.cancel": "キャンセル",
+      "err.INVALID_KEY": "キーの形式が正しくありません。Console で作成した API キー（sk-ant- で始まる）を使ってください。",
+      "err.NOT_CONFIRMED": "確認されていないため、オンにしていません。",
+      "err.INVALID_PERIOD": "金額は 0 より大きく、期限は今日以降にしてください。",
+      "err.NO_KEY": "先にキーを設定してください。",
+      "err.PLAN_NOT_ELIGIBLE": "現在のプランには API クレジットが付いていないため、オンにできません。",
+      "err.ENCRYPT_FAILED": "Windows の暗号化に失敗したため、キーは保存されていません。",
+      "err.UNSUPPORTED_PLATFORM": "キーを保存できるのは Windows だけです。保存されていません。",
+      "err.SAVE_FAILED": "書き込みに失敗しました。ディスクの空き容量を確認して、もう一度お試しください。",
       "env.gpuTitle": "グラフィックカード",
       "env.gpuDesc": "ライブ字幕の音声認識とローカル翻訳モデルは NVIDIA のグラフィックカードを使います。画像翻訳には不要です",
       "env.gpuValue": "{name}（ビデオメモリ {vram}）",
@@ -5379,6 +5624,7 @@
     missing: { key: tk('gs.engineMissing'), badge: 'is-warn', env: true, install: true },
     notFound: { key: tk('gs.engineNotFound'), badge: 'is-warn', env: true, install: true },
     login: { key: tk('gs.engineLogin'), badge: 'is-warn', env: false, install: false },
+    credit: { key: tk('credit.noSub'), badge: 'is-ok', env: false, install: false },
     unusable: { key: tk('gs.engineUnusable'), badge: 'is-warn', env: true, install: false },
     failed: { key: tk('gs.engineFailed'), badge: 'is-warn', env: true, install: false }
   };
@@ -5722,6 +5968,7 @@
     plamoStatus: null,    // 最近一次 /api/status 的 plamo（本機翻譯模型的狀態列與「立即釋放」按鈕用）
     iso: null,            // 最近一次 /api/status 的 isolation（「找不到 Claude Code」的標示與環境頁的原因用）
     claude: null,         // 最近一次 /api/status 的 claude（{ state, since, probing, fallback }；舊伺服器沒有 → null）
+    credit: null,         // 最近一次 GET /api/claude-credit（舊伺服器沒有 → null；plans/yakuru-api-credit.md）
     comp: null,           // 最近一次成功的 GET /api/components（環境頁）
     compErr: null,        // 最近一次 GET /api/components 的錯誤（成功就清掉）
     compBusy: null,       // 送出中的 POST /api/components/*：{ id, action }
@@ -7384,7 +7631,9 @@
     if (q && q.value.trim() !== '') return true;
     var gl = $('m-plamo-gl-text');
     if (gl && gl.value !== (gl.dataset.synced || '')) return true;
-    return Array.prototype.some.call(document.querySelectorAll('input.imt-input[type="text"], input.imt-num, input.imt-color'), function (n) {
+    var ck = $('in-credit-key');
+    if (ck && ck.value !== '') return true;
+    return Array.prototype.some.call(document.querySelectorAll('input.imt-input[type="text"], input.imt-num, input.imt-color, input.imt-date'), function (n) {
       if (n.type === 'text') return n.value.trim() !== '';
       return typeof n.dataset.synced === 'string' && n.value !== n.dataset.synced; // 沒同步過（該功能這台伺服器沒有）的欄位不算
     });
@@ -7488,9 +7737,10 @@
     ['gs-s1-ok', 'gs-s2-ok', 'gs-s3-ok'].forEach(function (id) { $(id).hidden = !detected; });
     $('gs-auto-state').textContent = t(s.userscriptAutoUpdate === true ? tk('gs.autoOn') : tk('gs.autoOff'));
     var name = guideEngineState(state.iso, claudeMissing(), state.claude);
+    if (name === 'login' && state.credit && state.credit.enabled === true) name = 'credit';
     var eng = GS_ENGINE[name];
     setGuideState($('gs-engine'), eng.badge, t(eng.key));
-    $('gs-s4-ok').hidden = name !== 'ok';
+    $('gs-s4-ok').hidden = name !== 'ok' && name !== 'credit';
     $('gs-to-env').hidden = !eng.env;
     $('gs-claude-install').hidden = !eng.install;
     // 「重新檢查」：伺服器有 claude（POST /api/claude/recheck）才有；可以用時不給，檢查中照舊顯示但不能按
@@ -7661,6 +7911,7 @@
     renderUserscript();
     renderUpdateRow();
     renderEnv(); // 環境頁（列的簽名含介面語言：語言沒變的列不重建）
+    renderCredit();
     if (!changed) return;
     applyDocLang(true);
     applyStatic(document);
@@ -8182,6 +8433,7 @@
     renderClaudeMarks();
     renderEnvInfo();
     renderGuide();
+    if (state.page !== 'server') refreshCredit(); // 伺服器分頁每 5 秒讀一次狀態，那裡看不到這張卡，不跟著讀（plans/yakuru-api-credit.md）
   }
   // 載入時、進環境頁時、按「重新檢查」時讀一次 /api/status；隔離自檢還在跑（ok 是 null）或 Claude 狀態還沒確認、正在確認
   //（新伺服器的 claude.state 是 null 或 probing）就隔 CLAUDE_STATUS_RETRY_MS 再讀，
@@ -8206,6 +8458,153 @@
       claudeStatusTimer = setTimeout(function () { refreshClaudeStatus(true); }, CLAUDE_STATUS_RETRY_MS);
     }
   }
+
+  /* ================= Claude API 額度（plans/yakuru-api-credit.md「做法」3、7～10） ================= */
+  // 不走一般的設定存檔：勾選與金鑰只有這裡的 POST 改得到，開關只照伺服器回的 enabled 畫
+  var CREDIT_BILLING_URL = 'https://platform.claude.com/spending/billing';
+  var CREDIT_API_ERRORS = {
+    'credit-exhausted': tk('credit.eExhausted'), 'spend-limit': tk('credit.eSpend'), auth: tk('credit.eAuth'), billing: tk('credit.eBilling'),
+    permission: tk('credit.ePermission'), 'rate-limit': tk('credit.eRate'), overloaded: tk('credit.eOverloaded'), server: tk('credit.eServer'),
+    connection: tk('credit.eConnection'), other: tk('credit.eOther'), unknown: tk('credit.eOther')
+  };
+  var creditDialog = $('credit-dialog');
+  var creditBusy = false;
+  var creditSeq = 0;
+  function creditUsd(n) { return (Math.round(Number(n) * 100) / 100).toFixed(2); }
+  function creditLine(id, text) {
+    $(id).textContent = text;
+    $(id).hidden = !text;
+  }
+  // 改到一半（和上次畫的不同）就不蓋；force＝剛存成功，以伺服器的為準
+  function creditSync(input, value, force) {
+    if (!force && input.value !== (input.dataset.synced || '')) return;
+    if (input.value !== value) input.value = value;
+    input.dataset.synced = value;
+  }
+  function creditCanEnable(v) { return v.hasKey === true && v.planStatus !== 'ineligible'; }
+  function renderCredit(force) {
+    var v = state.credit;
+    $('sec-credit').hidden = !v;
+    if (!v) return;
+    setSwitch($('sw-credit'), v.enabled === true);
+    $('sw-credit').disabled = v.enabled !== true && !creditCanEnable(v);
+    creditLine('credit-plan', v.planStatus === 'ineligible' ? t('credit.ineligible') : v.planStatus === 'unknown' ? t('credit.planUnknown') : '');
+    $('credit-nosub').hidden = !(v.enabled === true && state.claude && state.claude.state === 'not-logged-in');
+    var off = v.lastAutoOff;
+    creditLine('credit-off', off ? t(off.reason === 'key-unreadable' ? tk('credit.offKey') : tk('credit.offExhausted'), { time: formatTime(off.at) }) : '');
+    var err = v.lastApiError;
+    creditLine('credit-error', err ? t('credit.error', {
+      time: formatTime(err.at), reason: t(hasOwn(CREDIT_API_ERRORS, err.code) ? CREDIT_API_ERRORS[err.code] : CREDIT_API_ERRORS.other)
+    }) : '');
+    $('credit-renewed').hidden = v.needsConfirm !== true;
+    $('credit-key-state').textContent = v.hasKey ? t('credit.keySet', { last4: v.last4 }) : t('credit.keyNone');
+    $('credit-clear').hidden = !v.hasKey;
+    $('credit-usage-box').hidden = !v.hasKey;
+    var left = v.remainingUsd == null ? '' : creditUsd(v.remainingUsd);
+    $('credit-usage').textContent = left ? t('credit.usage', { used: creditUsd(v.usedUsd), left: left }) : t('credit.usageOnly', { used: creditUsd(v.usedUsd) });
+    creditLine('credit-period', v.expiresOn ? t('credit.until', { date: v.expiresOn }) : v.periodStart ? t('credit.since', { date: v.periodStart }) : '');
+    creditSync($('in-credit-left'), left, force === true);
+    creditSync($('in-credit-expiry'), v.expiresOn || '', force === true);
+    var now = new Date();
+    $('in-credit-expiry').min = now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate());
+  }
+  function creditReceive(v, force) {
+    state.credit = v;
+    renderCredit(force);
+    renderEnvInfo();
+    renderGuide();
+  }
+  async function refreshCredit() {
+    if (creditBusy) return;
+    var seq = ++creditSeq;
+    var v;
+    try {
+      v = await api('GET', '/api/claude-credit', undefined, LOAD_TIMEOUT_MS);
+    } catch (e) {
+      if (e.code !== 'NOT_FOUND' && e.code !== 'HTTP_404') return;
+      v = null;
+    }
+    if (seq === creditSeq) creditReceive(v, false);
+  }
+  var CREDIT_POST = {
+    key: function (body) { return api('POST', '/api/claude-credit/key', body); },
+    clear: function (body) { return api('POST', '/api/claude-credit/clear', body); },
+    enable: function (body) { return api('POST', '/api/claude-credit/enable', body); },
+    disable: function (body) { return api('POST', '/api/claude-credit/disable', body); },
+    period: function (body) { return api('POST', '/api/claude-credit/period', body); }
+  };
+  async function creditSend(action, body, force) {
+    if (creditBusy) return false;
+    creditBusy = true;
+    creditSeq++;
+    setStatus('credit', 'pending', msg('save.pending'));
+    try {
+      var v = await CREDIT_POST[action](body);
+      creditReceive(v, force);
+      setStatus('credit', 'success', msg('save.ok'));
+      return true;
+    } catch (e) {
+      setErrorStatus('credit', e);
+      return false;
+    } finally {
+      creditBusy = false;
+      refreshClaudeStatus();
+    }
+  }
+  function closeCreditDialog() {
+    if (creditDialog.open) creditDialog.close();
+  }
+  async function saveCreditKey() {
+    var input = $('in-credit-key');
+    if (creditBusy || input.value.trim() === '') return;
+    if (await creditSend('key', { key: input.value.trim() })) input.value = '';
+  }
+  function saveCreditPeriod() {
+    var left = $('in-credit-left');
+    var expiry = $('in-credit-expiry');
+    var body = {};
+    if (left.value !== (left.dataset.synced || '') || (left.validity && left.validity.badInput)) {
+      var usd = left.value.trim() === '' ? NaN : Number(left.value);
+      if (!(usd > 0 && usd <= 100000)) { setErrorStatus('credit', new ApiError('INVALID_PERIOD')); return; }
+      body.amountUsd = usd;
+      body.restart = true;
+    }
+    if (expiry.validity && expiry.validity.badInput) { setErrorStatus('credit', new ApiError('INVALID_PERIOD')); return; }
+    if (expiry.value !== (expiry.dataset.synced || '')) body.expiresOn = expiry.value || null;
+    if (Object.keys(body).length) creditSend('period', body, true);
+  }
+  $('credit-billing').href = CREDIT_BILLING_URL;
+  $('sw-credit').addEventListener('click', function () {
+    var v = state.credit;
+    if (!v || creditBusy) return;
+    if (v.enabled === true) { creditSend('disable', {}); return; }
+    if (!creditCanEnable(v)) return;
+    creditDialog.showModal();
+    $('credit-cancel').focus();
+  });
+  $('credit-cancel').addEventListener('click', closeCreditDialog);
+  $('credit-ok').addEventListener('click', function () {
+    closeCreditDialog();
+    creditSend('enable', { confirmed: true });
+  });
+  var creditDownOutside = false;
+  creditDialog.addEventListener('pointerdown', function (e) { creditDownOutside = e.target === creditDialog; });
+  creditDialog.addEventListener('click', function (e) {
+    if (creditDownOutside && e.target === creditDialog) closeCreditDialog();
+  });
+  $('credit-key-save').addEventListener('click', saveCreditKey);
+  $('in-credit-key').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); saveCreditKey(); } });
+  $('credit-clear').addEventListener('click', function () { creditSend('clear', {}); });
+  $('credit-restart').addEventListener('click', function () { creditSend('period', { restart: true }); });
+  $('credit-renewed-ok').addEventListener('click', function () { creditSend('period', { confirm: true }); });
+  $('credit-period-save').addEventListener('click', saveCreditPeriod);
+  window.addEventListener('hashchange', function () {
+    closeCreditDialog();
+    if (state.loaded && state.page === 'start') refreshCredit();
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && state.loaded && state.page === 'env') refreshCredit();
+  });
 
   /* ================= 環境與可選元件（plans/imt-lite-dist-stage2.md「設定頁」） ================= */
   // 資料：GET /api/components → { manifestError, env, job, recovery, stateUnreadable, components }（正本是 components.js 的 describe()）。
@@ -8357,11 +8756,13 @@
     var reason = $('env-claude-reason');
     // 沒登入（新伺服器的 claude.state）：自檢是過的，原因行改寫怎麼登入
     var login = !why && !!state.claude && state.claude.state === 'not-logged-in';
-    reason.textContent = why ? t('iso.reason', { msg: why }) : login ? t(tk('gs.engineLogin')) : '';
+    // 勾著用 API 額度：月費沒登入也照常翻譯，不寫成暫停（plans/yakuru-api-credit.md「做法」4）
+    var byCredit = login && !!state.credit && state.credit.enabled === true;
+    reason.textContent = why ? t('iso.reason', { msg: why }) : byCredit ? t(tk('credit.noSub')) : login ? t(tk('gs.engineLogin')) : '';
     setTitle(reason, why && state.iso ? state.iso.reason : '');
     reason.hidden = !why && !login;
     // 沒裝／沒登入時各功能暫時改用什麼、哪些暫停
-    var fb = claudeFallbackText(state.claude, state.settings);
+    var fb = byCredit ? '' : claudeFallbackText(state.claude, state.settings);
     $('env-claude-fallback').textContent = fb;
     $('env-claude-fallback').hidden = !fb;
     // 最上面「找不到 Claude Code」的提示：新伺服器裝好後按「重新檢查」就好，舊伺服器要重開

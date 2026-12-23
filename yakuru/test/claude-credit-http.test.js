@@ -347,6 +347,16 @@ test('401、429、逾時不取消勾選；訊息固定、不含 CLI 原文；設
   assert.equal((await h.credit()).json.enabled, true);
 });
 
+test('金鑰無效：失敗的那個回應就帶 credit-key-invalid，之後不再帶；沒帶 Caps 的不吃掉；仍勾著（plans/yakuru-api-credit.md）', async (t) => {
+  const s = await startServer(t, { keyResult: 'auth' });
+  await s.turnOn();
+  assert.equal((await s.post('/translate/selection', { text: 'one' })).headers[NOTICE], undefined);
+  const r = await s.post('/translate/selection', { text: 'two' }, CAPS);
+  assert.deepEqual([r.status, r.headers[NOTICE]], [502, 'credit-key-invalid']);
+  assert.equal((await s.post('/translate/selection', { text: 'three' }, CAPS)).headers[NOTICE], undefined);
+  assert.equal((await s.credit()).json.enabled, true);
+});
+
 test('月費沒登入但勾著：每個功能都用 Claude（網頁不換成 Google、舊腳本也能用）；取消勾選就回到原本的備援', async (t) => {
   const s = await startServer(t, { auth: 'not-logged-in' });
   assert.equal((await s.post('/translate/webpage', WEB('before'))).json.fallback, 'google');

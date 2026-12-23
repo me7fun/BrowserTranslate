@@ -241,7 +241,7 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   assert.ok(!/setTimeout\(\s*['"`]/.test(SOURCE));
   const shadows = code.match(/attachShadow\(\s*\{[^}]*\}\s*\)/g) || [];
   assert.ok(shadows.length >= 5);
-  assert.equal(shadows.filter((s) => /mode:\s*'closed'/.test(s)).length, 6, '只有懸浮球、反白宿主、輸入框提示宿主、寫作面板宿主、圖片翻譯宿主與直播字幕層是 closed');
+  assert.equal(shadows.filter((s) => /mode:\s*'closed'/.test(s)).length, 7, '只有懸浮球、反白宿主、輸入框提示宿主、寫作面板宿主、圖片翻譯宿主、直播字幕層與 API 額度提示是 closed');
   const closedRe = /attachShadow\(\s*\{\s*mode:\s*'closed'\s*\}\s*\)/g;
   const selShadow = code.slice(code.indexOf('function startSelection'), code.indexOf('function startInput'));
   assert.equal((selShadow.match(closedRe) || []).length, 1, '反白宿主只建一個 closed shadow root');

@@ -134,7 +134,7 @@ function getHeader(rawHeaders, name) {
 // 送往本機伺服器的請求要真的並行（plans/imt-lite-speed.md 項目 A）：Tampermonkey 5.3.2 起，GM_xmlhttpRequest 帶
 // 所以腳本相容下限（plans/imt-lite-dist-stage3.md 3a）也做在這裡：
 let parallelXhrSeq = 0;
-function makeParallelXhr(raw, gate = SCRIPT_GATE) {
+function makeParallelXhr(raw, gate = SCRIPT_GATE, notice = CREDIT_NOTICE) {
   return function parallelXhr(details) {
     const url = String(details.url);
     const feature = isFeatureRequestUrl(url);
@@ -143,12 +143,18 @@ function makeParallelXhr(raw, gate = SCRIPT_GATE) {
     if (feature && gate.tripped()) return blockedXhr(details, gate);
     if (feature && typeof details.onload === 'function') {
       const onload = details.onload;
+      const claimed = notice.claims() === true;
+      if (claimed) details.headers[CREDIT_CAPS_HEADER] = CREDIT_CAP;
       details.onload = function onloadChecked(r) {
         try {
           if (r && r.status === 426) {
             const json = parseJsonSafe(r.responseText);
             if (errorCodeOf(json) === SCRIPT_TOO_OLD_CODE) gate.trip(json.error.minVersion);
           }
+        } catch (_) { }
+        try {
+          const key = claimed && r ? creditNoticeKey(getHeader(r.responseHeaders, CREDIT_NOTICE_HEADER)) : null;
+          if (key) notice.show(key);
         } catch (_) { }
         return onload.apply(this, arguments);
       };
@@ -159,6 +165,16 @@ function makeParallelXhr(raw, gate = SCRIPT_GATE) {
     details.redirect = 'manual';
     return raw(details);
   };
+}
+
+// API 額度的提示（plans/yakuru-api-credit.md「做法」8）：所有功能的請求都經過 makeParallelXhr，只在這裡問與讀
+const CREDIT_CAPS_HEADER = 'X-Yakuru-Caps';
+const CREDIT_CAP = 'credit-notice';
+const CREDIT_NOTICE_HEADER = 'X-Yakuru-Notice';
+const CREDIT_NOTICE_KEYS = Object.freeze({ 'credit-low': 'creditLow', 'credit-exhausted': 'creditExhausted', 'credit-key-invalid': 'creditKeyInvalid' });
+const CREDIT_NOTICE = { claims: () => false, show() {} };
+function creditNoticeKey(code) {
+  return typeof code === 'string' && hasOwnKey(CREDIT_NOTICE_KEYS, code) ? CREDIT_NOTICE_KEYS[code] : null;
 }
 
 const SCRIPT_VERSION_HEADER = 'X-Imt-Script';
@@ -2004,6 +2020,9 @@ const MESSAGES = Object.freeze({
     webShowOriginal: '顯示原文',
     serverOutdated: '本機伺服器需要更新（請重新啟動伺服器）',
     scriptTooOld: '腳本太舊，請重新整理這一頁；還是一樣就到設定頁更新腳本',
+    creditLow: 'API 額度估計剩不到一成',
+    creditExhausted: 'API 額度已用完，已改用月費',
+    creditKeyInvalid: 'API 金鑰無效，請到設定頁檢查',
     webBudgetPaused: '這一頁已翻很多內容，再點一下繼續',
     webFramePartial: '部分內嵌區塊沒翻完',
     menuTranslatePage: '翻譯這一頁',
@@ -2203,6 +2222,9 @@ const MESSAGES = Object.freeze({
     webShowOriginal: 'Show original',
     serverOutdated: 'The local server needs an update (restart the server)',
     scriptTooOld: "This userscript is too old. Reload this page; if that doesn't help, update the userscript from the settings page",
+    creditLow: 'Estimated API credit is below 10%',
+    creditExhausted: 'API credit is used up. Switched to your subscription',
+    creditKeyInvalid: 'The API key is invalid. Check it on the settings page',
     webBudgetPaused: 'A lot of this page has been translated. Click again to continue.',
     webFramePartial: 'Some embedded sections were not fully translated.',
     menuTranslatePage: 'Translate this page',
@@ -2402,6 +2424,9 @@ const MESSAGES = Object.freeze({
     webShowOriginal: '原文を表示',
     serverOutdated: 'ローカルサーバーの更新が必要です（サーバーを再起動してください）',
     scriptTooOld: 'スクリプトが古すぎます。このページを再読み込みしてください。直らない場合は設定ページでスクリプトを更新してください',
+    creditLow: 'API クレジットの残りは推定 1 割未満です',
+    creditExhausted: 'API クレジットを使い切ったため、サブスクリプションに切り替えました',
+    creditKeyInvalid: 'API キーが無効です。設定ページで確認してください',
     webBudgetPaused: 'このページはたくさん翻訳しました。続けるにはもう一度クリックしてください',
     webFramePartial: '一部の埋め込みブロックは翻訳しきれませんでした',
     menuTranslatePage: 'このページを翻訳',
@@ -3884,6 +3909,7 @@ const {
   parseFrameSession, frameSessionLive, frameTopOrigin,
 } = frameProto();
 const FRAME_STAT_PREFIX = 'webFrameStat:';
+const FRAME_NOTICE_PREFIX = 'webFrameNotice:';
 const FRAME_INDEX_KEY = 'webFrameIdx';
 const FRAME_BUDGET_CHARS = 20000;
 const FRAME_POLL_MS = 1000;
@@ -6003,6 +6029,8 @@ const pure = {
   cueLines,
   cueActiveMsOf,
   toastKeyForStatus,
+  creditNoticeKey,
+  CREDIT_NOTICE_KEYS,
   settingsOutcome,
   isPlausibleToken,
   LOADER_MAX_CODE_BYTES,
@@ -6093,6 +6121,7 @@ const pure = {
   createPageBudget,
   FRAME_SESS_PREFIX,
   FRAME_STAT_PREFIX,
+  FRAME_NOTICE_PREFIX,
   FRAME_INDEX_KEY,
   FRAME_MAX,
   FRAME_MIN_PX,
@@ -7083,12 +7112,97 @@ function publishFrameBoot(diag) {
   }
 }
 
+// API 額度的提示畫在哪（plans/yakuru-api-credit.md「做法」8）：最上層與同網域的框架畫在最上層那一頁；跨網域的框架經共用儲存交給最上層（FRAME_NOTICE_PREFIX）
+const NOTICE_HOST_ID = 'yakuru-notice';
+const NOTICE_CSS = '.box{display:flex;flex-direction:column;align-items:center;gap:6px;}'
+  + '.toast{box-sizing:border-box;max-width:100%;padding:8px 16px;border-radius:8px;background:rgba(20,20,20,.92);color:#fff;'
+  + 'border:1px solid rgba(255,255,255,.25);font-size:14px;line-height:1.5;text-align:center;overflow-wrap:anywhere;'
+  + `animation:imt-notice-out .4s ${ERROR_NOTICE_MS}ms forwards;}`
+  + '@keyframes imt-notice-out{to{opacity:0;visibility:hidden;}}';
+
+function bindCreditNotice(diag, loaderHost) {
+  const isTop = window.top === window.self;
+  const frame = !isTop && loaderHost && isObj(loaderHost.frame) ? loaderHost.frame : null;
+  const relaySid = frame && isFrameSid(frame.sid) && frame.sid !== FRAME_NULL_SID ? frame.sid : null;
+  let host = null;
+  let boxEl = null;
+  const visible = () => document.visibilityState === 'visible';
+  const targetDoc = () => {
+    if (isTop) return document;
+    const top = frameSameTop();
+    try { return top && top.win.document.documentElement ? top.win.document : null; } catch (_) { return null; }
+  };
+  const ensureBox = (doc) => {
+    if (host && host.isConnected) return;
+    host = doc.createElement('div');
+    host.id = NOTICE_HOST_ID;
+    setImportant(host, {
+      all: 'initial', position: 'fixed', inset: '16px auto auto 50%', transform: 'translateX(-50%)', display: 'block', width: 'max-content',
+      'max-width': 'min(420px, calc(100vw - 24px))', margin: '0', padding: '0', border: '0', background: 'transparent', overflow: 'visible',
+      'z-index': '2147483647', 'pointer-events': 'none',
+    });
+    const root = host.attachShadow({ mode: 'closed' });
+    const style = doc.createElement('style');
+    style.textContent = NOTICE_CSS;
+    boxEl = doc.createElement('div');
+    boxEl.className = 'box';
+    boxEl.setAttribute('role', 'status');
+    root.appendChild(style);
+    root.appendChild(boxEl);
+    doc.documentElement.appendChild(host);
+  };
+  const draw = (doc, key) => {
+    ensureBox(doc);
+    try {
+      host.setAttribute('popover', 'manual');
+      if (host.matches(':popover-open')) host.hidePopover();
+      host.showPopover();
+    } catch (_) { }
+    const lang = pickUiLang(inputCacheView(safeGet(SETTINGS_CACHE_KEY, '')).uiLang || safeGet('uiLang', ''), navigatorLang());
+    const tag = langTagFor(lang);
+    const el = doc.createElement('div');
+    el.className = 'toast';
+    el.setAttribute('lang', tag);
+    el.style.setProperty('font-family', fontFamilyFor(tag));
+    el.textContent = t(key, lang);
+    boxEl.appendChild(el);
+    setTimeout(() => {
+      try {
+        el.remove();
+        if (boxEl.childNodes.length === 0) host.remove();
+      } catch (_) { }
+    }, ERROR_NOTICE_MS + 500);
+    diag('credit-notice', { key });
+  };
+  const show = (key) => {
+    if (!visible()) {
+      const later = () => {
+        if (!visible()) return;
+        document.removeEventListener('visibilitychange', later);
+        show(key);
+      };
+      document.addEventListener('visibilitychange', later);
+      return;
+    }
+    try {
+      const doc = targetDoc();
+      if (doc) draw(doc, key);
+      else if (relaySid) GM_setValue(FRAME_NOTICE_PREFIX + relaySid, JSON.stringify({ key, ts: Date.now() }));
+    } catch (e) {
+      diag('credit-notice', { key, message: errMsg(e) });
+    }
+  };
+  CREDIT_NOTICE.claims = () => visible() && (relaySid !== null || targetDoc() !== null);
+  CREDIT_NOTICE.show = show;
+}
+
 function startBrowser(loaderHost) {
   const host = loaderHost && typeof loaderHost === 'object' ? loaderHost : null;
   if (window.top !== window.self) {
     const f = host && isObj(host.frame) ? host.frame : null;
     if (!f || !isFrameSid(f.sid) || !isFrameSlot(f.n) || !isWebOrigin(f.origin)) return;
     const fdiag = makeDiag();
+    bindCreditNotice(fdiag, host);
     let fweb = null;
     try {
       fweb = startWebpage(fdiag, host, null);
@@ -7104,6 +7218,7 @@ function startBrowser(loaderHost) {
     return;
   }
   const diag = makeDiag();
+  bindCreditNotice(diag, host);
   const shell = host && Number.isInteger(host.shell) && host.shell > 0 ? host.shell : 1;
   if (host && shell < SHELL_NEEDED) diag('loader-shell-old', { shell, needed: SHELL_NEEDED });
   if (LOADER_TUNING) callHost(host, 'configure', LOADER_TUNING);
@@ -15494,7 +15609,7 @@ function startWebpage(diag, loaderHost, live) {
     if (!noCode && WEB_SKIP_CODE.has(tag)) return 'code';
     if (WEB_SKIP_FORM.has(tag) && !(WEB_FORM_TEXT.has(tag) && inPlace())) return 'form';
     const id = el.id;
-    if (attrOfEl(el, 'data-imt-tr') !== null || id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === IMAGE_HOST_ID || id === LIVE_HOST_ID || id === 'dv-web-player') return 'own';
+    if (attrOfEl(el, 'data-imt-tr') !== null || id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === IMAGE_HOST_ID || id === LIVE_HOST_ID || id === NOTICE_HOST_ID || id === 'dv-web-player') return 'own';
     if (docLocked(el)) return 'editable';
     const ce = attrOfEl(el, 'contenteditable');
     if (ce !== null && String(ce).toLowerCase() !== 'false') return 'editable';
@@ -17583,7 +17698,7 @@ function startWebpage(diag, loaderHost, live) {
 
   function isOwnNode(n) {
     if (n && n.nodeType === 3) return madeText.has(n);
-    return !!n && n.nodeType === 1 && (attrOfEl(n, 'data-imt-tr') !== null || n.id === BALL_ID || n.id === WEB_STYLE_ID || n.id === SELECTION_HOST_ID || n.id === INPUT_HOST_ID || n.id === WRITE_HOST_ID || n.id === IMAGE_HOST_ID || n.id === LIVE_HOST_ID);
+    return !!n && n.nodeType === 1 && (attrOfEl(n, 'data-imt-tr') !== null || n.id === BALL_ID || n.id === WEB_STYLE_ID || n.id === SELECTION_HOST_ID || n.id === INPUT_HOST_ID || n.id === WRITE_HOST_ID || n.id === IMAGE_HOST_ID || n.id === LIVE_HOST_ID || n.id === NOTICE_HOST_ID);
   }
 
   function onDetailsToggle(e) {
@@ -18773,6 +18888,7 @@ function startWebpage(diag, loaderHost, live) {
 
   function sessForget(sid) {
     clearStored(frameSessKey(sid));
+    clearStored(FRAME_NOTICE_PREFIX + sid);
     for (let n = 1; n <= FRAME_MAX; n++) clearStored(frameStatKey(sid, n));
   }
 
@@ -18844,6 +18960,12 @@ function startWebpage(diag, loaderHost, live) {
         tf.warned = true;
         diag('web-frame', { n, st: st.st, code: st.code });
         showBubble('webFramePartial');
+      }
+      const noteKey = FRAME_NOTICE_PREFIX + tf.sid;
+      const note = storedObjectOf(readStored(noteKey, ''));
+      if (note) {
+        clearStored(noteKey);
+        if (now - note.ts <= FRAME_STALE_MS && Object.values(CREDIT_NOTICE_KEYS).includes(note.key)) CREDIT_NOTICE.show(note.key);
       }
       sessTick();
     }, 'web-frame-beat'), FRAME_STAT_POLL_MS);
@@ -19551,7 +19673,7 @@ function startSelection(diag, loaderHost, web) {
       if (role === 'textbox' || role === 'combobox') return 'editable';
       if (attrOfEl(n, 'data-imt-tr') !== null) return 'own';
       const id = n.id;
-      if (id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === IMAGE_HOST_ID || id === LIVE_HOST_ID || id === 'dv-web-player') return 'own';
+      if (id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === IMAGE_HOST_ID || id === LIVE_HOST_ID || id === NOTICE_HOST_ID || id === 'dv-web-player') return 'own';
       n = parentOf(n);
     }
     return '';
