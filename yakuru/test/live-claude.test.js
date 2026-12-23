@@ -1,5 +1,4 @@
 'use strict';
-// live-claude.js：直播字幕的常駐隔離 claude（假替身 test-fixtures/fake-claude.js 的常駐模式，不呼叫真的 claude）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -27,7 +26,7 @@ async function until(cond, label, timeoutMs = 15000) {
 async function fastKill(child) {
   if (child.exitCode === null && child.signalCode === null) {
     const closed = new Promise((r) => child.once('close', r));
-    try { child.kill(); } catch { /* ignore */ }
+    try { child.kill(); } catch { }
     await Promise.race([closed, sleep(3000)]);
   }
   return { clean: true };
@@ -145,7 +144,6 @@ test('輪換（句數）：滿 3 句後優雅關閉舊行程（stdin 關掉、�
 });
 
 test('2b#1 輪換（token）：看「單輪」usage.input_tokens（語境大小）達門檻才換，不再累加', async (t) => {
-  // 每輪 input_tokens：100、200、300、400…；門檻 350 → 第 4 輪（400）之後才換（累加的話第 2 輪後就超過）
   const s = setup(t, { env: { FAKE_CLAUDE_LIVE_TOKENS: '100', FAKE_CLAUDE_LIVE_TOKENS_STEP: '100' }, limits: { rotateInputTokens: 350 } });
   for (const x of ['a', 'b', 'c', 'd', 'e']) await s.say(x);
   assert.deepEqual(s.turns().map((r) => r.n), [1, 2, 3, 4, 1]);
@@ -161,17 +159,16 @@ test('2b#2 連續略過自救：連續 3 句原文超過 4 個字卻都回 skip 
   await s.say('ok-1');
   await s.say('QZSKIP-long-a');
   await s.say('QZSKIP-long-b');
-  await s.say('ok-2');                 // 中斷
+  await s.say('ok-2');
   await s.say('QZSKIP-long-c');
-  await s.say('QZSKIP');               // 6 個字也算長；先確認 3 連發才觸發
+  await s.say('QZSKIP');
   assert.equal(s.launches().length, 1, '還沒滿 3 句');
-  await s.say('QZSKIP-long-d');        // 第 3 句長原文的略過 → 收掉
+  await s.say('QZSKIP-long-d');
   await until(() => s.logs.some((l) => l.includes('reason=skip-streak')), 'skip-streak');
   await s.say('next');
   assert.equal(s.launches().length, 2);
   assert.equal(s.turns().at(-1).recent, 0, '重開後不帶語境');
 
-  // 門檻是「超過 skipStreakMinChars 個字」（預設 4）：調成 6 時 'QZSKIP'（6 字）不算長原文，略過再多次也不觸發
   const tiny = setup(t, { limits: { skipStreakMinChars: 6 } });
   for (let i = 0; i < 4; i += 1) await tiny.say('QZSKIP');
   await tiny.say('after');
@@ -181,8 +178,8 @@ test('2b#2 連續略過自救：連續 3 句原文超過 4 個字卻都回 skip 
 
 test('2b-R#3 預期內的略過不計入自救：模型註明 reason:"target-lang"、或 Whisper 偵測的語言就是目標語言', async (t) => {
   const s = setup(t);
-  for (let i = 0; i < 4; i++) await s.say(`QZSKIPTL-long-${i}`);           // reason:'target-lang'
-  for (let i = 0; i < 4; i++) await s.say(`QZSKIP-long-${i}`, 'zh-TW', { srcLang: 'zh' }); // 原文本來就是中文
+  for (let i = 0; i < 4; i++) await s.say(`QZSKIPTL-long-${i}`);
+  for (let i = 0; i < 4; i++) await s.say(`QZSKIP-long-${i}`, 'zh-TW', { srcLang: 'zh' });
   for (let i = 0; i < 4; i++) await s.say(`QZSKIP-long-e${i}`, 'en', { srcLang: 'en' });
   assert.ok(!s.logs.some((l) => l.includes('reason=skip-streak')));
   assert.deepEqual(s.launches().length, 2, '只有換目標語言那一次重開');
@@ -256,7 +253,7 @@ test('輪換（閒置）：閒置超過 idleMs 收掉行程；下一句重開並
 test('單句逾時：TIMEOUT、殺樹（含孫行程）、作廢行程的晚到輸出不理；下一句自動重開', async (t) => {
   const pidFile = path.join(root, `pid-${process.pid}-${Date.now()}`);
   const s = setup(t, { env: { FAKE_CLAUDE_PIDFILE: pidFile }, limits: { maxSentenceMs: 2500 }, killTree: claude.killTree });
-  await s.say('warm'); // 先把行程開起來，時限只算這一句
+  await s.say('warm');
   assert.equal(await codeOf(s.say('QZHANG')), 'TIMEOUT');
   await until(() => fs.existsSync(pidFile), 'pidfile');
   const [, grand] = fs.readFileSync(pidFile, 'utf8').trim().split('\n').map(Number);

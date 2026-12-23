@@ -1,8 +1,5 @@
 'use strict';
 // Claude Code 沒登入的判斷與登入狀態確認（plans/yakuru-claude-onboarding.md 步驟 0、1）：
-// 只有「沒登入」的外殼字樣才判 CLAUDE_NOT_LOGGED_IN（json、stream-json、預熱池、圖片四條路），對外訊息不含原文；
-// API key 無效、OAuth 401、額度、其他 is_error 照舊 CLAUDE_EXIT_ERROR；claude auth status 的三種結果；
-// 找 claude 時會猜官方原生安裝位置 %USERPROFILE%\.local\bin\claude.exe。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -31,8 +28,8 @@ test('isNotLoggedIn：只認步驟 0 實測的字樣；API key 無效、OAuth 40
     { ...NOT_LOGGED_IN, result: 'Failed to authenticate. API Error: 401 OAuth access token is invalid.', api_error_status: 401 },
     { ...NOT_LOGGED_IN, result: 'Claude AI usage limit reached|1760000000' },
     { ...NOT_LOGGED_IN, result: 'API Error: Connection error.' },
-    { ...NOT_LOGGED_IN, result: 'Not logged in' },                   // 少了 /login
-    { ...NOT_LOGGED_IN, result: 'Error: Not logged in · Please run /login' }, // 不在開頭
+    { ...NOT_LOGGED_IN, result: 'Not logged in' },
+    { ...NOT_LOGGED_IN, result: 'Error: Not logged in · Please run /login' },
     { ...NOT_LOGGED_IN, result: 42 },
     null, 'Not logged in · Please run /login', [],
   ];
@@ -99,7 +96,6 @@ test('checkLogin：claude auth status → ok／not-logged-in／unknown（看不�
   assert.equal((await claude.checkLogin({ ...base, env: { FAKE_CLAUDE_AUTH: 'hang' }, timeoutMs: 500 })).state, 'error');
   const missing = await claude.checkLogin({ ...base, resolveCommand: () => { throw new claude.ClaudeError('SPAWN_ERROR', 'x', { notFound: true }); } });
   assert.deepEqual(missing, { state: 'error', reason: 'not-found' });
-  // 旗標檔：不重啟就能切換
   const flag = path.join(root, 'auth.flag');
   fs.writeFileSync(flag, 'not-logged-in');
   assert.equal((await claude.checkLogin({ ...base, env: { FAKE_CLAUDE_AUTH_FILE: flag } })).state, 'not-logged-in');

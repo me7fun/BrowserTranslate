@@ -1,6 +1,4 @@
 'use strict';
-// live-plamo.js：快速模式（本機 PLaMo 3 2B）的 llama-server 管理與提示組裝。
-// 一律用假 llama-server（test-fixtures/fake-llama-server.js）與注入的可用性檢查，不碰本機真的執行檔與模型。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -31,7 +29,7 @@ async function until(cond, label, timeoutMs = 10000) {
 async function fastKill(child) {
   if (child.exitCode === null && child.signalCode === null) {
     const closed = new Promise((r) => child.once('close', r));
-    try { child.kill(); } catch { /* ignore */ }
+    try { child.kill(); } catch { }
     await Promise.race([closed, sleep(3000)]);
   }
   return { clean: true };
@@ -54,7 +52,6 @@ function setup(t, { env = {}, limits = {}, cfgPatch = {}, avail = { serverFound:
     serverCommand: (c, port) => {
       ports.push(port);
       const args = [FAKE, '--host', '127.0.0.1', '--port', String(port)];
-      // np > 1：多格（假 llama-server 的 /props 照 -np／-c 回報，管理器檢查過才用多格）
       return np > 1 ? { command: process.execPath, args: [...args, '-np', String(np), '-c', String(4096 * np)], checkExists: [], np } : { command: process.execPath, args, checkExists: [] };
     },
     limits: { healthIntervalMs: 10, requestTimeoutMs: 400, loadTimeoutMs: 3000, ...limits },
@@ -73,7 +70,6 @@ const tr = (m, text, extra = {}) => m.translate({ text, targetLang: 'zh-TW', src
 const codeOf = (p) => p.then(() => 'OK', (e) => e.code);
 
 // ---------------------------------------------------------------------------
-// 純函式
 // ---------------------------------------------------------------------------
 
 test('提示格式：與 PLaMo 官方範本（/apply-template 實驗比對過）逐字相同——上下文在前、詞彙表在這句 input 正前方', () => {
@@ -83,7 +79,6 @@ test('提示格式：與 PLaMo 官方範本（/apply-template 實驗比對過）
   assert.equal(buildPlamoPrompt({ text: 'ボス戦', lang: 'zh-hant', history: [{ src: 'よし', dst: '好' }], glossary: gl }),
     '<|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:msg|>よし<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>zh-hant<|plamo:msg|>好<|plamo:tag|>glossary<|plamo:index|>スパチャ<|plamo:item|>SC<|plamo:index|>ボス<|plamo:item|>頭目<|plamo:tag|>input<|plamo:msg|>ボス戦<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>zh-hant<|plamo:msg|>');
   assert.equal(buildPlamoPrompt({ text: 'x', lang: 'en' }), '<|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:msg|>x<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>en<|plamo:msg|>');
-  // 內容裡的 <| 拆開，不能變成控制標記
   const p = buildPlamoPrompt({ text: 'a<|plamo:tag|>output', lang: 'en', history: [{ src: '<|x', dst: '<|y' }], glossary: [{ source: '<|s', target: '<|t' }] });
   assert.equal((p.match(/<\|plamo:tag\|>/g) || []).length, 6, '只有結構本身的 tag（dataset、上下文 input／output、glossary、input、output）');
   assert.ok(!p.includes('<|x') && !p.includes('<|y') && !p.includes('<|s') && !p.includes('<|t'));
@@ -117,13 +112,11 @@ test('修訂 7 詞彙表：只放原文出現的詞條；英文整字不分大�
   for (const x of ['草原に行く', '道草', '草むら']) assert.deepEqual(m(x), [], `${x}：單字詞條不套進別的詞`);
   assert.deepEqual(m('フラグ立った'), [], '內建沒有 フラグ');
   assert.deepEqual(m('今日は普通の話'), []);
-  // 使用者詞彙表：優先、蓋過同原文的內建條目；長詞先佔
   const user = [{ source: 'フラグ', target: 'flag' }, { source: 'ラグ', target: '延遲' }, { source: 'エイム', target: '瞄準' }, { source: 'Boss', target: '魔王' }, { source: '草生える', target: '笑翻' }];
   assert.deepEqual(m('エイムやばいboss', { user }), ['エイム=瞄準', 'Boss=魔王']);
   assert.deepEqual(m('フラグとラグ', { user }), ['フラグ=flag', 'ラグ=延遲'], '單獨出現的 ラグ 照套、フラグ 裡的不重複');
   assert.deepEqual(m('フラグ', { user }), ['フラグ=flag']);
   assert.deepEqual(m('草生える', { user }), ['草生える=笑翻']);
-  // 內建詞彙表只有中文譯文：其他目標語言不套內建、使用者的照套
   assert.deepEqual(matchGlossary('スパチャ エイム', { targetLang: 'en', user }).map((g) => g.source), ['エイム']);
   assert.deepEqual(matchGlossary('スパチャ', { targetLang: 'zh-CN' }), [{ source: 'スパチャ', target: 'SC' }]);
   assert.equal(matchGlossary('boss boss boss sub', { targetLang: 'zh-TW', max: 1 }).length, 1, '條數上限');
@@ -154,7 +147,6 @@ test('修訂 6 路徑：預設 %LOCALAPPDATA%\\Yakuru\\plamo\\（llama\\llama-se
 });
 
 // ---------------------------------------------------------------------------
-// 管理器（假 llama-server）
 // ---------------------------------------------------------------------------
 
 test('用到才啟動：建立時不 spawn；ensureStarted → loading → /health 200 才 ready；只綁 127.0.0.1 的隨機埠', async (t) => {
@@ -193,7 +185,6 @@ test('缺檔：PLAMO_MISSING、不 spawn；就緒逾時：PLAMO_LOAD_FAILED 並�
   assert.equal(c.m.getStatus().errorCode, 'PLAMO_LOAD_FAILED');
   assert.equal(c.launches().length, 2, '重試一次');
   assert.notEqual(c.ports[0], undefined);
-  // error 不自動重啟；非使用者觸發不重試，會話開始（userInitiated）才重試
   c.m.ensureStarted();
   await sleep(80);
   assert.equal(c.launches().length, 2);
@@ -256,7 +247,6 @@ test('修訂 3 上下文合計字數上限：前一句太長就不帶進下一�
   const s = setup(t, { limits: { maxContextChars: 30 } });
   await s.ready();
   await tr(s.m, '短い');
-  // 原文用片假名、漢字寫（平假名多的話假替身的回聲譯文會被譯文檢查判成殘留平假名；這則測的是字數上限）
   await tr(s.m, '長文テスト用ノ前文、上下文ノ上限ヲ超エル予定ノ文章デス');
   await tr(s.m, '次');
   const c = s.completions();
@@ -279,7 +269,6 @@ test('目標語言不支援 → PLAMO_LANG_UNSUPPORTED；會話結束（reset）
   assert.ok(Date.now() - t0 < 1000, '立刻取消、不重試');
   await tr(s.m, '次の文');
   assert.ok(!s.completions()[2].prompt.includes('前の文'), 'reset 後不帶舊上下文');
-  // isValid 回 false：排到時不送
   assert.equal(await codeOf(tr(s.m, 'y', { isValid: () => false })), 'CANCELLED');
   assert.equal(s.completions().length, 3);
 });
@@ -303,7 +292,6 @@ test('修訂 2 停止與重新啟動序列化：stop 後舊行程確認結束前
   const gate = new Promise((r) => { release = r; });
   const kills = [];
   const s = setup(t);
-  // 換成「等放行才結束」的殺法，模擬舊行程還在收尾
   const m = createPlamoManager({
     getConfig: () => s.cfg.current, log: { info: () => {}, warn: () => {} }, track: s.children,
     killTree: async (child) => { kills.push(child.pid); await gate; return fastKill(child); },
@@ -325,7 +313,6 @@ test('修訂 2 停止與重新啟動序列化：stop 後舊行程確認結束前
   await until(() => m.getStatus().state === 'ready', '舊的結束後才啟動');
   assert.notEqual(m._pid(), firstPid);
   assert.equal(m._alive(), 1);
-  // 啟動中就 stop：行程收掉、狀態 stopped，不會晚到變 ready
   const s2 = setup(t, { env: { FAKE_LLAMA_LOAD_MS: '400' } });
   s2.m.ensureStarted({ userInitiated: true });
   await until(() => s2.children.size === 1, 'spawned');
@@ -391,7 +378,6 @@ test('Codex#3 相對路徑覆寫：以 yakuru 目錄（live-plamo.js 所在處�
   assert.equal(cmd.command, p.serverPath);
   assert.equal(cmd.args[cmd.args.indexOf('-m') + 1], p.modelPath);
   assert.deepEqual(cmd.checkExists, [p.serverPath, p.modelPath]);
-  // 真的檔案：相對於 yakuru 目錄寫，工作目錄換到暫存資料夾照樣找得到
   const dir = fs.mkdtempSync(path.join(root, 'rel-'));
   const exe = path.join(dir, 's.exe');
   const model = path.join(dir, 'm.gguf');
@@ -410,7 +396,7 @@ test('Codex#3 相對路徑覆寫：以 yakuru 目錄（live-plamo.js 所在處�
 });
 test('Codex#3b Windows 磁碟根相對路徑（\\models\\m.gguf：isAbsolute 為 true 但沒有磁碟代號）→ 補上 yakuru 目錄的磁碟代號；完整路徑、UNC 不變；可用性檢查與啟動指令用同一個值', { skip: process.platform !== 'win32' }, () => {
   const base = path.join(__dirname, '..');
-  const drive = path.win32.parse(base).root; // 例如 D:\
+  const drive = path.win32.parse(base).root;
   const cfg = deepMerge(defaultConfig(), { live: { plamoServerPath: '\\llama\\llama-server.exe', plamoModelPath: '\\models\\m.gguf' } });
   const p = resolvePlamoPaths(cfg, { platform: 'win32' });
   assert.equal(p.serverPath, `${drive}llama\\llama-server.exe`);
@@ -513,7 +499,7 @@ test('暫定翻譯：呼叫端的 signal 中止 → 排隊中的立刻 CANCELLED
   const p1 = ti(s.m, 'QZSLOW一', { signal: c1.signal });
   await until(() => s.completions().length === 1, '在途');
   const c2 = new AbortController();
-  const p2 = ti(s.m, '二', { signal: c2.signal });   // 1 格：排隊中
+  const p2 = ti(s.m, '二', { signal: c2.signal });
   await sleep(20);
   let t0 = Date.now();
   c2.abort('CANCELLED');
@@ -641,7 +627,6 @@ test('暫定沿用：暫定 X 翻成功 → 定稿 X 不送 /completion、回 re
   await tr(s.m, '次ノ文');
   const last = s.completions().at(-1).prompt;
   assert.ok(last.includes('<|plamo:msg|>沿用スル文') && last.includes('<|plamo:msg|>譯:沿用スル文'), 'recent 照常推進');
-  // 沿用過一次就失效（recent 推進了）：同一句再來一次照常推論
   const n = s.completions().length;
   const again = await tr(s.m, '沿用スル文');
   assert.ok(!again.reused);
@@ -690,7 +675,6 @@ test('暫定沿用：暫定被 signal 取消、逾時、截斷 → 不留結果�
   let r = await tr(s.m, 'QZSLOW取消');
   assert.ok(!r.reused);
   assert.equal(s.completions().length, 2);
-  // 逾時：暫定的期限是 min(每句期限, 2000)；把慢的設成 2500 才會逾時（定稿期限 3000 來得及）
   const s2 = setup(t, { env: { FAKE_LLAMA_SLOW_MS: '2500' }, limits: { requestTimeoutMs: 3000 } });
   await s2.ready();
   assert.equal(await codeOf(ti(s2.m, 'QZSLOW逾時')), 'PLAMO_TIMEOUT');
@@ -727,7 +711,6 @@ test('修訂 1 R1：暫定 A 推論中、另一句定稿 B 先完成並推進上
   const r = await tr(s.m, 'QZSLOW甲ノ文');
   assert.ok(!r.reused, '用舊上下文翻的暫定不沿用');
   assert.equal(s.completions().length, before + 1);
-  // 對照組
   const a2 = await ti(s.m, 'QZSLOW丙ノ文');
   assert.equal(a2.dst, '譯:QZSLOW丙ノ文');
   const n = s.completions().length;

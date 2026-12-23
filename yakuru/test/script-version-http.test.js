@@ -1,8 +1,5 @@
 'use strict';
 // 腳本相容下限（plans/imt-lite-dist-stage3.md 3a）：腳本每個請求帶 X-Imt-Script: <版本>；
-// 功能端點看到比 MIN_SCRIPT_VERSION 低的版本 → 426 SCRIPT_TOO_OLD（內文帶下限）。
-// 沒帶標頭（或格式不對）：下限等於引進這個機制的版本時放行，下限調高後當成太舊。
-// /api/*、/health、/settings、/userscript/* 不受限；設定頁本身（同源）發的請求也不受限。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -21,12 +18,10 @@ let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-script-version-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
-// release／pkg：程式版本（release.json／package.json 的 version；沒給就不放那個檔）。兩個路徑都在暫存資料夾，不讀專案真的檔
 async function startServer(t, { minScriptVersion, release, pkg } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'srv-'));
   const configPath = path.join(dir, 'config.json');
   const token = crypto.randomBytes(32).toString('hex');
-  // ticketMode 開著：交件／取件不會先被總開關擋成 404
   fs.writeFileSync(configPath, JSON.stringify(deepMerge(defaultConfig(), { token, ticketMode: true, claude: { command: process.execPath, argsPrefix: [FAKE] } })));
   const htmlPath = path.join(dir, 'settings.html');
   fs.writeFileSync(htmlPath, '<!doctype html><title>t</title>');
@@ -79,7 +74,6 @@ function request(port, { method = 'GET', path: p = '/', headers = {}, body } = {
   });
 }
 
-// 每個功能端點送一筆內容是 JSON 陣列的 POST：過了下限的話由端點自己以「必須是物件」回 400（不會真的翻譯、不會開直播會話），被擋就是 426
 const featurePost = (s, p, extra = {}) => s.req({ method: 'POST', path: p, headers: { ...extra }, body: '[]' });
 
 // ---------------------------------------------------------------------------
@@ -149,15 +143,12 @@ test('HTTP（下限調高到 0.15.50）：舊腳本（沒帶、格式不對、�
     const ok = await featurePost(s, p, s.auth({ 'X-Imt-Script': '0.15.50' }));
     assert.notEqual(ok.status, 426, p);
   }
-  // 系統匣的健康檢查（帶通行碼、不帶腳本版本）
   const st = await s.req({ path: '/api/status', headers: s.auth() });
   assert.equal(st.status, 200);
-  // 設定頁的 /api/*（同源、沒有通行碼）與腳本讀設定（通行碼）
   assert.equal((await s.req({ path: '/api/settings', headers: s.sameOrigin() })).status, 200);
   assert.equal((await s.req({ path: '/api/settings', headers: s.auth({ 'X-Imt-Script': '0.1.0' }) })).status, 200);
   const quick = await s.req({ method: 'PATCH', path: '/api/settings/quick', headers: s.auth({ 'X-Imt-Script': '0.1.0' }), body: { targetLang: 'ja' } });
   assert.equal(quick.status, 200, quick.text);
-  // 太舊的腳本要靠這兩個換新版
   const latest = await s.req({ path: '/userscript/latest', headers: s.auth() });
   assert.equal(latest.status, 200, latest.text);
   assert.equal(latest.json.version, '0.15.46');
@@ -172,15 +163,14 @@ test('HTTP（下限調高）：設定頁本身（同源）發的功能請求不�
   assert.notEqual(same.status, 426, same.text);
   const cross = await featurePost(s, '/translate/subtitles', s.auth({ 'Sec-Fetch-Site': 'cross-site', Origin: 'https://evil.example' }));
   assert.equal(cross.status, 426);
-  // 同源但 Origin 不對（不是設定頁）：不算設定頁
   const wrongOrigin = await featurePost(s, '/translate/subtitles', s.auth({ 'Sec-Fetch-Site': 'same-origin', Origin: 'http://127.0.0.1:1' }));
   assert.equal(wrongOrigin.status, 426);
 });
 
 test('程式版本和腳本版本分開：程式版本（release.json／package.json）調高或調低都不影響 426 門檻；/userscript/latest 的 version 仍是腳本 @version', async (t) => {
   const cases = [
-    { release: '9.9.9' }, { release: '0.0.1' },   // 公開版：程式版本比下限高很多、低很多
-    { pkg: '9.9.9' }, { pkg: '0.0.1' },           // git clone
+    { release: '9.9.9' }, { release: '0.0.1' },
+    { pkg: '9.9.9' }, { pkg: '0.0.1' },
   ];
   for (const c of cases) {
     const s = await startServer(t, c);
@@ -198,7 +188,6 @@ test('程式版本和腳本版本分開：程式版本（release.json／package.
     assert.equal(latest.status, 200, latest.text);
     assert.equal(latest.json.version, '0.15.46', `${label}：/userscript/latest 回腳本版本`);
   }
-  // 下限調高時同理：程式版本比新下限高也不放行舊腳本
   const s = await startServer(t, { minScriptVersion: '0.15.50', release: '9.9.9' });
   assert.equal((await featurePost(s, '/translate/subtitles', s.auth({ 'X-Imt-Script': '0.15.49' }))).status, 426);
   assert.notEqual((await featurePost(s, '/translate/subtitles', s.auth({ 'X-Imt-Script': '0.15.50' }))).status, 426);

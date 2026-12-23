@@ -1,7 +1,5 @@
 'use strict';
 // live-plamo.js 的共用推論層（plans/imt-lite-plamo-all.md 修訂 3、4）：lane／attempt 排程——優先權、防餓死、
-// 重試排在新的高優先之後、按呼叫者取消、整個請求的期限、lane 上限、直播的上下文只屬於直播。
-// 一律用假 llama-server（test-fixtures/fake-llama-server.js）；它把每次 /completion 依「收到的順序」記進 log，順序＝排程順序。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -28,7 +26,7 @@ async function until(cond, label, timeoutMs = 10000) {
 async function fastKill(child) {
   if (child.exitCode === null && child.signalCode === null) {
     const closed = new Promise((r) => child.once('close', r));
-    try { child.kill(); } catch { /* ignore */ }
+    try { child.kill(); } catch { }
     await Promise.race([closed, sleep(3000)]);
   }
   return { clean: true };
@@ -64,7 +62,7 @@ test('修訂 3 優先權：網頁一批進行中來一句直播／反白 → 下
   const web = s.m.openLane({ caller: 'webpage' });
   const sub = s.m.openLane({ caller: 'subtitles' });
   const sel = s.m.openLane({ caller: 'selection' });
-  const first = infer(web, 'QZSLOW網頁0'); // 先占住行程
+  const first = infer(web, 'QZSLOW網頁0');
   await until(() => s.order().length === 1, '網頁第一段在跑');
   const later = [infer(web, '網頁1'), infer(web, '網頁2'), infer(sub, '字幕1'), infer(sel, '反白1')];
   const live = s.m.translate({ text: '直播一句', targetLang: 'zh-TW', srcLang: 'ja' });
@@ -107,9 +105,9 @@ test('修訂 3 重試是新的一次排隊：低優先第一次失敗後的重�
   const s = await setup(t, { env: { FAKE_LLAMA_SLOW_MS: '200' } });
   const web = s.m.openLane({ caller: 'webpage' });
   const sel = s.m.openLane({ caller: 'selection' });
-  const w = codeOf(infer(web, 'QZSLOWQZEMPTY網頁')); // 第一次（慢）空白 → 不帶上下文重試（還是空白）
+  const w = codeOf(infer(web, 'QZSLOWQZEMPTY網頁'));
   await until(() => s.order().length === 1, '網頁第一次');
-  const blocker = infer(sel, '反白'); // 網頁第一次結束前就排進來
+  const blocker = infer(sel, '反白');
   assert.equal(await w, 'PLAMO_EMPTY');
   await blocker;
   assert.deepEqual(s.order(), ['QZSLOWQZEMPTY網頁', '反白', 'QZSLOWQZEMPTY網頁'], '高優先排在低優先的重試前面');
@@ -133,7 +131,6 @@ test('修訂 3 按呼叫者取消：lane 的 signal 中止 → 它排隊中的 a
   assert.equal(await b, 'CANCELLED');
   assert.equal((await c).dst, '譯:反白照常');
   assert.deepEqual(s.order(), ['QZSLOW網頁在途', '反白照常'], '排隊中的網頁段沒有送出');
-  // 直播 reset()：只取消直播的在途句子，其他功能排隊中的照跑
   const live = codeOf(s.m.translate({ text: 'QZSLOW直播', targetLang: 'zh-TW', srcLang: 'ja' }));
   await until(() => s.order().length === 3, '直播在途');
   const other = infer(sel, '反白不受影響');
@@ -151,7 +148,6 @@ test('修訂 3 整個請求的期限：deadline 涵蓋排隊＋推論＋重試�
   assert.equal(await codeOf(infer(lane, 'QZSLOW慢', { attemptTimeoutMs: 5000 })), 'TIMEOUT');
   assert.ok(Date.now() - t0 < 1500, String(Date.now() - t0));
   lane.close();
-  // 排隊中被整個請求的期限中止
   const ctl = new AbortController();
   const busy = s.m.openLane({ caller: 'selection' });
   const hold = infer(busy, 'QZSLOW佔住', { attemptTimeoutMs: 600 });
@@ -177,7 +173,6 @@ test('修訂 3 佇列上限：直播以外同時開的 lane 最多 maxLanes 個�
   assert.equal((await infer(c, 'ok')).dst, '譯:ok');
   b.close();
   c.close();
-  // 已中止的 signal：開不起來
   const ctl = new AbortController();
   ctl.abort('CANCELLED');
   assert.throws(() => s.m.openLane({ caller: 'webpage', signal: ctl.signal }), (e) => e.code === 'CANCELLED');
