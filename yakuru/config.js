@@ -18,6 +18,8 @@ const PLAMO_TASKS = Object.freeze(['webpage', 'selection', 'input', 'subtitles']
 // 圖片翻譯（要讀圖）不提供；直播字幕另用 live.engine 選（models.live 仍是 Claude 模型）
 const GOOGLE_MODEL = 'google';
 const GOOGLE_TASKS = Object.freeze(['webpage', 'selection', 'input', 'subtitles', 'write']);
+const CHAT_ENGINES = Object.freeze([GOOGLE_MODEL, PLAMO_MODEL]); // plans/yakuru-youtube-chat.md
+
 // 改用別家 AI（plans/yakuru-other-ai.md「設定」）：models.<用途> 仍是「現在實際用的模型」，只有 AI_TASKS 能用 GPT／Gemini。
 // ALLOWED_MODELS 不含這些值（claude.js 靠它擋不是 Claude 的型號）
 const AI_PROVIDERS = Object.freeze(['claude', 'gpt', 'gemini']);
@@ -62,7 +64,6 @@ function modelChoices(config, task) {
   const own = provider === 'claude' ? ALLOWED_MODELS : aiAccepted(config, provider) ? AI_MODELS[provider] : [];
   return [...own, ...(PLAMO_TASKS.includes(task) ? [PLAMO_MODEL] : []), ...(GOOGLE_TASKS.includes(task) ? [GOOGLE_MODEL] : [])];
 }
-
 const TARGET_LANGS = Object.freeze(['zh-TW', 'zh-CN', 'en', 'ja', 'ko']);
 const THEMES = Object.freeze(['auto', 'light', 'dark']);
 const DISPLAY_MODES = Object.freeze(['dual', 'translation']);
@@ -95,6 +96,10 @@ const LIVE_ENGINES = Object.freeze(['claude', 'plamo', 'google']);
 // 直播字幕的「語音辨識」引擎（和上面的翻譯引擎 live.engine 無關）：whisper＝內建的 faster-whisper；
 // haas＝speech.cpp 的 Haas-ja（只有日文）：裝了 haas-ja 元件就由伺服器自己開關（haas-host.js），否則用使用者自己開的
 const LIVE_ASR_ENGINES = Object.freeze(['whisper', 'haas']);
+// 漫畫頁的翻譯路線（image.mangaEngine，plans/yakuru-manga-local.md）：claude＝兩段式（本機找框＋Claude 讀字翻譯）；
+// local＝本機元件找字讀字、擦字貼字。本機路線的翻譯（image.mangaTranslator）：google｜plamo
+const MANGA_ENGINES = Object.freeze(['claude', 'local']);
+const MANGA_TRANSLATORS = Object.freeze(['google', 'plamo']);
 // 本機 PLaMo 的模型大小（plamo.size）：只選 live-plamo.js 的固定檔名（PLAMO_MODEL_FILES），不收任意路徑；2b 是預設（8b 較慢、約 5.4 GB 顯存；
 // 31b 約 20 GB，全部放顯示卡，元件安裝要求約 21 GB 顯示卡記憶體，小顯卡裝不了）
 const PLAMO_SIZES = Object.freeze(['2b', '8b', '31b']);
@@ -201,7 +206,13 @@ function defaultConfig() {
       thinking: false,           // 翻譯前要不要讓模型先思考：false＝子行程帶 MAX_THINKING_TOKENS=0；true＝不干預
       follow: true,              // 按 Alt+P 翻了畫面上的圖之後，換頁自動翻新的一頁（腳本讀；每一頁用掉一次圖片翻譯）
       manga: true,               // 黑白漫畫頁先在本機找對話框再請 Claude 讀字翻譯（plans/yakuru-manga-two-stage.md）；false＝全部照一段式
+      // 圖片用哪一條路翻（manga 開著才有作用；plans/yakuru-manga-local.md）：'claude'＝上面的兩段式（行為不變）；
+      // 'local'＝所有圖片（不只漫畫）都用本機元件找字讀字、擦字貼字（image-local.js），翻譯用 mangaTranslator
+      mangaEngine: 'claude',     // MANGA_ENGINES 其中之一
+      mangaTranslator: 'google', // MANGA_TRANSLATORS 其中之一：本機路線的翻譯（PLaMo 沒裝或不可用時回 PLaMo 的錯誤，不偷偷改用 Google）
     },
+    // YouTube 聊天室翻譯（plans/yakuru-youtube-chat.md）：engine＝CHAT_ENGINES 其中之一，刻意沒有 Claude
+    chat: { enabled: true, engine: 'google' },
     // 直播字幕（Twitch 即時語音翻譯；模型與時限沿用 models.live、timeouts.live）。
     // pythonPath 只能手動改 config.json：/api/settings 不回傳也不接受它（不讓持有通行碼的程式指定伺服器要執行的檔案）。
     // 空字串＝%LOCALAPPDATA%\Yakuru\whisper-venv\Scripts\python.exe
@@ -593,6 +604,16 @@ function validateSettings(input) {
     checkBool(errors, 'image.thinking', img.thinking);
     checkBool(errors, 'image.follow', img.follow);
     checkBool(errors, 'image.manga', img.manga);
+    checkEnum(errors, 'image.mangaEngine', img.mangaEngine, MANGA_ENGINES);
+    checkEnum(errors, 'image.mangaTranslator', img.mangaTranslator, MANGA_TRANSLATORS);
+  }
+
+  const ch = value.chat;
+  if (!isPlainObject(ch)) {
+    errors.push({ path: 'chat', message: '必須是物件' });
+  } else {
+    checkBool(errors, 'chat.enabled', ch.enabled);
+    checkEnum(errors, 'chat.engine', ch.engine, CHAT_ENGINES);
   }
 
   const lv = value.live;
@@ -772,6 +793,7 @@ const CONSERVATIVE_KEYS = Object.freeze({
   'write.enabled': false,
   'image.enabled': false,
   'image.follow': false,           // 翻頁後自動翻譯（每一頁都用掉一次圖片翻譯：壞值不該自己打開）
+  'chat.enabled': false,
   'live.enabled': false,
   'live.interim': false,           // 暫定字幕（預設開，但壞值不該把顯示卡負擔較重的功能打開）
   'subtitles.primeVideo': false,
@@ -1140,7 +1162,10 @@ module.exports = {
   LIVE_SHORTCUTS,
   WHISPER_MODELS,
   LIVE_ENGINES,
+  CHAT_ENGINES,
   LIVE_ASR_ENGINES,
+  MANGA_ENGINES,
+  MANGA_TRANSLATORS,
   PLAMO_SIZES,
   PLAMO_PARALLEL_MIN,
   PLAMO_PARALLEL_MAX,

@@ -54,7 +54,7 @@ function page({ view = VIEW, models = CLAUDE_MODELS, old = false, lang = 'zh-TW'
     hasKey: (k) => k in I18N[lang], msg: (k) => () => k, hasOwn: Object.hasOwn, setRestart() {}, plamoPage: () => false, refreshLiveStatus() {},
     formatApiError: (e) => I18N[lang][`err.${e.code}`] || e.code, CustomEvent: class {},
     setStatus: (key, kind) => statuses.push([key, kind]), setErrorStatus: (key, e) => statuses.push([key, 'error', e.code]),
-    renderAll() {}, renderWebpage() {}, renderWrite() {}, renderImage() {}, renderLive: () => calls.push('redraw'), renderModelOptions: () => calls.push('options'), renderClaudeMarks() {}, renderGuide() {},
+    renderAll() {}, renderWebpage() {}, renderWrite() {}, renderImage() {}, renderLive: () => calls.push('redraw'), renderModelOptions: () => calls.push('options'), renderClaudeMarks() {}, renderGuide() {}, renderChat() {},
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout: (n) => { if (n) timers[n - 1].fn = null; },
     createDropdown: (o) => {
       const d = { el: {}, opts: [], value: null, disabled: false, setOptions(a) { d.opts = a; }, setValue(v) { d.value = v; }, setDisabled(v) { d.disabled = v; }, pick(v) { d.value = v; o.onChange(v); }, shown: () => (d.opts.find((x) => x.value === d.value) || {}).label };
@@ -335,9 +335,9 @@ test('會依所選模型而不同的說明不指名 Claude，但仍寫明送給�
   }
 });
 
-test('開始使用第 4 步：短，寫出沒有 Claude 可改用 GPT、Gemini、Google 翻譯，Google 的寫作只能翻譯，圖片只能用 Claude', () => {
+test('開始使用第 4 步：短，寫出沒有 Claude 可改用 GPT、Gemini、Google 翻譯，Google 的寫作只能翻譯，圖片要 Claude 或「本機」', () => {
   const max = { 'zh-TW': 130, en: 360, ja: 180 };
-  const image = { 'zh-TW': /圖片翻譯只能用 Claude/, en: /Image translation only works with Claude/, ja: /画像翻訳は Claude だけ/ };
+  const image = { 'zh-TW': /圖片翻譯要 Claude，或選「本機」/, en: /Image translation needs Claude, or its "This computer" mode/, ja: /画像翻訳は Claude か「このパソコン」で使えます/ };
   const write = { 'zh-TW': /寫作輔助用 Google 只能翻譯/, en: /with Google, the writing assistant can only translate/, ja: /文章作成アシストは Google では翻訳のみ/ };
   for (const lang of Object.keys(max)) {
     const s = I18N[lang]['gs.s4Desc'];

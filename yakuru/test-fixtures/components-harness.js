@@ -63,7 +63,25 @@ function toolLog(ctl) {
 const REQS = {
   'requirements-image.txt': `# 測試用\nnumpy==2.1.0 \\\n    --hash=sha256:${HASH}\nopencv-python-headless==4.10.0.84 --hash=sha256:${HASH}\npillow==11.0.0 --hash=sha256:${HASH}\n`,
   'requirements-asr.txt': `numpy==2.1.0 --hash=sha256:${HASH}\nfaster-whisper==1.1.0 --hash=sha256:${HASH}\nctranslate2==4.5.0 --hash=sha256:${HASH}\nonnxruntime==1.20.0 --hash=sha256:${HASH}\n`,
+  // 漫畫本機翻譯：和 image-render／asr 共用 numpy、pillow、tokenizers（同一版），另有 CUDA 版 torch（版本帶 +cu128）
+  'requirements-manga.txt': `numpy==2.1.0 --hash=sha256:${HASH}\npillow==11.0.0 --hash=sha256:${HASH}\ntorch==2.11.0+cu128 --hash=sha256:${HASH}\n`
+    + `torchvision==0.26.0+cu128 --hash=sha256:${HASH}\ntransformers==5.27.1 --hash=sha256:${HASH}\nsafetensors==0.8.0 --hash=sha256:${HASH}\n`
+    + `tokenizers==0.23.3 --hash=sha256:${HASH}\nhuggingface-hub==2.6.0 --hash=sha256:${HASH}\n`,
 };
+
+// 漫畫本機翻譯的模型檔（假內容；清單的 name 加前綴、target 可含子資料夾）
+const MANGA_LOCAL_TARGETS = [
+  'detector/config.json', 'detector/preprocessor_config.json', 'detector/model.safetensors',
+  'manga-ocr/config.json', 'manga-ocr/preprocessor_config.json', 'manga-ocr/pytorch_model.bin', 'manga-ocr/vocab.txt', 'manga-ocr/tokenizer_config.json',
+  'lama/lama_large_512px.ckpt',
+];
+const MANGA_OCR_VL_TARGETS = ['config.json', 'generation_config.json', 'preprocessor_config.json', 'chat_template.jinja', 'tokenizer.json', 'tokenizer_config.json', 'model.safetensors'];
+const mangaName = (target) => target.replace(/\//g, '-');
+const vlName = (target) => `vl-${target}`;
+const MANGA_BUFS = Object.fromEntries([
+  ...MANGA_LOCAL_TARGETS.map((t) => [mangaName(t), Buffer.from(`MANGA-${t}`)]),
+  ...MANGA_OCR_VL_TARGETS.map((t) => [vlName(t), Buffer.from(`VL-${t}-CONTENT`)]),
+]);
 
 const FILES = {
   // 官方 Python 的 NuGet 套件（假 zip）：tools/ 底下才是 Python，根目錄還有 NuGet 自己的檔
@@ -109,6 +127,14 @@ function fullManifest() {
       },
       'plamo-2b': { ...common('q4'), minVramMb: 4000, files: [fileEntry('huggingface.co', '/p/2b.gguf', FILES.plamo2b, 'plamo-2b.gguf')] },
       'plamo-8b': { ...common('q4'), minVramMb: 16000, files: [fileEntry('huggingface.co', '/p/8b.gguf', FILES.plamo8b, 'plamo-8b.gguf')] },
+      'manga-local': {
+        ...common('torch-2.11.0+cu128'), downloadSize: 700, requirements: 'requirements-manga.txt',
+        files: MANGA_LOCAL_TARGETS.map((t) => fileEntry('huggingface.co', `/manga/r1/${t}`, MANGA_BUFS[mangaName(t)], mangaName(t), { target: t })),
+      },
+      'manga-ocr-vl': {
+        ...common('1.5'),
+        files: MANGA_OCR_VL_TARGETS.map((t) => fileEntry('huggingface.co', `/vl/r1/${t}`, MANGA_BUFS[vlName(t)], vlName(t), { target: t })),
+      },
     },
   };
 }
@@ -119,6 +145,7 @@ function serveManifest(fake, manifest) {
     'python.3.13.1.nupkg': FILES.pythonNupkg, 'model.bin': FILES.modelBin, 'config.json': FILES.modelConfig,
     'preprocessor_config.json': FILES.modelPreprocessor, 'tokenizer.json': FILES.modelTokenizer, 'vocabulary.json': FILES.modelVocabulary,
     'llama-bin.zip': FILES.llamaZip, 'cudart.zip': FILES.cudartZip, 'plamo-2b.gguf': FILES.plamo2b, 'plamo-8b.gguf': FILES.plamo8b,
+    ...MANGA_BUFS,
   };
   for (const e of Object.values(manifest.components)) {
     for (const f of e.files || []) {
@@ -173,6 +200,6 @@ function makeVenv(root, packages = {}) {
 const readSite = (root) => JSON.parse(fs.readFileSync(path.join(root, 'whisper-venv', 'fake-site.json'), 'utf8'));
 
 module.exports = {
-  FAKE_TOOL, HASH, FILES, REQS, sha, startFakeHttps, fakeSpawn, toolLog, fullManifest, serveManifest, fileEntry,
+  FAKE_TOOL, HASH, FILES, REQS, MANGA_BUFS, MANGA_LOCAL_TARGETS, MANGA_OCR_VL_TARGETS, mangaName, vlName, sha, startFakeHttps, fakeSpawn, toolLog, fullManifest, serveManifest, fileEntry,
   makeRoot, quietLog, componentOptions, makeVenv, readSite,
 };

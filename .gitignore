@@ -24,5 +24,9 @@ yakuru/cache/
 # Yakuru 打包工具的輸出（tools/make-release.js 預設輸出到這裡）
 /dist/
 
+# Python 的位元組碼快取（測試或開發時沒帶 -B 跑出來的）
+__pycache__/
+*.pyc
+
 # 開發用工具（根目錄 package.json 的 ESLint）
 node_modules/

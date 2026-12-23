@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 
 const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
+const { killTreeFor, CLEAN_SHUTDOWN, createPidWatch, pidExists } = require('../test-fixtures/process-check');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 
@@ -32,14 +33,10 @@ async function until(cond, label, timeoutMs = 8000) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function isPidAlive(pid) {
-  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
-}
-
 let holdSeq = 0;
 const holdPath = () => path.join(root, `hold-${process.pid}-${Date.now()}-${(holdSeq += 1)}`);
 
-async function startServer(t, { env = {}, settings = {}, maxPending, ticketLimits, submitGraceMs, ticketMode = true } = {}) {
+async function startServer(t, { env = {}, killTree = killTreeFor(env), shutdownWaitMs, settings = {}, maxPending, ticketLimits, submitGraceMs, ticketMode = true } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'srv-'));
   const configPath = path.join(dir, 'config.json');
   const token = crypto.randomBytes(32).toString('hex');
@@ -54,7 +51,7 @@ async function startServer(t, { env = {}, settings = {}, maxPending, ticketLimit
   const log = { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) };
   const srv = await createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: path.join(dir, 'settings.html'), userscriptPath: scriptPath,
-    port: 0, log, maxPending, ticketLimits, submitGraceMs, claudeCwd: path.join(dir, 'cwd'),
+    port: 0, log, maxPending, ticketLimits, submitGraceMs, claudeCwd: path.join(dir, 'cwd'), killTree, shutdownWaitMs,
     childEnv: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: 'fake-1.0.0', ...env },
   });
   t.after(() => srv.close());
@@ -497,7 +494,7 @@ test('號碼牌的錯誤（逾時）→ 取件回 error，httpStatus／code 與�
 
 test('關機（同步）：排隊滿 503 QUEUE_FULL；close() → 排隊與執行中的網頁請求都拿到 503 SHUTTING_DOWN，子程序清掉', async (t) => {
   const hold = holdPath();
-  const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold }, settings: { concurrency: 1 }, maxPending: 1 });
+  const s = await startServer(t, { ...CLEAN_SHUTDOWN, env: { FAKE_CLAUDE_HOLD_FILE: hold }, settings: { concurrency: 1 }, maxPending: 1 });
   const running = s.raw({ method: 'POST', path: '/translate/webpage', headers: s.auth(), body: para() });
   await until(() => s.launches().length === 1, '第一筆開始執行');
   const queued = s.raw({ method: 'POST', path: '/translate/webpage', headers: s.auth(), body: para() });
@@ -506,21 +503,22 @@ test('關機（同步）：排隊滿 503 QUEUE_FULL；close() → 排隊與執�
   assert.equal(full.status, 503);
   assert.equal(full.json.error.code, 'QUEUE_FULL');
 
-  const childPid = s.launches()[0].pid;
-  assert.equal(isPidAlive(childPid), true);
+  const procs = createPidWatch();
+  const [{ pid: childPid }] = procs.addRows(s.launches());
+  assert.equal(pidExists(childPid), true);
   await s.srv.close();
   const [q, r] = await Promise.all([queued.done, running.done]);
   assert.equal(q.status, 503);
   assert.equal(q.json.error.code, 'SHUTTING_DOWN');
   assert.equal(r.status, 503);
   assert.equal(r.json.error.code, 'SHUTTING_DOWN');
-  await until(() => !isPidAlive(childPid), '執行中的子程序已清掉');
+  await procs.waitGone(childPid, 8000, '執行中的子程序已清掉');
   assert.equal(s.srv.children.size, 0);
 });
 
 test('關機（號碼牌）：等待中的網頁取件會回應、不留懸掛；關機中送來的網頁交件／取件／同步回 503 SHUTTING_DOWN', async (t) => {
   const hold = holdPath();
-  const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold } });
+  const s = await startServer(t, { ...CLEAN_SHUTDOWN, env: { FAKE_CLAUDE_HOLD_FILE: hold } });
   const id = ticketOf(await s.submit(para()));
   await until(() => s.launches().length === 1, '執行中');
   const waiting = s.poll({ tickets: [id], waitMs: 3000 });
@@ -577,9 +575,10 @@ test('預熱池：啟動自檢之後另驗一次 stream-json 輸入模式 → �
   assert.equal(json[1].pid, idle[0], '第二批用的是池子裡最早開好的行程');
   await until(() => s.srv.children.size === 0, '閒置的預熱行程不算進行中的子程序');
   assert.equal(s.srv.warmPool.idleCount(), 4);
-  const pids = s.srv.warmPool.idlePids();
+  const procs = createPidWatch();
+  const pids = s.srv.warmPool.idlePids().map((pid) => procs.add(pid, Date.now()));
   await s.srv.close();
-  for (const pid of pids) await until(() => !isPidAlive(pid), `閒置的 ${pid} 已結束`);
+  for (const pid of pids) await procs.waitGone(pid, 8000, `閒置的 ${pid} 已結束`);
 });
 
 test('預熱池：stream-json 輸入模式的自檢不通過 → 池子維持關閉（log 警告），網頁翻譯照舊用文字輸入、每批啟動新行程', async (t) => {

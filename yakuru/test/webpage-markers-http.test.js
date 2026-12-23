@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 
 const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
+const { fastKill } = require('../test-fixtures/process-check');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const M = (n, s) => `⟦${n}⟧${s}⟦/${n}⟧`;
@@ -44,7 +45,7 @@ async function startServer(t, ticketMode) {
   const logFile = path.join(dir, 'fake.log');
   const srv = await createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: path.join(dir, 'settings.html'), userscriptPath: scriptPath,
-    port: 0, log: { info: () => {}, warn: () => {} }, claudeCwd: path.join(dir, 'cwd'),
+    port: 0, log: { info: () => {}, warn: () => {} }, claudeCwd: path.join(dir, 'cwd'), killTree: fastKill,
     childEnv: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: 'fake-1.0.0' },
   });
   t.after(() => srv.close());

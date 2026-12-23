@@ -8,6 +8,7 @@ const path = require('node:path');
 const { createLiveTranslator, validateLiveOutput, buildLivePrompt } = require('../live-claude');
 const { defaultConfig, deepMerge } = require('../config');
 const claude = require('../claude');
+const { patientKillTree, createPidWatch } = require('../test-fixtures/process-check');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 let root;
@@ -30,9 +31,6 @@ async function fastKill(child) {
     await Promise.race([closed, sleep(3000)]);
   }
   return { clean: true };
-}
-function pidAlive(pid) {
-  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
 function setup(t, { env = {}, limits = {}, cfgPatch = {}, killTree = fastKill, billing, onNotLoggedIn } = {}) {
@@ -253,12 +251,13 @@ test('輪換（閒置）：閒置超過 idleMs 收掉行程；下一句重開並
 
 test('單句逾時：TIMEOUT、殺樹（含孫行程）、作廢行程的晚到輸出不理；下一句自動重開', async (t) => {
   const pidFile = path.join(root, `pid-${process.pid}-${Date.now()}`);
-  const s = setup(t, { env: { FAKE_CLAUDE_PIDFILE: pidFile }, limits: { maxSentenceMs: 2500 }, killTree: claude.killTree });
+  const s = setup(t, { env: { FAKE_CLAUDE_PIDFILE: pidFile }, limits: { maxSentenceMs: 2500 }, killTree: patientKillTree });
   await s.say('warm');
   assert.equal(await codeOf(s.say('QZHANG')), 'TIMEOUT');
-  await until(() => fs.existsSync(pidFile), 'pidfile');
-  const [, grand] = fs.readFileSync(pidFile, 'utf8').trim().split('\n').map(Number);
-  await until(() => !pidAlive(grand), '孫行程被清掉', 15000);
+  await until(() => fs.existsSync(pidFile) && fs.statSync(pidFile).size > 0, 'pidfile');
+  const procs = createPidWatch();
+  const [, grand] = procs.addPidFile(pidFile);
+  await procs.waitGone(grand, 15000, '孫行程被清掉');
   assert.equal((await s.say('next')).dst, '譯:next');
   assert.equal(s.launches().length, 2);
 });

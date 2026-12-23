@@ -47,6 +47,17 @@
 //   speech.exe 與 speech.dll（其他結構 → COMPONENT_BAD_ARCHIVE），只把這兩個檔搬進 haas\speech\（.h、.lib 等不要）；
 //   GGUF 換上 haas\models\Haas-616M-ja-v1.0-Q8_0.gguf。自檢＝speech.exe --version 的輸出以「speech.cpp <清單版本>」開頭＋模型檔大小相符。
 //   兩個目標各自走既有的暫存→換上→提交／還原；資源 haas（伺服器自己開的 speech serve 由 haas-host.js 管，工作前停掉）。
+// - 漫畫本機翻譯（plans/yakuru-manga-local.md 第 6 節）：
+//   manga-local（kind pip＋模型資料夾）：鎖定檔 requirements-manga.txt（CUDA 版 torch／torchvision 從 pipExtraIndex 的 PyTorch 索引下載，
+//   其餘從 PyPI；pip install 一樣只用下載好的 wheels）＋找字、讀字、擦字的模型檔放 models\manga-local\{detector,manga-ocr,lama}\。
+//   擦字的網路程式在 repo 裡（render/mangalocal/lama_net.py），只下載權重。以前的清單多一個 lama\big-lama.pt：那時裝的仍算「已安裝」、
+//   照常能用（引擎不比對清單版本），多的檔留到移除時跟著整個資料夾刪掉。
+//   manga-ocr-vl（kind models：只有模型檔，放 models\manga-ocr-vl\；依賴 manga-local）。兩者的模型資料夾都照 Whisper 的做法：
+//   引擎寫 installed.json（{model, files}）當認領記號，Python 環境重建時紀錄作廢、資料夾憑記號認回（可以重裝，不會卡在 TARGET_EXISTS）；
+//   受管模型資料夾的位置、必要檔與「完整」的判斷在 component-paths.js 的 MANAGED_MODELS，和 worker 共用。
+//   沒有 NVIDIA 顯示卡：manga-local 只提示（gpuHint，CPU 很慢但能跑）、manga-ocr-vl 擋（gpu）。
+//   自檢：狀態查詢只做輕量的 find_spec（不載入 torch）；安裝時另跑一次真的 import torch, torchvision, transformers 的 heavySelftest
+//  （期限 heavySelftestMs，版本要等於鎖定檔裡的 torch，記下 torch.cuda.is_available()；離線、不用 Hub kernels）。
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -65,11 +76,12 @@ const {
 const { resolvePythonPath, managedModelDirFor } = require('./live-whisper');
 // 根目錄與受管 Whisper 模型資料夾的規則：和 live-whisper.js（--model-dir）共用同一份
 const {
-  WHISPER_MODEL, WHISPER_MODEL_FILES, NAME_RE, relPathOk, defaultRoot, whisperModelDir, whisperModelComplete,
+  WHISPER_MODEL, WHISPER_MODEL_FILES, NAME_RE, relPathOk, defaultRoot,
   HAAS_SPEECH_FILES, haasSpeechDir, haasModelFile,
+  MANAGED_MODELS, modelDirComplete, modelDirMarked,
 } = require('./component-paths');
 
-const COMPONENT_IDS = Object.freeze(['python-env', 'image-render', 'asr', 'llama-server', 'plamo-2b', 'plamo-8b', 'plamo-31b', 'haas-ja']);
+const COMPONENT_IDS = Object.freeze(['python-env', 'image-render', 'asr', 'llama-server', 'plamo-2b', 'plamo-8b', 'plamo-31b', 'haas-ja', 'manga-local', 'manga-ocr-vl']);
 const RESOURCES = Object.freeze(['venv', 'whisper-model', 'plamo', 'haas']);
 const HF_REPO_DIR = 'models--mobiuslabsgmbh--faster-whisper-large-v3-turbo';
 const MAINTENANCE_MESSAGE = '正在安裝或移除元件，請稍後再試';
@@ -89,7 +101,9 @@ const VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$/;
 const REQ_FILE_RE = /^requirements-[a-z0-9-]{1,40}\.txt$/;
 
 // 元件的固定定義（不在清單裡：清單只給網址、版本、大小、雜湊、授權頁）
-//   kind：python（官方 NuGet 套件解壓＋venv）｜pip（鎖定檔）｜zip（解壓成資料夾）｜file（單一檔）｜haas（speech.cpp 的 zip 取兩個檔＋一個 GGUF）
+//   kind：python（官方 NuGet 套件解壓＋venv）｜pip（鎖定檔）｜zip（解壓成資料夾）｜file（單一檔）｜haas（speech.cpp 的 zip 取兩個檔＋一個 GGUF）｜
+//         models（多個模型檔放進這個元件自己的模型資料夾，可含子資料夾）
+//   model（pip 元件另外放模型資料夾）與 kind models 的資料夾、認領記號、必要的檔在 component-paths.js 的 MANAGED_MODELS
 //   resources：工作期間鎖住的資源；features：用到它的功能；gpu：沒有 NVIDIA 顯示卡就 blocked；gpuHint：只提示
 //   imports：自檢跑的 Python（涵蓋功能真的會用到的匯入：語音辨識的 worker 載入 faster_whisper，它的 VAD 要 onnxruntime、推論要 ctranslate2）
 const DEFS = Object.freeze({
@@ -107,8 +121,29 @@ const DEFS = Object.freeze({
   // Haas-ja：speech.cpp 用 Vulkan（不限 NVIDIA），沒有 NVIDIA 只提示、不擋。直播字幕本身另外要 python-env＋asr（切句的套件），
   // 這裡不設依賴（設定頁另外提醒）
   'haas-ja': { kind: 'haas', deps: [], resources: ['haas'], features: ['live'], gpuHint: true },
+  // 漫畫本機翻譯（plans/yakuru-manga-local.md 第 6 節）：torch（CUDA 12.8 版，沒有 NVIDIA 顯示卡也裝同一版、用 CPU 跑，所以只提示）、
+  // transformers＋模型資料夾 models\manga-local\。用到它的只有漫畫 worker（venv 的使用者），資源只鎖 venv。
+  //   imports：狀態查詢用的輕量檢查（find_spec 只找套件、不真的 import torch：設定頁每次讀環境頁都會跑）；
+  //   heavyImports：安裝 selftest 才跑的真匯入，印 torch 版本與 CUDA 可不可用（期限另用 heavySelftestMs）；
+  //   pipExtraIndex：torch／torchvision 的 CUDA 版不在 PyPI，pip download 另帶這個索引（雜湊照樣釘在鎖定檔；tools/gen-pylock.js 同一個網址）
+  'manga-local': {
+    kind: 'pip', deps: ['python-env', 'image-render'], resources: ['venv'], features: ['image'], model: true, gpuHint: true,
+    imports: "import importlib.util as u, sys; sys.exit(0 if all(u.find_spec(m) for m in ('torch', 'torchvision', 'transformers', 'safetensors', 'tokenizers', 'huggingface_hub')) else 1)",
+    heavyImports: 'import torch, torchvision, transformers; print(torch.__version__, torch.cuda.is_available())',
+    pipExtraIndex: 'https://download.pytorch.org/whl/cu128',
+  },
+  // 漫畫讀字加強（PaddleOCR-VL 1.5）：只有模型檔（kind models：多個檔放進一個資料夾，可含子資料夾），套件用 manga-local 裝的。
+  // 要 NVIDIA 顯示卡（沒有就擋）；worker 也是 venv 的使用者，資源同樣只鎖 venv
+  'manga-ocr-vl': { kind: 'models', deps: ['manga-local'], resources: ['venv'], features: ['image'], gpu: true },
 });
-const DEPENDENTS = Object.freeze({ 'python-env': ['image-render', 'asr'], 'llama-server': ['plamo-2b', 'plamo-8b', 'plamo-31b'] });
+// 依賴它的元件：還有這些元件的紀錄時不能移除它；python-env 的 venv 重建時，這裡列的 pip 元件紀錄作廢（套件跟著舊 venv 沒了），
+// 往下遞迴到相依的相依（manga-local → manga-ocr-vl）
+const DEPENDENTS = Object.freeze({
+  'python-env': ['image-render', 'asr', 'manga-local'],
+  'image-render': ['manga-local'],
+  'manga-local': ['manga-ocr-vl'],
+  'llama-server': ['plamo-2b', 'plamo-8b', 'plamo-31b'],
+});
 
 // 只有這幾個階段可以中途取消（下載類）；其他階段的取消延到下一個安全點（暖機另外可以取消：job.warmingUp）
 const CANCELLABLE = new Set(['stopping', 'download', 'pip-download']);
@@ -127,6 +162,8 @@ const DEFAULT_LIMITS = Object.freeze({
   pipInstallMs: 30 * 60 * 1000,
   pipListMs: 2 * 60 * 1000,
   selftestMs: 60000,
+  // 安裝 selftest 的真匯入（漫畫本機翻譯：import torch 冷啟動要十幾到五十秒，剛裝完防毒第一次掃描更慢）
+  heavySelftestMs: 5 * 60 * 1000,
   tarMs: 10 * 60 * 1000,
   gpuMs: 10000,
   recoveryWaitMs: 60000,
@@ -291,16 +328,20 @@ function validateManifest(raw, { readRequirements } = {}) {
       if (def.kind === 'file' && files.length !== 1) err(`${p}.files`, '必須正好一個檔案');
       if (def.kind === 'haas' && !(files.length === 2 && files.filter((f) => /\.zip$/i.test(f.name || '')).length === 1
         && files.filter((f) => /\.gguf$/i.test(f.name || '')).length === 1)) err(`${p}.files`, '必須正好一個 .zip（speech.cpp）和一個 .gguf（模型）');
+      // 有模型資料夾的元件（pip＋model、kind models）：每個檔都要有 target（最終放在資料夾裡的相對路徑），
+      // 而且 worker 載入要的檔一個都不能少（少了就算裝完，自檢與「完整」的判斷也永遠不過）
+      if (def.model || def.kind === 'models') {
+        if (!(files.length >= 1 && files.every((f) => f.target !== undefined))) err(`${p}.files`, '模型檔都要有 target');
+        else {
+          const targets = new Set(files.map((f) => f.target));
+          const missing = MANAGED_MODELS[id].files.filter((n) => !targets.has(n));
+          if (missing.length) err(`${p}.files`, `模型檔缺 ${missing.join('、')}`);
+          if (files.some((f) => f.target === 'installed.json')) err(`${p}.files`, 'installed.json 是引擎自己寫的認領記號，不能當模型檔');
+        }
+      }
       if (def.kind === 'pip') {
         if (e.requirements === undefined) err(`${p}.requirements`, 'pip 元件必須有鎖定檔');
         if (e.downloadSize === undefined) err(`${p}.downloadSize`, 'pip 元件必須寫下載大小');
-        if (def.model && !(files.length >= 1 && files.every((f) => f.target !== undefined))) err(`${p}.files`, '模型檔都要有 target');
-        // worker 載入資料夾要的檔一個都不能少（少了就算裝完，自檢與 --model-dir 的「完整」判斷也永遠不過）
-        else if (def.model) {
-          const targets = new Set(files.map((f) => f.target));
-          const missing = WHISPER_MODEL_FILES.filter((n) => !targets.has(n));
-          if (missing.length) err(`${p}.files`, `模型檔缺 ${missing.join('、')}`);
-        }
         if (!def.model && files.length) err(`${p}.files`, '這個元件沒有額外檔案');
         if (typeof e.requirements === 'string' && REQ_FILE_RE.test(e.requirements)) {
           let text = null;
@@ -310,7 +351,7 @@ function validateManifest(raw, { readRequirements } = {}) {
           else requirements[id] = r.packages;
         }
       }
-      if (def.kind !== 'pip' && def.kind !== 'python' && files.some((f) => f.target !== undefined)) err(`${p}.files`, '這個元件的檔案不用 target');
+      if (def.kind !== 'pip' && def.kind !== 'python' && def.kind !== 'models' && files.some((f) => f.target !== undefined)) err(`${p}.files`, '這個元件的檔案不用 target');
     }
     out[id] = {
       available: e.available === true,
@@ -518,7 +559,9 @@ function createComponents(opts = {}) {
     pythonExe: win ? path.join(rootDir, 'python', 'python.exe') : path.join(rootDir, 'python', 'bin', 'python3'),
     venv: path.join(rootDir, 'whisper-venv'),
     venvPython: win ? path.join(rootDir, 'whisper-venv', 'Scripts', 'python.exe') : path.join(rootDir, 'whisper-venv', 'bin', 'python'),
-    modelDir: whisperModelDir(rootDir),
+    modelDir: MANAGED_MODELS.asr.dir(rootDir),
+    // 有受管模型資料夾的元件 → 資料夾（asr＝上面的 modelDir）
+    modelDirs: Object.fromEntries(Object.entries(MANAGED_MODELS).map(([id, s]) => [id, s.dir(rootDir)])),
     llamaDir: path.join(rootDir, 'plamo', 'llama'),
     llamaExe: path.join(rootDir, 'plamo', 'llama', win ? 'llama-server.exe' : 'llama-server'),
     plamoFile: (size) => path.join(rootDir, 'plamo', 'models', PLAMO_MODEL_FILES[size]),
@@ -700,6 +743,7 @@ function createComponents(opts = {}) {
   function recordChild(c) { if (J) { J.child = c; persist(); } }
 
   // ---- 自檢 ----
+  // 自檢跑的東西屬於哪個資源（被鎖時不跑）：llama-server → plamo、haas-ja → haas、其他（venv 的 Python；manga-local 也是）→ venv
   function resourceOf(key) { return key === 'llama-server' ? 'plamo' : key === 'haas-ja' ? 'haas' : 'venv'; }
   // speech.cpp 自檢的版本：有紀錄用紀錄的版本，沒有用清單的
   function haasVersion() {
@@ -720,6 +764,21 @@ function createComponents(opts = {}) {
     if (!isFile(P.venvPython)) return false;
     const code = key === 'python-env' ? 'import sys' : DEFS[key].imports;
     return ok(await runTool(P.venvPython, ['-I', '-c', code], { timeoutMs: L.selftestMs }));
+  }
+  // 安裝 selftest 的真匯入（DEFS.heavyImports；漫畫本機翻譯）：最後一行是「torch 版本 CUDA 可不可用」，版本要和鎖定檔釘的相同。
+  // 不連網（HF_HUB_OFFLINE）、期限另計（heavySelftestMs）。log 只記 CUDA 可不可用（True／False）
+  async function runHeavySelftest(key) {
+    if (!isFile(P.venvPython)) return false;
+    const r = await runTool(P.venvPython, ['-I', '-c', DEFS[key].heavyImports], {
+      timeoutMs: L.heavySelftestMs, env: { HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1', USE_HUB_KERNELS: 'NO' }, onChild: recordChild,
+    });
+    if (!ok(r)) { info(`id=${key} event=heavy-selftest ok=false ${r.kind === 'exit' ? `exit=${r.code}` : r.kind}`); return false; }
+    const last = r.stdout.trim().split(/\r?\n/).pop() || '';
+    const m = /^(\S+) (True|False)$/.exec(last.trim());
+    const want = (requirements[key] || []).find((p) => p.name === 'torch');
+    const good = Boolean(m && want && sameVersion(m[1], want.version));
+    info(`id=${key} event=heavy-selftest ok=${good} cuda=${m ? m[2] : 'unknown'}`);
+    return good;
   }
   // 快取：同一輪 describe 的並行呼叫共用；資源被鎖（工作進行中）時不跑，用舊的快取（沒有就 null）
   function selftest(key) {
@@ -746,15 +805,11 @@ function createComponents(opts = {}) {
     } catch { return false; }
   }
 
-  // 受管的 Whisper 模型資料夾完整（component-paths.js；live-whisper.js 決定帶不帶 --model-dir 用的是同一個判斷）
-  const modelComplete = () => whisperModelComplete(P.modelDir);
-  // 受管模型資料夾裡有引擎自己寫的 installed.json（＝這裡放的，不是使用者的）
-  function modelMarked() {
-    try {
-      const v = JSON.parse(fs.readFileSync(path.join(P.modelDir, 'installed.json'), 'utf8'));
-      return isPlainObject(v) && v.model === WHISPER_MODEL;
-    } catch { return false; }
-  }
+  // 受管模型資料夾完整（component-paths.js；Whisper 的和 live-whisper.js 決定帶不帶 --model-dir 用的是同一個判斷，
+  // 漫畫的和 manga-local-host.js 判斷能不能用的是同一個）。id＝有模型資料夾的元件（預設 asr）
+  const modelComplete = (id = 'asr') => modelDirComplete(P.modelDirs[id], MANAGED_MODELS[id].marker, MANAGED_MODELS[id].files);
+  // 受管模型資料夾裡有引擎自己寫的 installed.json、認領記號是這個元件的（＝這裡放的，不是使用者的）
+  const modelMarked = (id = 'asr') => modelDirMarked(P.modelDirs[id], MANAGED_MODELS[id].marker);
   // HF 快取裡的模型（手動裝的現況：external）
   function hfModelPresent() {
     let hub = hfHubDir;
@@ -799,10 +854,14 @@ function createComponents(opts = {}) {
       haasDirUsed: nonEmptyDir(P.haasDir),
       managedModel: modelComplete(),
       hfModel: hfModelPresent(),
+      // 其他受管模型資料夾（漫畫）：完整、非空但不是這裡放的（沒有紀錄時 → TARGET_EXISTS）
+      models: Object.fromEntries(Object.keys(MANAGED_MODELS).filter((id) => id !== 'asr').map((id) => [id, {
+        complete: modelComplete(id), foreign: nonEmptyDir(P.modelDirs[id]) && !modelMarked(id),
+      }])),
       self: {},
     };
     const tasks = [];
-    if (f.venv) for (const k of ['python-env', 'image-render', 'asr']) tasks.push(selftest(k).then((v) => { f.self[k] = v; }));
+    if (f.venv) for (const k of ['python-env', 'image-render', 'asr', 'manga-local']) tasks.push(selftest(k).then((v) => { f.self[k] = v; }));
     if (f.llama && state.components['llama-server']) tasks.push(selftest('llama-server').then((v) => { f.self['llama-server'] = v; }));
     if (f.haasSpeech && state.components['haas-ja']) tasks.push(selftest('haas-ja').then((v) => { f.self['haas-ja'] = v; }));
     const gpuP = gpuInfo();
@@ -834,13 +893,26 @@ function createComponents(opts = {}) {
         const envP = presenceOf('python-env', f, memo);
         // 自檢結果不明（工作進行中、資源被鎖）：有紀錄就當作還在，沒紀錄當作沒有
         const pkgs = f.self[id] === true || (f.self[id] === null && Boolean(rec));
-        const model = DEFS[id].model ? { managed: f.managedModel, any: f.managedModel || f.hfModel } : null;
+        // Whisper 另認 HF 快取裡手動下載的模型（external）；漫畫的模型只認受管資料夾
+        let model = null;
+        if (DEFS[id].model) {
+          model = id === 'asr' ? { managed: f.managedModel, any: f.managedModel || f.hfModel, foreign: f.modelDirForeign }
+            : { managed: f.models[id].complete, any: f.models[id].complete, foreign: f.models[id].foreign };
+        }
         if (envP === 'external') p = pkgs && (!model || model.any) ? 'external' : 'external-env';
         else if (envP === 'installed') {
           if (rec) p = pkgs && (!model || model.managed) ? 'installed' : 'damaged';
           else p = pkgs && (!model || model.any) ? 'external' : 'missing';
         } else p = rec ? 'damaged' : 'missing';
-        if (p === 'missing' && model && f.modelDirForeign) p = 'occupied';
+        if (p === 'missing' && model && model.foreign) p = 'occupied';
+        break;
+      }
+      case 'models': {
+        // 只有模型檔（manga-ocr-vl）：有紀錄 → 資料夾完整＝installed、不完整＝damaged；沒有紀錄 → 資料夾被別人占了＝occupied，
+        // 否則 missing（引擎自己放的、認領記號相符的資料夾＝上次裝的，可以重裝蓋掉，不當成 external 或 occupied）
+        const m = f.models[id];
+        if (rec) p = m.complete ? 'installed' : 'damaged';
+        else p = m.foreign ? 'occupied' : 'missing';
         break;
       }
       case 'zip':
@@ -1369,6 +1441,9 @@ function createComponents(opts = {}) {
   function foreignTarget(id, a) {
     if (state.components[id]) return false;
     if (a === P.modelDir) return nonEmptyDir(a) && !modelMarked();
+    // 漫畫的模型資料夾：只認自己的認領記號（manga-local 的資料夾裡放著 manga-ocr-vl 的記號也算別人的）
+    const mid = Object.keys(P.modelDirs).find((k) => k !== 'asr' && P.modelDirs[k] === a);
+    if (mid) return nonEmptyDir(a) && !modelMarked(mid);
     if (a === P.llamaDir || a === P.venv || a === P.haasDir) return nonEmptyDir(a);
     return exists(a); // python、PLaMo 模型檔
   }
@@ -1423,8 +1498,9 @@ function createComponents(opts = {}) {
     if (def.kind === 'python') await installPython(m, files);
     else if (def.kind === 'pip') {
       await pipInstall(id, m);
-      if (def.model) { checkpoint(); await placeModel(m, files); }
-    } else if (def.kind === 'zip') await extractZips(m, files);
+      if (def.model) { checkpoint(); await placeModel(id, m, files); }
+    } else if (def.kind === 'models') await placeModel(id, m, files);
+    else if (def.kind === 'zip') await extractZips(m, files);
     else if (def.kind === 'haas') await installHaas(m, files);
     else await placeFile(id, files[m.files[0].name]);
     checkpoint();
@@ -1456,9 +1532,11 @@ function createComponents(opts = {}) {
     rm(tmp);
     fs.mkdirSync(tmp, { recursive: true });
     const req = path.join(requirementsDir, m.requirements);
+    // 不在 PyPI 的 wheel（漫畫的 CUDA 版 torch）：另加一個寫死在 DEFS 的索引；每個套件的雜湊照樣由鎖定檔釘住（--require-hashes）
+    const extraIndex = DEFS[id].pipExtraIndex ? ['--extra-index-url', DEFS[id].pipExtraIndex] : [];
     let r;
     try {
-      r = await runTool(P.venvPython, pipArgs(['download', '--no-cache-dir', '--require-hashes', '--only-binary=:all:', '--no-deps', '-r', req, '-d', wheels]), {
+      r = await runTool(P.venvPython, pipArgs(['download', '--no-cache-dir', '--require-hashes', '--only-binary=:all:', '--no-deps', ...extraIndex, '-r', req, '-d', wheels]), {
         idleMs: L.pipDownloadIdleMs, probe: () => dirSize(wheels) + dirSize(tmp), env: { TEMP: tmp, TMP: tmp, TMPDIR: tmp },
         signal: job.ctl.signal, onChild: recordChild,
       });
@@ -1517,8 +1595,11 @@ function createComponents(opts = {}) {
     if (!ok(r) || !isFile(P.venvPython)) throw toolError(r.kind === 'exit' && r.code === 0 ? { kind: 'exit', code: 'no-venv' } : r, 'COMPONENT_VENV_FAILED');
   }
 
-  async function placeModel(m, files) {
-    const t = addTarget(P.modelDir, 'dir');
+  // 模型檔放進這個元件自己的模型資料夾（asr：models\whisper\large-v3-turbo；漫畫：models\manga-local、models\manga-ocr-vl）：
+  // 先全部搬進暫存資料夾（target 可含子資料夾）、寫認領記號 installed.json（{ model: 記號, files: [{ path, size }] }），再整個換上
+  async function placeModel(id, m, files) {
+    const spec = MANAGED_MODELS[id];
+    const t = addTarget(P.modelDirs[id], 'dir');
     t.placed = m.files.map((f) => ({ name: f.name, sub: f.target }));
     persist();
     await setPhase('place');
@@ -1532,7 +1613,7 @@ function createComponents(opts = {}) {
       fs.renameSync(files[f.name], dest);
       list.push({ path: f.target, size: f.size });
     }
-    fs.writeFileSync(path.join(nw, 'installed.json'), JSON.stringify({ model: WHISPER_MODEL, files: list }, null, 2));
+    fs.writeFileSync(path.join(nw, 'installed.json'), JSON.stringify({ model: spec.marker, files: list }, null, 2));
     await setPhase('swap');
     swapIn(t);
   }
@@ -1626,6 +1707,9 @@ function createComponents(opts = {}) {
         && managedModelDirFor({ live: { asrEngine: 'whisper', whisperModel: WHISPER_MODEL } }, rootDir) === P.modelDir;
       case 'llama-server': return runSelftest('llama-server');
       case 'haas-ja': return (await runSelftest('haas-ja')) && fileSize(P.haasModel) === m.files.find((f) => /\.gguf$/i.test(f.name)).size;
+      // 漫畫：模型資料夾完整（和 worker 判斷能不能用的是同一個函式）＋真的 import torch／torchvision／transformers（狀態查詢只做輕量檢查）
+      case 'manga-local': return modelComplete('manga-local') && (await runSelftest('manga-local')) && runHeavySelftest('manga-local');
+      case 'manga-ocr-vl': return modelComplete('manga-ocr-vl');
       default: return fileSize(P.plamoFile(DEFS[id].size)) === m.files[0].size;
     }
   }
@@ -1758,9 +1842,14 @@ function createComponents(opts = {}) {
 
   function commitInstall(id, record, j) {
     state.components[id] = record;
-    // 新建的 venv 是空的：舊的套件紀錄（venv 被刪掉後留下的）作廢
+    // 新建的 venv 是空的：舊的套件紀錄（venv 被刪掉後留下的）作廢，連同相依的相依（manga-local → manga-ocr-vl：
+    // 它只有模型檔，但依賴的元件沒了；資料夾有自己的認領記號，之後可以重裝）
     if (id === 'python-env' && j && j.python && j.python.venvCreated) {
-      for (const k of DEPENDENTS['python-env']) delete state.components[k];
+      const stale = [...DEPENDENTS['python-env']];
+      for (let i = 0; i < stale.length; i++) {
+        for (const d of DEPENDENTS[stale[i]] || []) if (!stale.includes(d)) stale.push(d);
+      }
+      for (const k of stale) delete state.components[k];
     }
     writeState();
   }
@@ -1866,7 +1955,10 @@ function createComponents(opts = {}) {
           const present = new Set((await pipList()).map((p) => p.name));
           await pipUninstall(plan.packages.filter((n) => present.has(n)));
         }
-        if (DEFS[j.id].model) removeTarget(P.modelDir);
+        if (DEFS[j.id].model) removeTarget(P.modelDirs[j.id]);
+        break;
+      case 'models':
+        removeTarget(P.modelDirs[j.id]); // 只刪自己的模型資料夾
         break;
       case 'zip':
         removeTarget(P.llamaDir);
@@ -1953,7 +2045,8 @@ function createComponents(opts = {}) {
       if (n.endsWith('.part') || n.endsWith('-piptmp')) { try { rm(path.join(P.downloads, n)); } catch { /* 下次再清 */ } }
     }
     // 引擎專用名稱的暫存／備份（<目標>.imt-new-／.imt-old-<工作代號>）；使用者自己的 .new／.old 不碰
-    for (const a of [P.pythonDir, P.venv, P.modelDir, P.llamaDir, ...Object.keys(PLAMO_MODEL_FILES).map((s) => P.plamoFile(s)), P.haasDir, P.haasModel]) {
+    for (const a of [P.pythonDir, P.venv, P.modelDir, P.llamaDir, ...Object.keys(PLAMO_MODEL_FILES).map((s) => P.plamoFile(s)), P.haasDir, P.haasModel,
+      ...Object.keys(P.modelDirs).filter((k) => k !== 'asr').map((k) => P.modelDirs[k])]) {
       const base = path.basename(a);
       let names = [];
       try { names = fs.readdirSync(path.dirname(a)); } catch { continue; }

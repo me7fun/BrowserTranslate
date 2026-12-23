@@ -11,6 +11,7 @@ const crypto = require('node:crypto');
 const server = require('../server');
 const { createServer, FEATURE_PATHS, MIN_SCRIPT_VERSION, SCRIPT_VERSION_INTRODUCED, scriptTooOld } = server;
 const { defaultConfig, deepMerge } = require('../config');
+const { fastKill } = require('../test-fixtures/process-check');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 
@@ -34,7 +35,7 @@ async function startServer(t, { minScriptVersion, release, pkg } = {}) {
   const log = { info() {}, warn() {} };
   const srv = await createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: htmlPath, userscriptPath: scriptPath, port: 0, log,
-    claudeCwd: path.join(dir, 'cwd'), childEnv: { FAKE_CLAUDE_LOG: path.join(dir, 'fake.log') },
+    claudeCwd: path.join(dir, 'cwd'), killTree: fastKill, childEnv: { FAKE_CLAUDE_LOG: path.join(dir, 'fake.log') },
     livePlamoAvailability: () => ({ serverPath: '', modelPath: '', serverFound: false, modelFound: false }),
     warmPool: { disabled: true }, releaseJsonPath, packageJsonPath,
     ...(minScriptVersion ? { minScriptVersion } : {}),
@@ -178,7 +179,7 @@ test('程式版本和腳本版本分開：程式版本（release.json／package.
     const st = await s.req({ path: '/api/status', headers: s.auth() });
     assert.equal(st.json.appVersion, c.release || c.pkg, label);
     assert.equal(st.json.userscriptVersion, '0.15.46', label);
-    for (const p of ['/translate/subtitles', '/write']) {
+    for (const p of ['/translate/subtitles', '/translate/chat', '/write']) {
       const low = await featurePost(s, p, s.auth({ 'X-Imt-Script': '0.15.45' }));
       assert.equal(low.status, 426, `${label} ${p}`);
       assert.equal(low.json.error.minVersion, MIN_SCRIPT_VERSION, label);

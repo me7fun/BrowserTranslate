@@ -1,11 +1,12 @@
 ---
 type: Pitfall
 title: Windows 上不要用 taskkill /T 結束行程樹
-description: taskkill /T 只憑父行程編號認後代，編號被重用時會結束無關行程；要用「先結束本體，再以父編號加建立時間核對後代」。
-tags: [windows, process, child-process, node]
+description: taskkill /T 只憑父行程編號認後代，編號被重用時會結束無關行程；要用「先結束本體，再以父編號加建立時間核對後代」。測試判斷行程結束了沒，也不能只看編號。
+tags: [windows, process, child-process, node, testing]
 status: stable
 sources:
   - plans/done/imt-lite-m1.md
+  - plans/done/yakuru-flaky-tests.md
 ---
 
 # Windows 上不要用 taskkill /T 結束行程樹
@@ -18,7 +19,7 @@ sources:
 
 ## 為什麼自動測試測不出來
 
-測試用的假替身是短命、單純的子行程，幾乎遇不到編號重用。要用真的目標程式連跑多次，看 `taskkill` 的結束碼與錯誤輸出，才看得出來；測試全過不能當成安全的依據。
+測試用的假替身是單純的子行程，通常沒有後代，`/T` 認錯後代的情況不會在測試裡出現。要用真的目標程式連跑多次，看 `taskkill` 的結束碼與錯誤輸出，才看得出來；測試全過不能當成安全的依據。
 
 例：對真的 `claude.exe` 連跑 4 次，有 1 次結束碼 128，錯誤輸出顯示它試圖結束樹外的行程。
 
@@ -30,6 +31,17 @@ sources:
 4. 逐一結束挑出來的後代，再確認它們消失。
 
 實作在 `yakuru/claude.js` 的 `killTree` 與 `selectDescendants`。
+
+## 測試怎麼判斷行程結束了
+
+整套測試平行跑時會開很多短命行程，編號很快就給別的程式用。只看「編號還在不在」，會把別人的行程當成測試留下的，造成偶發失敗；收尾時照編號結束，還可能結束別人的行程。
+
+- 自己開的行程：看開它時拿到的物件（Node 是 `exitCode`、`signalCode`），不查編號。
+- 孫行程：登記編號和「最後確認它活著的時間」。之後列出全部行程，那個編號的建立時間比登記的時間晚，就是別的行程。
+- 編號還查得到，不代表原行程還活著。登記之後才列的完整清單裡沒有它，就是已經結束。
+- 讀不到建立時間、列行程失敗、清單不完整，都當成「還活著」，檢查才不會變鬆；要結束行程時相反，分不清就不動。
+
+實作在 `yakuru/test-fixtures/process-check.js` 的 `createPidWatch`。
 
 ## 這個做法的限制
 

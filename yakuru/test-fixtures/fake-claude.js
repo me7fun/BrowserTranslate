@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 
-const MAX_LIFE_MS = Number(process.env.FAKE_CLAUDE_MAX_LIFE_MS || 60000);
+const MAX_LIFE_MS = Number(process.env.FAKE_CLAUDE_MAX_LIFE_MS || 180000);
 const RETRY_MARKER = '【上一次的回覆無法使用】';
 const argv = process.argv.slice(2);
 const env = process.env;
@@ -25,7 +25,7 @@ const KEY_ERRORS = {
 
 function logLaunch(extra) {
   if (!env.FAKE_CLAUDE_LOG) return;
-  fs.appendFileSync(env.FAKE_CLAUDE_LOG, JSON.stringify({ pid: process.pid, argv, ...extra, ...(KEY_SCENARIO ? { apiKey: HAS_KEY } : {}) }) + '\n');
+  fs.appendFileSync(env.FAKE_CLAUDE_LOG, JSON.stringify({ pid: process.pid, aliveAt: Date.now(), argv, ...extra, ...(KEY_SCENARIO ? { apiKey: HAS_KEY } : {}) }) + '\n');
 }
 
 function keyError() {

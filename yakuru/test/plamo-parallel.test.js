@@ -79,6 +79,7 @@ async function setup(t, { np, env = {}, limits = {} } = {}) {
   };
 }
 const overlap = (a, b) => a.startedAt < b.endedAt && b.startedAt < a.endedAt;
+const peakAtStarts = (rows) => Math.max(...rows.map((r) => rows.filter((o) => o.startedAt <= r.startedAt && r.startedAt < o.endedAt).length));
 
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
@@ -221,7 +222,7 @@ test('直播會話開著（3 格）：直播以外最多 2 格；1 格時不留�
   await Promise.all(jobs);
   const web = s.done().filter((r) => r.text.startsWith('QZSLOW網'));
   for (const r of web) assert.ok(r.active <= 2 || s.row('直播').endedAt > r.startedAt, `網頁同時不超過 2（${r.text} active=${r.active}）`);
-  assert.equal(Math.max(...web.map((r) => web.filter((o) => overlap(o, r)).length)), 2, '任一時刻最多 2 筆網頁在算');
+  assert.equal(peakAtStarts(web), 2, '任一時刻最多 2 筆網頁在算');
   lanes.forEach((l) => l.close());
 
   const one = await setup(t, { env: { FAKE_LLAMA_SLOW_MS: '150' } });

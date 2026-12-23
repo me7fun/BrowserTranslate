@@ -7,6 +7,7 @@ const path = require('node:path');
 
 const ir = require('../image-render');
 const { parseImageHeader } = require('../image-fetch');
+const { createPidWatch } = require('../test-fixtures/process-check');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-render.js');
 const FIX = (n) => fs.readFileSync(path.join(__dirname, 'fixtures', n));
@@ -18,7 +19,7 @@ let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-render-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const procs = createPidWatch();
 async function until(cond, label, ms = 8000) {
   const end = Date.now() + ms;
   while (!cond()) {
@@ -145,8 +146,8 @@ test('逾時 → IMAGE_RENDER_FAILED（reason=timeout），子行程被結束', 
   const { r } = fake({ FAKE_RENDER_MODE: 'hang', FAKE_RENDER_PIDFILE: pidFile }, { timeoutMs: 800 });
   const err = await rejectsCode(r.render(req()), 'IMAGE_RENDER_FAILED');
   assert.equal(err.reason, 'timeout');
-  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
-  await until(() => !alive(pid), '子行程結束');
+  const [pid] = procs.addPidFile(pidFile);
+  await procs.waitGone(pid, 8000, '子行程結束');
   assert.equal(ir.RENDER_TIMEOUT_MS, 20000);
 });
 
@@ -157,8 +158,8 @@ test('輸出超過上限（串流計數）→ 立即結束子行程、IMAGE_REND
   const err = await rejectsCode(r.render(req()), 'IMAGE_RENDER_FAILED');
   assert.equal(err.reason, 'overflow');
   assert.ok(Date.now() - t0 < 10000);
-  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
-  await until(() => !alive(pid), '子行程結束');
+  const [pid] = procs.addPidFile(pidFile);
+  await procs.waitGone(pid, 8000, '子行程結束');
   assert.equal(ir.MAX_STDOUT_BYTES, 16 * 1024 * 1024);
 });
 
@@ -167,11 +168,11 @@ test('取消（signal）→ 丟 code=CANCELLED，子行程被結束', async () =
   const { r } = fake({ FAKE_RENDER_MODE: 'hang', FAKE_RENDER_PIDFILE: pidFile }, { timeoutMs: 15000 });
   const ctl = new AbortController();
   const p = r.render(req({ signal: ctl.signal }));
-  await until(() => fs.existsSync(pidFile), '子行程啟動');
+  await until(() => fs.existsSync(pidFile) && fs.statSync(pidFile).size > 0, '子行程啟動');
   ctl.abort();
   await rejectsCode(p, 'CANCELLED');
-  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
-  await until(() => !alive(pid), '子行程結束');
+  const [pid] = procs.addPidFile(pidFile);
+  await procs.waitGone(pid, 8000, '子行程結束');
   const pre = new AbortController();
   pre.abort();
   await rejectsCode(r.render(req({ signal: pre.signal })), 'CANCELLED');
@@ -393,7 +394,7 @@ test('真 renderer（render-v6 空框回報）：同實機 #3 的兩塊（原文
 test('真 renderer（實機 #1）：很小、比寬還高的「橫排」塊（照片上斜放的 open!）→ 跳過；原文一行的小框 → 寧可縮到 9px 也維持一行，不擠成兩行的直排碎字', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
   const before = decodeRgbaPng(SAMPLE);
   const out = await real().render(req({ blocks: [{ box: [1100, 180, 1112, 202], dir: 'h', src: 'open!', dst: '開啟!' }] }));
-  assert.equal(out.stats.skipped, 1);
+  assert.deepEqual([out.stats.skipped, out.stats.missed], [1, 0], JSON.stringify(out.stats));
   const TINY = [702, 746, 719, 758];
   const one = await real().render(req({ blocks: [{ box: TINY, dir: 'h', src: '※写', dst: '屁股' }] }));
   assert.equal(one.stats.expanded, 0, '一行放得下（9px），不用往上下擴成兩行');
@@ -481,7 +482,7 @@ test('真 renderer（v3 實機 #3）：框上方緊貼商品照片、第一行�
 test('真 renderer（v3 實機 #4）：粗大的標誌字、框只包到一部分（沿著字擦不完）→ 這塊保留原圖，不畫出殘塊', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
   const { out, before, after } = await renderFixture('render-logo.png',
     [{ box: [8, 10, 120, 54], dir: 'h', src: 'ドキドキ秘密基地', dst: '心動秘密基地' }]);
-  assert.equal(out.stats.skipped, 1, JSON.stringify(out.stats));
+  assert.deepEqual([out.stats.skipped, out.stats.missed], [1, 1], JSON.stringify(out.stats));
   assert.equal(sameRegion(before, after, [0, 0, 300, 64]), null);
 });
 
@@ -854,7 +855,7 @@ test('真 renderer（A120 類 4）：帶黑描邊與陰影的大標誌字 → �
     { box: LOGO_BOX, dir: 'h', src: 'まるとく\nセール', dst: '超值\n特賣' },
     { box: PILL_BOX, dir: 'h', src: '詳しくはこちら', dst: '詳情點此' },
   ]);
-  assert.deepEqual([out.stats.skipped, out.stats.inner], [1, 1], JSON.stringify(out.stats));
+  assert.deepEqual([out.stats.skipped, out.stats.inner, out.stats.missed], [1, 1, 1], JSON.stringify(out.stats));
   assert.equal(sameRegion(before, after, LOGO_P), null, '標誌字的外擴框被改了');
   assert.ok(changedIn(before, after, PILL) > 20, '膠囊裡換成譯文');
 });
@@ -933,9 +934,27 @@ const CUT_BOX = [22, 32, 93, 54];
 
 test('真 renderer（A120 修訂 1-1）：沿文字方向緊接著擦不掉的實心字形（cut）→ 照舊整塊跳過、外擴框一個像素都不變（新的擦字規則提早停也不影響這個決定）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
   const { out, before, after } = await renderFixture('render-cut-skip.png', [{ box: CUT_BOX, dir: 'h', src: 'なのに', dst: '可是' }]);
-  assert.equal(out.stats.skipped, 1, JSON.stringify(out.stats));
+  assert.deepEqual([out.stats.skipped, out.stats.missed], [1, 1], JSON.stringify(out.stats));
   const pad = padOf(CUT_BOX);
   assert.equal(sameRegion(before, after, [CUT_BOX[0] - pad, CUT_BOX[1] - pad, CUT_BOX[2] + pad, CUT_BOX[3] + pad]), null);
+});
+
+test('真 renderer（render-v7 標誌字回報的反例）：同三張圖（標誌字、描邊標誌字、cut）——譯文和原文相同、或整塊是純保護框 → 照舊不動，不算 missed', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const cases = [
+    ['render-logo.png', [8, 10, 120, 54], 'ドキドキ秘密基地'],
+    ['render-outlined.png', LOGO_BOX, 'まるとく\nセール'],
+    ['render-outlined.png', LOGO_BOX, 'まるとくセール'],
+    ['render-cut-skip.png', CUT_BOX, 'なのに'],
+  ];
+  for (const [file, box, text] of cases) {
+    const same = await renderFixture(file, [{ box, dir: 'h', src: text, dst: text }]);
+    assert.deepEqual([same.out.stats.skipped, same.out.stats.missed], [1, 0], `${file} 同文：${JSON.stringify(same.out.stats)}`);
+    const buffer = FIX(file);
+    const h = parseImageHeader(buffer);
+    const far = { box: [h.width - 6, h.height - 6, h.width - 1, h.height - 1], dir: 'h', src: 'あ', dst: 'あ' };
+    const kept = await real().render({ buffer, mediaType: h.mediaType, width: h.width, height: h.height, targetLang: 'zh-TW', blocks: [far], keep: [{ box, dir: 'h' }] });
+    assert.deepEqual([kept.stats.kept, kept.stats.missed], [1, 0], `${file} 保護框：${JSON.stringify(kept.stats)}`);
+  }
 });
 
 const ALONG_BLOCKS = [

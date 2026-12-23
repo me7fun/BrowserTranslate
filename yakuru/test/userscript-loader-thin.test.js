@@ -700,3 +700,32 @@ test('SHELL_NEEDED：寫法固定（伺服器用同一個樣式從檔案讀）�
     assert.equal(parseUserscriptShellNeeded(junk), 1, junk);
   }
 });
+
+for (const [mode, run] of Object.entries(RUNNERS)) {
+  test(`YouTube 聊天室框架（${mode}；plans/yakuru-youtube-chat.md）：父層就是同源最上層的 /live_chat、/live_chat_replay 直接啟動、只啟動一次；其他同源小框、隔一層的、跨源的照舊睡著`, () => {
+    const YT = 'https://www.youtube.com';
+    const at = ({ pathname = '/live_chat', hostname = 'www.youtube.com', origin = YT, topOrigin = YT, parent, realTop } = {}) => {
+      const rig = cleanRig({ origin, topOrigin, ancestors: [YT], realTop });
+      Object.assign(rig.ctx.location, { hostname, pathname });
+      rig.win.parent = parent === undefined ? rig.top : parent;
+      run(rig);
+      return rig;
+    };
+    const boot = { sid: NULL_SID, n: 1, origin: YT, chat: true, caps: [] };
+    for (const pathname of ['/live_chat', '/live_chat_replay']) {
+      const rig = at({ pathname });
+      assert.deepEqual(rig.boots, [boot], pathname);
+      assert.deepEqual(rig.posted, [{ data: HELLO, to: '*' }], '照樣打招呼');
+      rig.win.innerWidth = 1200; rig.win.innerHeight = 800;
+      rig.fire('resize', {});
+      assert.equal(rig.timers.size, 0);
+      assert.equal(rig.boots.length, 1);
+    }
+    const realTop = { postMessage() {}, location: { origin: YT }, innerWidth: 1200, innerHeight: 800 };
+    assert.deepEqual(at({ topOrigin: 'throw', realTop, parent: realTop }).boots, [boot]);
+    for (const [label, o] of Object.entries({
+      其他路徑: { pathname: '/embed/x' }, 路徑多一段: { pathname: '/live_chat/x' }, 隔一層: { parent: {} }, 沒有父層: { parent: null },
+      跨源最上層: { topOrigin: 'throw' }, 別的網站: { hostname: 'example.com', origin: 'https://example.com', topOrigin: 'https://example.com' },
+    })) assert.deepEqual(at(o).boots, [], label);
+  });
+}

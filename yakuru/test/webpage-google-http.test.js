@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 
 const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
+const { fastKill } = require('../test-fixtures/process-check');
 const { PA_ENDPOINT, PA_API_KEY, ENDPOINT } = require('../google-translate');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
@@ -43,7 +44,7 @@ async function startServer(t, googleFetch) {
   const logs = [];
   const srv = await createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: path.join(dir, 'settings.html'), userscriptPath: scriptPath,
-    port: 0, log: { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) }, claudeCwd: path.join(dir, 'cwd'),
+    port: 0, log: { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) }, claudeCwd: path.join(dir, 'cwd'), killTree: fastKill,
     childEnv: { FAKE_CLAUDE_LOG: path.join(dir, 'fake.log'), FAKE_CLAUDE_VERSION: 'fake-1.0.0' },
     googleFetch,
   });

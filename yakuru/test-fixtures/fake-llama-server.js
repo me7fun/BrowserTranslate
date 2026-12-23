@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const argv = process.argv.slice(2);
 const env = process.env;
 const argValue = (name) => { const i = argv.indexOf(name); return i === -1 ? undefined : argv[i + 1]; };
-const log = (o) => { if (env.FAKE_LLAMA_LOG) fs.appendFileSync(env.FAKE_LLAMA_LOG, `${JSON.stringify({ pid: process.pid, ...o })}\n`); };
+const log = (o) => { if (env.FAKE_LLAMA_LOG) fs.appendFileSync(env.FAKE_LLAMA_LOG, `${JSON.stringify({ pid: process.pid, aliveAt: Date.now(), ...o })}\n`); };
 setTimeout(() => process.exit(3), 60000).unref();
 
 const host = argValue('--host') || '127.0.0.1';

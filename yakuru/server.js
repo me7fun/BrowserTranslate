@@ -35,8 +35,10 @@ const {
 } = require('./selection');
 const { translateInput } = require('./input');
 const { writeText } = require('./write');
+const { translateChat } = require('./chat');
 const { createTicketTable, TICKET_ID_RE } = require('./tickets');
 const { translateImage, validateImageRequest, imageStats, MAX_SUBMIT_BODY_BYTES: IMAGE_SUBMIT_BODY_BYTES } = require('./image');
+const { isLocalMode: isLocalImageMode } = require('./image-local');
 const { createWhisperManager } = require('./live-whisper');
 const { createLiveTranslator } = require('./live-claude');
 const { createLiveService } = require('./live');
@@ -45,6 +47,7 @@ const liveHaas = require('./live-haas');
 const { createPlamoHost, plamoWanted } = require('./plamo-host');
 const { createClaudeState, effectiveEngine, isClaude, PROBE_TIMEOUT_MS, FALLBACK_TASKS, PLAMO_FALLBACK_TASKS } = require('./claude-state');
 const { createHaasHost } = require('./haas-host');
+const { createMangaLocalHost } = require('./manga-local-host');
 const vram = require('./vram');
 const { haasFiles } = require('./component-paths');
 const { createPlamoTranslator } = require('./plamo-translate');
@@ -132,6 +135,7 @@ const FEATURE_PATHS = Object.freeze([
   '/translate/image/submit', '/translate/image/poll',
   '/translate/live/start', '/translate/live/chunk', '/translate/live/poll', '/translate/live/stop',
   '/translate/input', '/translate/glossary', '/write',
+  '/translate/chat',
 ]);
 const FEATURE_PATH_SET = new Set(FEATURE_PATHS);
 const SCRIPT_VERSION_RE = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})$/;
@@ -340,6 +344,9 @@ async function createServer(options = {}) {
     // 可選元件的選項（見 components.js 的 createComponents）：root＝安裝根目錄。沒給 root → 元件功能停用（GET 回 manifestError NO_ROOT），
     // 不碰任何資料夾；直接執行本檔時 main() 給 %LOCALAPPDATA%\Yakuru。測試另外注入清單、spawn、https.get 等替身
     components: componentsOptions = {},
+    // 漫畫本機翻譯的常駐 worker（manga-local-host.js）：{ testJson（測試模式的路徑 JSON；main() 只在 IMT_TEST_MODE=1 時給）,
+    //   limits, workerCommand, spawn, resolve（只供測試） }。根目錄用上面的元件根目錄
+    mangaLocal: mangaLocalOptions = {},
     minScriptVersion = MIN_SCRIPT_VERSION, // 只供測試：模擬「下限調高之後」（正式固定 MIN_SCRIPT_VERSION）
     // 程式（發佈）版本的來源（readCurrentVersion()）：release.json 在 → 公開版（它的 version）；不在 → git clone（package.json 的 version）。
     // 都不退回腳本版本。測試可以把兩個路徑指到暫存檔
@@ -646,8 +653,9 @@ async function createServer(options = {}) {
     return p === 'claude' ? claudeState.touch() : ai.touch(p);
   }
   // 功能請求的 Claude 相關資訊：腳本認不認得新錯誤碼與備援提示；順便讓狀態機有機會自動重試（有請求、間隔夠久才會真的探測）
-  function claudeCtx(req, task) {
-    touchProvider(task);
+  // touch=false：這筆請求確定用不到 Claude（圖片翻譯選「本機」），不去確認它的狀態
+  function claudeCtx(req, task, { touch = true } = {}) {
+    if (touch) touchProvider(task);
     return { newScript: !scriptTooOld(req.headers['x-imt-script'], CLAUDE_FALLBACK_SCRIPT_VERSION), engineHint: engineHintOf(req) };
   }
   const OLD_SCRIPT_MESSAGE = '隔離自檢不通過，暫停翻譯（原因請看設定頁的「伺服器」分頁）';
@@ -769,8 +777,18 @@ async function createServer(options = {}) {
   const inputDeps = { store, queue, log, ensureIsolation, claudeOptions, plamo: plamoTranslator, google: googleTranslator };
   // 寫作輔助同理：草稿與參考內容不落地、不進翻譯紀錄（選 Google 時只有「翻譯」能用，見 write.js）
   const writeDeps = { store, queue, log, ensureIsolation, claudeOptions, google: googleTranslator };
-  // 圖片翻譯：同字幕（有快取、有紀錄），多一個下載器（沒注入時 image.js 用 image-fetch.js 的 fetchImage）
-  const imageDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, fetchImage: injectedFetchImage, maintenance: venvLocked };
+  // 漫畫本機翻譯的常駐 Python worker（manga-local-host.js）：第一次本機請求才啟動、閒置 5 分鐘收掉；元件維護與關機時收掉
+  const mangaLocalHost = createMangaLocalHost({
+    root: componentsRoot, log, track: children, killTree: killFn, env: extraChildEnv,
+    ...(childMarker ? { childMarker } : {}),
+    ...mangaLocalOptions,
+  });
+  // 圖片翻譯：同字幕（有快取、有紀錄），多一個下載器（沒注入時 image.js 用 image-fetch.js 的 fetchImage）；
+  // 漫畫本機路線另外用 worker 與 Google／PLaMo 翻譯器（image-local.js）
+  const imageDeps = {
+    store, cache, queue, history, log, ensureIsolation, claudeOptions, fetchImage: injectedFetchImage, maintenance: venvLocked,
+    mangaLocal: mangaLocalHost, google: googleTranslator, plamo: plamoTranslator,
+  };
   // 直播字幕：常駐 Whisper worker＋常駐隔離 claude（都不經 TaskQueue，不佔其他功能的名額；子行程都記在 children）。
   // 不給 cache、history：語音、辨識文字與譯文不落地、不進翻譯紀錄。
   const liveWhisper = createWhisperManager({
@@ -807,7 +825,8 @@ async function createServer(options = {}) {
     ...(childMarker ? { childMarker } : {}),
     hooks: {
       inUse: (r) => {
-        if (r === 'venv') return liveService.whisperStatus().inUse || imageStats(queue).renders.active > 0;
+        // 漫畫本機 worker 也住在 venv 裡：有件在跑或排隊就算使用中
+        if (r === 'venv') return liveService.whisperStatus().inUse || imageStats(queue).renders.active > 0 || mangaLocalHost.inUse();
         if (r === 'whisper-model') return liveService.whisperStatus().inUse;
         if (r === 'plamo') return plamoHost.status().inUse;
         if (r === 'haas') return haasHost.inUse();
@@ -815,11 +834,13 @@ async function createServer(options = {}) {
       },
       stopIdle: async (r) => {
         if (r === 'venv' || r === 'whisper-model') {
-          if (liveWhisper.aliveCount() === 0 && liveWhisper.getStatus().state === 'stopped') return true;
+          // 閒置的漫畫本機 worker（venv 的使用者）一起收掉；whisper-model 和它無關
+          const localStopped = r === 'venv' ? mangaLocalHost.stop('maintenance') : Promise.resolve(true);
+          if (liveWhisper.aliveCount() === 0 && liveWhisper.getStatus().state === 'stopped') return localStopped;
           liveWhisper.stop('maintenance');
-          return liveService.waitWhisperExited();
-        }
-        if (r === 'plamo') {
+          const [a, b] = await Promise.all([localStopped, liveService.waitWhisperExited()]);
+          return a && b;
+        }        if (r === 'plamo') {
           livePlamo.stop('maintenance');
           return plamoHost.waitStopped();
         }
@@ -910,6 +931,27 @@ async function createServer(options = {}) {
     // noInline：這次的引擎或設定不收行內重排（webpage.js refuseInline），腳本看到就整頁改回現行格式；
     // fallback：Claude Code 沒裝／沒登入、這一批暫時改用的引擎（腳本提示一次）
     sendJson(res, 200, { items: out.items, ...(out.noInline === true ? { noInline: true } : {}), ...fallbackOf(out) }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
+  }
+
+  // YouTube 聊天室（plans/yakuru-youtube-chat.md）：不經 runFeature，那條會走到 Claude
+  async function handleTranslateChat(req, res) {
+    security.requireToken(req, store.get().token);
+    if (shuttingDown) throw new ClaudeError('SHUTTING_DOWN', '伺服器正在關閉，不再接受翻譯');
+    security.requireJsonContentType(req);
+    let job = null;
+    let disconnected = false;
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        disconnected = true;
+        if (job) job.cancel();
+      }
+    });
+    const body = await security.readJsonBody(req);
+    if (disconnected) return;
+    if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
+    job = translateChat(body, { store, log, plamo: plamoTranslator, google: googleTranslator });
+    const out = await job.promise;
+    sendJson(res, 200, { items: out.items });
   }
 
   // 反白翻譯：結構與 handleTranslateWebpage 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）。
@@ -1143,8 +1185,9 @@ async function createServer(options = {}) {
   //   logSuffix：附在交件／取件 log 行尾的標記（字幕為空字串，log 與抽出前逐字相同）
   //   deps：交給 translate 的依賴（預設 subtitleDeps：字幕與網頁不傳，行為不變；圖片傳 imageDeps）
   //   task：Claude 狀態與暫時改用別的引擎用的功能名（runFeature；預設同 kind）
+  //   usesClaude()：這次交件會不會用到 Claude（預設會）；回 false 就不順便確認 Claude 的狀態（圖片翻譯選「本機」時）
   //   bodyLimit：交件的請求本文上限（位元組；沒給＝security.js 的預設 2 MB）。取件一律是預設
-  function makeTicketHandlers({ kind, validate, translate, resultField, logSuffix = '', deps = subtitleDeps, task = kind, bodyLimit }) {
+  function makeTicketHandlers({ kind, validate, translate, resultField, logSuffix = '', deps = subtitleDeps, task = kind, usesClaude = () => true, bodyLimit }) {
     const table = tickets.forKind(kind);
     // 網頁翻譯的結果帶 noInline（這次的引擎或設定不收行內重排）時，原樣放在那一筆結果的最上層；其他種類沒有這個欄位
     const noInlineOf = (value) => (value && value.noInline === true ? { noInline: true } : {});
@@ -1172,7 +1215,7 @@ async function createServer(options = {}) {
       if (disconnected) return;
       if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
       if (shuttingDown) throw shuttingDownError(); // 讀內容期間開始關機
-      const ctx = claudeCtx(req, task);
+      const ctx = claudeCtx(req, task, { touch: usesClaude() });
       const { urgent, drop, translateBody } = validateSubmitBody(body, validate);
       table.drop(drop);
       const slot = table.reserve();
@@ -1277,7 +1320,7 @@ async function createServer(options = {}) {
   // 交件可以直接帶圖片內容（base64，最多 3.5 MB 的圖）：只有這一條的本文上限放寬到 6 MB，取件與其他路徑仍是 2 MB
   const imageTickets = makeTicketHandlers({
     kind: 'image', validate: validateImageRequest, translate: translateImage, resultField: 'result', logSuffix: ' task=image', deps: imageDeps,
-    bodyLimit: IMAGE_SUBMIT_BODY_BYTES,
+    usesClaude: () => !isLocalImageMode(store.get()), bodyLimit: IMAGE_SUBMIT_BODY_BYTES,
   });
 
   // 人名對照表：結構與 handleTranslateSubtitles 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）
@@ -1373,6 +1416,8 @@ async function createServer(options = {}) {
         userscriptVersion,
         // 顯示卡記憶體的估計表（vram.js 是唯一的一份；設定頁用它算「目前選的組合估計要多少」，不自己抄常數）
         vram: vram.publicTable(),
+        // 漫畫本機翻譯的元件裝好沒（只看檔案，不跑 Python）：設定頁據此決定「漫畫翻譯用：本機」能不能選（舊伺服器沒有這個鍵）
+        mangaLocal: { installed: mangaLocalHost.available() },
       },
     });
   }
@@ -1919,6 +1964,7 @@ async function createServer(options = {}) {
     '/translate/live/poll': { POST: handleLivePoll },
     '/translate/live/stop': { POST: handleLiveStop },
     '/translate/input': { POST: handleTranslateInput },
+    '/translate/chat': { POST: handleTranslateChat },
     '/translate/glossary': { POST: handleTranslateGlossary },
     '/write': { POST: handleWrite },
     '/settings': { GET: handleSettingsPage },
@@ -2063,11 +2109,12 @@ async function createServer(options = {}) {
       const liveClosed = liveService.close();
       const plamoClosed = plamoHost.close();
       const haasClosed = haasHost.close();
+      const mangaLocalClosed = mangaLocalHost.close(); // 漫畫本機 worker：送 shutdown、期限內沒結束就殺樹
       const aiClosed = ai.close(deadline);
       const poolClosed = warmPool.close(); // 閒置的預熱行程不在 children 裡，由它自己殺乾淨
       // 可選元件：取消進行中的安裝（不能取消的階段等到安全點再還原）；期限內沒收完 → 交易紀錄留著，下次啟動時復原
       const componentsClosed = components.close();
-      const pending = [drained, isolationPromise, poolCheckPromise, claudeState.pending(), ...ai.pending(), aiClosed, liveClosed, plamoClosed, haasClosed, poolClosed, componentsClosed, ...activeHandlers].filter(Boolean);
+      const pending = [drained, isolationPromise, poolCheckPromise, claudeState.pending(), ...ai.pending(), aiClosed, liveClosed, plamoClosed, haasClosed, mangaLocalClosed, poolClosed, componentsClosed, ...activeHandlers].filter(Boolean);
       await Promise.race([Promise.allSettled(pending), delay(Math.max(0, deadline - Date.now()))]);
       // 等子程序清單清空（④ 最多等到時限）
       while (children.size > 0 && Date.now() < deadline) await delay(25);
@@ -2108,6 +2155,7 @@ async function createServer(options = {}) {
     ai,
     warmPool,
     haasHost,
+    mangaLocalHost,
     components,
     componentsReady,
     maintenance,
@@ -2122,6 +2170,13 @@ async function createServer(options = {}) {
 function componentsRootFromEnv(env) {
   if (env && env.IMT_TEST_MODE === '1') return env.IMT_TEST_COMPONENTS_ROOT || null;
   return defaultComponentsRoot(env);
+}
+
+// 漫畫本機 worker 的路徑：測試總開關開著時才認 IMT_TEST_MANGA_LOCAL_JSON（一個 JSON 檔：{python, detectorDir, ocrDir,
+// lamaCkpt, vlDir}，整組取代由元件根目錄推得的路徑；開發時指到 repo 外的試驗 venv 與模型）。正式環境一律回空物件
+function mangaLocalOptionsFromEnv(env) {
+  if (!env || env.IMT_TEST_MODE !== '1' || !env.IMT_TEST_MANGA_LOCAL_JSON) return {};
+  return { testJson: env.IMT_TEST_MANGA_LOCAL_JSON };
 }
 
 function testOptionsFromEnv(env) {
@@ -2147,7 +2202,7 @@ function startupPaths(env) {
 }
 
 module.exports = {
-  createServer, parseUserscriptVersion, parseUserscriptShellNeeded, testOptionsFromEnv, componentsRootFromEnv,
+  createServer, parseUserscriptVersion, parseUserscriptShellNeeded, testOptionsFromEnv, componentsRootFromEnv, mangaLocalOptionsFromEnv,
   dataOptionsFromEnv, startupPaths, checkConfigMain,
   FEATURE_PATHS, MIN_SCRIPT_VERSION, SCRIPT_VERSION_INTRODUCED, scriptTooOld,
 };
@@ -2214,6 +2269,7 @@ async function main() {
       ...startupPaths(process.env),
       childMarker: () => (instance ? instance.marker : null),
       components: { root: componentsRootFromEnv(process.env) },
+      mangaLocal: mangaLocalOptionsFromEnv(process.env),
       instanceStatus: () => ({ ok: !!instance, reasonCode, reason: instance ? null : (prepared.error || null) }),
     });
   } catch (err) {

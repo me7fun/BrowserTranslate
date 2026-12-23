@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Yakuru
 // @namespace    yakuru
-// @version      0.15.79
+// @version      0.15.80
 // @name:zh-TW   Yakuru - 網頁、字幕、圖片翻譯
 // @name:zh-CN   Yakuru - 网页、字幕、图片翻译
 // @name:ja      Yakuru - ウェブ・字幕・画像翻訳
@@ -26,7 +26,7 @@
 
 // 純邏輯段
 
-const VERSION = '0.15.79';
+const VERSION = '0.15.80';
 const SHELL_NEEDED = 3;
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
@@ -3195,7 +3195,7 @@ function planWebBatches(items, opts) {
     const n = Number.isInteger(it.n) && it.n > 1 ? it.n : 1;
     const units = Number.isInteger(it.units) && it.units > 0 ? it.units : 0;
     const marks = units || (Number.isInteger(it.marks) && it.marks > 0 ? it.marks : 0);
-    (it.urgent === true ? urgentList : normalList).push({ id: it.id, chars, n, marks, fmt: units ? 'u' : marks ? 'm' : '' });
+    (it.urgent === true ? urgentList : normalList).push({ id: it.id, chars, n, marks, fmt: units ? 'u' : marks ? 'm' : '', alone: it.alone === true });
   }
   const batches = [];
   for (const [list, urgent] of [[urgentList, true], [normalList, false]]) {
@@ -3211,7 +3211,7 @@ function planWebBatches(items, opts) {
       fmt = '';
     };
     for (const x of list) {
-      if (x.chars > maxChars || x.n > maxItems || x.marks > maxMarks) {
+      if (x.alone || x.chars > maxChars || x.n > maxItems || x.marks > maxMarks) {
         close();
         batches.push({ ids: [x.id], chars: x.chars, urgent });
         continue;
@@ -3239,6 +3239,7 @@ function matchWebItems(sent, res) {
     if (!isObj(r) || !isObj(s) || String(r.id) !== String(s.id) || typeof r.text !== 'string') return null;
     const o = r.fallback === true ? { id: s.id, text: r.text, fallback: true } : { id: s.id, text: r.text };
     if (r.inline === true && r.fallback !== true) o.inline = true;
+    if (r.fallback === true && r.slow === true) o.slow = true;
     out.push(o);
   }
   return out;
@@ -3280,6 +3281,8 @@ function isSameWebTranslation(src, tr) {
 const WEB_MARK_MAX = 60;
 // 行內單位裡又夾格式、整個當一個可翻單位時（plans/yakuru-inline-nested-unit.md），PLaMo 的單位文字最多幾個字：
 const WEB_PLAMO_UNIT_MAX = 200;
+// PLaMo 逾時後分句送，每筆的目標字數＝伺服器 plamo-translate.js 的 CALLER_LIMITS.webpage.maxChunkChars（plans/yakuru-web-backlog4.md 批 1）
+const WEB_PLAMO_CHUNK_MAX = 400;
 const WEB_MARK_TOKEN_RE = /⟦(\/?)(\d{1,3})⟧/g;
 const WEB_MARK_CHAR_RE = /[⟦⟧]/;
 const WEB_MARK_ESC_RE = /[〚〛]/;
@@ -3458,6 +3461,7 @@ const WEB_SENT_ABBR = new Set(['dr', 'mr', 'mrs', 'ms', 'prof', 'st', 'no', 'vs'
   'sog', 'vgl', 'inkl', 'zzgl', 'evtl', 'ggf', 'bzgl', 'engl', 'lat', 'geb', 'gest',
   'им', 'ул', 'пл', 'проф', 'акад', 'св', 'см', 'др', 'тыс']);
 const WEB_SENT_END_RE = /([.!?。！？]+)(["'”’)\]」』）]*)$/;
+const WEB_SENT_STOP_RE = new RegExp(WEB_SENT_END_RE.source.replace(/\$$/, '(\\s*)'), 'g');
 
 function webSentAbbr(word) {
   const len = Array.from(word).length;
@@ -3476,6 +3480,39 @@ function webSentEnd(text, next, gap) {
   if (/^\p{N}{1,2}$/u.test(w)) return false;
   if (w.indexOf('.') !== -1 && w.length <= 6) return false;
   return !webSentAbbr(w.split('.').pop());
+}
+
+function webSentChunks(text, max) {
+  const s = String(text);
+  const parts = [];
+  const tmpl = [];
+  let cur = '';
+  let gapBefore = '';
+  let gap = '';
+  let from = 0;
+  const close = () => {
+    if (gapBefore && parts.length) tmpl.push(' ');
+    tmpl.push(parts.length);
+    parts.push(cur);
+  };
+  const add = (sentence, gapAfter) => {
+    if (cur && cur.length + gap.length + sentence.length <= max) cur += gap + sentence;
+    else {
+      if (cur) { close(); gapBefore = gap; }
+      cur = sentence;
+    }
+    gap = gapAfter;
+  };
+  for (const m of s.matchAll(WEB_SENT_STOP_RE)) {
+    const end = m.index + m[1].length + m[2].length;
+    const next = end + m[3].length;
+    if (next >= s.length || !webSentEnd(s.slice(from, end), s.slice(next, next + 8), m[3])) continue;
+    add(s.slice(from, end), m[3]);
+    from = next;
+  }
+  if (from < s.length) add(s.slice(from), '');
+  if (cur) close();
+  return parts.length >= 2 ? { parts, tmpl } : null;
 }
 
 // （plans/yakuru-web-sentence-split.md「使用者意見後的調整」）。stat（可省略）填 { soft, gap }：用到逗號類、空白切點的次數
@@ -3983,7 +4020,7 @@ const {
   FRAME_SESS_PREFIX, FRAME_MAX, FRAME_MIN_PX, FRAME_STALE_MS, FRAME_RESIZE_MS, FRAME_SID_RE, FRAME_CAPS,
   FRAME_LARGE_RATIO, FRAME_NULL_SID,
   isFrameSid, isFrameSlot, frameSessKey, frameSizeOk, frameAreaOk, frameCapsOf, frameCapsHas, frameMsg, frameMsgOf,
-  parseFrameSession, frameSessionLive, frameTopOrigin,
+  parseFrameSession, frameSessionLive, frameTopOrigin, isChatPath,
 } = frameProto();
 const FRAME_STAT_PREFIX = 'webFrameStat:';
 const FRAME_NOTICE_PREFIX = 'webFrameNotice:';
@@ -4095,6 +4132,10 @@ function frameProto() {
       && now - sess.ts <= FRAME_STALE_MS && sess.ts - now <= FRAME_STALE_MS;
   }
 
+  function isChatPath(host, pathname) {
+    return host === 'www.youtube.com' && (pathname === '/live_chat' || pathname === '/live_chat_replay');
+  }
+
   function frameTopOrigin(ancestors, msgOrigin) {
     if (!isWebOrigin(msgOrigin)) return '';
     let last = null;
@@ -4106,7 +4147,7 @@ function frameProto() {
     FRAME_SESS_PREFIX, FRAME_MAX, FRAME_MIN_PX, FRAME_STALE_MS, FRAME_RESIZE_MS, FRAME_SID_RE, FRAME_CAPS,
     FRAME_LARGE_RATIO, FRAME_NULL_SID,
     isFrameSid, isFrameSlot, frameSessKey, frameSizeOk, frameAreaOk, frameCapsOf, frameCapsHas, frameMsg, frameMsgOf,
-    parseFrameSession, frameSessionLive, frameTopOrigin, isWebOrigin,
+    parseFrameSession, frameSessionLive, frameTopOrigin, isWebOrigin, isChatPath,
   };
 }
 
@@ -4289,6 +4330,7 @@ function settingsCacheFrom(settings) {
     write: writeBlockOf(settings),
     image: imageBlockOf(settings),
     live: liveBlockOf(settings),
+    chat: chatBlockOf(settings),
   };
 }
 
@@ -4308,6 +4350,52 @@ function webSiteDecision(hostname, view) {
 
 function webAutoWanted(hostname, w) {
   return isObj(w) && (w.autoTranslate === true || siteDisabled(hostname, w.autoTranslateSites));
+}
+
+// ---- YouTube 聊天室翻譯（plans/yakuru-youtube-chat.md） ----
+const CHAT_PATH = '/translate/chat';
+const CHAT_BATCH_MAX = 20;
+const CHAT_MEMO_MAX = 500;
+const CHAT_BACKOFF_MAX_MS = 60 * 1000;
+const CHAT_REQUEST_MS = 120 * 1000;
+const CHAT_SETTINGS_GAP_MS = 60 * 1000;
+const CHAT_STICK_PX = 15;
+const CHAT_ZERO_WIDTH_RE = /[\u200b\u2060\ufeff\u00ad]/g;
+const CHAT_MENTION_RE = /^@[\p{L}\p{N}_.-]+[,，、:：]*\s*/u;
+const CHAT_LAUGH_ONLY_RE = /^[wｗ草\s]+$/i;
+const CHAT_LAUGH_TAIL_RE = /(?:\s*[wｗ])+$/;
+const CHAT_LINK_RE = /^(?:https?:\/\/|www\.)\S+$/i;
+
+function chatBlockOf(settings) {
+  const x = isObj(settings) && isObj(settings.chat) ? settings.chat : null;
+  return x && { enabled: x.enabled === true, engine: x.engine === 'plamo' ? 'plamo' : 'google' };
+}
+
+function chatCacheView(raw) {
+  const v = storedObjectOf(raw);
+  const b = settingsCacheView(raw);
+  const blk = chatBlockOf(v && v.schema === SETTINGS_CACHE_SCHEMA ? v : null);
+  return { known: !!blk, targetLang: b.targetLang, disabledSites: b.disabledSites, ...(blk || { enabled: false, engine: 'google' }) };
+}
+
+function chatTextPlan(raw, targetLang) {
+  let s = typeof raw === 'string' ? raw.replace(CHAT_ZERO_WIDTH_RE, '').replace(/\s+/g, ' ').trim() : '';
+  while (CHAT_MENTION_RE.test(s)) s = s.replace(CHAT_MENTION_RE, '');
+  if (s === '' || CHAT_LAUGH_ONLY_RE.test(s)) return null;
+  const words = s.split(' ');
+  if (words.every((w) => CHAT_LINK_RE.test(w))) return null;
+  let tail = '';
+  const m = CHAT_LINK_RE.test(words[words.length - 1]) ? null : CHAT_LAUGH_TAIL_RE.exec(s);
+  if (m && !/[a-z]$/i.test(s.slice(0, m.index))) {
+    tail = m[0];
+    s = s.slice(0, m.index);
+  }
+  if (!HAS_LETTER_RE.test(s.replace(EMOJI_PARTS_RE, '')) || isTargetLanguageText(s, targetLang)) return null;
+  return { text: s, tail };
+}
+
+function chatBackoffMs(fails) {
+  return Math.min(CHAT_BACKOFF_MAX_MS, 1000 * 2 ** Math.min(fails, 10));
 }
 
 // ---- 懸浮球小面板（plans/imt-lite-ball-panel.md「審查後修訂」B） ----
@@ -6164,6 +6252,7 @@ const pure = {
   isSameWebTranslation,
   WEB_MARK_MAX,
   WEB_PLAMO_UNIT_MAX,
+  WEB_PLAMO_CHUNK_MAX,
   webMarkEncode,
   webMarkDecode,
   webMarkJoin,
@@ -6173,6 +6262,7 @@ const pure = {
   WEB_FORMULA_WORDS,
   WEB_SENT_ABBR,
   webSentencePieces,
+  webSentChunks,
   webSigCode,
   webInlineEncode,
   webInlineSplit,
@@ -6251,6 +6341,10 @@ const pure = {
   webSettingsView,
   webModelsOf,
   settingsCacheFrom,
+  isChatPath,
+  chatCacheView,
+  chatTextPlan,
+  chatBackoffMs,
   uiLangToStore,
   settingsCacheView,
   webSiteDecision,
@@ -6511,7 +6605,7 @@ const IMAGE_HOST_ID = 'yakuru-image';
 //
 function frameBootMain(host, proto) {
   const { frameMsg, frameMsgOf, frameSizeOk, frameTopOrigin, parseFrameSession, frameSessionLive, frameSessKey, FRAME_RESIZE_MS } = proto;
-  const { frameAreaOk, isWebOrigin, FRAME_NULL_SID } = proto;
+  const { frameAreaOk, isWebOrigin, FRAME_NULL_SID, isChatPath } = proto;
   const top = window.top;
   const realTop = host.realTop || null;
   const sameTop = () => {
@@ -6558,7 +6652,16 @@ function frameBootMain(host, proto) {
     booted = true;
     host.boot({ sid: FRAME_NULL_SID, n: 1, origin: t.origin, large: true, caps: peerCaps.slice() });
   };
+  const tryChat = () => {
+    let chat = false;
+    try { chat = isChatPath(location.hostname, location.pathname) && !!window.parent && (window.parent === top || window.parent === realTop); } catch (_) { chat = false; }
+    const t = chat ? sameTop() : null;
+    if (!t) return;
+    booted = true;
+    host.boot({ sid: FRAME_NULL_SID, n: 1, origin: t.origin, chat: true, caps: peerCaps.slice() });
+  };
   hello();
+  tryChat();
   tryLarge();
   let ready = 'complete';
   try { ready = document.readyState; } catch (_) { ready = 'complete'; }
@@ -7301,6 +7404,11 @@ function startBrowser(loaderHost) {
     } catch (e) {
       fdiag('web-error', { where: 'frame-extras', message: errMsg(e) });
     }
+    try {
+      if (f.chat === true) startChat(fdiag);
+    } catch (e) {
+      fdiag('chat-error', { where: 'start', name: errName(e) });
+    }
     callHost(host, 'bootOk', VERSION);
     return;
   }
@@ -7420,6 +7528,327 @@ function frameTopIdOf(t) {
     const v = t && t.win ? t.win.document.documentElement.getAttribute(FRAME_TOP_ATTR) : '';
     return isFrameSid(v) ? v : '';
   } catch (_) { return ''; }
+}
+
+// YouTube 聊天室翻譯（plans/yakuru-youtube-chat.md）
+function startChat(diag) {
+  const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
+  const toJson = JSON.stringify;
+  const fromJson = JSON.parse;
+  const doc = document;
+  const read = () => chatCacheView(safeGet(SETTINGS_CACHE_KEY, ''));
+  const langKey = (v) => `${v.targetLang}|${v.engine}`;
+  const guarded = (fn, where) => (...args) => {
+    try { return fn(...args); } catch (e) { diag('chat-error', { where, name: errName(e) }); return undefined; }
+  };
+  const isOwn = (n) => n.nodeType === 1 && attrOfEl(n, 'data-imt-tr') !== null;
+
+  let view = read();
+  let on = false;
+  let dead = false;
+  let gen = 0;
+  let flight = null;
+  let timer = null;
+  let fails = 0;
+  let list = null;
+  let mo = null;
+  let io = null;
+  let recs = new WeakMap();
+  let asking = false;
+  let askedAt = -Infinity;
+  const visible = new Set();
+  const dirty = new Set();
+  const memo = new Map();
+
+  function request(method, path, body, timeoutMs, cb) {
+    let finished = false;
+    const done = guarded((status, text) => {
+      if (finished) return;
+      finished = true;
+      let json;
+      try { json = fromJson(text); } catch (_) { json = undefined; }
+      cb(status, json);
+    }, 'reply');
+    const headers = Object.create(null);
+    headers['X-Token'] = readCredential();
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const opts = Object.create(null);
+    opts.method = method;
+    opts.url = pairedOrigin() + path;
+    opts.headers = headers;
+    if (body !== undefined) opts.data = toJson(body);
+    opts.timeout = timeoutMs;
+    opts.anonymous = true;
+    opts.onload = (r) => done(r && r.status, r && r.responseText);
+    opts.onerror = () => done(0);
+    opts.ontimeout = () => done(0);
+    opts.onabort = () => done(0);
+    try { return sendXhr(opts); } catch (_) { done(0); return null; }
+  }
+
+  function remember(text, value) {
+    memo.delete(text);
+    memo.set(text, value);
+    if (memo.size > CHAT_MEMO_MAX) memo.delete(memo.keys().next().value);
+  }
+
+  function dropWork() {
+    gen++;
+    const f = flight;
+    flight = null;
+    if (f && f.req) { try { f.req.abort(); } catch (_) { } }
+    if (timer !== null) { clearTimeout(timer); timer = null; }
+    fails = 0;
+    recs = new WeakMap();
+    const old = Array.from(doc.querySelectorAll('[data-imt-tr="chat"]'));
+    if (old.length > 0) keepScroll(() => { for (const el of old) el.remove(); });
+  }
+
+  function stop(why) {
+    if (!on) return;
+    on = false;
+    if (mo) mo.disconnect();
+    if (io) io.disconnect();
+    mo = null;
+    io = null;
+    dropWork();
+    visible.clear();
+    dirty.clear();
+    list = null;
+    diag('chat-off', { why });
+  }
+
+  function refresh() {
+    const next = read();
+    const changed = langKey(next) !== langKey(view);
+    view = next;
+    if (changed) {
+      memo.clear();
+      if (on) dropWork();
+    }
+    const paired = pairedOrigin() !== '' && readCredential() !== '';
+    if (dead || !paired || !view.enabled || siteDisabled(location.hostname, view.disabledSites)) {
+      stop('settings');
+      if (!dead && paired && !view.known) askSettings();
+      return false;
+    }
+    if (!on) start();
+    return on;
+  }
+
+  function askSettings() {
+    if (asking || Date.now() - askedAt < CHAT_SETTINGS_GAP_MS) return;
+    asking = true;
+    askedAt = Date.now();
+    request('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, (status, json) => {
+      asking = false;
+      const settings = status === 200 && isObj(json) && isObj(json.settings) ? json.settings : null;
+      if (!settings) return;
+      if (!chatBlockOf(settings)) { dead = true; return; }
+      try { GM_setValue(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings))); } catch (_) { }
+      refresh();
+    });
+  }
+
+  function start() {
+    if (!doc.body) return;
+    on = true;
+    mo = new MutationObserver(guarded(onMutations, 'mutation'));
+    io = new IntersectionObserver(guarded(onSeen, 'seen'));
+    mo.observe(doc.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['is-deleted', 'id'] });
+    adoptList();
+    diag('chat-on', { engine: view.engine, list: !!list });
+  }
+
+  function adoptList() {
+    const found = doc.querySelector('#items.yt-live-chat-item-list-renderer');
+    if (found === list) return;
+    list = found;
+    io.disconnect();
+    visible.clear();
+    if (list) for (const row of Array.from(list.children)) watchRow(row);
+  }
+
+  function watchRow(row) {
+    if (row.nodeType !== 1 || tagOf(row) === 'YT-LIVE-CHAT-VIEWER-ENGAGEMENT-MESSAGE-RENDERER') return;
+    io.observe(row);
+  }
+
+  function rowOf(node) {
+    let n = node;
+    while (n && n.parentNode !== list) n = n.parentNode;
+    return n || null;
+  }
+
+  function onSeen(entries) {
+    for (const e of entries) {
+      if (e.isIntersecting && e.target.parentNode === list) visible.add(e.target);
+      else visible.delete(e.target);
+    }
+    work();
+  }
+
+  function onMutations(records) {
+    if (!on) return;
+    let outside = false;
+    for (const r of records) {
+      const nodes = r.type === 'childList' ? [...Array.from(r.addedNodes), ...Array.from(r.removedNodes)] : [];
+      if (isOwn(r.target) || (nodes.length > 0 && nodes.every(isOwn))) continue;
+      if (list && r.target === list) {
+        for (const n of nodes) {
+          if (n.nodeType !== 1) continue;
+          if (n.parentNode === list) watchRow(n);
+          else { io.unobserve(n); visible.delete(n); dirty.delete(n); }
+        }
+        continue;
+      }
+      const row = list ? rowOf(r.target) : null;
+      if (row) dirty.add(row);
+      else if (r.type === 'childList') outside = true;
+    }
+    if (outside) adoptList();
+    if (dirty.size > 0) work();
+  }
+
+  function messageText(node) {
+    let out = '';
+    for (const c of Array.from(node.childNodes)) {
+      if (c.nodeType === 3) out += c.nodeValue;
+      else if (c.nodeType === 1 && !isOwn(c)) out += tagOf(c) === 'IMG' ? ' ' : messageText(c);
+    }
+    return out;
+  }
+
+  function inspect(row, drops) {
+    const old = recs.get(row);
+    const msg = row.querySelector('#message');
+    const gone = !msg || attrOfEl(row, 'is-deleted') !== null;
+    const raw = gone ? '' : messageText(msg);
+    if (old && !gone && old.id === row.id && old.raw === raw && old.msg === msg) {
+      if (old.tr && !old.tr.isConnected) old.tr = null;
+      return old;
+    }
+    if (old && old.tr) drops.push(old.tr);
+    const rec = { id: row.id, raw, msg, tr: null, plan: gone ? null : chatTextPlan(raw, view.targetLang) };
+    recs.set(row, rec);
+    return rec;
+  }
+
+  function work() {
+    if (!on || !list) return;
+    const drops = [];
+    const adds = [];
+    const wanted = new Set();
+    for (const row of dirty) if (recs.has(row)) inspect(row, drops);
+    dirty.clear();
+    const rows = visible.size > 0 ? Array.from(list.children).filter((r) => visible.has(r)).reverse() : [];
+    for (const row of rows) {
+      const rec = inspect(row, drops);
+      if (!rec.plan || rec.tr) continue;
+      const text = rec.plan.text;
+      if (!memo.has(text)) { if (wanted.size < CHAT_BATCH_MAX) wanted.add(text); continue; }
+      const value = memo.get(text);
+      remember(text, value);
+      if (value) adds.push({ rec, text: value + rec.plan.tail, color: ownColor(rec.msg) });
+    }
+    if (drops.length > 0 || adds.length > 0) {
+      keepScroll(() => {
+        for (const el of drops) el.remove();
+        for (const a of adds) insert(a);
+      });
+    }
+    if (wanted.size === 0 || flight || timer !== null || doc.hidden) return;
+    const before = gen;
+    if (!refresh()) return;
+    if (gen !== before) { work(); return; }
+    send([...wanted]);
+  }
+
+  function ownColor(msg) {
+    try {
+      const color = getComputedStyle(msg).color;
+      return color !== getComputedStyle(msg.parentNode).color ? color : '';
+    } catch (_) { return ''; }
+  }
+
+  function insert({ rec, text, color }) {
+    const el = doc.createElement('span');
+    el.setAttribute('data-imt-tr', 'chat');
+    el.setAttribute('lang', view.targetLang);
+    el.style.setProperty('margin-left', '.5em');
+    el.style.setProperty('opacity', '.8');
+    el.style.setProperty('overflow-wrap', 'anywhere');
+    if (color) el.style.setProperty('color', color);
+    el.textContent = text;
+    rec.msg.parentNode.insertBefore(el, rec.msg.nextSibling);
+    rec.tr = el;
+  }
+
+  function keepScroll(change) {
+    let off = null;
+    let box = null;
+    for (let n = list ? list.parentNode : null; n && n.nodeType === 1 && !box; n = n.parentNode) {
+      if (n.id === 'item-offset') off = n;
+      else if (n.id === 'item-scroller') box = n;
+    }
+    if (!off || !box || !(list.offsetHeight > 0)) { change(); return; }
+    const stick = box.scrollHeight - box.clientHeight - box.scrollTop <= CHAT_STICK_PX;
+    const edge = box.getBoundingClientRect().top;
+    const anchor = stick ? null : Array.from(list.children).find((r) => r.getBoundingClientRect().bottom > edge);
+    const top = anchor ? anchor.getBoundingClientRect().top : 0;
+    change();
+    off.style.height = `${list.offsetHeight}px`;
+    if (stick) box.scrollTop = box.scrollHeight;
+    else if (anchor) box.scrollTop += anchor.getBoundingClientRect().top - top;
+  }
+
+  function send(texts) {
+    const f = { req: null };
+    const sentGen = gen;
+    flight = f;
+    const items = texts.map((text, i) => ({ id: String(i), text }));
+    f.req = request('POST', CHAT_PATH, { items, targetLang: view.targetLang }, CHAT_REQUEST_MS, (status, json) => {
+      if (flight !== f) return;
+      flight = null;
+      if (!refresh()) return;
+      if (gen === sentGen) settle(texts, status, json);
+      work();
+    });
+  }
+
+  function settle(texts, status, json) {
+    if (status === 200 && isObj(json) && Array.isArray(json.items)) {
+      const got = new Map(json.items.filter(isObj).map((it) => [it.id, it]));
+      texts.forEach((text, i) => {
+        const it = got.get(String(i));
+        const value = it && !it.fallback && typeof it.text === 'string' ? it.text.trim() : '';
+        remember(text, value === text ? '' : value);
+      });
+      fails = 0;
+      return;
+    }
+    diag('chat-fail', { status, count: texts.length });
+    if (status === 400 || status === 413) {
+      for (const text of texts) remember(text, '');
+    } else if (status === 401 || status === 403) {
+      stop(String(status));
+    } else if (status === 404 || status === 426) {
+      dead = true;
+      stop(String(status));
+    } else {
+      fails++;
+      timer = setTimeout(guarded(() => { timer = null; work(); }, 'retry'), chatBackoffMs(fails));
+    }
+  }
+
+  const wake = guarded(() => {
+    if (doc.hidden) return;
+    refresh();
+    work();
+  }, 'wake');
+  doc.addEventListener('visibilitychange', wake);
+  if (doc.body) refresh();
+  else doc.addEventListener('DOMContentLoaded', guarded(refresh, 'ready'), { once: true });
 }
 
 function startFrameExtras(diag, host, web) {
@@ -14935,6 +15364,12 @@ const WEB_INLINE_BOX_DEPTH = 3;
 const WEB_INLINE_SCAN_MAX = 300;
 // 行內單位裡又夾格式時（plans/yakuru-inline-nested-unit.md）：單位裡有這些就不合併——畫面上看得到、但不在收集到的文字節點裡
 const WEB_NEST_VISUAL = new Set(['BR', 'RUBY', 'RT', 'RP', 'IMG', 'SVG', 'PICTURE', 'MATH']);
+const WEB_FLAT_NO_WRAP = new Set(['A', 'BUTTON', 'SUMMARY', 'LABEL', 'SLOT', 'SUP', 'SUB']);
+const WEB_FLAT_OPEN = '[\\p{Ps}\\p{Pi}"\'＂＇]';
+const WEB_FLAT_CLOSE = '[\\p{Pe}\\p{Pf}"\'＂＇]';
+const WEB_QUOTE_ONLY_RE = /^[\s"'＂＇“”‘’「」『』]+$/;
+const WEB_QUOTE_OPENER = { '”': '“', '’': '‘', '」': '「', '』': '『' };
+const WEB_FLAT_ROUND = '(?![()（）［］\\[\\]])';
 
 const WEB_SKIP_MEDIA = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'MATH', 'CANVAS', 'IFRAME', 'OBJECT', 'EMBED', 'AUDIO', 'VIDEO']);
 const WEB_NO_RENDER = new Set(['STYLE', 'SCRIPT', 'LINK', 'META', 'TEMPLATE', 'NOSCRIPT']);
@@ -15017,6 +15452,10 @@ function attrOfEl(el, name) {
   try { return el.getAttribute(name); } catch (_) { return null; }
 }
 
+function isChatList(n) {
+  return !!n && n.nodeType === 1 && n.id === 'items' && !!n.classList && n.classList.contains('yt-live-chat-item-list-renderer');
+}
+
 function startWebpage(diag, loaderHost, live) {
   let imageOf = null;
   const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
@@ -15057,6 +15496,7 @@ function startWebpage(diag, loaderHost, live) {
   try { realWin = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : null; } catch (_) { realWin = null; }
   try { topWin = win.top; } catch (_) { topWin = null; }
   try { realTop = realWin ? realWin.top : null; } catch (_) { realTop = null; }
+  const chatFrame = !!frame && isChatPath(location.hostname, location.pathname);
   const cryptoObj = typeof crypto === 'object' && crypto ? crypto : null;
   const decide = (v) => {
     const d = webSiteDecision(location.hostname, v);
@@ -15102,6 +15542,9 @@ function startWebpage(diag, loaderHost, live) {
   const madeText = new WeakSet();
   // 句段（plans/yakuru-web-sentence-split.md）：段落元素 → { kids（切的時候的直屬子節點，依先後）, ps（句段）}。只在僅譯文模式有；
   const pieceGroups = new Map();
+  // PLaMo 逾時後改送法（plans/yakuru-web-backlog4.md 批 1）：要切句的元素；元素 → 原文 → 每種送法用過沒（綁原文，網站重建節點不會從頭再來）
+  const cutEls = new WeakSet();
+  const easeLog = new WeakMap();
   const inlineFights = new WeakMap();
   let inlineOff = '';
   // 主文件以外的文字（plans/imt-lite-web-embedded.md）
@@ -15699,6 +16142,7 @@ function startWebpage(diag, loaderHost, live) {
     if (WEB_SKIP_FORM.has(tag) && !(WEB_FORM_TEXT.has(tag) && inPlace())) return 'form';
     const id = el.id;
     if (attrOfEl(el, 'data-imt-tr') !== null || id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === IMAGE_HOST_ID || id === LIVE_HOST_ID || id === NOTICE_HOST_ID || id === 'dv-web-player') return 'own';
+    if (chatFrame && isChatList(el.parentNode)) return 'chat';
     if (docLocked(el)) return 'editable';
     const ce = attrOfEl(el, 'contenteditable');
     if (ce !== null && String(ce).toLowerCase() !== 'false') return 'editable';
@@ -15815,14 +16259,49 @@ function startWebpage(diag, loaderHost, live) {
       return {
         el, tag, inSec, i: 0, order: order++, hard, soft, isBlock: parent ? hard || soft : (ctx.self || hard), ctl, inCtl,
         items: disp === 'contents' ? !!(parent && parent.items) : /flex|grid/.test(disp),
-        text: false, blockText: false, lead: false, ownText: false, ctrls: [], seq: [], cur: null,
+        text: false, blockText: false, lead: false, ownText: false, ctrls: [], seq: [], cur: null, gap: false,
       };
     };
     const emit = (el, prefix, ord, inSec) => out.push({ el, prefix, order: ord, scope: ctx.scope, inSec });
     const addRun = (f, m) => {
       if (!f.cur) { f.cur = { kind: 'run', nodes: [], text: false }; f.seq.push(f.cur); }
+      m.gap = f.gap;
+      f.gap = false;
       f.cur.nodes.push(m);
       if (m.hasText) f.cur.text = true;
+    };
+    // 連結之間落單的 1 個字（plans/yakuru-web-backlog4.md 批 3）。安全方向：有疑義就維持各自成段。不處理：2 個字以上的連接詞、包在元素裡的 1 個字；拿字母當分隔的連結列（A x B、ㅣ、ー）會併
+    const joinSpans = (f, ms) => {
+      const w = view().webpage;
+      if (ms.length < 2 || w.minChars < 2 || !ms.some((m) => m.el && m.hasText && (m.ctl || m.ctrls.length))) return [];
+      const alone = (m) => !!m.el && m.hasText && (m.ctl || (!m.ownText && m.ctrls.length > 0));
+      const wall = (m) => !!m.el && (!m.hasText || (alone(m) && (m.ctl ? tagOf(m.el) === 'BUTTON' : m.ctrls.length > 1 || tagOf(m.ctrls[0].el) === 'BUTTON')));
+      const open = (from, to) => { for (let k = from + 1; k <= to; k++) if (ms[k].gap || wall(ms[k - 1]) || wall(ms[k])) return false; return true; };
+      const why = (text, minChars) => webTextSkipReason(text, { minChars, targetLang: view().targetLang, langHint: langOf(f.el) });
+      const cells = [];
+      let text = null;
+      ms.forEach((m, i) => {
+        if (alone(m)) { cells.push({ a: i, b: i, s: null }); text = null; return; }
+        if (!m.hasText) return;
+        if (!text) { text = { a: i, b: i, s: '' }; cells.push(text); }
+        text.b = i;
+        text.s = m.el || text.s === null ? null : text.s + srcOf(m.node);
+      });
+      const spans = [];
+      cells.forEach((c, i) => {
+        if (c.s === null || Array.from(normalizeWebText(c.s)).length !== 1 || why(c.s, 1)) return;
+        if (spans.length && c.b <= spans[spans.length - 1].b) return;
+        let x = i;
+        let y = i;
+        while (x > 0 && open(cells[x - 1].a, cells[x].a)) x--;
+        while (y < cells.length - 1 && open(cells[y].b, cells[y + 1].b)) y++;
+        if (x === y) return;
+        const nodes = ms.slice(cells[x].a, cells[y].b + 1).map((m) => m.node);
+        const t = extractPara(f.el, false, { scope: ctx.scope, inSec: f.inSec }, nodes);
+        if (t.codeOnly || t.iconOnly || t.tnodes.length > WEB_MARK_MAX || t.text.length > WEB_ITEM_MAX_CHARS || why(t.text, w.minChars)) return;
+        spans.push({ a: cells[x].a, b: cells[y].b, nodes });
+      });
+      return spans;
     };
     const emitRun = (f, run) => {
       let group = [];
@@ -15839,7 +16318,16 @@ function startWebpage(diag, loaderHost, live) {
         const nodes = g0.slice(a, b + 1).map((m) => m.node);
         out.push({ el: f.el, prefix: false, order: real[0].order, scope: ctx.scope, inSec: f.inSec, frag: true, key: nodes[0], nodes });
       };
-      for (const m of run.nodes) {
+      const spans = joinSpans(f, run.nodes);
+      for (let i = 0; i < run.nodes.length; i++) {
+        const m = run.nodes[i];
+        if (spans.length && spans[0].a === i) {
+          const { b, nodes } = spans.shift();
+          flush();
+          out.push({ el: f.el, prefix: false, order: m.order, scope: ctx.scope, inSec: f.inSec, frag: true, join: true, key: nodes[0], nodes });
+          i = b;
+          continue;
+        }
         if (m.el && m.ctl && m.hasText) { flush(); emit(m.el, false, m.order, m.inSec); continue; }
         if (m.el && m.hasText && !m.ownText && m.ctrls.length) { flush(); for (const c of m.ctrls) emit(c.el, false, c.order, c.inSec); continue; }
         group.push(m);
@@ -15867,7 +16355,7 @@ function startWebpage(diag, loaderHost, live) {
         const n = kids[f.i++];
         if (n.nodeType === 3) {
           if (madeText.has(n)) continue;
-          const has = /\S/.test(n.nodeValue || '');
+          const has = /\S/.test(srcOf(n));
           if (has) {
             f.text = true;
             f.ownText = true;
@@ -15879,7 +16367,12 @@ function startWebpage(diag, loaderHost, live) {
         if (n.nodeType !== 1) continue;
         const tag = tagOf(n);
         if (fields && WEB_FIELD_TAGS.has(tag) && phWanted(n) && !phSkip(n)) out.push({ el: n, ph: true, prefix: false, order: order++, scope: ctx.scope, inSec: f.inSec });
-        if (tag === 'RT' || tag === 'RP' || skipNote(n) || landmark(n, tag, f.inSec, ctx.scope)) continue;
+        if (tag === 'RT' || tag === 'RP') continue;
+        const why = skipNote(n);
+        if (why || landmark(n, tag, f.inSec, ctx.scope)) {
+          if (f.cur && why !== 'own' && !WEB_NO_RENDER.has(tag) && !hiddenReason(n)) f.gap = true;
+          continue;
+        }
         stack.push(frame(n, tag, f.inSec || WEB_SECTIONING.has(tag), f));
         continue;
       }
@@ -16057,9 +16550,13 @@ function startWebpage(diag, loaderHost, live) {
     try { return mo && typeof mo.takeRecords === 'function' ? mo.takeRecords() : []; } catch (_) { return []; }
   }
 
-  function orderBroken(el, P) {
+  function orderLoose(el) {
     const rec = ordered.get(el);
-    return !!rec && (!P || rec.P === P) && !sameList(el.childNodes || [], rec.applied);
+    return !!rec && !sameList(el.childNodes || [], rec.applied);
+  }
+
+  function orderBroken(P) {
+    return P.boxes.some((el) => orderLoose(el) && ordered.get(el).parts.has(P));
   }
 
   function movedKids(el) {
@@ -16070,9 +16567,11 @@ function startWebpage(diag, loaderHost, live) {
     return Array.from(now).filter((k) => !(k.nodeType === 3 && madeText.has(k)));
   }
 
+  function sharesBox(P) { return P.piece || P.join; }
+
   function inlineEligible(P) {
     const no = (why) => ({ ok: false, why });
-    if (!inPlace() || P.ph || P.opt || (P.frag && !P.piece) || P.prefix) return no('mode');
+    if (!inPlace() || P.ph || P.opt || (P.frag && !sharesBox(P)) || P.prefix) return no('mode');
     if (view().webpage.inlineReorder === false) return no('setting');
     if (inlineOff) return no('off');
     if (P.noInline) return no('para');
@@ -16083,25 +16582,49 @@ function startWebpage(diag, loaderHost, live) {
     return q;
   }
 
-  function inlineAt(P, el) {
-    const no = (why) => ({ ok: false, why });
-    if (tagOf(el) === 'SLOT' || openRoot(el) || rootOf(el)) return no('shadow');
+  function inlineSlots(P, el, list) {
     const kids = movedKids(el) || Array.from(el.childNodes || []);
     const at = new Map();
     kids.forEach((k, i) => at.set(k, i));
     const unitAt = new Map();
-    const free = new Set();
+    const free = new Map();
     let last = -1;
-    for (let i = 0; i < P.tn.length; i++) {
+    for (const i of list) {
       let c = P.tn[i].node;
       for (let hop = 0; c && c.parentNode !== el && hop < 64; hop++) c = c.parentNode;
       const k = c && c.parentNode === el ? at.get(c) : undefined;
-      if (k === undefined || k < last) return no('tree');
+      if (k === undefined || k < last) return null;
       last = k;
-      if (c.nodeType === 3) { free.add(k); continue; }
-      const list = unitAt.get(k);
-      if (list) list.push(i); else unitAt.set(k, [i]);
+      if (c.nodeType === 3) { free.set(k, i); continue; }
+      const own = unitAt.get(k);
+      if (own) own.push(i); else unitAt.set(k, [i]);
     }
+    return { kids, unitAt, free };
+  }
+
+  function inlineGaps({ kids, unitAt, free }, a, b) {
+    const fixed = new Set();
+    const spacers = new Set();
+    for (let k = a; k <= b; k++) {
+      if (free.has(k) || unitAt.has(k)) continue;
+      const c = kids[k];
+      if (c.nodeType === 8 || (c.nodeType === 3 && !/\S/.test(srcOf(c)))) continue;
+      const fill = c.nodeType === 1 ? inlineFiller(c) : '';
+      if (fill === 'hidden') { fixed.add(k); continue; }
+      if (fill === 'blank') { spacers.add(k); continue; }
+      return null;
+    }
+    return { fixed, spacers };
+  }
+
+  function inlineAt(P, el) {
+    const no = (why) => ({ ok: false, why });
+    if (tagOf(el) === 'SLOT' || openRoot(el) || rootOf(el)) return no('shadow');
+    const slots = inlineSlots(P, el, P.tn.keys());
+    if (!slots) return no('tree');
+    const { kids, unitAt, free } = slots;
+    const tops = [];
+    const wraps = [];
     const els = [];
     const kinds = [];
     const hosts = [];
@@ -16109,7 +16632,9 @@ function startWebpage(diag, loaderHost, live) {
     let words = 0;
     let formula = 0;
     const wm = webEngine();
+    const quotes = quotePairs(P, slots);
     for (const [k, list] of unitAt) {
+      if (quotes.has(k)) { tops.push(kids[k]); continue; }
       let real = list.filter((i) => !P.tn[i].code && WEB_LETTER_RE.test(P.tn[i].text));
       if (real.length && list.length !== 1 && webCiteMark(tagOf(kids[k]), list.map((i) => P.tn[i].text))) real = [];
       // 會在伺服器逾時、又整段重送，所以照舊先切句（plans/yakuru-web-sentence-split.md），句段再套這條規則
@@ -16120,10 +16645,26 @@ function startWebpage(diag, loaderHost, live) {
         // 單位裡又夾格式（plans/yakuru-inline-nested-unit.md）：外殼路走得通時照舊往裡走；走不通而且 nestedHost 說安全
         const inner = unitAt.size === 1 && !free.size ? kids[k] : null;
         host = inner ? -1 : nestedHost(P, kids[k], list);
-        if (host === -1) return { ok: false, why: 'nested', inner };
+        const flat = host === -1 && !inner ? flatWrap(P, kids[k], list) : null;
+        if (host === -1 && !flat) return { ok: false, why: 'nested', inner };
+        if (flat) {
+          const units = new Set();
+          for (const x of flat.units) {
+            for (const i of x.list) unitOf[i] = els.length;
+            units.add(els.length);
+            els.push(x.el);
+            kinds.push(x.host === -1 ? 'keep' : 'text');
+            hosts.push(x.host);
+            if (x.host !== -1) words++;
+          }
+          wraps.push({ ...flat.box, units });
+          tops.push(kids[k]);
+          continue;
+        }
       }
       if (real.length) words++;
       for (const i of list) unitOf[i] = els.length;
+      tops.push(kids[k]);
       els.push(kids[k]);
       kinds.push(real.length ? 'text' : 'keep');
       hosts.push(host);
@@ -16136,21 +16677,12 @@ function startWebpage(diag, loaderHost, live) {
     let a = -1;
     let b = -1;
     for (let k = 0; k < kids.length; k++) if (free.has(k) || unitAt.has(k)) { if (a === -1) a = k; b = k; }
-    const fixed = new Set();
-    const spacers = new Set();
-    for (let k = a + 1; k < b; k++) {
-      if (free.has(k) || unitAt.has(k)) continue;
-      const c = kids[k];
-      if (c.nodeType === 8 || (c.nodeType === 3 && !/\S/.test(srcOf(c)))) continue;
-      const fill = c.nodeType === 1 ? inlineFiller(c) : '';
-      if (fill === 'hidden') { fixed.add(k); continue; }
-      if (fill === 'blank') { spacers.add(k); continue; }
-      return no('gap');
-    }
+    const gaps = inlineGaps(slots, a, b);
+    if (!gaps) return no('gap');
     const cs = computed(el);
     if (cs && /flex|grid/.test(String(cs.display || ''))) return no('flex');
     let scanned = 0;
-    for (const u of els) {
+    for (const u of tops) {
       const ucs = computed(u);
       if (ucs && isBlockDisplay(ucs.display)) return no('block');
       const stack = [u];
@@ -16171,10 +16703,137 @@ function startWebpage(diag, loaderHost, live) {
     try { ae = docOf(el).activeElement; } catch (_) { ae = null; }
     for (let n = ae, hop = 0; n && n !== el && hop < 64; n = n.parentNode, hop++) {
       if (n.parentNode !== el) continue;
-      if (els.indexOf(n) !== -1) return no('focus');
+      if (tops.indexOf(n) !== -1) return no('focus');
       break;
     }
-    return { ok: true, box: el, kids, a, b, free, els, kinds, hosts, unitOf, fixed, spacers, tn: P.tn.map((t) => t.node), formula };
+    return { ok: true, box: el, kids, a, b, free, els, kinds, hosts, unitOf, fixed: new Set([...gaps.fixed, ...quotes.keys()]), spacers: gaps.spacers, blanks: markNodes(P, quotes), wraps, tn: P.tn.map((t) => t.node), formula };
+  }
+
+  // 外包一層（plans/yakuru-web-backlog4.md 批 4）：u 的子元素各自當單位送，寫回時留在 u 裡。安全方向：有疑義就回 null（照舊 nested）。不處理：外包兩層以上、兩端有字母數字或符號、單位在譯文裡不相連；外包層的字被譯文搬到兩端之外時，會寫在外包層外面（少了它的樣式）。裡面只有標點的元素不當單位，字當一般文字送、寫回時清空留在原位；會看得出空殼的、讓兩端不再只有標點的，照舊當單位
+  function flatWrap(P, u, list) {
+    const wm = webEngine();
+    if ((wm !== 'google' && wm !== 'plamo') || (!P.piece && P.tn.length > WEB_MARK_MAX)) return null;
+    if (WEB_FLAT_NO_WRAP.has(tagOf(u)) || /^(button|link)$/i.test(String(attrOfEl(u, 'role') || '').trim()) || ownBox(u)) return null;
+    const cs = computed(u);
+    if (!cs || String(cs.display || '').trim() !== 'inline') return null;
+    for (const which of ['::before', '::after']) {
+      const content = pseudoContent(u, which);
+      if (content !== 'none' && content !== 'normal') return null;
+    }
+    if (list.some((i) => P.tn[i].code)) return null;
+    const own = new Set(list.map((i) => P.tn[i].node));
+    const stack = Array.from(u.childNodes || []);
+    for (let seen = 0; stack.length; seen++) {
+      if (seen >= WEB_INLINE_SCAN_MAX) return null;
+      const e = stack.pop();
+      if (e.nodeType === 3) {
+        if (!own.has(e) && !madeText.has(e) && /\S/.test(srcOf(e))) return null;
+        continue;
+      }
+      const tag = tagOf(e);
+      if (e.nodeType !== 1 || WEB_NO_RENDER.has(tag)) continue;
+      const ecs = computed(e);
+      if (attrOfEl(e, 'hidden') !== null || (ecs && ecs.display === 'none')) continue;
+      if (tag === 'SUP' || tag === 'SUB' || WEB_NEST_VISUAL.has(tag) || webIconClass(attrOfEl(e, 'class'))) return null;
+      if (ecs && isBlockDisplay(ecs.display)) return null;
+      for (const n of e.childNodes || []) stack.push(n);
+    }
+    const slots = inlineSlots(P, u, list);
+    if (!slots || slots.unitAt.size < 2) return null;
+    const { kids, unitAt, free } = slots;
+    const b = kids.length - 1;
+    const gaps = inlineGaps(slots, 0, b);
+    if (!gaps) return null;
+    const marks = markUnits(slots);
+    const real = [...unitAt.keys()].filter((k) => !marks.has(k));
+    if (!real.length) return null;
+    const side = (on) => [...free, ...marks].filter(([k]) => on(k)).sort((m, n) => m[0] - n[0]).map(([, i]) => P.tn[i].text).join('');
+    const plain = (s) => /^[\p{P}\s]*$/u.test(s);
+    const before = (k) => k < real[0];
+    const after = (k) => k > real[real.length - 1];
+    for (const on of [before, after]) if (!plain(side(on))) for (const k of [...marks.keys()].filter(on)) marks.delete(k);
+    const units = [];
+    for (const [k, sub] of unitAt) {
+      if (marks.has(k)) continue;
+      const host = sub.length > 1 ? nestedHost(P, kids[k], sub) : WEB_LETTER_RE.test(P.tn[sub[0]].text) ? sub[0] : -1;
+      if (sub.length > 1 && host === -1) return null;
+      units.push({ el: kids[k], list: sub, host });
+    }
+    const at = [...unitAt.keys()].filter((k) => !marks.has(k));
+    const head = side((k) => k < at[0]);
+    const tail = side((k) => k > at[at.length - 1]);
+    if (!plain(head + tail)) return null;
+    const count = (s, set) => (s.match(new RegExp(set, 'gu')) || []).length;
+    let openQ = 0;
+    let closeQ = 0;
+    for (const { k, open } of quoteEnds(P, marks)) {
+      if (open && k > at[0]) openQ++;
+      if (!open && k < at[at.length - 1]) closeQ++;
+    }
+    const blanks = [...gaps.spacers].flatMap((k) => textsIn(kids[k])).concat(markNodes(P, marks));
+    return { units, box: { el: u, kids, a: 0, b, free, fixed: new Set([...gaps.fixed, ...gaps.spacers, ...marks.keys()]), spacers: new Set(), blanks, open: count(head, WEB_FLAT_OPEN), close: count(tail, WEB_FLAT_CLOSE), openQ, closeQ } };
+  }
+
+  function markUnits({ kids, unitAt }) {
+    return new Map([...unitAt].filter(([k, sub]) => sub.length === 1 && markOnly(kids[k])).map(([k, sub]) => [k, sub[0]]));
+  }
+
+  function markNodes(P, marks) { return [...marks.values()].map((i) => P.tn[i].node); }
+
+  function quoteEnds(P, marks) {
+    const out = [];
+    const odd = new Set();
+    for (const [k, i] of marks) {
+      for (const c of P.tn[i].text) {
+        const straight = /["'＂＇]/.test(c);
+        const open = straight ? !odd.has(c) : /[\p{Pi}「『]/u.test(c);
+        if (straight) { if (open) odd.add(c); else odd.delete(c); }
+        if (open || straight || /[\p{Pf}」』]/u.test(c)) out.push({ k, c, open });
+      }
+    }
+    return out;
+  }
+
+  function quotePairs(P, { kids, unitAt, free }) {
+    const none = new Map();
+    const wm = webEngine();
+    if (wm !== 'google' && wm !== 'plamo') return none;
+    const quoted = [...unitAt].filter(([, sub]) => sub.every((i) => !P.tn[i].code && WEB_QUOTE_ONLY_RE.test(P.tn[i].text)));
+    if (quoted.length < 2 || quoted.length === unitAt.size) return none;
+    const marks = markUnits({ kids, unitAt: new Map(quoted) });
+    if (marks.size !== quoted.length) return none;
+    const wordy = [...free, ...[...unitAt].flatMap(([k, sub]) => sub.map((i) => [k, i]))].filter(([, i]) => /[\p{L}\p{N}]/u.test(P.tn[i].text)).map(([k]) => k);
+    const stack = [];
+    for (const { k, c, open } of quoteEnds(P, marks)) {
+      if (open) { stack.push({ k, c }); continue; }
+      const from = stack.pop();
+      if (!from || from.c !== (WEB_QUOTE_OPENER[c] || c) || !wordy.some((x) => x > from.k && x < k)) return none;
+    }
+    return stack.length ? none : marks;
+  }
+
+  function markOnly(u) {
+    if (!/^[\p{P}\p{S}\s]+$/u.test(textsIn(u).map(srcOf).join(''))) return false;
+    for (const stack = [u]; stack.length;) {
+      const e = stack.pop();
+      if (e.nodeType !== 1) continue;
+      const role = attrOfEl(e, 'role');
+      const ce = attrOfEl(e, 'contenteditable');
+      if (role !== null && !/^(presentation|none)$/i.test(String(role).trim())) return false;
+      if (attrOfEl(e, 'tabindex') !== null || attrOfEl(e, 'onclick') !== null || (ce !== null && String(ce).toLowerCase() !== 'false')) return false;
+      if (WEB_FLAT_NO_WRAP.has(tagOf(e)) || ownBox(e)) return false;
+      if (String(computed(e).display || '').trim() !== 'inline') return false;
+      for (const which of ['::before', '::after']) {
+        const content = pseudoContent(e, which);
+        if (content !== 'none' && content !== 'normal') return false;
+      }
+      stack.push(...(e.childNodes || []));
+    }
+    return true;
+  }
+
+  function textsIn(e) {
+    return e.nodeType === 3 ? [e] : Array.from(e.childNodes || []).flatMap(textsIn);
   }
 
   function formulaNodes(P, u, list) {
@@ -16303,7 +16962,7 @@ function startWebpage(diag, loaderHost, live) {
     return normalizeWebText(out);
   }
 
-  function inlineFiller(c) {
+  function inlineFiller(c, depth = 0) {
     const cs = computed(c);
     if (!cs) return '';
     const d = String(cs.display || '').trim();
@@ -16324,8 +16983,12 @@ function startWebpage(diag, loaderHost, live) {
     if (d !== 'inline') return '';
     const ce = attrOfEl(c, 'contenteditable');
     if (ce !== null && String(ce).toLowerCase() !== 'false') return '';
-    if ((c.children || []).length) return '';
-    const text = String(c.textContent || '');
+    const sub = Array.from(c.children || []);
+    if (sub.length) {
+      const wm = webEngine();
+      if ((wm !== 'google' && wm !== 'plamo') || depth >= WEB_INLINE_BOX_DEPTH || sub.some((e) => inlineFiller(e, depth + 1) !== 'blank')) return '';
+    }
+    const text = textsIn(c).map(srcOf).join('');
     if (text === '' || /\S/.test(text)) return '';
     for (const which of ['::before', '::after']) {
       const content = pseudoContent(c, which);
@@ -16346,6 +17009,62 @@ function startWebpage(diag, loaderHost, live) {
     return 'blank';
   }
 
+  function pullWrap(flow, w) {
+    const mine = (x) => x.u !== undefined && w.units.has(x.u);
+    let from = flow.findIndex(mine);
+    let to = from;
+    for (let k = from; k < flow.length; k++) if (mine(flow[k])) to = k;
+    if (flow.slice(from, to + 1).some((x) => x.s === undefined && !mine(x))) return null;
+    const take = (x, re) => {
+      const m = x && x.s !== undefined ? re.exec(x.s) : null;
+      if (!m || m[0].trim() === '') return [];
+      x.s = m.index ? x.s.slice(0, m.index) : x.s.slice(m[0].length);
+      return [{ s: m[0], node: null }];
+    };
+    const head = take(flow[from - 1], new RegExp(`(?:${WEB_FLAT_OPEN}\\s*){0,${w.open}}(?:${WEB_FLAT_ROUND}${WEB_FLAT_OPEN}\\s*){0,${w.openQ}}$`, 'u'));
+    const tail = take(flow[to + 1], new RegExp(`^(?:\\s*${WEB_FLAT_ROUND}${WEB_FLAT_CLOSE}){0,${w.closeQ}}(?:\\s*${WEB_FLAT_CLOSE}){0,${w.close}}`, 'u'));
+    const run = [...head, ...flow.slice(from, to + 1), ...tail];
+    if (from > 0 && flow[from - 1].s === '') from--;
+    if (to + 1 < flow.length && flow[to + 1].s === '') to++;
+    flow.splice(from, to - from + 1, { el: w.el });
+    return run;
+  }
+
+  function layInline(box, flow, els, writes) {
+    const { el, kids, a, b, free, fixed, spacers } = box;
+    const wordy = [];
+    const blank = [];
+    for (let k = a; k <= b; k++) if (kids[k].nodeType === 3) (free.has(k) ? wordy : blank).push(kids[k]);
+    let wi = 0;
+    let bi = 0;
+    for (const x of flow) if (x.s !== undefined && /\S/.test(x.s) && wi < wordy.length) x.node = wordy[wi++];
+    for (const x of flow) {
+      if (x.s === undefined || /\S/.test(x.s)) continue;
+      if (bi < blank.length) x.node = blank[bi++];
+      else if (wi < wordy.length) x.node = wordy[wi++];
+    }
+    const make = [];
+    const seq = [];
+    for (const x of flow) {
+      if (x.s === undefined) { seq.push(x.el || els[x.u]); continue; }
+      if (x.node) { writes.push([x.node, x.s]); seq.push(x.node); continue; }
+      seq.push({ make: make.length });
+      make.push(x.s);
+    }
+    for (; wi < wordy.length; wi++) { writes.push([wordy[wi], '']); seq.push(wordy[wi]); }
+    for (; bi < blank.length; bi++) { writes.push([blank[bi], '']); seq.push(blank[bi]); }
+    const mid = [];
+    let si = 0;
+    for (let k = a; k <= b; k++) {
+      if (spacers.has(k)) continue;
+      mid.push(kids[k].nodeType === 8 || fixed.has(k) ? kids[k] : seq[si++]);
+    }
+    while (si < seq.length) mid.push(seq[si++]);
+    for (const k of spacers) mid.push(kids[k]);
+    const still = !make.length && sameList(mid, kids.slice(a, b + 1));
+    return { el, kids, from: a, to: b + 1, nodes: mid, make, still };
+  }
+
   function planInline(P, q, r) {
     const n = q.els.length;
     if (!isObj(r) || !Array.isArray(r.flow) || !Array.isArray(r.units) || r.units.length !== n) return null;
@@ -16363,33 +17082,20 @@ function startWebpage(diag, loaderHost, live) {
       }
     }
     if (seen.size !== n) return null;
+    const writes = [];
+    const inner = [];
+    for (const w of q.wraps) {
+      const run = pullWrap(flow, w);
+      if (!run) return null;
+      inner.push(layInline(w, run, q.els, writes));
+    }
+    for (const t of [q, ...q.wraps].flatMap((x) => x.blanks)) writes.push([t, '']);
     const { kids, a, b } = q;
     const lead = kids[a].nodeType === 3 ? /^\s*/.exec(srcOf(kids[a]))[0] : '';
     const trail = kids[b].nodeType === 3 ? /\s*$/.exec(srcOf(kids[b]))[0] : '';
-    if (lead) { if (flow[0].u === undefined) flow[0].s = lead + flow[0].s; else flow.unshift({ s: lead, node: null }); }
-    if (trail) { const z = flow[flow.length - 1]; if (z.u === undefined) z.s += trail; else flow.push({ s: trail, node: null }); }
-    const wordy = [];
-    const blank = [];
-    for (let k = a; k <= b; k++) if (kids[k].nodeType === 3) (q.free.has(k) ? wordy : blank).push(kids[k]);
-    let wi = 0;
-    let bi = 0;
-    for (const x of flow) if (x.u === undefined && /\S/.test(x.s) && wi < wordy.length) x.node = wordy[wi++];
-    for (const x of flow) {
-      if (x.u !== undefined || /\S/.test(x.s)) continue;
-      if (bi < blank.length) x.node = blank[bi++];
-      else if (wi < wordy.length) x.node = wordy[wi++];
-    }
-    const writes = [];
-    const make = [];
-    const seq = [];
-    for (const x of flow) {
-      if (x.u !== undefined) { seq.push(q.els[x.u]); continue; }
-      if (x.node) { writes.push([x.node, x.s]); seq.push(x.node); continue; }
-      seq.push({ make: make.length });
-      make.push(x.s);
-    }
-    for (; wi < wordy.length; wi++) { writes.push([wordy[wi], '']); seq.push(wordy[wi]); }
-    for (; bi < blank.length; bi++) { writes.push([blank[bi], '']); seq.push(blank[bi]); }
+    if (lead) { if (flow[0].s !== undefined) flow[0].s = lead + flow[0].s; else flow.unshift({ s: lead, node: null }); }
+    if (trail) { const z = flow[flow.length - 1]; if (z.s !== undefined) z.s += trail; else flow.push({ s: trail, node: null }); }
+    const main = layInline({ ...q, el: q.box }, flow, q.els, writes);
     for (let k = 0; k < n; k++) {
       if (q.kinds[k] !== 'text') continue;
       const host = q.hosts ? q.hosts[k] : q.unitOf.indexOf(k);
@@ -16403,17 +17109,19 @@ function startWebpage(diag, loaderHost, live) {
       const same = normalizeWebText(v) === nestedSrc(P, list);
       for (const i of list) writes.push([P.tn[i].node, same ? null : i === host ? v : '']);
     }
-    const fixed = q.fixed || new Set();
-    const spacers = q.spacers || new Set();
-    const mid = [];
-    let si = 0;
-    for (let k = a; k <= b; k++) {
-      if (spacers.has(k)) continue;
-      mid.push(kids[k].nodeType === 8 || fixed.has(k) ? kids[k] : seq[si++]);
+    return { boxes: [main, ...inner], writes };
+  }
+
+  // 一個元素的搬動紀錄（plans/yakuru-web-backlog4.md 批 2）：orig＝原本的子節點全列；parts＝段落 → 它佔 orig 的 [from, to) 與搬完後的先後，彼此不重疊
+  function orderTarget(rec, skip) {
+    const out = [];
+    let at = 0;
+    for (const [P, x] of [...rec.parts].sort((m, n) => m[1].from - n[1].from)) {
+      if (P === skip) continue;
+      out.push(...rec.orig.slice(at, x.from), ...x.nodes);
+      at = x.to;
     }
-    while (si < seq.length) mid.push(seq[si++]);
-    for (const k of spacers) mid.push(kids[k]);
-    return { target: [...kids.slice(0, a), ...mid, ...kids.slice(b + 1)], writes, make };
+    return out.concat(rec.orig.slice(at));
   }
 
   function arrange(parent, target) {
@@ -16433,16 +17141,21 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function writeInline(P, r) {
+    if (sharesBox(P)) flushMo();
     restoreBox(P);
+    if (sharesBox(P) && orderLoose(P.el)) evictOrder(P.el, P);
     const q = inlineEligible(P);
     const inl = r.inl;
-    const held = q.ok && ordered.has(q.box);
+    const shared = q.ok ? ordered.get(q.box) : null;
+    const held = !!shared;
     let why = '';
     if (!q.ok) why = q.why;
-    else if (held && !P.piece) why = 'busy';
-    else if (!isObj(inl) || !sameList(q.els, inl.els) || !sameList(q.unitOf, inl.unitOf) || !sameList(q.tn, inl.tn)) why = 'changed';
+    else if (held && !sharesBox(P)) why = 'busy';
+    else if (!isObj(inl) || !sameList(q.els, inl.els) || !sameList(q.unitOf, inl.unitOf) || !sameList(q.tn, inl.tn) || !sameList(q.wraps.map((w) => w.el), inl.wraps)) why = 'changed';
     let plan = why ? null : planInline(P, q, r);
-    if (plan && held && (plan.make.length || !sameList(plan.target, q.kids))) { why = 'busy'; plan = null; }
+    const main = plan ? plan.boxes[0] : null;
+    if (plan && held && !main.still && (q.kids !== shared.orig || [...shared.parts.values()].some((x) => main.from < x.to && x.from < main.to))) { why = 'busy'; plan = null; }
+    if (plan && q.wraps.some((w) => ordered.has(w.el))) { why = 'busy'; plan = null; }
     if (!plan) { inlineRetreat(P, { stale: 1, why: why || 'plan' }); return false; }
     for (const [node] of plan.writes) {
       const o = owned.get(node);
@@ -16455,18 +17168,15 @@ function startWebpage(diag, loaderHost, live) {
     P.res = { text: r.text, segs: null, inl: r };
     P.state = 'done';
     if (isSameWebTranslation(P.text, r.text)) { restoreOwned(P); return false; }
-    const el = q.box;
     const touch = plan.writes.map((w) => w[0]);
     const touched = new Set(touch);
     for (const node of P.wrote) if (!touched.has(node)) restoreNode(node, P);
     P.wrote = touch;
-    const rec = { orig: q.kids.slice(), applied: [], made: [], P };
     let moved = 0;
+    let made = 0;
     let wrote = 0;
-    const pending = takeMo();
-    if (pending.length) onMutations(pending);
+    flushMo();
     try {
-      if (!held) { ordered.set(el, rec); P.box = el; }
       for (const [node, val] of plan.writes) {
         const o = owned.get(node);
         const orig = o ? o.orig : srcOf(node);
@@ -16476,18 +17186,27 @@ function startWebpage(diag, loaderHost, live) {
         owned.set(node, { orig, written: val, P, hits: o ? o.hits : 0, t0: o ? o.t0 : 0 });
         wrote++;
       }
-      for (const val of plan.make) {
-        const t = docOf(el).createTextNode(val);
-        madeText.add(t);
-        rec.made.push(t);
-      }
-      if (!held) {
-        moved = arrange(el, plan.target.map((x) => (x.nodeType ? x : rec.made[x.make])));
+      for (const { el, kids, from, to, nodes, make, still } of plan.boxes) {
+        if (still) continue;
+        const rec = ordered.get(el) || { orig: kids.slice(), applied: [], parts: new Map() };
+        const part = { from, to, nodes: [], made: [] };
+        for (const val of make) {
+          const t = docOf(el).createTextNode(val);
+          madeText.add(t);
+          part.made.push(t);
+        }
+        part.nodes = nodes.map((x) => (x.nodeType ? x : part.made[x.make]));
+        rec.parts.set(P, part);
+        ordered.set(el, rec);
+        P.boxes.push(el);
+        moved += arrange(el, orderTarget(rec));
         rec.applied = Array.from(el.childNodes);
+        made += make.length;
       }
     } catch (e) {
       takeMo();
-      const back = held ? true : restoreOrder(el);
+      let back = true;
+      for (const el of P.boxes.splice(0)) back = dropPart(el, P, true) && back;
       if (!back) {
         giveUp(P);
         diag('web-inline', { abort: 1, err: errName(e), undo: 0 });
@@ -16497,8 +17216,7 @@ function startWebpage(diag, loaderHost, live) {
       return false;
     }
     takeMo();
-    if (!held && !moved) ordered.delete(el);
-    diag('web-inline', held ? { use: 1, units: q.els.length, moved: 0, made: 0, shared: 1 } : { use: 1, units: q.els.length, moved, made: rec.made.length });
+    diag('web-inline', { use: 1, units: q.els.length, moved, made, ...(held ? { shared: 1 } : {}), ...(q.wraps.length ? { flat: q.wraps.length } : {}) });
     return wrote > 0 || moved > 0;
   }
 
@@ -16514,32 +17232,78 @@ function startWebpage(diag, loaderHost, live) {
     enqueue(P, P.urgent);
   }
 
+  function flushMo() {
+    const pending = takeMo();
+    if (pending.length) onMutations(pending);
+  }
+
+  function dropPart(el, P, midway) {
+    if (!midway && ordered.has(el) && ordered.get(el).parts.size > 1) flushMo();
+    const rec = ordered.get(el);
+    const part = rec ? rec.parts.get(P) : null;
+    if (!part) return true;
+    if (rec.parts.size === 1) return restoreOrder(el);
+    if (!midway && orderLoose(el)) return evictOrder(el, P);
+    try {
+      for (const n of part.made) if (n.parentNode) n.parentNode.removeChild(n);
+      const target = orderTarget(rec, P);
+      arrange(el, target);
+      if (!sameList(el.childNodes, target)) throw new Error('order');
+      rec.parts.delete(P);
+      rec.applied = target;
+    } catch (_) {
+      takeMo();
+      return evictOrder(el, P);
+    }
+    takeMo();
+    return true;
+  }
+
+  function evictOrder(el, P) {
+    const rec = ordered.get(el);
+    const ok = restoreOrder(el);
+    for (const Q of rec.parts.keys()) {
+      if (Q === P) continue;
+      removeTr(Q);
+      if (Q.state === 'done') Q.state = 'idle';
+      if (mo) changedParas.add(Q);
+    }
+    if (mo && changedParas.size && mutTimer === null) mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
+    return ok;
+  }
+
+  function backInOrder(now, own) {
+    const mine = new Set(own);
+    const have = new Set(now);
+    const lead = new Map();
+    let group = [];
+    for (const n of now) {
+      if (!mine.has(n)) { group.push(n); continue; }
+      if (group.length) { lead.set(n, group); group = []; }
+    }
+    return own.filter((n) => have.has(n)).flatMap((n) => [...(lead.get(n) || []), n]).concat(group);
+  }
+
   function restoreOrder(el) {
     const rec = ordered.get(el);
     if (!rec) return true;
     ordered.delete(el);
-    const pending = takeMo();
-    if (pending.length) onMutations(pending);
+    flushMo();
     let ok = true;
     try {
-      const made = new Set(rec.made);
-      const orig = new Set(rec.orig);
-      const lead = new Map();
-      let group = [];
-      for (const n of Array.from(el.childNodes || [])) {
-        if (made.has(n)) continue;
-        if (!orig.has(n)) { group.push(n); continue; }
-        if (group.length) { lead.set(n, group); group = []; }
-      }
-      for (const n of rec.made) if (n.parentNode) n.parentNode.removeChild(n);
-      const target = [];
-      for (const n of rec.orig) {
-        if (n.parentNode !== el) continue;
-        const g = lead.get(n);
-        if (g) for (const x of g) target.push(x);
-        target.push(n);
-      }
-      for (const x of group) target.push(x);
+      const made = new Set([...rec.parts.values()].flatMap((x) => x.made));
+      let target = Array.from(el.childNodes || []).filter((n) => !made.has(n));
+      for (const n of made) if (n.parentNode) n.parentNode.removeChild(n);
+      if ([...rec.parts.keys()].every((P) => P.join)) {
+        for (const x of rec.parts.values()) {
+          const own = rec.orig.slice(x.from, x.to);
+          const at = own.map((n) => target.indexOf(n)).filter((k) => k !== -1);
+          if (!at.length) continue;
+          const from = Math.min(...at);
+          const to = Math.max(...at) + 1;
+          target = [...target.slice(0, from), ...backInOrder(target.slice(from, to), own), ...target.slice(to)];
+        }
+      } else target = backInOrder(target, rec.orig);
       arrange(el, target);
     } catch (_) {
       ok = false;
@@ -16608,8 +17372,16 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   // ---- 句段（plans/yakuru-web-sentence-split.md）：僅譯文模式下文字節點超過 WEB_MARK_MAX、送出去會落到逐節點的區塊段落，
+  function pieceHost(P) {
+    return inPlace() && !P.frag && !P.prefix && !P.ph && !P.opt;
+  }
+
+  function cutMarked(P) {
+    return cutEls.has(P.el) && webEngine() === 'plamo';
+  }
+
   function pieceable(P) {
-    return inPlace() && !P.frag && !P.prefix && !P.ph && !P.opt && P.tn.length > WEB_MARK_MAX;
+    return pieceHost(P) && (P.tn.length > WEB_MARK_MAX || cutMarked(P));
   }
 
   function pieceInfo(P) {
@@ -16636,13 +17408,68 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function pieceCuts(P, stat) {
-    if (!pieceable(P)) return null;
+    return pieceable(P) ? sentenceCuts(P, stat) : null;
+  }
+
+  function sentenceCuts(P, stat) {
     const pi = pieceInfo(P);
     return pi ? webSentencePieces(P.tn.map((t) => t.text), P.tmpl, pi.info, stat) : null;
   }
 
   function pieceWanted(P) {
-    return pieceable(P) && !P.skip && byId.get(P.id) === P && formOf(P).kind === 'nodes';
+    return pieceable(P) && !P.skip && byId.get(P.id) === P && (cutMarked(P) || formOf(P).kind === 'nodes');
+  }
+
+  function easeOf(P) {
+    if (webEngine() !== 'plamo') return null;
+    const byText = easeLog.get(P.el);
+    const z = byText ? byText.get(P.text) : null;
+    if (z && z.gen !== gen) { z.gen = gen; z.alone = false; z.nodes = false; z.again = false; }
+    return z || null;
+  }
+
+  function easeMark(P, step) {
+    let z = easeOf(P);
+    if (!z) {
+      z = { gen, alone: false, cut: false, sents: false, nodes: false, again: false };
+      let byText = easeLog.get(P.el);
+      if (!byText) { byText = new Map(); easeLog.set(P.el, byText); }
+      byText.set(P.text, z);
+    }
+    z[step] = true;
+  }
+
+  function easeUsed(P, step) {
+    const z = easeOf(P);
+    return !!z && z[step];
+  }
+
+  function easeStep(P) {
+    if (webEngine() !== 'plamo') return '';
+    if (!(P.provisional && P.provisional.keep)) {
+      const kind = formOf(P).kind;
+      if (kind === 'plain') {
+        if (!P.piece && !P.ph && !P.opt && !easeUsed(P, 'sents') && webSentChunks(P.text, WEB_PLAMO_CHUNK_MAX)) return 'sents';
+      } else if (kind !== 'sents') {
+        if (pieceHost(P) && !easeUsed(P, 'cut') && sentenceCuts(P)) return 'cut';
+        if (kind !== 'nodes') return 'nodes';
+      }
+    }
+    return easeUsed(P, 'again') ? '' : 'again';
+  }
+
+  function easePara(P, urgent) {
+    P.state = 'idle';
+    for (;;) {
+      const step = easeStep(P);
+      diag('web-ease', { step: step || 'stop' });
+      if (!step) return false;
+      easeMark(P, step);
+      if (step !== 'cut') { enqueue(P, urgent); return true; }
+      cutEls.add(P.el);
+      if (splitPara(P, urgent)) return true;
+      cutEls.delete(P.el);
+    }
   }
 
   function splitPara(P, urgent) {
@@ -16711,7 +17538,7 @@ function startWebpage(diag, loaderHost, live) {
     const P = {
       id: `p${++seq}`, el, key: frag ? c.key : el, frag, nodes: frag ? c.nodes.slice() : null, prefix, ctx, text: '', tn: [], tmpl: [],
       skip: null, state: 'idle', urgent: false, trEl: null, wrote: [], ver: 0, split: false, noInline: false, res: null, batch: null,
-      ph, opt: ph ? null : optionUp(el), tctx: null, piece: frag && !!c.piece,
+      ph, opt: ph ? null : optionUp(el), tctx: null, piece: frag && !!c.piece, join: frag && !!c.join, boxes: [],
     };
     paras.set(P.key, P);
     byId.set(P.id, P);
@@ -16759,11 +17586,14 @@ function startWebpage(diag, loaderHost, live) {
 
   function dropInnerButtons(outer) {
     if (outer.frag || outer.ph || !ctlParas.size) return;
-    const stack = [...kidsOf(outer.el)];
+    dropUnder([...kidsOf(outer.el)], outer);
+  }
+
+  function dropUnder(stack, keep) {
     while (stack.length) {
       const n = stack.pop();
       const B = paras.get(n);
-      if (B && B !== outer && ctlParas.has(B)) dropPara(B);
+      if (B && B !== keep && ctlParas.has(B)) dropPara(B);
       if (n.nodeType === 1 && tagOf(n) !== 'IFRAME') { const kids = kidsOf(n); for (let i = 0; i < kids.length; i++) stack.push(kids[i]); }
     }
   }
@@ -16788,9 +17618,13 @@ function startWebpage(diag, loaderHost, live) {
   function formOf(P, marksOnly) {
     const pk = kindOf(P);
     const item = (it) => { if (pk) it.kind = pk; return it; };
-    if (!inPlace() || P.tn.length <= 1) return { kind: 'plain', items: [item({ id: P.id, text: P.text })] };
+    if (!inPlace() || P.tn.length <= 1) {
+      const c = easeUsed(P, 'sents') ? webSentChunks(P.text, WEB_PLAMO_CHUNK_MAX) : null;
+      if (c) return { kind: 'sents', tmpl: c.tmpl, items: c.parts.map((text, k) => item({ id: `${P.id}.${k}`, text })) };
+      return { kind: 'plain', items: [item({ id: P.id, text: P.text })] };
+    }
     let noInl = 'mode';
-    if (!P.split) {
+    if (!P.split && !easeUsed(P, 'nodes')) {
       if (!marksOnly) {
         const q = inlineEligible(P);
         noInl = q.ok ? '' : q.why;
@@ -16802,7 +17636,7 @@ function startWebpage(diag, loaderHost, live) {
             const asIs = [];
             keep.forEach((k, i) => { if (k) asIs.push(i + 1); });
             if (asIs.length) it.asIs = asIs;
-            const f = { kind: 'inline', esc: ie.esc, keep, inl: { els: q.els, unitOf: q.unitOf, tn: q.tn }, items: [item(it)] };
+            const f = { kind: 'inline', esc: ie.esc, keep, inl: { els: q.els, unitOf: q.unitOf, tn: q.tn, wraps: q.wraps.map((w) => w.el) }, items: [item(it)] };
             if (q.formula) f.formula = q.formula;
             return f;
           }
@@ -16827,9 +17661,11 @@ function startWebpage(diag, loaderHost, live) {
     return { kind: 'nodes', idx, noInl, items };
   }
 
+  function manyItems(f) { return f.kind === 'nodes' || f.kind === 'sents'; }
+
   function memoOf(f) {
     const title = webTitleNow();
-    if (f.kind === 'nodes') {
+    if (manyItems(f)) {
       const out = [];
       for (const it of f.items) {
         const k = memoKey(it.text, 0, it.kind, undefined, it.frag, undefined, title);
@@ -16845,6 +17681,7 @@ function startWebpage(diag, loaderHost, live) {
 
   function resultOf(P, f, out) {
     if (f.kind === 'plain') return String(out);
+    if (f.kind === 'sents') return webMarkJoin(f.tmpl, out.map((s) => String(s).trim()));
     if (f.kind === 'inline') {
       const d = webInlineDecode(out, f.items[0].text, f.esc, f.keep);
       return d ? { flow: d.flow, units: d.units, text: d.text, inl: f.inl } : null;
@@ -17052,10 +17889,7 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function restoreBox(P) {
-    const box = P.box || P.el;
-    P.box = null;
-    const rec = ordered.get(box);
-    return rec && rec.P === P ? restoreOrder(box) : true;
+    for (const el of P.boxes.splice(0)) dropPart(el, P);
   }
 
   function restoreOwned(P) {
@@ -17174,20 +18008,20 @@ function startWebpage(diag, loaderHost, live) {
       if (String(node.nodeValue || '') === r.written) { try { node.nodeValue = r.orig; } catch (_) { } }
     }
     try {
-      for (const el of Array.from(doc.querySelectorAll('[data-imt-tr]'))) { el.remove(); removed++; }
+      for (const el of Array.from(doc.querySelectorAll('[data-imt-tr]'))) { if (attrOfEl(el, 'data-imt-tr') === 'chat') continue; el.remove(); removed++; }
     } catch (_) { }
     const st = doc.getElementById(WEB_STYLE_ID);
     if (st) st.remove();
     for (const [sr, rst] of [...rootStyles]) {
       try {
-        for (const el of Array.from(sr.querySelectorAll('[data-imt-tr]'))) { el.remove(); removed++; }
+        for (const el of Array.from(sr.querySelectorAll('[data-imt-tr]'))) { if (attrOfEl(el, 'data-imt-tr') === 'chat') continue; el.remove(); removed++; }
         rst.remove();
       } catch (_) { }
     }
     rootStyles.clear();
     for (const rec of frameDocs.values()) {
       try {
-        for (const el of Array.from(rec.doc.querySelectorAll('[data-imt-tr]'))) { el.remove(); removed++; }
+        for (const el of Array.from(rec.doc.querySelectorAll('[data-imt-tr]'))) { if (attrOfEl(el, 'data-imt-tr') === 'chat') continue; el.remove(); removed++; }
         for (const st of Array.from(rec.doc.querySelectorAll(`#${WEB_STYLE_ID}`))) st.remove();
       } catch (_) { }
     }
@@ -17238,7 +18072,7 @@ function startWebpage(diag, loaderHost, live) {
       if (applyMemo(P)) continue;
       const f = formOf(P);
       items.push({ id: P.id, chars: f.items.reduce((n, it) => n + it.text.length, 0), n: f.items.length,
-        marks: f.items.reduce((n, it) => n + (it.marks || 0), 0), units: f.items.reduce((n, it) => n + (it.units || 0), 0), urgent: P.urgent });
+        marks: f.items.reduce((n, it) => n + (it.marks || 0), 0), units: f.items.reduce((n, it) => n + (it.units || 0), 0), urgent: P.urgent, alone: easeUsed(P, 'alone') });
     }
     if (items.length) {
       const plan = planWebBatches(items);
@@ -17347,7 +18181,7 @@ function startWebpage(diag, loaderHost, live) {
     const texts = new Map(p.items.map((it) => [it.id, it.text]));
     for (const s of rec.sent) {
       const P = s.P;
-      if (s.f.kind === 'nodes' || s.f.kind === 'inline' || P.ph) continue;
+      if (manyItems(s.f) || s.f.kind === 'inline' || P.ph) continue;
       if (P.provisional && P.provisional.keep) continue;
       const prov = P.provisional && P.provisional.rec === rec ? P.provisional : null;
       if ((prov && prov.attempt === p.attempt) || byId.get(P.id) !== P || P.batch !== rec || P.state !== 'sending') continue;
@@ -17439,6 +18273,7 @@ function startWebpage(diag, loaderHost, live) {
       const x = xOf(P);
       if (x.text !== s.text || !sameNodes(x.tnodes, s.nodes)) { stale++; P.state = 'idle'; retranslate(P); continue; }
       P.tctx = s.titled ? rec.pageTitle : null;
+      if (webEngine() === 'plamo' && outs.some((o) => o.slow)) { if (!easePara(P, P.urgent)) P.state = 'failed'; continue; }
       if (s.f.kind === 'inline') {
         const tr = outs[0].fallback || outs[0].inline !== true ? null : resultOf(P, s.f, outs[0].text);
         if (!tr) { inlineFail++; if (!inlineOff) P.noInline = true; P.state = 'idle'; enqueue(P, P.urgent); continue; }
@@ -17452,7 +18287,7 @@ function startWebpage(diag, loaderHost, live) {
         continue;
       }
       if (outs.some((o) => o.fallback)) { if (s.f.kind === 'nodes') nodesFail++; P.state = 'failed'; continue; }
-      const tr = resultOf(P, s.f, s.f.kind === 'nodes' ? outs.map((o) => o.text) : outs[0].text);
+      const tr = resultOf(P, s.f, manyItems(s.f) ? outs.map((o) => o.text) : outs[0].text);
       if (applyTranslation(P, tr)) written++;
     }
     for (const s of rec.sent) if (s.P.provisional && s.P.provisional.keep && s.P.provisional.rec === rec) keepBack(s.P);
@@ -17496,7 +18331,11 @@ function startWebpage(diag, loaderHost, live) {
       return;
     }
     let delay = null;
-    if (cls === 'retry' && rec.attempt < WEB_RETRY_MAX) delay = RETRY_DELAY_MS;
+    const easing = cls === 'retry' && rec.engine === 'plamo' && webEngine() === 'plamo';
+    const goAlone = (P) => rec.sent.length > 1 && !easeUsed(P, 'alone');
+    if (easing) {
+      if (rec.ps.some((P) => P.batch === rec && (goAlone(P) || easeStep(P)))) delay = RETRY_DELAY_MS;
+    } else if (cls === 'retry' && rec.attempt < WEB_RETRY_MAX) delay = RETRY_DELAY_MS;
     else if (cls === 'backoff') delay = backoffDelay(rec.attempt + 1, Math.random);
     if (delay !== null) {
       carryBatch(rec);
@@ -17513,7 +18352,8 @@ function startWebpage(diag, loaderHost, live) {
           ps.push(P);
         }
         for (const P of ps) { P.state = 'queued'; P.batch = null; }
-        if (ps.length) {
+        if (easing && webEngine() === 'plamo') easeBatch(ps, rec, goAlone);
+        else if (ps.length) {
           const chars = ps.reduce((n, P) => n + P.text.length, 0);
           batchQueue.unshift({ ids: ps.map((P) => P.id), chars, urgent: rec.urgent, attempt: rec.attempt + 1 });
         }
@@ -17549,6 +18389,22 @@ function startWebpage(diag, loaderHost, live) {
     diag('web-batch', { ok: false, items: rec.items.length, kind: parts.kind, status: parts.status, code: parts.code, action: 'skip' });
     failBatch(rec, 'error', true);
     pump();
+  }
+
+  function easeBatch(ps, rec, goAlone) {
+    const singles = [];
+    for (const P of ps) {
+      if (xOf(P).text !== P.text) { P.state = 'idle'; retranslate(P); continue; }
+      if (goAlone(P)) {
+        easeMark(P, 'alone');
+        if (applyMemo(P)) continue;
+        singles.push({ ids: [P.id], chars: P.text.length, urgent: rec.urgent, attempt: 0 });
+      } else if (!easePara(P, rec.urgent)) {
+        P.state = 'failed';
+        dropProvisional(P);
+      }
+    }
+    batchQueue.unshift(...singles);
   }
 
   function halt(reason, parts) {
@@ -17618,8 +18474,24 @@ function startWebpage(diag, loaderHost, live) {
     if (frameSweepTimer !== null) { clearTimeout(frameSweepTimer); frameSweepTimer = null; }
   }
 
+  function dropOverlap(c, frags) {
+    const old = c.join ? paras.get(c.key) : null;
+    const keep = old && old.join && old.el === c.el ? old : null;
+    if (frags.size) {
+      for (const t of c.nodes || [c.el]) {
+        for (let n = t; n; n = upOf(n)) {
+          const F = frags.get(n);
+          if (F && F !== keep && (c.join || F.join) && F.nodes.includes(n) && byId.get(F.id) === F) dropPara(F);
+        }
+      }
+    }
+    if (c.join) dropUnder(c.nodes.slice(), keep);
+  }
+
   function adopt(found, initial) {
     const w = view().webpage;
+    const frags = new Map();
+    if (found.some((c) => c.join) || [...ctlParas].some((P) => P.join)) for (const P of ctlParas) if (P.frag) for (const n of P.nodes) frags.set(n, P);
     let acc = 0;
     const counts = { found: found.length, queued: 0, observed: 0, skipped: 0, memo: 0, opt: 0, ph: 0 };
     for (const c of found) {
@@ -17630,6 +18502,7 @@ function startWebpage(diag, loaderHost, live) {
         }
         unpiece(c.el);
       }
+      if (!c.ph) dropOverlap(c, frags);
       const old = paras.get(c.frag ? c.key : c.el);
       if (old && old.frag === !!c.frag && old.el === c.el && old.ph === !!c.ph) {
         if (old.frag) old.nodes = c.nodes.slice();
@@ -17671,7 +18544,7 @@ function startWebpage(diag, loaderHost, live) {
     if (P.state === 'sending') return;
     if (P.skip === 'fight') return;
     if (inEditor(P.el)) { if (P.skip !== 'editable') lockPara(P); return; }
-    if (orderBroken(P.box || P.el, P)) {
+    if (orderBroken(P)) {
       inlineTick(P);
       removeTr(P);
     } else {
@@ -17738,6 +18611,7 @@ function startWebpage(diag, loaderHost, live) {
     classify(P);
     if (P.text !== old) {
       P.split = false;
+      if (!P.piece) cutEls.delete(P.el);
       if (P.noInline !== 'fight') P.noInline = false;
     }
     if (P.skip) {
@@ -18029,12 +18903,17 @@ function startWebpage(diag, loaderHost, live) {
       }
     }
     const seen = new Set();
-    for (const P of [...changedParas]) if (byId.get(P.id) === P && !seen.has(P)) { seen.add(P); onParaChanged(P); }
-    changedParas.clear();
+    for (const P of changedParas) {
+      if (seen.has(P)) continue;
+      changedParas.delete(P);
+      if (byId.get(P.id) === P) { seen.add(P); onParaChanged(P); }
+    }
     for (const node of changed) {
       const P = paraOf(node);
       if (P && !seen.has(P)) { seen.add(P); onParaChanged(P); }
     }
+    const touched = new Set(changed);
+    for (const P of [...ctlParas]) if (((P.join && touched.has(P.el)) || P.boxes.some((el) => el !== P.el && touched.has(el))) && !seen.has(P)) { seen.add(P); onParaChanged(P); }
     const root = scopeRoot();
     let added = 0;
     if (root) {
