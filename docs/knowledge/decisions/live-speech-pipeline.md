@@ -2,12 +2,13 @@
 type: Decision
 title: 影片即時語音字幕的流程：抓聲音、本機 Whisper、常駐 Claude、疊字幕
 description: 從播放器抓聲音，經本機 faster-whisper（GPU）辨識、常駐的 claude 翻譯後疊成字幕；切段用 Whisper 內建 VAD，「邊講邊出字」預設開，Whisper 輸出簡體時只重轉「判成中文且含簡體專用字」的段。
-tags: [live-subtitle, whisper, faster-whisper, vad, claude, latency]
+tags: [live-subtitle, whisper, faster-whisper, vad, claude, latency, generic-site, video]
 status: stable
 sources:
   - plans/done/imt-lite-m8-twitch.md
   - plans/done/imt-lite-live-interim.md
   - plans/done/yakuru-live-hant-retry.md
+  - plans/yakuru-asr-any-site.md
   - 實測：本機 20 句日文直播延遲量測；台灣中文直播 133 段離線重放
 ---
 
@@ -28,6 +29,17 @@ sources:
 - **常駐 claude**：每句 Haiku 約 0.7 到 0.9 秒、Sonnet 約 1.6 到 2.5 秒；每句重開行程光啟動就吃掉這個預算。
 - **「邊講邊出字」預設開**：講話途中就辨識目前累積的音訊並顯示暫定列。實測讓音訊到第一個字出現的中位數從約 3.5 秒降到 0.8 秒，句尾到定稿幾乎不變慢，所以預設開。代價是講話中持續重辨識會多吃顯示卡，但單次只要幾百毫秒。
 
+## 其他影片網站（沒有專門支援的站）
+
+YouTube、Twitch 各有自己的介面；其他網站共用一套通用介面，不逐站寫：
+
+- **有影片開始播才啟用**，沒有影片的網頁不會多出選單或快捷鍵作用。
+- **挑影片的順序**：看得到、而且不是太小的影片裡，先挑正在播的，再挑露在畫面內面積最大的。
+- **直播或一般影片看長度**：長度無限大是直播，否則是一般影片。
+- **換了內容就停，要使用者再開一次**：網址變了一律停；一般影片重新載入、元素被換掉或長度明顯改變也停，免得把上一支的字幕接到下一支。直播只換播放來源、網址沒變時，重新接上聲音繼續。
+
+不逐站寫，是因為要的只有「哪一支影片、換了沒有」，瀏覽器的影片元素與事件就能回答。
+
 ## Whisper 輸出簡體字的處理
 
 目標是繁體中文時，Whisper 偶爾輸出簡體字。規則：
@@ -41,6 +53,8 @@ sources:
 - 廣告音樂、靜音、掌聲時 Whisper 會幻聽出字（例如慣用的結尾問候語、單一外語字）；已關掉 condition_on_previous_text、設無聲門檻並過濾空白片段，真機仍會偶發。
 - 把語言固定下來省一次偵測，只省約 0.14 秒，卻會在廣告或歌曲的語言與主播不同時，把會話誤固定成錯的語言，所以預設不固定、每段自動偵測。
 - 顯示卡記憶體：Whisper 加本機快速翻譯引擎同時載入時約 7.5 GB，和遊戲一起開要留意。
+- 通用介面不支援框架（iframe）裡的影片。
+- 同一個網址換成長度相同的影片、又沒有發出任何事件時，分不出換了片，可能沿用上一支的字幕；關掉再開也一樣，要重新整理網頁。
 
 ## 下次改這條路從哪接
 
