@@ -1,7 +1,5 @@
 'use strict';
 // 帶標記段落的 keep（不可留空的格號）與伺服器補翻一次（plans/imt-lite-web-marks-keep.md A）。
-// 真機案例：en.wikipedia.org/wiki/Bicycle_brake 導言——模型把名稱放進冠詞那格、粗體那格留空；
-// 舊版伺服器判定合格並寫進快取，腳本每次都拒絕、退到逐節點，畫面留下冠詞「A」。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -15,7 +13,6 @@ const { defaultConfig } = require('../config');
 const { makeKey } = require('../cache');
 
 const M = (n, s) => `⟦${n}⟧${s}⟦/${n}⟧`;
-// 真機那一段的前三格與模型實際回的內容（放錯格）
 const SRC = `${M(1, 'A')} ${M(2, 'bicycle brake')} ${M(3, 'reduces the speed of a bicycle.')}`;
 const SHIFTED = `${M(1, '自行車煞車')}${M(2, '')}${M(3, '能降低自行車的速度。')}`;
 const RIGHT = `${M(1, '')}${M(2, '自行車煞車')}${M(3, '能降低自行車的速度。')}`;
@@ -189,7 +186,6 @@ test('補翻本身失敗（丟錯）：整批不失敗，第一次合格的段�
 
 test('時間預算：剩下不到 5 秒不補翻（期限 4 秒）；已用時間過半也不補翻', async () => {
   const shifted = async (opts) => reply(inputOf(opts.prompt).items.map((it) => ({ id: it.id, text: SHIFTED })));
-  // 期限 4 秒：一開始剩下的就不到 5 秒
   {
     let calls = 0;
     const { deps, logs } = makeDeps({ runClaude: async (o) => { calls += 1; return shifted(o); } }, { timeouts: { ...defaultConfig().timeouts, webpage: 4 } });
@@ -200,7 +196,6 @@ test('時間預算：剩下不到 5 秒不補翻（期限 4 秒）；已用時�
     assert.match(line, / markFail=1/);
     assert.ok(!/markRetry=/.test(line));
   }
-  // 期限 60 秒、第一次呼叫「花了」40 秒（把時鐘往後撥）：過半，不補翻
   {
     const realNow = Date.now;
     let skew = 0;

@@ -1,8 +1,5 @@
 'use strict';
 // live.js 的 Google 翻譯引擎（live.engine＝'google'，plans/yakuru-google-all-tasks.md 3.5）：不跑 Claude 自檢、state 跟 Whisper；
-// 一次只有一批在途、在途期間的句子下一輪併成一批；批與批之間的最小間隔；語氣詞與同語言略過；單批失敗句子顯示原文；
-// 連續失敗或被限流 → 會話以 GOOGLE_* 結束（不改用別的引擎）；暫定只出原文；會話結束取消在途與等待中的批；一般影片的 settled 看得到在途的批。
-// Whisper、claude、PLaMo、Google 都用記憶體裡的替身。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
@@ -65,7 +62,6 @@ function fakePlamo() {
   return p;
 }
 
-// Google 替身（translateBatch 介面）：hold＝true 時每次呼叫都等手動放行；fail＝要丟的錯誤代碼（字串）或 'null'（每句回空白）
 function fakeGoogle() {
   const g = {
     calls: [], pending: [], hold: false, fail: null, inflight: 0, maxInflight: 0,
@@ -297,7 +293,6 @@ test('Google 會話：停止、被新會話取代、停用之後，在途的批�
     s.google.releaseAll();
     assert.equal(s.google.calls.length, 1, how);
   }
-  // 間隔中被停止：等間隔的那批不送
   const g = setup(t, { gapMs: 200 });
   const { sessionId } = await g.started({});
   g.whisper.result(1, 'A');

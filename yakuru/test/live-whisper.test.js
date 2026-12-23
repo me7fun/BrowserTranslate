@@ -1,5 +1,4 @@
 'use strict';
-// live-whisper.js：常駐 Whisper worker 的生命週期（假 worker：test-fixtures/fake-whisper.js，不呼叫真的 python）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -24,11 +23,10 @@ async function until(cond, label, timeoutMs = 15000) {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// 快速殺行程（不列行程）：測試只要確定本體結束
 async function fastKill(child) {
   if (child.exitCode === null && child.signalCode === null) {
     const closed = new Promise((r) => child.once('close', r));
-    try { child.kill(); } catch { /* ignore */ }
+    try { child.kill(); } catch { }
     await Promise.race([closed, sleep(3000)]);
   }
   return { clean: true };
@@ -82,7 +80,6 @@ test('resolvePythonPath：自訂路徑去空白；空字串時用 %LOCALAPPDATA%
 
 // ---- 受管的 Whisper 模型資料夾（plans/imt-lite-dist-stage2.md 2c：--model-dir）----
 const { WHISPER_MODEL_FILES, whisperModelDir } = require('../component-paths');
-// 在 root 底下做一個受管模型資料夾（內容是假的小檔）；opts：model（installed.json 記的代號）、skip（不放的檔）、wrongSize（大小對不上的檔）
 function makeManagedModel({ model = 'large-v3-turbo', skip = [], wrongSize = [], listed = WHISPER_MODEL_FILES } = {}) {
   const r = fs.mkdtempSync(path.join(root, 'managed-'));
   const dir = whisperModelDir(r);
@@ -142,7 +139,7 @@ test('2c --model-dir（manager）：managedRoot 有完整的受管資料夾 → 
   const ok = makeManagedModel();
   const viaDefault = (cfg, opts) => {
     const d = defaultWorkerCommand(cfg, opts);
-    return { command: process.execPath, args: [FAKE, ...d.args.slice(3)], checkExists: true }; // 換成假 worker，其餘參數照真的命令列
+    return { command: process.execPath, args: [FAKE, ...d.args.slice(3)], checkExists: true };
   };
   const dir = fs.mkdtempSync(path.join(root, 'mm-'));
   const logFile = path.join(dir, 'fake.log');
@@ -244,7 +241,6 @@ test('0.11.2 修訂5／6：sendAudio 的 languages 寫進 audio 訊息（不合�
   s.m.sendAudio(1, 3, SILENCE());
   await until(() => s.results.length === 2, 'r2');
   assert.deepEqual([s.results[1].language, s.results[1].detectedLanguage, s.results[1].redetected], ['ja', 'ja', false]);
-  // 重啟（例如設定改了模型）：新行程的第一塊照樣帶清單
   s.m.stop('config');
   await until(() => s.m.getStatus().state === 'stopped', 'stopped');
   s.m.ensureStarted();
@@ -309,7 +305,7 @@ test('轉文字時崩潰：那一段回 WHISPER_CRASHED，退避後自動重啟�
   const s = setup(t);
   const modeFile = path.join(s.dir, 'mode');
   fs.writeFileSync(modeFile, 'crash-transcribe');
-  s.m.close(); // 換一個帶 mode 檔的
+  s.m.close();
   const r = setup(t, { env: { FAKE_WHISPER_MODE_FILE: modeFile } });
   r.m.ensureStarted();
   await until(() => r.m.getStatus().state === 'ready', 'ready');
@@ -351,7 +347,6 @@ test('還沒 ready 就無聲結束（沒有 fatal）：下一次改帶 --device 
   assert.equal(ls[0].argv.at(-1), 'auto');
   assert.equal(ls[1].argv.at(-1), 'cpu');
   assert.equal(r.m.getStatus().device, 'cpu');
-  // 不是永久釘在 CPU：stop() 之後使用者重新開始時再試 auto
   r.m.stop('test');
   await until(() => r.children.size === 0, '關掉');
   r.m.ensureStarted({ userInitiated: true });
@@ -403,11 +398,9 @@ test('Codex#3：ACK 以 session＋seq 配對；被 reset 的會話已寫出的�
   assert.equal(s.m.sendAudio(1, 2, SPEECH('', 500)).accepted, true);
   assert.equal(s.m.sendAudio(1, 3, SPEECH('', 500)).accepted, true);
   s.m.reset(1);
-  // 舊會話還有 1000 ms 在管線裡沒確認：新會話只能再寫 500 ms
   const out = [2, 3, 4].map((seq) => s.m.sendAudio(2, seq, SPEECH('', 500)));
   assert.deepEqual(out.map((o) => o.accepted), [true, false, false]);
   fs.writeFileSync(hold, '');
-  // 全部確認後預算歸零：可以再寫滿 1500 ms
   await until(() => s.rows().filter((r) => r.kind === 'audio' && r.session === 2).length === 1, '新會話那塊處理完');
   await sleep(100);
   const after = [10, 11, 12, 13].map((seq) => s.m.sendAudio(2, seq, SPEECH('', 500)));
@@ -514,7 +507,6 @@ test('快速模式修訂 2／4：stop 後馬上 ensureStarted → 舊 worker 確
   await until(() => s.m.getStatus().state === 'ready', '舊的結束後才啟動');
   assert.equal(s.launches().length, 2);
   assert.equal(s.children.size, 1);
-  // 等待期間被 stop：不再啟動
   s.m.stop('release');
   s.m.ensureStarted({ userInitiated: true });
   s.m.stop('disabled');
@@ -582,7 +574,6 @@ test('Haas：選了 Haas → 同一組參數後面多帶 --engine haas --haas-ur
   await until(() => s.results.length === 1, 'result');
   const r = s.results[0];
   assert.deepEqual([r.engine, r.language, r.languageProbability, r.hint, r.redetected], ['haas', 'ja', 1, null, false]);
-  // 設定檔裡手寫的 localhost（繞過 config.js 的正規化，直接給管理器）：傳給 worker 前改寫
   const b = setup(t, { cfgPatch: { live: { asrEngine: 'haas', haasUrl: 'http://localhost:9000/', haasModel: 'my.model_1' } } });
   b.m.ensureStarted();
   await until(() => b.m.getStatus().state === 'ready', 'ready');
@@ -650,7 +641,6 @@ test('Haas：Whisper 模式的 worker 自稱 HAAS_* 的 fatal 不採信（歸 WH
   s.m.ensureStarted({ userInitiated: true });
   await until(() => s.m.getStatus().state === 'error', 'error');
   assert.equal(s.m.getStatus().errorCode, 'WHISPER_LOAD_FAILED');
-  // 假 worker 以 --engine haas 的行為回結果，但管理器是用 Whisper 啟動它的（workerCommand 偷加參數）
   const b = setup(t, { workerCommand: () => ({ command: process.execPath, args: [FAKE, '--engine', 'haas'], checkExists: true }) });
   b.m.ensureStarted();
   await until(() => b.m.getStatus().state === 'ready', 'ready');
@@ -681,7 +671,6 @@ test('Haas：改 asrEngine／haasUrl／haasModel 都會停掉 worker，下次用
   assert.deepEqual((await change({ asrEngine: 'whisper' })).slice(-4), ['--model', 'large-v3-turbo', '--device', 'auto']);
   assert.equal(s.m.getStatus().engine, 'whisper');
   assert.equal(s.launches().length, 5);
-  // 錯誤狀態切回 Whisper
   const e = setup(t, { cfgPatch: HAAS_CFG, env: { FAKE_WHISPER_MODE: 'fatal-haas' } });
   e.m.ensureStarted({ userInitiated: true });
   await until(() => e.m.getStatus().state === 'error', 'error');
@@ -689,7 +678,7 @@ test('Haas：改 asrEngine／haasUrl／haasModel 都會停掉 worker，下次用
   e.cfg.current = deepMerge(prev, { live: { asrEngine: 'whisper' } });
   assert.equal(e.m.onConfigChange(prev, e.cfg.current), true);
   assert.deepEqual([e.m.getStatus().state, e.m.getStatus().errorCode], ['stopped', null]);
-  e.m.ensureStarted();   // 不必 userInitiated、不必等重試間隔
+  e.m.ensureStarted();
   await until(() => e.launches().length === 2, '以 Whisper 啟動');
   assert.deepEqual(e.launches()[1].argv.slice(-4), ['--model', 'large-v3-turbo', '--device', 'auto']);
 });
@@ -705,7 +694,6 @@ test('實例 marker：有給 childMarker 時命令列最後多帶 --imt-instance
   s.m.ensureStarted();
   await until(() => s.m.getStatus().state === 'ready', 'ready');
   assert.deepEqual(s.launches()[0].argv.slice(-5), ['--model', 'large-v3-turbo', '--device', 'auto', '--imt-instance=imt-inst-0123456789ab']);
-  // Haas 引擎也帶 marker，而且 marker 永遠在最後（清殘留靠它認行程）
   const h = setup(t, { cfgPatch: HAAS_CFG, childMarker: () => 'imt-inst-0123456789ab' });
   h.m.ensureStarted();
   await until(() => h.m.getStatus().state === 'ready', 'haas ready');
@@ -728,7 +716,6 @@ test('實例 marker 回空值：錯誤碼照舊是 WHISPER_LOAD_FAILED（舊腳�
   await until(() => s.m.getStatus().state === 'ready', 'ready');
   assert.ok(!('noInstance' in s.m.getStatus()), '重新啟動後清掉');
   assert.equal(s.launches().length, 1);
-  // 一般的載入失敗（行程回報 fatal WHISPER_LOAD_FAILED）不帶 noInstance
   const f = setup(t, { env: { FAKE_WHISPER_MODE: 'fatal-load' }, childMarker: () => 'imt-inst-0123456789ab' });
   f.m.ensureStarted();
   await until(() => f.m.getStatus().state === 'error', 'fatal load');
@@ -772,7 +759,6 @@ test('暫定字幕：worker 的 interim 轉成 interim 事件（uttId、text、s
   assert.equal(r.firstSentAt, a.firstSentAt);
   assert.ok(r.lastSentAt >= r.firstSentAt);
   assert.equal(s.itemErrors.length, 0);
-  // 沒帶 interim 的會話：沒有暫定事件，result 的欄位和以前一樣
   s.m.sendAudio(2, 0, SPEECH('X'));
   s.m.sendAudio(2, 1, SPEECH('Y'));
   s.m.sendAudio(2, 2, SILENCE());
@@ -891,7 +877,6 @@ test('一般影片：result／item-error 帶驗證過的 span（四個非負整�
   assert.equal(s.results[0].text, 'AB');
   await until(() => settled.some((e) => e.pos.seq === 2 && e.pos.ms === 500), 'settled 推到最後一塊結尾');
   assert.deepEqual(settled[0], { session: 1, pos: { seq: 0, ms: 500 } });
-  // 直播的會話：result 沒有 span（fake 只在 vod 會話帶）、沒有 settled
   const n = settled.length;
   s.m.sendAudio(2, 0, SPEECH('X'));
   s.m.sendAudio(2, 1, SILENCE());

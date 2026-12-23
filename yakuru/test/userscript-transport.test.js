@@ -1,5 +1,4 @@
 'use strict';
-// 號碼牌傳輸層（createTicketTransport）：Node 直接 require 純邏輯段，假的 request 與假計時器驅動。
 // 對應計畫 plans/imt-lite-ticket.md「設計」第 4 節的 8 條規則與「測試方式」第 7、9 點。
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -8,7 +7,7 @@ const us = require('../userscript/translate.user.js');
 const flush = () => new Promise((r) => setImmediate(r));
 const SUBMIT = '/translate/subtitles/submit';
 const POLL = '/translate/subtitles/poll';
-const tk = (n) => n.toString(16).padStart(24, '0');   // 合法的號碼牌（24 個十六進位字元）
+const tk = (n) => n.toString(16).padStart(24, '0');
 
 function rig(extra = {}) {
   const reqs = [];
@@ -48,7 +47,6 @@ function rig(extra = {}) {
   return h;
 }
 
-// 追蹤 send 的結果：state = pending｜resolved｜rejected
 function track(handle) {
   const t = { handle, state: 'pending', value: undefined };
   handle.promise.then((v) => { t.state = 'resolved'; t.value = v; }, (e) => { t.state = 'rejected'; t.value = e; });
@@ -187,7 +185,6 @@ test('規則 2：交件的其他失敗 → 同步送法的錯誤形狀（network
   assert.deepEqual(c.value, { kind: 'http', status: 503, code: 'QUEUE_FULL' });
   assert.deepEqual(d.value, { kind: 'http', status: 401, code: 'UNAUTHORIZED', keyHash: 'kh01' }, 'request 帶回的送出時通行碼雜湊附在錯誤上');
   assert.equal(h.tr.supported(), null, '沒有成功過也沒有 404 → 仍不知道');
-  // 200／202 但內容不對 → 以 http 錯誤 reject（不會卡住）
   const e = h.send(B(5));
   h.answer(h.last(), { status: 202, json: { status: 'pending', ticket: 'NOT-A-TICKET' } });
   const f = h.send(B(6));
@@ -246,7 +243,7 @@ test('規則 3：取件 401／403 → 全部以 http 401 reject（停在通行�
   h2.http(h2.reqs[1], 503, 'SHUTTING_DOWN');
   const d = h2.send(B(2));
   h2.s202(h2.last(), tk(2));
-  h2.answer(h2.last(), { status: 200, json: { nope: true } });   // 200 但沒有 results → 不能再取件空轉
+  h2.answer(h2.last(), { status: 200, json: { nope: true } });
   await flush();
   assert.deepEqual(c.value, { kind: 'http', status: 503, code: 'SHUTTING_DOWN' });
   assert.equal(us.stopReasonOf(c.value), 'shutdown');
@@ -259,17 +256,17 @@ test('規則 4：abort 三種時機——待發（直接拿掉、不送）、交
   const a = h.send(B(1));
   const b = h.send(B(2));
   const c = h.send(B(3));
-  b.abort();                                 // 待發
-  a.abort();                                 // 交件在飛
+  b.abort();
+  a.abort();
   await flush();
   assert.deepEqual([a.state, a.value], ['rejected', { kind: 'abort' }]);
   assert.deepEqual([b.state, b.value], ['rejected', { kind: 'abort' }]);
   assert.equal(h.reqs.length, 1, 'abort 不另外發請求');
-  h.s202(h.reqs[0], tk(1));                  // 晚到的 202
+  h.s202(h.reqs[0], tk(1));
   assert.deepEqual(h.reqs[1].body, { ...B(3), drop: [tk(1)] }, '待發的 B(2) 沒有送出；晚到的號碼牌隨下一筆交件 drop');
   h.s202(h.reqs[1], tk(3));
   assert.deepEqual(h.reqs[2].body, { tickets: [tk(3)], waitMs: 1000 }, '已送達的 drop 不再帶；被放棄的號碼牌不取件');
-  c.abort();                                 // 已有號碼牌
+  c.abort();
   await flush();
   assert.equal(c.value.kind, 'abort');
   assert.equal(h.reqs.length, 3, 'abort 不另外發請求');
@@ -280,7 +277,6 @@ test('規則 4：abort 三種時機——待發（直接拿掉、不送）、交
   h.s200(h.reqs[3], CUES(4));
   await flush();
   assert.equal(d.state, 'resolved');
-  // 交件在飛時被 abort、晚到 200／錯誤 → 丟棄（不會再 resolve／reject 一次）
   const e = h.send(B(5));
   e.abort();
   h.s200(h.last(), CUES(5));
@@ -296,12 +292,12 @@ test('規則 5：promote 兩種時機——交件在飛（晚到的 202 進 urge
   const h = rig();
   const a = h.send(B(1));
   const b = h.send(B(2));
-  a.promote();                               // 交件在飛
+  a.promote();
   h.s202(h.reqs[0], tk(1));
   assert.deepEqual(h.reqs[1].body, B(2), 'urgent 清單不放在交件裡（交件的 urgent 只能是布林）');
   h.s202(h.reqs[1], tk(2));
   assert.deepEqual(h.reqs[2].body, { tickets: [tk(1), tk(2)], waitMs: 1000, urgent: [tk(1)] });
-  b.promote();                               // 已有號碼牌（取件在飛）
+  b.promote();
   h.poll(h.reqs[2], [{ ticket: tk(1), status: 'pending' }, { ticket: tk(2), status: 'pending' }]);
   assert.deepEqual(h.reqs[3].body, { tickets: [tk(1), tk(2)], waitMs: 1000, urgent: [tk(2)] }, '已送達的 urgent 不再帶');
   h.poll(h.reqs[3], [{ ticket: tk(1), status: 'pending' }, { ticket: tk(2), status: 'pending' }]);
@@ -312,7 +308,7 @@ test('規則 5：promote 兩種時機——交件在飛（晚到的 202 進 urge
 test('規則 2：404 → 這一筆、手上的號碼牌、待發的交件全部以 unsupported reject（照送出順序），之後 supported() === false、不再發請求', async () => {
   const h = rig();
   const a = h.send(B(1));
-  h.s202(h.reqs[0], tk(1));                  // 先成功過
+  h.s202(h.reqs[0], tk(1));
   assert.equal(h.tr.supported(), true);
   const b = h.send(B(2));
   const c = h.send(B(3));
@@ -320,7 +316,7 @@ test('規則 2：404 → 這一筆、手上的號碼牌、待發的交件全部�
   assert.equal(h.reqs[2].path, SUBMIT);
   const order = [];
   for (const [n, x] of [['a', a], ['b', b], ['c', c]]) x.handle.promise.catch(() => order.push(n));
-  h.http(h.reqs[2], 404, 'NOT_FOUND');       // 開關中途被關掉
+  h.http(h.reqs[2], 404, 'NOT_FOUND');
   await flush();
   for (const x of [a, b, c]) assert.deepEqual(x.value, { kind: 'unsupported' });
   assert.deepEqual(order, ['a', 'b', 'c'], '照 send 的先後 reject（呼叫端照這個順序改用同步送法）');
@@ -330,7 +326,6 @@ test('規則 2：404 → 這一筆、手上的號碼牌、待發的交件全部�
   await flush();
   assert.deepEqual(d.value, { kind: 'unsupported' });
   assert.equal(h.reqs.length, 3, '不支援之後不再發請求');
-  // 取件收到 404 也一樣
   const h2 = rig();
   const e = h2.send(B(1));
   h2.s202(h2.reqs[0], tk(1));
@@ -348,7 +343,6 @@ test('規則 1 例外：手上有號碼牌時連續來 5 筆交件 → 每 2 筆
   assert.equal(p0.body.waitMs, 1000);
   const xs = [1, 2, 3, 4, 5].map((n) => h.send(B(n)));
   h.poll(p0, [{ ticket: tk(100), status: 'pending' }]);
-  // 之後依序：交件、交件、取件(0)、交件、交件、取件(0)、交件、取件(1000)
   let n = 1;
   const seen = [];
   for (let k = 0; k < 8; k++) {
@@ -380,7 +374,6 @@ test('規則 3 總期限：伺服器一直回 pending → 到 deadlineMs 以 tim
   h.send(B(2));
   assert.equal(h.reqs.length, nAfter + 1);
   assert.deepEqual(h.last().body, { ...B(2), drop: [tk(1)] });
-  // 預設總期限＝TRANSLATE_TIMEOUT_MS（10 分鐘）
   const h2 = rig();
   h2.send(B(1));
   assert.deepEqual([...h2.timers.values()].map((t) => t.ms), [10 * 60 * 1000]);
@@ -403,7 +396,6 @@ test('規則 7：reset() 之後舊請求的回呼到達 → 沒有任何 resolve
   b.promote();
   await flush();
   assert.equal(a.state, 'pending', '舊世代的控制柄不再動作');
-  // reset 後照常可用，舊的號碼牌不會出現在 drop
   const c = h.send(B(3));
   assert.deepEqual(h.last().body, B(3));
   h.s200(h.last(), CUES(3));
@@ -417,7 +409,6 @@ test('規則 3：累積 40 張 drop → 每筆最多帶 16 張，不重複、不
   h.s202(h.reqs[0], tk(999));
   const xs = [];
   for (let i = 0; i < 40; i++) xs.push(h.send(B(i)));
-  // 依序回應：交件都給 202，取件都回 pending
   let n = 0;
   while (h.open().length) {
     const r = h.open()[0];
@@ -428,12 +419,10 @@ test('規則 3：累積 40 張 drop → 每筆最多帶 16 張，不重複、不
   assert.equal(n, 40);
   for (const x of xs) x.abort();
   await flush();
-  // 在飛的那筆取件是 abort 之前發的（還帶著被放棄的號碼牌、沒有 drop）：先讓它回來
   const cur = h.open()[0];
   assert.equal(cur.path, POLL);
   assert.equal(cur.body.drop, undefined);
   h.poll(cur, cur.body.tickets.map((t) => ({ ticket: t, status: 'pending' })));
-  // 之後每筆取件只帶 keep 的號碼牌，外加一批 drop
   const delivered = [];
   const batches = [];
   let failedBatch = null;
@@ -446,7 +435,7 @@ test('規則 3：累積 40 張 drop → 每筆最多帶 16 張，不重複、不
     batches.push(drop);
     if (drop.length && !failedBatch) {
       failedBatch = drop;
-      h.fail(r, 'timeout');                  // 這一批沒送達
+      h.fail(r, 'timeout');
       continue;
     }
     delivered.push(...drop);
@@ -524,7 +513,7 @@ test('onProgress：有它的號碼牌取件帶 seen；pending＋較新的 partia
   assert.deepEqual(got, [p1]);
   assert.deepEqual(h.reqs[3].body.seen, { [tk(1)]: 1 });
   const bads = [
-    { attempt: 1, version: 1, items: [] },                 // 不比 seen 新
+    { attempt: 1, version: 1, items: [] },
     { attempt: 0, version: 5, items: [] },
     { attempt: 1, version: 5, items: [{ id: 1, text: 'x' }] },
     { attempt: 1, version: 5, items: 'x' },
@@ -547,7 +536,6 @@ test('onProgress：有它的號碼牌取件帶 seen；pending＋較新的 partia
   assert.equal(a.state, 'resolved');
   assert.equal(b.state, 'resolved');
 
-  // onProgress 丟例外不影響傳輸
   const h2 = rig();
   const c = h2.send(B(3), { onProgress: () => { throw new Error('boom'); } });
   h2.s202(h2.reqs[0], tk(9));
@@ -559,7 +547,6 @@ test('onProgress：有它的號碼牌取件帶 seen；pending＋較新的 partia
 
 // 影片字幕首幾句搶先翻譯（plans/imt-lite-subtitle-first-lines.md 步驟 2）
 test('onPending：交件第一次收到 202 時同步呼叫一次；200／404／錯誤／已 abort 不叫；unknown 重交件再拿到 202 不重複；回呼內送的 urgent 插在待發一般交件前；丟例外不影響號碼牌', async () => {
-  // 202 → 叫一次；回呼當下已拿到號碼牌、下一次 pump 之前就同步跑完
   const h = rig();
   let calls = 0;
   let urgentSent = null;
@@ -594,7 +581,6 @@ test('onPending：交件第一次收到 202 時同步呼叫一次；200／404／
   assert.equal(a.state, 'resolved');
   assert.equal(urgentSent.state, 'resolved');
 
-  // 200（命中快取）、404、交件錯誤、交件在飛時 abort（晚到的 202 進 drop）都不叫
   const h2 = rig();
   let n2 = 0;
   const on = () => { n2++; };
@@ -618,7 +604,6 @@ test('onPending：交件第一次收到 202 時同步呼叫一次；200／404／
   assert.equal(n3, 0, '404 不叫');
   assert.deepEqual(e.value, { kind: 'unsupported' });
 
-  // onPending 丟例外：號碼牌照常取件、結果照常回來
   const h4 = rig();
   const f = h4.send(B(1), { onPending: () => { throw new Error('boom'); } });
   h4.s202(h4.reqs[0], tk(8));
@@ -627,7 +612,6 @@ test('onPending：交件第一次收到 202 時同步呼叫一次；200／404／
   await flush();
   assert.deepEqual(f.value, { cues: CUES(1), cached: false });
 
-  // 沒帶 onPending：交件內容與診斷和以前一樣（不帶任何新欄位）
   const h5 = rig();
   h5.send(B(1));
   h5.s202(h5.reqs[0], tk(6));

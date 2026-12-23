@@ -1,8 +1,5 @@
 'use strict';
 // render/manga_render.py：漫畫頁譯圖（plans/yakuru-manga-two-stage.md 第 2 階段）。全部是真 Python，本機有 venv 才跑。
-//   像素檢查直接呼叫模組裡「編碼前」的 draw()（臨時腳本用 importlib 從檔案路徑載入，像第 1 階段那樣），不拿壓縮後的圖比；
-//   協定另外照正式啟動方式（python -I -B、cwd 在暫存資料夾、stdin 一行 JSON、stdout 最後一行 JSON）跑。
-//   測試圖：第 1 階段的合成漫畫樣式圖 test/fixtures/manga-*.png。找不到畫字用的字型（Windows 的微軟正黑體）就跳過。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -13,7 +10,6 @@ const { spawn } = require('node:child_process');
 const ir = require('../image-render');
 const { parseImageHeader } = require('../image-fetch');
 
-// IMT_TEST_PYTHON：測試專用，指定要用哪個 python.exe；沒設就用預設位置（同 image-render.test.js）
 const VENV = process.env.IMT_TEST_PYTHON || ir.defaultInterpreterPath(process.env);
 const HAS_VENV = !!VENV && fs.existsSync(VENV);
 const SKIP = !HAS_VENV && '本機沒有 venv';
@@ -55,8 +51,6 @@ function renderBuf(buf, over = {}) {
   return runPy([SCRIPT], JSON.stringify(req) + '\n');
 }
 
-// 臨時腳本：importlib 載入 manga_render，對一張圖跑偵測＋draw()，在 Python 裡做逐像素檢查，回結果。
-//   items 的產生方式（job.plan）：每個偵測到的 id 給一段中文（長度約等於原字數）；skip 裡的 id 不給；long 裡的 id 給一段放不下的長文。
 const HELPER = `
 import importlib.util, json, sys
 import numpy as np
@@ -264,7 +258,6 @@ test('放不下（譯文長到最小字級仍放不下）→ 那一塊不擦不�
 });
 
 test('items 沒列的 id、擬聲大字完全不變；items 裡偵測不到的 id 算 missed（unmatched）', { skip: SKIP, timeout: 300000 }, async (t) => {
-  // 擬聲大字（「ドカン」）：偵測根本不標號（不在 regions）；用產生測試圖時的真值範圍檢查
   const truth = JSON.parse(FIX('manga-page.truth.json').toString('utf8'));
   const o = await drawFiles([{ name: 'page', path: fx('page'), skip: [1, 3], ghost: [99], check: truth.sfx.map((s) => s.box) }]);
   if (o.nofont) { t.skip('找不到畫字用的字型'); return; }
@@ -327,8 +320,6 @@ test('正式啟動方式（python -I -B、cwd 在暫存資料夾、stdin 一行 
   assert.equal(b.last.base64, o.base64, '同輸入兩次輸出位元組相同');
 });
 
-// 帶透明的 PNG：頁面外圍 25px 是透明的（底下的顏色是洋紅）。偵測照合成白底看（編號和偵測行程一致），
-//   輸出仍是 RGBA PNG：沒改到的像素 RGB 與 alpha 都和原圖一樣（透明的外圍照舊透明、洋紅照舊在），改過的像素不透明。
 const ALPHA_CHECK = `
 import base64, importlib.util, io, json, sys
 import numpy as np
@@ -375,7 +366,6 @@ test('帶透明的 PNG：照合成白底偵測，輸出 RGBA PNG，沒改到的�
 });
 
 test('(k) 譯文只有看不見的字（只有 U+200B、只有零寬與空白類的字）→ 那一塊不擦不寫、算 missed（unrenderable），泡內一個像素都不變；別塊照畫', { skip: SKIP, timeout: 300000 }, async (t) => {
-  // blank\uff1aU+034F\uff08\u7d44\u5b57\u7528\u7684\u770b\u4e0d\u898b\u7684\u8a18\u865f\uff0c\u5b57\u578b\u88e1\u6709\u3001\u756b\u51fa\u4f86\u662f\u7a7a\u767d\uff1b\u4e0d\u5728\u300c\u770b\u4e0d\u898b\u7684\u5b57\u300d\u6e05\u55ae\u88e1\uff09\u2192 \u9760\u300c\u5be6\u969b\u58a8\u6c34\u300d\u6aa2\u67e5\u64cb\u4e0b
   const cases = { zwsp: '\u200b', mixed: '\u200b\u200c\u2060\ufeff\u3000\u00a0\u3164\ufe0f', blank: '\u034f' };
   const o = await drawFiles(Object.entries(cases).map(([name, s]) => ({ name, path: fx('page'), texts: { 1: s } })));
   if (o.nofont) { t.skip('找不到畫字用的字型'); return; }
@@ -388,7 +378,6 @@ test('(k) 譯文只有看不見的字（只有 U+200B、只有零寬與空白類
     assert.equal(r.stats.drawn, r.info.length - 1, `${r.name}：drawn 不算這一塊`);
     assert.equal(r.outsideChanged, 0);
   }
-  // 看得見的字夾著零寬字：零寬字不畫（不會變成缺字方框），其他字照畫
   const o2 = await drawFiles([{ name: 'inner', path: fx('page'), texts: { 1: '今天\u200b先回\u2060去吧' } }]);
   const q2 = o2.results[0].info.find((x) => x.id === 1);
   assert.equal(q2.status, 'drawn');
@@ -399,7 +388,6 @@ test('(k) 譯文只有看不見的字（只有 U+200B、只有零寬與空白類
 const ctr = (x) => [(x[0] + x[2]) / 2, (x[1] + x[3]) / 2];
 
 test('(l) 直書的欄長照原字區的高：原字一欄的泡譯成 4 字 → 一欄（不排成 2×2）；原字兩欄、三欄的泡譯文長度相近 → 欄數差不超過 1、欄不比原字區長一格以上；字塊中心離原字區中心不到一格', { skip: SKIP, timeout: 300000 }, async (t) => {
-  // manga-page：#3「すぐ行く」一欄 4 字；#4 方框旁白「その夜の／できごと」兩欄；#5「本当に／それで／いいの」三欄
   const texts = { 3: '請多指教', 4: '那晚發生的事', 5: '真的這樣就好嗎' };
   const o = await drawFiles([{ name: 'page', path: fx('page'), texts }]);
   if (o.nofont) { t.skip('找不到畫字用的字型'); return; }
@@ -419,8 +407,6 @@ test('(l) 直書的欄長照原字區的高：原字一欄的泡譯成 4 字 →
   }
 });
 
-// 字形高取逐字字高的第 90 百分位：原文的假名比漢字矮（「の」「う」），中位數會被假名拉低；譯文全是漢字，
-//   要和原字裡「整格大的字」（漢字、高的假名）一樣大
 test('(m) 畫出來的字形高和原圖的字形高、字級和原字的真值字級都相差 8% 以內（合成頁，原字級放得下、沒縮字的塊）', { skip: SKIP, timeout: 300000 }, async (t) => {
   const truth = JSON.parse(FIX('manga-page.truth.json').toString('utf8'));
   const texts = { 1: '今天就先回去吧', 2: '等等我啦', 3: '我馬上去', 4: '那晚發生的事', 5: '真的這樣就好嗎', 6: '咦？是誰' };
@@ -441,8 +427,6 @@ test('(m) 畫出來的字形高和原圖的字形高、字級和原字的真值�
   assert.ok(n >= 4, `沒縮字的塊 ${n}`);
 });
 
-// 臨時腳本：用產生測試圖的工具（tools/gen-fixture-manga.py，importlib 載入、同一個字型）在暫存資料夾畫一張
-//   「假名多、欄比字窄」的圖（像真的漫畫「よろしく」「いらっしゃいませ」那種泡）；回圖檔路徑與每段字的真值。
 const GEN_KANA = `
 import importlib.util, json, os, sys
 job = json.loads(sys.stdin.readline())
@@ -475,7 +459,6 @@ test('(m) 假名多的欄（欄寬比字級窄）：字級和原字的真值字�
   const o = await drawFiles([{ name: 'kana', path: gr.last.path }]);
   if (o.nofont) { t.skip('找不到畫字用的字型'); return; }
   const r0 = o.results[0];
-  // 每段真值對上偵測的一塊（字區重疊），給那一塊譯文，重畫一次
   const texts = {};
   gr.last.regions.forEach((tr, i) => {
     const q = r0.info.find((x) => x.box && inter(x.box, tr.box) > 0);
@@ -488,7 +471,6 @@ test('(m) 假名多的欄（欄寬比字級窄）：字級和原字的真值字�
     t.diagnostic(`「${tr.text}」真值字級 ${tr.font} 原字字形高 ${q.origH}（${q.nOrig} 字）畫出來 ${q.drawnH}（${q.nDrawn} 字）字級 ${q.size}/${q.orig} 欄 ${JSON.stringify(q.lines)}`);
     assert.equal(q.status, 'drawn');
     assert.equal(q.size, q.orig, '沒縮字');
-    // 字級和原字的真值字級（兩個字型的漢字都約佔字級九成高）相差 8% 以內：欄寬只有假名寬，只照欄寬換字級會小一成
     assert.ok(Math.abs(q.size / tr.font - 1) <= 0.08, `「${tr.text}」字級 ${q.size}，原字真值字級 ${tr.font}`);
     assert.ok(q.nOrig >= 3 && q.nDrawn >= 3, `量到的字數 ${q.nOrig}/${q.nDrawn}`);
     const k = q.drawnH / q.origH;
@@ -497,12 +479,9 @@ test('(m) 假名多的欄（欄寬比字級窄）：字級和原字的真值字�
 });
 
 // ---------------------------------------------------------------------------
-// 第 5 階段（manga-render-v2）：只在「|」（沒有就在標點）換欄、小泡字級、粗體不描邊、直書波浪號
 // ---------------------------------------------------------------------------
 
-// 每欄的字數累加起來的位置（欄的結尾在譯文裡的位置；欄的內容＝譯文的字，標點換直式一對一）
 const colEnds = (lines) => { let n = 0; return lines.map((l) => (n += [...l].length)); };
-// 譯文裡「|」的位置換算成去掉「|」之後的字的位置
 function breakPos(dst) {
   const out = new Set();
   let n = 0;
@@ -541,7 +520,6 @@ test('(n) 沒有「|」的譯文：在標點換欄（「今天就這樣，」「
     assert.equal(q.status, 'drawn');
     q.lines.slice(0, -1).forEach((l) => assert.ok(P.test(l), `#${id} 欄 ${JSON.stringify(q.lines)}：「${l}」不在標點換欄`));
   }
-  // #3 是一欄 4 字的小泡：「請多多指教我們走吧」一段 9 字，比一欄長 → 段裡切開，照樣畫上（不算放不下）
   const q3 = r.info.find((x) => x.id === 3);
   t.diagnostic(`#3 → 欄 ${JSON.stringify(q3.lines)} 字級 ${q3.size}/${q3.orig}`);
   assert.equal(q3.status, 'drawn');
@@ -550,7 +528,6 @@ test('(n) 沒有「|」的譯文：在標點換欄（「今天就這樣，」「
   assert.equal(r.stats.missed, 0);
 });
 
-// 臨時腳本：用產生測試圖的工具畫一頁小泡（原字 14px、兩欄，泡從很擠到稍寬共 12 個），回圖檔路徑
 const GEN_SMALL = `
 import importlib.util, json, os, sys
 job = json.loads(sys.stdin.readline())
@@ -597,7 +574,6 @@ test('(o) 小泡的字級（L548 左下「不對，是「我知道了」」縮�
   assert.equal(r.outsideChanged, 0);
 });
 
-// 臨時腳本：粗體原字（字重 900）的泡＋找字級的單元檢查（長方形的可排字範圍）＋直書波浪號
 const BOLD_FIT = `
 import importlib.util, json, os, sys
 import numpy as np
@@ -677,7 +653,6 @@ test('(o) 找字級（fit_text）：段的邊界換欄要縮字時最多縮 15%�
   if (r.last.nofont) { t.skip('找不到畫字用的字型'); return; }
   t.diagnostic(JSON.stringify(r.last.fits));
   assert.deepEqual(r.last.fits['90'], { size: 18, seg: true, lines: ['甲乙丙', '丁戊己庚辛'] });
-  // 84 高：「丁戊己庚辛」縮到 85%（17）仍比一欄長 → 段裡切，字級不縮，排法和每個字都能換欄時相同
   const f84 = r.last.fits['84'];
   assert.deepEqual({ size: f84.size, lines: f84.lines }, { size: 20, lines: ['甲乙丙丁', '戊己庚辛'] });
 });

@@ -1,5 +1,4 @@
 'use strict';
-// .claude/hooks/guard-commands.js：Claude 執行指令前的檢查。純函式用假的環境測；整支 hook 用暫存 repo 測，不碰這個專案的 git 與行程
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

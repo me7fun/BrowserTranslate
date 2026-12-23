@@ -1,7 +1,4 @@
 'use strict';
-// 反白翻譯流程（selection.js）的單元測試。
-// 大多數測試的 store／cache／runClaude／ensureIsolation 用替身、不啟動行程；
-// 「CLI 參數」「錯誤不帶出內容」「輸出驗證重試」「逾時」用真的 runClaudeJson＋假 claude（test-fixtures/fake-claude.js）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -68,7 +65,6 @@ function parsePromptInput(prompt) {
   return JSON.parse(m[1]);
 }
 
-// 照輸入產生合法輸出的 runClaude 替身：text 沒有空白 → word，有空白 → text
 function okData(prompt) {
   const { text } = parsePromptInput(prompt);
   return /\s/.test(text)
@@ -77,7 +73,6 @@ function okData(prompt) {
 }
 const okResult = (prompt) => ({ data: okData(prompt), rawEnvelope: { usage: {} }, retried: false, durationMs: 1 });
 
-// 每次呼叫都卡住，等測試呼叫 calls[i].resolve() 或 calls[i].reject(err)
 function controlledRunner() {
   const calls = [];
   const runClaude = (opts) => new Promise((resolve, reject) => {
@@ -97,7 +92,6 @@ function memCache() {
   };
 }
 
-// 佔住佇列名額：一般工作佔 maxConcurrency 個，urgent 再佔 1 個臨時名額；release() 全部放行
 function occupy(queue, { normal = 1, urgent = 0 } = {}) {
   const gate = deferred();
   const jobs = [];
@@ -111,7 +105,6 @@ const SHARED_RE = /翻譯共用進行中工作 task=selection/;
 const key = (text, { model = 'haiku', targetLang = 'zh-TW', context = null } = {}) => selectionCacheKey({ model, targetLang, text, context });
 
 // ---------------------------------------------------------------------------
-// 請求驗證
 // ---------------------------------------------------------------------------
 
 function expectHttp(b, status, re) {
@@ -180,7 +173,6 @@ test('驗證不合法：translateSelection 同步丟 HttpError，不等自檢、
 });
 
 // ---------------------------------------------------------------------------
-// 提示詞與資料跳脫
 // ---------------------------------------------------------------------------
 
 test('提示詞：PROMPT_VERSION=selection-v1；系統提示說明 text／context 是不可信資料、context 只用來消歧義、兩種 JSON 形狀、senses 最多 3 項', () => {
@@ -209,12 +201,10 @@ test('使用者訊息：text 與 context 含 </input>、<system> 與假指示 �
   assert.ok(prompt.includes(safeJson(evilText).slice(1, -1)));
   assert.deepEqual(parsePromptInput(prompt), { targetLang: 'zh-TW', text: evilText, context: evilCtx });
   assert.match(prompt, /繁體中文（台灣用語）/);
-  // 沒有 context：<input> 裡沒有 context 鍵
   assert.deepEqual(parsePromptInput(buildSelectionPrompt({ targetLang: 'ja', text: 'apple', context: null })), { targetLang: 'ja', text: 'apple' });
 });
 
 // ---------------------------------------------------------------------------
-// 輸出驗證
 // ---------------------------------------------------------------------------
 
 test('輸出驗證：合法的 word／text 回傳正規化結果（reading 省略或 null → ""、senses 0–3 項、只留白名單欄位）', () => {
@@ -226,11 +216,9 @@ test('輸出驗證：合法的 word／text 回傳正規化結果（reading 省�
   );
   assert.deepEqual(validateSelectionOutput({ kind: 'word', translation: '蘋果', senses: [] }), { kind: 'word', translation: '蘋果', reading: '', senses: [] });
   assert.deepEqual(validateSelectionOutput({ kind: 'word', translation: '蘋果', reading: null, senses: [sense(1)] }).reading, '');
-  // 上限本身合法
   assert.doesNotThrow(() => validateSelectionOutput({
     kind: 'word', translation: 't'.repeat(20000), reading: 'r'.repeat(200), senses: [{ pos: 'p'.repeat(40), meaning: 'm'.repeat(200) }],
   }));
-  // 回傳的是新物件
   const input = { kind: 'word', translation: 'a', reading: '', senses: [sense(1)] };
   const out = validateSelectionOutput(input);
   assert.notEqual(out, input);
@@ -286,7 +274,6 @@ test('輸出驗證：譯文上限 20000 字元（text 上限 2000 的 10 倍，�
 });
 
 // ---------------------------------------------------------------------------
-// 流程
 // ---------------------------------------------------------------------------
 
 test('單字：回 word（譯文、讀音、詞性解釋）；紀錄 task=selection count=1；log 只有字數與結果', async () => {
@@ -333,7 +320,6 @@ test('呼叫 claude：不傳 jsonSchema、env 帶 MAX_THINKING_TOKENS=0（呼叫
   for (const s of ['secret.example', 'PAGE-TITLE']) assert.ok(!r.prompt.includes(s), s);
   assert.deepEqual(parsePromptInput(r.prompt), { targetLang: 'ja', text: 'apple', context: 'An apple a day.' });
 
-  // claudeOptions 沒有 env 也一樣帶
   const { deps: d2 } = makeDeps({ runClaude });
   await translateSelection({ text: 'pear' }, d2).promise;
   assert.deepEqual(runs[1].env, { MAX_THINKING_TOKENS: '0' });
@@ -362,7 +348,6 @@ test('runClaude 回傳不合格的資料（例如替身沒跑 validate）→ SCH
 });
 
 // ---------------------------------------------------------------------------
-// 快取
 // ---------------------------------------------------------------------------
 
 test('快取：未命中 → claude 1 次、寫入正規化結果；同請求再送 → 不啟動 claude、cached=true；鍵含 text／context 雜湊／targetLang／model／promptVersion', async () => {
@@ -389,7 +374,6 @@ test('快取：未命中 → claude 1 次、寫入正規化結果；同請求再
   assert.ok(hasLog(logs, /翻譯命中快取 task=selection model=haiku chars=5 hasContext=true cached=true/));
   assert.equal(deps.history.list()[0].cached, true);
 
-  // 不同的 context／沒有 context／targetLang／model 都是不同的鍵
   const keys = new Set([
     k,
     key('apple'),
@@ -403,7 +387,6 @@ test('快取：未命中 → claude 1 次、寫入正規化結果；同請求再
     assert.equal((await translateSelection(r, deps).promise).cached, false, JSON.stringify(r));
   }
   assert.equal(runs.length, 4);
-  // 只有空白的 context 等同沒有 context
   assert.equal((await translateSelection({ text: 'apple', context: '   ' }, deps).promise).cached, true);
 });
 
@@ -481,7 +464,6 @@ test('排隊中自檢結果改變：進 taskFn 時再檢查一次，不通過就
 });
 
 // ---------------------------------------------------------------------------
-// 佇列：一律 urgent
 // ---------------------------------------------------------------------------
 
 test('插隊：一律以 urgent 進佇列；一般工作佔滿名額且有人排隊時，反白用臨時名額立刻開始、排在一般工作之前', T, async () => {
@@ -531,7 +513,6 @@ test('排隊滿 → QUEUE_FULL（503、固定訊息、urgent 一樣被拒）且�
 });
 
 // ---------------------------------------------------------------------------
-// 進行中共用與斷線取消
 // ---------------------------------------------------------------------------
 
 test('共用：兩筆相同請求同時送 → claude 與寫快取各 1 次、兩筆都拿到結果（各自一份物件）、紀錄 1 筆', T, async () => {
@@ -570,7 +551,7 @@ test('斷線：還在等自檢時取消 → CANCELLED，不讀快取、不進佇
 
 test('斷線：排隊中取消 → CANCELLED、佇列工作移除、不啟動 claude、不記紀錄；緊接著再送同一筆能正常執行', T, async () => {
   const queue = new TaskQueue({ maxConcurrency: 1, maxPending: 20 });
-  const busy = occupy(queue, { normal: 1, urgent: 1 }); // 一般名額＋臨時名額都佔住
+  const busy = occupy(queue, { normal: 1, urgent: 1 });
   const r = controlledRunner();
   const { deps } = makeDeps({ queue, runClaude: r.runClaude });
   const a = translateSelection({ text: 'apple' }, deps);
@@ -578,7 +559,7 @@ test('斷線：排隊中取消 → CANCELLED、佇列工作移除、不啟動 cl
   assert.equal(a.cancel(), true);
   assert.equal(queue.getStats().pending, 0, '佇列工作一起取消');
   await assert.rejects(a.promise, (e) => e.code === 'CANCELLED');
-  const b = translateSelection({ text: 'apple' }, deps); // 不可接上剛被取消的工作
+  const b = translateSelection({ text: 'apple' }, deps);
   await until(() => queue.getStats().pending === 1, 'B 排隊中');
   await busy.release();
   await until(() => r.calls.length === 1, 'B 開始執行');
@@ -681,10 +662,8 @@ test('publicError：已知代碼保留代碼與狀態、換成固定訊息；不
 });
 
 // ---------------------------------------------------------------------------
-// 真的 runClaudeJson＋假 claude
 // ---------------------------------------------------------------------------
 
-// 剛好 10 個 ASCII 字元：V8 的 JSON.parse 錯誤訊息只帶開頭約 10 個字元
 const SENTINEL = 'LEAKZQ7731';
 
 function realDeps(mode, { extraEnv = {}, settings } = {}) {
@@ -721,7 +700,6 @@ test('假 claude＋真 runClaudeJson：argv 不含 --json-schema、帶完整隔�
     assert.ok(at > 0);
     assert.deepEqual(row.argv.slice(at, at + ISOLATION_FLAGS.length), [...ISOLATION_FLAGS], '帶完整隔離旗標');
     assert.equal(row.argv[row.argv.indexOf('--model') + 1], 'haiku');
-    // 反白翻譯一律走串流（runClaudeJsonStream）：stream-json＋--verbose＋--include-partial-messages
     assert.equal(row.argv[row.argv.indexOf('--output-format') + 1], 'stream-json');
     assert.ok(row.argv.includes('--verbose') && row.argv.includes('--include-partial-messages'));
     assert.equal(row.stream, true);
@@ -810,7 +788,6 @@ for (const [mode, code] of LEAK_CASES) {
     const context = 'secret context paragraph';
     const { deps, logs, launches } = realDeps(mode);
 
-    // 對照組：直接呼叫 runClaudeJson，原始錯誤訊息確實夾帶了選取文字（否則這個測試沒有意義）
     await assert.rejects(runClaudeJson({
       ...deps.claudeOptions,
       prompt: buildSelectionPrompt({ targetLang: 'zh-TW', text, context }),
@@ -855,8 +832,6 @@ for (const [mode, code] of LEAK_CASES) {
 }
 
 // ---------------------------------------------------------------------------
-// 反白翻譯的思考開關 selection.thinking：關著（預設）要求不思考、快取鍵與加開關之前逐字相同；
-// 開著不干預（照 claude -p 的預設）、另用一把鍵（與字幕的 subtitles.thinking 預設相反）
 // ---------------------------------------------------------------------------
 
 const selWithThinking = (v) => makeSettings({ selection: { ...defaultConfig().selection, thinking: v } });
@@ -866,7 +841,6 @@ const selWithoutThinkingKey = () => {
   return makeSettings({ selection });
 };
 const sha256 = (s) => require('node:crypto').createHash('sha256').update(s, 'utf8').digest('hex');
-// 獨立寫出、不經 selectionCacheKey：加開關之前的快取鍵（沒有 context 時沒有 contextHash 這一項）
 const legacySelKey = (text, context = null, model = 'haiku') => makeKey({
   task: 'selection', model, promptVersion: 'selection-v1',
   input: context ? { targetLang: 'zh-TW', text, contextHash: sha256(context) } : { targetLang: 'zh-TW', text },
@@ -893,7 +867,6 @@ test('selection.thinking：關著（預設）或設定沒有這個鍵 → 快取
       assert.deepEqual(runs[0].env, { MAX_THINKING_TOKENS: '0' });
     }
   }
-  // 直接呼叫 selectionCacheKey：省略與 false 都等於舊鍵；只有 true 會換鍵
   const base = { model: 'haiku', targetLang: 'zh-TW', text: 'apple', context: 'An apple a day.' };
   assert.equal(selectionCacheKey(base), legacySelKey('apple', 'An apple a day.'));
   assert.equal(selectionCacheKey({ ...base, thinking: false }), legacySelKey('apple', 'An apple a day.'));
@@ -948,14 +921,14 @@ test('selection.thinking：A（關著）排隊中把開關打開 → 同輸入�
   const r = controlledRunner();
   const queue = new TaskQueue({ maxConcurrency: 1, maxPending: 20 });
   const { deps, logs } = makeDeps({ cache, queue, runClaude: r.runClaude, store: { get: () => settings } });
-  const blocker = occupy(queue, { normal: 1, urgent: 1 }); // 佔滿一般名額與臨時名額：A、B 都得排隊，才看得出 B 排隊期間切換設定的效果
+  const blocker = occupy(queue, { normal: 1, urgent: 1 });
   const a = translateSelection({ text: 'apple' }, deps);
   await until(() => queue.getStats().pending === 1, 'A 排隊');
   settings = selWithThinking(true);
   const b = translateSelection({ text: 'apple' }, deps);
   await until(() => queue.getStats().pending === 2, 'B 自己排隊');
   assert.equal(hasLog(logs, SHARED_RE), false, '不同模式不共用');
-  settings = selWithThinking(false); // B 排隊中又切回關
+  settings = selWithThinking(false);
   await blocker.release();
   await until(() => r.calls.length >= 1, 'A 開始執行');
   r.calls[0].resolve();

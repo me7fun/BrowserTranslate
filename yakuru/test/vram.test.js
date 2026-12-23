@@ -1,5 +1,4 @@
 'use strict';
-// vram.js：顯示卡記憶體的估計表、目前設定的合計估計、nvidia-smi 用量查詢（按需、固定參數、不經 shell、逾時）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 

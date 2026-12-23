@@ -1,5 +1,4 @@
 'use strict';
-// 號碼牌表單元測試：時間、計時器、亂數全部注入假的，不真的等。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -7,7 +6,6 @@ const {
   createTicketTable, MAX_TICKETS, RESULT_TTL_MS, ORPHAN_MS, SWEEP_MS, TICKET_ID_RE,
 } = require('../tickets');
 
-// 假時鐘：advance(ms) 依到期順序執行計時器（包含執行中新排的）
 function fakeClock() {
   let t = 1_000_000;
   let seq = 0;
@@ -45,7 +43,6 @@ function makeTable(limits) {
   return { clock, table };
 }
 
-// 可由測試結束的假工作
 function fakeJob() {
   let resolve, reject;
   const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
@@ -65,7 +62,6 @@ function issue(table) {
 
 const stateOf = (table, id) => table.peek([id])[0].state;
 
-// 回傳 { done: () => boolean, promise }
 function track(p) {
   let done = false;
   const promise = p.then(() => { done = true; });
@@ -114,7 +110,6 @@ test('wait：已有結果立刻回；之後有結果被叫醒；逾時回；sign
   const a = issue(table);
   const b = issue(table);
 
-  // 之後有結果被叫醒
   const w1 = track(table.wait([a.id, b.id], 3000));
   await flush();
   assert.equal(w1.done(), false);
@@ -122,19 +117,16 @@ test('wait：已有結果立刻回；之後有結果被叫醒；逾時回；sign
   await flush();
   assert.equal(w1.done(), true, '任一張有結果就叫醒');
 
-  // 已有結果立刻回
   const w2 = track(table.wait([a.id, b.id], 3000));
   await flush();
   assert.equal(w2.done(), true);
 
-  // 逾時
   const w3 = track(table.wait([a.id], 1000));
   await clock.advance(999);
   assert.equal(w3.done(), false);
   await clock.advance(1);
   assert.equal(w3.done(), true, '等滿 waitMs 回');
 
-  // signal 中止
   const ac = new AbortController();
   const w4 = track(table.wait([a.id], 3000, ac.signal));
   await flush();
@@ -148,7 +140,6 @@ test('wait：已有結果立刻回；之後有結果被叫醒；逾時回；sign
   await flush();
   assert.equal(w4b.done(), true, '已中止的 signal 立刻回');
 
-  // 不認得的、waitMs=0
   const w5 = track(table.wait([a.id, 'e'.repeat(24)], 3000));
   const w6 = track(table.wait([a.id], 0));
   await flush();
@@ -172,7 +163,6 @@ test('drop：呼叫 cancel 並移除（之後 unknown）、叫醒等它的取件
   a.job.resolve({ cues: [] });
   await flush();
   assert.equal(stateOf(table, a.id), 'unknown', '移除後結果不寫回');
-  // 已結束的被 drop：不再呼叫 cancel，只移除
   b.job.resolve({ cues: [] });
   await flush();
   table.drop([b.id]);
@@ -225,17 +215,17 @@ test('reserve／release：保留中的位置算進上限 64；release 可重複�
   const slots = [];
   for (let i = 0; i < 63; i += 1) slots.push(table.reserve());
   assert.ok(slots.every(Boolean));
-  const last = issue(table); // 第 64 個：已發出的號碼牌
+  const last = issue(table);
   assert.equal(table.reserve(), null, '63 個保留＋1 張還在等＝滿');
   assert.deepEqual(table.stats(), { total: 1, pending: 1, settled: 0, reserved: 63 });
   slots[0].release();
-  slots[0].release(); // 重複呼叫無效果
+  slots[0].release();
   assert.equal(table.stats().reserved, 62);
   const again = table.reserve();
   assert.ok(again);
   assert.equal(table.reserve(), null);
   const id = again.issue(fakeJob());
-  again.release(); // 已 issue：無效果
+  again.release();
   assert.equal(stateOf(table, id), 'pending');
   assert.deepEqual(table.stats(), { total: 2, pending: 2, settled: 0, reserved: 62 });
   for (const s of slots.slice(1)) s.release();
@@ -246,17 +236,17 @@ test('reserve／release：保留中的位置算進上限 64；release 可重複�
 
 test('滿載淘汰：先淘汰已領過的（最舊先）→ 再淘汰沒領過的（最舊先）→ 還在等的不淘汰；被淘汰的回 unknown', async () => {
   const { clock, table } = makeTable({ maxTickets: 4 });
-  const t1 = issue(table); // 結束、沒領過（最舊）
-  const t2 = issue(table); // 結束、已領過
-  const t3 = issue(table); // 結束、已領過（較新）
-  const t4 = issue(table); // 還在等
+  const t1 = issue(table);
+  const t2 = issue(table);
+  const t3 = issue(table);
+  const t4 = issue(table);
   t1.job.resolve({ cues: [] });
   await clock.advance(10);
   t2.job.resolve({ cues: [] });
   await clock.advance(10);
   t3.job.resolve({ cues: [] });
   await clock.advance(10);
-  table.markCollected([t3.id, t2.id, t4.id]); // t4 還在等：標了也不影響
+  table.markCollected([t3.id, t2.id, t4.id]);
 
   const n1 = issue(table);
   assert.equal(stateOf(table, t2.id), 'unknown', '先淘汰已領過裡最舊的');
@@ -276,7 +266,7 @@ test('滿載淘汰：沒領過的之間照結束時間由舊到新', async () =>
   const { clock, table } = makeTable({ maxTickets: 2 });
   const a = issue(table);
   const b = issue(table);
-  b.job.resolve({ cues: [] }); // b 先結束
+  b.job.resolve({ cues: [] });
   await clock.advance(10);
   a.job.resolve({ cues: [] });
   await clock.advance(10);
@@ -286,7 +276,6 @@ test('滿載淘汰：沒領過的之間照結束時間由舊到新', async () =>
   table.close();
 });
 
-// 表滿：一張已結束沒領過（done）＋一張還在等（busy）
 async function fullTableWithOneSettled() {
   const { clock, table } = makeTable({ maxTickets: 2 });
   const done = issue(table);
@@ -347,23 +336,23 @@ test('滿載：兩筆同時 reserve、只有一張可淘汰 → 第二筆回 nul
 });
 
 test('滿載：預留後原本可淘汰的那張被 drop／回收 → issue 照樣發得出來，不多淘汰別張', async () => {
-  const { clock, table } = makeTable({ maxTickets: 3, orphanMs: Infinity }); // busy 不因沒人問被回收
+  const { clock, table } = makeTable({ maxTickets: 3, orphanMs: Infinity });
   const old = issue(table);
   const busy = issue(table);
   const fresh = issue(table);
   old.job.resolve({ cues: [] });
-  await clock.advance(RESULT_TTL_MS - SWEEP_MS); // old 快到期
+  await clock.advance(RESULT_TTL_MS - SWEEP_MS);
   fresh.job.resolve({ cues: [] });
   await clock.advance(10);
   const s1 = table.reserve();
   const s2 = table.reserve();
   assert.ok(s1 && s2, '兩張已結束：可以預留兩筆');
   assert.equal(table.reserve(), null);
-  await clock.advance(SWEEP_MS + SWEEP_MS); // old 被回收
+  await clock.advance(SWEEP_MS + SWEEP_MS);
   assert.equal(stateOf(table, old.id), 'unknown');
   const id1 = s1.issue(fakeJob());
   assert.equal(stateOf(table, fresh.id), 'done', '回收已騰出位置，不必淘汰 fresh');
-  table.drop([fresh.id]); // 第二筆指望的那張被丟掉
+  table.drop([fresh.id]);
   const id2 = s2.issue(fakeJob());
   for (const x of [busy.id, id1, id2]) assert.equal(stateOf(table, x), 'pending');
   assert.deepEqual(table.stats(), { total: 3, pending: 3, settled: 0, reserved: 0 });
@@ -388,7 +377,7 @@ test('不變式：任意交錯 reserve／issue／release／結束／領取／dro
   let seed = 12345;
   const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
   const slots = [];
-  const live = []; // { id, job }
+  const live = [];
   for (let step = 0; step < 2000; step += 1) {
     const op = rnd(6);
     if (op === 0) {
@@ -431,7 +420,6 @@ test('close()：叫醒所有等待中的取件、清掉回收計時器；之後�
   const w2 = track(table.wait([a.id], 3000));
   await flush();
   assert.equal(w2.done(), true);
-  // 關閉後工作結束仍會更新狀態（關機時排隊中的工作以 SHUTTING_DOWN 結束 → error）
   a.job.reject(Object.assign(new Error('關閉中'), { code: 'SHUTTING_DOWN' }));
   await flush();
   assert.equal(stateOf(table, a.id), 'error');
@@ -448,15 +436,12 @@ test('forKind：別種類的號碼牌一律當作不認得——peek 回 unknown
   assert.equal(subs.peek([s])[0].state, 'pending');
   assert.equal(web.peek([s])[0].state, 'unknown');
   assert.equal(subs.peek([w])[0].state, 'unknown');
-  // 不分種類的呼叫照舊看得到全部
   assert.deepEqual(table.peek([s, w]).map((x) => x.state), ['pending', 'pending']);
 
-  // wait：別種類的 id 當作已有結果，立刻回
   const waited = track(web.wait([s], 3000));
   await flush();
   assert.equal(waited.done(), true);
 
-  // drop／promote：別種類不動
   assert.equal(web.drop([s]), 0);
   web.promote([s]);
   assert.equal(sJob.cancels, 0);
@@ -465,7 +450,6 @@ test('forKind：別種類的號碼牌一律當作不認得——peek 回 unknown
   subs.promote([s]);
   assert.equal(sJob.promotes, 1);
 
-  // touch：別種類的 touch 不延後回收（s 一直只被網頁那邊問 → 當成沒人問而回收）
   await clock.advance(600);
   web.touch([s]);
   subs.touch([w]);
@@ -474,15 +458,14 @@ test('forKind：別種類的號碼牌一律當作不認得——peek 回 unknown
   assert.equal(sJob.cancels, 1);
   assert.equal(table.peek([w])[0].state, 'unknown', '網頁號碼牌同理');
 
-  // markCollected：別種類不標記 → 滿載時淘汰順序不受影響
   const a = fakeJob(); const aId = subs.reserve().issue(a);
   const b = fakeJob(); const bId = web.reserve().issue(b);
   a.resolve({ cues: [], cached: false });
-  await clock.advance(1); // a 比 b 早結束
+  await clock.advance(1);
   b.resolve({ items: [], cached: false });
   await flush();
-  subs.markCollected([bId]); // 跨種類：不算領過（若誤標，較新的 b 會先被淘汰）
-  subs.reserve().issue(fakeJob()); // 表滿：淘汰「已領過」優先，否則最舊（a）
+  subs.markCollected([bId]);
+  subs.reserve().issue(fakeJob());
   assert.equal(table.peek([aId])[0].state, 'unknown', '兩張都沒真的領過 → 淘汰較舊的 a');
   assert.equal(web.peek([bId])[0].state, 'done');
   assert.equal(web.forKind, undefined);
