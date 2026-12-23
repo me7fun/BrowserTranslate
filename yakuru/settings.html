@@ -786,6 +786,15 @@
             </div>
             <div class="imt-row">
               <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-work-terms" data-i18n="prefs.workTermsTitle"></div>
+                <div class="imt-row-desc" data-i18n="prefs.workTermsDesc"></div>
+              </div>
+              <div class="imt-row-ctl">
+                <button type="button" class="imt-switch" id="sw-work-terms" role="switch" aria-checked="false" aria-labelledby="lbl-work-terms"></button>
+              </div>
+            </div>
+            <div class="imt-row">
+              <div class="imt-row-text">
                 <div class="imt-row-title" id="lbl-ui-lang" data-i18n="prefs.uiLangTitle"></div>
                 <div class="imt-row-desc" data-i18n="prefs.uiLangDesc"></div>
               </div>
@@ -2173,6 +2182,8 @@
       "prefs.desc": "目標語言會套用到網頁翻譯與 Prime Video 的字幕翻譯；介面語言與外觀選了就立即套用。",
       "prefs.targetTitle": "預設目標語言",
       "prefs.targetDesc": "其他語言預設會翻譯成此語言",
+      "prefs.workTermsTitle": "翻譯前先查作品的人名與專有名詞",
+      "prefs.workTermsDesc": "看電影、影集、動漫、遊戲的網頁或影片時，讓同一名字翻法一致。用 AI 翻網頁、字幕、反白文字時有效，Google 翻譯、PLaMo 3（本機）不適用。目前由 Claude 查：看標題認出作品才上網搜作品名。第一次遇到的作品最多多等約 15 秒，查過就記住。",
       "prefs.uiLangTitle": "介面語言",
       "prefs.uiLangDesc": "設定頁與瀏覽器腳本的顯示語言。跟著預設目標語言時：繁體中文、English、日本語用同一種，其他語言用 English",
       "prefs.uiLangFollow": "跟著預設目標語言（目前：{lang}）",
@@ -2993,6 +3004,7 @@
       "field.general.translationOrder": "原譯文順序",
       "field.general.learningMode": "學習模式",
       "field.general.disabledSites": "停用的網站",
+      "field.general.workTerms": "翻譯前先查作品的人名與專有名詞",
       "field.general": "基本設定",
       "field.webpage.scope": "翻譯範圍",
       "field.webpage.continuous": "連續翻譯",
@@ -3072,6 +3084,7 @@
       "detail.general.translationOrder": "必須是可用的選項",
       "detail.general.learningMode": "必須是布林值（true 或 false）",
       "detail.general.disabledSites": "必須是字串陣列，最多 500 筆",
+      "detail.general.workTerms": "必須是布林值（true 或 false）",
       "detail.general.disabledSites[*]": "必須是非空字串，長度不可超過 256 個字元",
       "detail.webpage.scope": "必須是可用的選項",
       "detail.webpage.continuous": "必須是布林值（true 或 false）",
@@ -3162,6 +3175,8 @@
       "prefs.desc": "Target language is used for web page and Prime Video subtitle translation; interface language and appearance apply right away.",
       "prefs.targetTitle": "Default target language",
       "prefs.targetDesc": "Content in other languages is translated into this language by default",
+      "prefs.workTermsTitle": "Look up a work's names and terms before translating",
+      "prefs.workTermsDesc": "Keeps names consistent on pages or videos about movies, series, anime, or games. Works when AI translates web pages, video subtitles, or selected text; Google Translate and PLaMo 3 (local) don't use it. Claude currently does the lookup: it identifies the work from the title, and only then searches the web for its name. A new work may add up to about 15 seconds the first time; it's then remembered.",
       "prefs.uiLangTitle": "Interface language",
       "prefs.uiLangDesc": "Language used on this settings page and by the browser script. When following the default target language, 繁體中文, English, and 日本語 are used as is; other languages use English",
       "prefs.uiLangFollow": "Follow default target language ({lang})",
@@ -3982,6 +3997,7 @@
       "field.general.translationOrder": "Text order",
       "field.general.learningMode": "Learning mode",
       "field.general.disabledSites": "Disabled sites",
+      "field.general.workTerms": "Look up a work's names and terms before translating",
       "field.general": "General",
       "field.webpage.scope": "Translation area",
       "field.webpage.continuous": "Keep translating",
@@ -4061,6 +4077,7 @@
       "detail.general.translationOrder": "Must be one of the available options",
       "detail.general.learningMode": "Must be true or false",
       "detail.general.disabledSites": "Must be a list of up to 500 sites",
+      "detail.general.workTerms": "Must be true or false",
       "detail.general.disabledSites[*]": "Must be non-empty and up to 256 characters",
       "detail.webpage.scope": "Must be one of the available options",
       "detail.webpage.continuous": "Must be true or false",
@@ -4151,6 +4168,8 @@
       "prefs.desc": "翻訳先言語は Web ページ翻訳と Prime Video の字幕翻訳に使われます。表示言語と外観はすぐに適用されます。",
       "prefs.targetTitle": "既定の翻訳先言語",
       "prefs.targetDesc": "ほかの言語はデフォルトでこの言語に翻訳されます",
+      "prefs.workTermsTitle": "翻訳の前に作品の人名と固有名詞を調べる",
+      "prefs.workTermsDesc": "映画、ドラマ、アニメ、ゲームのページや動画で、同じ名前の訳を揃えます。AI で Web ページ、字幕、選択テキストを翻訳するとき有効（Google 翻訳と PLaMo 3（ローカル）は対象外）。現在は Claude がタイトルで作品を判断し、わかれば作品名をウェブで検索します。初めての作品では最大約 15 秒余分にかかり、以後は記憶します。",
       "prefs.uiLangTitle": "表示言語",
       "prefs.uiLangDesc": "設定ページとブラウザスクリプトの表示言語。既定の翻訳先言語に合わせる場合、繁體中文・English・日本語はその言語、それ以外の言語は English で表示します",
       "prefs.uiLangFollow": "既定の翻訳先言語に合わせる（現在：{lang}）",
@@ -4971,6 +4990,7 @@
       "field.general.translationOrder": "原文と訳文の順序",
       "field.general.learningMode": "学習モード",
       "field.general.disabledSites": "無効にするサイト",
+      "field.general.workTerms": "翻訳の前に作品の人名と固有名詞を調べる",
       "field.general": "基本設定",
       "field.webpage.scope": "翻訳範囲",
       "field.webpage.continuous": "連続翻訳",
@@ -5050,6 +5070,7 @@
       "detail.general.translationOrder": "使用できる選択肢を指定してください",
       "detail.general.learningMode": "true または false を指定してください",
       "detail.general.disabledSites": "最大 500 件の文字列リストで指定してください",
+      "detail.general.workTerms": "true または false を指定してください",
       "detail.general.disabledSites[*]": "空でない 256 文字以内の文字列で指定してください",
       "detail.webpage.scope": "使用できる選択肢を指定してください",
       "detail.webpage.continuous": "true または false を指定してください",
@@ -6075,6 +6096,12 @@
     var next = swLearning.getAttribute('aria-checked') !== 'true';
     setSwitch(swLearning, next);
     save('reading', { general: { learningMode: next } });
+  });
+  var swWorkTerms = $('sw-work-terms');
+  swWorkTerms.addEventListener('click', function () {
+    var next = swWorkTerms.getAttribute('aria-checked') !== 'true';
+    setSwitch(swWorkTerms, next);
+    save('prefs', { general: { workTerms: next } });
   });
 
   // 網站清單（停用的網站、不顯示懸浮球的網站共用同一套元件）。
@@ -7661,6 +7688,7 @@
     applyTheme(g.theme || 'auto');
     ddOrder.setValue(g.translationOrder);
     setSwitch(swLearning, !!g.learningMode);
+    setSwitch(swWorkTerms, g.workTerms === true);
     renderMode(g.displayMode);
     renderModelOptions(); // 選項（PLaMo 是否可選）與值（直播看 live.engine）
     NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });

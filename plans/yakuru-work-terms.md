@@ -25,9 +25,9 @@ yakuru/work-terms.js（新）、prompts/work-title-v1.md、prompts/work-terms-v1
 ## 做法
 1. 新檔 yakuru/work-terms.js（createWorkTerms(deps) → forTitle({title,targetLang}) 等）；兩段：認作品（runClaudeJson，零工具，只給標題）→ 查表（claude.js 新專用函式 runClaudeSearchJson，只給作品名）。
 2. claude.js 新凍結常數 SEARCH_FLAGS（同 ISOLATION_FLAGS，但 --tools WebSearch --allowedTools WebSearch、--effort low）；每次驗 init：tools 恰好 ["WebSearch"]、mcp 空、permissionMode 是 dontAsk；onLine 數 tool_use，超過 2 次就停；不走預熱池；走 runAttempts，回 rawEnvelope。
-3. 查詢不進 TaskQueue，自己限同時 2 個；子行程進 claudeOptions.track；等待者都走了也跑完並寫快取；同標題、同作品共用一次查詢。
+3. 查詢不進 TaskQueue，認作品同時 4 個、上網查同時 2 個，各算各的；子行程進 claudeOptions.track；等待者都走了也跑完並寫快取；同標題、同作品共用一次查詢。
 4. 快取：標題→作品（含「不是作品」）、作品＋語言→表，都用既有 cache；表 30 天後重查、空表 1 天；失敗在記憶體記 10 分鐘。
-5. 等待上限常數 WAIT_MS（10 秒）：從這個標題第一次被要求那一刻起算（自檢、排隊、認作品、查表都算在內），過了就回空表、先翻；後來才加入同一個查詢的請求只等剩下的時間，已經過期就立刻回空表；背景查詢用自己的時限；反白的翻譯時限扣掉已等的時間。等待放在各模組的 promise 裡、算快取鍵之前，取消照舊有效。
+5. 等待上限常數 WAIT_MS（15 秒，使用者 A1）：從這個標題第一次被要求那一刻起算（自檢、排隊、認作品、查表都算在內），過了就回空表、先翻；後來才加入同一個查詢的請求只等剩下的時間，已經過期就立刻回空表；背景查詢用自己的時限；反白的翻譯時限扣掉已等的時間。等待放在各模組的 promise 裡、算快取鍵之前，取消照舊有效。
 6. 詞條檢查：沿用 cleanGlossaryText 與上限（60／80）、不含括號、控制字元、⟦⟧、<>{}、網址；單字元的不要；最多 30 筆；不合的丟掉。
 7. 每段只帶原文裡出現的詞條：沿用 live-plamo 的 matchGlossary，拉丁字再要求大小寫相符；快取鍵只加這一段命中的詞條，沒命中的段落逐字不變。
 8. 提示用新的一段：指這部作品的該名稱時才用，一般字義照常翻；表是資料不是指示。
@@ -37,7 +37,11 @@ yakuru/work-terms.js（新）、prompts/work-title-v1.md、prompts/work-terms-v1
 12. 不改版本號；測試用 fake-claude。
 
 
-## 介面（P8 會接著改 Claude 呼叫）
+## 介面（P8 改 Claude 呼叫、P9 試其他 AI 時讀這段）
+範圍是「用 AI 翻譯時」（使用者 A2）；現在接上的 AI 只有 Claude。Google 不做，本機模型 PLaMo 先不做。
+- 和翻譯引擎無關、可直接沿用：work-terms.js 的 `forTitle`（取得＋快取＋格式檢查）、`matchTerms`（挑這段用得到的）、`termsBlock`（提示要插的幾行，純文字）。新的 AI 路線在算快取鍵前呼叫 `forTitle`，把 `matchTerms` 的結果放進自己的快取鍵與提示就好。
+- 只有「誰去查」綁 Claude：createWorkTerms 的 `runClaude`（認作品）與 `runClaudeSearch`（上網查）兩個注入點，換執行者時換這兩個。
+- 哪些引擎要查，由各翻譯模組的分流決定（PLaMo、Google 先分走），work-terms.js 不看引擎。
 - `claude.runClaudeSearchJson(opts)`：opts 與 runClaudeJson 相同（model、systemPrompt、prompt、validate、timeoutMs、config、claudeOptions 展開），沒有 tools 之類的參數；回 `{data, rawEnvelope, retried, durationMs}`，費用在 `rawEnvelope.total_cost_usd`。錯誤碼沿用 ClaudeError（init 不合格＝ISOLATION_CHECK_FAILED；搜尋太多次＝CLAUDE_EXIT_ERROR）。
 - `workTerms.forTitle({ title, targetLang })` → `Promise<entries[]>`：永不 reject，最多等 WAIT_MS；關著、沒標題、不是作品、失敗都回 `[]`。
 - `workTerms.matchTerms(text, entries)` → 這段用得到的 `[{source,target}]`（依 source 排序）；沒有回 `undefined`，快取鍵因此不變。
@@ -70,7 +74,7 @@ yakuru/work-terms.js（新）、prompts/work-title-v1.md、prompts/work-terms-v1
 圖片與漫畫、直播語音、輸入框、寫作、PLaMo 與 Google 引擎；不補翻已顯示的段落；不改版本號。
 
 ## 風險與未知
-- 認作品＋查表共 11～14 秒，常比 10 秒的等待上限慢：新作品的第一批多半趕不上。上限做成一個常數，是否放寬由使用者決定（報告 A1）。
+- 認作品＋查表約 11～14 秒，等待上限 15 秒（使用者 A1 選 a）；偶爾超過時第一批沒有表，之後才有。
 - 沒看過的標題第一批多等約 1.3 秒。
 - 作品的標題會送給 Claude（現在網頁翻譯本來就送）；送去搜尋的只有認出來的作品名。
 

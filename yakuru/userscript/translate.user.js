@@ -20233,6 +20233,8 @@ function startSelection(diag, loaderHost, web) {
     const body = noProto();
     body.text = p.text;
     if (context) body.context = context;
+    const pageTitle = webPageTitleOf(doc.title);
+    if (pageTitle) body.pageTitle = pageTitle;
     body.targetLang = v.targetLang;
     const href = location.href;
     const t0 = performance.now();

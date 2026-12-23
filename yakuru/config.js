@@ -87,6 +87,7 @@ function defaultConfig() {
       translationOrder: 'translation-first',
       learningMode: false,
       disabledSites: [],
+      workTerms: true,   // 用 Claude 翻譯前先查作品的人名與專有名詞（plans/yakuru-work-terms.md）
     },
     subtitles: {
       primeVideo: true,
@@ -431,6 +432,7 @@ function validateSettings(input) {
     if (typeof g.learningMode !== 'boolean') {
       errors.push({ path: 'general.learningMode', message: '必須是布林值（true 或 false）' });
     }
+    checkBool(errors, 'general.workTerms', g.workTerms);
     const sites = checkSiteList(errors, 'general.disabledSites', g.disabledSites);
     if (sites) g.disabledSites = sites;
   }
@@ -687,6 +689,7 @@ function setAt(obj, keys, value) {
 // 網站清單（排除、封鎖、隱藏懸浮球、總是自動翻譯）另外處理：只丟掉不合的那幾筆（LIST_KEYS）
 const CONSERVATIVE_KEYS = Object.freeze({
   userscriptAutoUpdate: false,
+  'general.workTerms': false,      // 會多花額度、把作品名拿去上網搜尋（plans/yakuru-work-terms.md）
   'floatingBall.enabled': false,
   'selection.enabled': false,
   'input.enabled': false,

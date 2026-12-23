@@ -566,7 +566,7 @@ test('影片字幕：舊伺服器時 renderAll() 不丟例外、也不碰字幕�
       gen: (s) => (s && s.general) || {}, mdl: (s) => (s && s.models) || {},
       normLang: (v) => v || 'zh-TW', applyUiLang() {}, storeLang() {}, applyTheme() {},
       ddTarget: dd(), ddUiLang: dd(), ddTheme: dd(), ddOrder: dd(), followSupported: () => false, UI_FOLLOW: 'follow',
-      setSwitch() {}, swLearning: {}, renderMode() {}, modelDropdowns: {}, renderModelOptions() {}, renderLiveAsr() {},
+      setSwitch() {}, swLearning: {}, swWorkTerms: {}, renderMode() {}, modelDropdowns: {}, renderModelOptions() {}, renderLiveAsr() {},
       NUMBER_FIELDS: [], syncNumber() {}, $: (id) => nodes[id], route() {},
       renderSubtitles: () => { calls.renderSubtitles++; },
     };
@@ -7313,4 +7313,16 @@ test('圖片翻譯（分頁畫面＋翻頁後自動翻譯）：用法寫明開�
     for (const re of want[lang]) assert.match(d, re, `${lang} img.howDesc`);
     assert.ok(d.includes(I18N[lang]['img.followTitle']), `${lang} 開關名稱和標題一致`);
   }
+});
+
+test('翻譯前先查作品譯名的開關（plans/yakuru-work-terms.md）：在語言那張卡片、名稱指到標題；三語的說明都寫到 Claude 與 15 秒', () => {
+  const card = HTML.slice(HTML.indexOf('id="h-prefs"'), HTML.indexOf('id="h-reading"'));
+  assert.match(card, /id="sw-work-terms" role="switch" aria-checked="false" aria-labelledby="lbl-work-terms"/);
+  assert.match(card, /id="lbl-work-terms" data-i18n="prefs\.workTermsTitle"/);
+  assert.match(HTML, /save\('prefs', \{ general: \{ workTerms: next \} \}\)/);
+  assert.match(HTML, /setSwitch\(swWorkTerms, g\.workTerms === true\)/);
+  const descs = [...HTML.matchAll(/"prefs\.workTermsDesc": "([^\n]*)",/g)].map((m) => m[1]);
+  assert.equal(descs.length, 3);
+  for (const d of descs) { assert.match(d, /Claude/); assert.match(d, /15/); }
+  assert.ok(HTML.includes('"prefs.workTermsTitle": "翻譯前先查作品的人名與專有名詞"'));
 });
