@@ -38,6 +38,7 @@ function fakeRepo({ version = '1.2.3', productVersion = version, pkg, docs = tru
   // 不該進 zip 的
   write(repo, 'yakuru/config.json', '{"token":"secret-token"}');
   write(repo, 'yakuru/claude-credit.json', '{"keyCipher":"AAAA"}');
+  write(repo, 'yakuru/ai-data/agy/pending-conversations.json', '{"ids":[]}');
   write(repo, 'yakuru/cache/x.json', '{}');
   write(repo, 'yakuru/test/a.test.js', '');
   write(repo, 'yakuru/test-fixtures/f.js', '');
@@ -308,6 +309,15 @@ test('打包時混進 claude-credit.json（或它的暫存檔）→ 明確報錯
     }), /zip 裡不可以有 claude-credit\.json/);
     assert.equal(fs.existsSync(path.join(out, 'yakuru-1.2.3.zip')), false);
   }
+});
+
+test('打包時混進 ai-data → 明確報錯、不留下 zip（plans/yakuru-other-ai.md）', { skip: !win, timeout: 120000 }, () => {
+  const out = path.join(root, 'out-ai-data');
+  expectProblem(() => rel.buildRelease({
+    repoRoot: fakeRepo(), outDir: out, allowDirty: true,
+    hooks: { beforeZip(dir) { fs.mkdirSync(path.join(dir, 'ai-data')); fs.writeFileSync(path.join(dir, 'ai-data', 'x.json'), '{}'); } },
+  }), /zip 裡不可以有 ai-data/);
+  assert.equal(fs.existsSync(path.join(out, 'yakuru-1.2.3.zip')), false);
 });
 
 // V2：zip 先寫暫時檔名，全部檢查通過才改名；任何失敗都不留新的 zip、暫時檔與雜湊檔，原本就有的同名舊檔維持原狀

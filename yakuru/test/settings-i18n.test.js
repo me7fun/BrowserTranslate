@@ -1695,7 +1695,7 @@ test('反白翻譯：介面文字寫明送出的是「選取的文字和它所�
     const w = want[lang];
     for (const k of ['sel.clickDesc', 'sel.hoverDesc', 'sel.directDesc']) {
       for (const re of w.sent) assert.match(d[k], re, `${lang} ${k} 要寫明送出選取的文字與所在段落`);
-      assert.match(d[k], /Claude/, `${lang} ${k} 要寫明送給誰`);
+      assert.match(d[k], /AI/, `${lang} ${k} 要寫明送給誰`);
     }
     assert.match(d['sel.clickDesc'], w.click, `${lang} 點圖示：點了才送`);
     assert.match(d['sel.hoverDesc'], w.hover, `${lang} 移到圖示上：停在圖示上就送`);
@@ -2154,7 +2154,7 @@ test('輸入框翻譯：字典三語都有新鍵；每個 input.*、models.input
   assert.equal(formatDetail({ path: 'models.input', message: 'x' }), '輸入框翻譯模型：必須是可用的模型');
 });
 
-test('輸入框翻譯：介面文字白話——寫明送給 Claude、// 前面要有空白或放在最前面、Ctrl+Z 復原、分不出的密碼欄要小心；語言代碼與腳本一致；不寫技術名詞', () => {
+test('輸入框翻譯：介面文字白話——寫明送給誰、// 前面要有空白或放在最前面、Ctrl+Z 復原、分不出的密碼欄要小心；語言代碼與腳本一致；不寫技術名詞', () => {
   const want = {
     'zh-TW': { split: /前面要有空白，或放在最前面/, url: /網址/, undo: /Ctrl\+Z/, pwd: /密碼/, off: /選「不使用」就等於不觸發/, spaces: /三下|空白鍵/ },
     en: { split: /Put a space before \/\/, or put it at the very start/, url: /web addresses/, undo: /Ctrl\+Z/, pwd: /Password/, off: /Choose "Don't use" to turn off triggering/, spaces: /three times|space bar|three spaces/i },
@@ -2163,7 +2163,7 @@ test('輸入框翻譯：介面文字白話——寫明送給 Claude、// 前面�
   for (const lang of LANGS) {
     const d = I18N[lang];
     const w = want[lang];
-    assert.match(d['inp.enabledDesc'], /Claude/, `${lang} 寫明送給誰`);
+    assert.match(d['inp.enabledDesc'], /AI/, `${lang} 寫明送給誰`);
     assert.match(d['inp.enabledDesc'], w.pwd, `${lang} 提醒網站沒標明的密碼欄`);
     assert.match(d['inp.splitDesc'], w.split, `${lang} // 的規則`);
     assert.match(d['inp.splitDesc'], w.url, `${lang} 網址裡的 // 不算`);
@@ -2464,7 +2464,7 @@ test('寫作輔助：字典三語都有新鍵；每個 write.*、models.write、
   assert.equal(formatDetail({ path: 'models.write', message: 'x' }), '寫作輔助模型：必須是可用的模型');
 });
 
-test('寫作輔助：介面文字——思考開關寫明預設開與快多少；可排版的輸入框不能插入只能複製；回覆別人的兩種流程；自動判斷的規則；送給 Claude、不存檔；不寫技術名詞', () => {
+test('寫作輔助：介面文字——思考開關寫明預設開與快多少；可排版的輸入框不能插入只能複製；回覆別人的兩種流程；自動判斷的規則；寫明送給誰、不存檔；不寫技術名詞', () => {
   const want = {
     'zh-TW': { think: '寫作重品質，預設開；關掉約快 1–3 秒。模型選 Haiku 又開思考會很慢，常要 10–30 秒', rich: /可排版的輸入框（例如 Gmail、X 的回覆框）不能插入，只能複製/, flow1: /反白對方的話 → 按快速鍵 → 產生 → 複製 → 貼到回覆框/, flow2: /在回覆框裡按快速鍵 → 把對方的話貼進參考內容 → 產生 → 插入/, auto: [/潤飾用草稿的語言/, /回覆對方用對方的語言/, /草稿是中文就翻成英文/, /台灣繁體中文/] },
     en: { think: /on by default.*1–3 seconds faster/, rich: /Rich text boxes \(such as the reply boxes in Gmail or X\) can't be inserted into, only copied to/, flow1: /select their message → press the shortcut → Generate → Copy → paste into the reply box/, flow2: /press the shortcut in the reply box → paste their message into the reference → Generate → Insert/, auto: [/Polish keeps the draft's language/, /reply in the other person's language/, /Chinese into English/, /Traditional Chinese \(Taiwan\)/] },
@@ -2480,7 +2480,7 @@ test('寫作輔助：介面文字——思考開關寫明預設開與快多少�
     assert.match(d['wrt.replyDesc'], w.flow1, `${lang} 流程一`);
     assert.match(d['wrt.replyDesc'], w.flow2, `${lang} 流程二`);
     for (const re of w.auto) assert.match(d['wrt.targetDesc'], re, `${lang} 自動判斷的規則`);
-    assert.match(d['wrt.enabledDesc'], /Claude/, `${lang} 寫明送給誰`);
+    assert.match(d['wrt.enabledDesc'], /AI/, `${lang} 寫明送給誰`);
     assert.match(d['wrt.howDesc'], /Alt\+W/, `${lang} 寫明預設快速鍵`);
     assert.match(d['wrt.howDesc'], /6000/, `${lang} 參考內容上限`);
     assert.match(d['wrt.howDesc'], /Ctrl\+Enter/);
@@ -2857,25 +2857,47 @@ test('模型分頁的 Google 說明：任何一個功能選了 Google 就顯示�
   assert.equal(attrOf(markupTag('m-google-limits'), 'data-i18n'), null);
   assert.match(markupTag('m-google-limits'), /\shidden[\s>]/);
   const expect = {
-    'zh-TW': { 'models.googleLimitSel': /讀音與詞義/, 'models.googleLimitSub': /人名對照表/, 'models.googleLimitWrite': /「翻譯」.*Claude/, 'wrt.googleOnly': /Google 翻譯.*「翻譯」.*草稿會送到 Google 翻譯.*潤飾與照要點寫需要 Claude.*語氣與參考內容不會送出/ },
-    en: { 'models.googleLimitSel': /readings and meanings/, 'models.googleLimitSub': /name list/, 'models.googleLimitWrite': /Translate.*Claude/, 'wrt.googleOnly': /Google Translate.*Translate.*draft is sent to Google Translate.*Polish.*Claude.*tone and reference text aren't sent/ },
-    ja: { 'models.googleLimitSel': /読みや語義/, 'models.googleLimitSub': /人名対照表/, 'models.googleLimitWrite': /「翻訳」.*Claude/, 'wrt.googleOnly': /Google 翻訳.*「翻訳」.*下書きは Google 翻訳に送られます.*Claude.*トーンと参考内容は送られません/ },
+    'zh-TW': { 'models.googleLimitSel': /讀音與詞義/, 'models.googleLimitSub': /人名對照表/, 'models.googleLimitWrite': /「翻譯」.*AI 模型/, 'wrt.googleOnly': /Google 翻譯.*「翻譯」.*草稿會送到 Google 翻譯.*潤飾與照要點寫要改選 AI 模型.*語氣與參考內容不會送出/ },
+    en: { 'models.googleLimitSel': /readings and meanings/, 'models.googleLimitSub': /name list/, 'models.googleLimitWrite': /Translate.*AI model/, 'wrt.googleOnly': /Google Translate.*Translate.*draft is sent to Google Translate.*Polish.*AI model.*tone and reference text aren't sent/ },
+    ja: { 'models.googleLimitSel': /読みや語義/, 'models.googleLimitSub': /人名対照表/, 'models.googleLimitWrite': /「翻訳」.*AI モデル/, 'wrt.googleOnly': /Google 翻訳.*「翻訳」.*下書きは Google 翻訳に送られます.*AI モデル.*トーンと参考内容は送られません/ },
   };
   for (const lang of LANGS) for (const [k, re] of Object.entries(expect[lang])) assert.match(I18N[lang][k] || '', re, `${lang} ${k}`);
 });
 
-test('找不到 Claude Code 時的文案（plans/yakuru-google-all-tasks.md 步驟 5）：不再寫「只有網頁能選 Google」「寫作輔助一定要 Claude Code」；改成各功能（圖片除外）可改用 Google、圖片翻譯與寫作的潤飾、照要點寫要 Claude Code；直播的提示多「或 Google 翻譯」', () => {
+test('找不到 Claude Code 時的文案（plans/yakuru-google-all-tasks.md 步驟 5）：不再寫「只有網頁能選 Google」「寫作輔助一定要 Claude Code」；改成各功能可改用 GPT、Gemini（直播字幕除外）或 Google、圖片翻譯要 Claude Code 或選「本機」；直播的提示多「或 Google 翻譯」', () => {
   const want = {
-    'zh-TW': [/網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」/, /圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code/],
-    en: [/web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate/, /Image translation and the writing assistant's Polish and Write from notes require Claude Code/],
-    ja: [/ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」/, /画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です/],
+    'zh-TW': [/GPT、Gemini、Google 翻譯/, /本機模型/, /圖片(翻譯)?要 Claude Code(，或選| 或)「本機」/],
+    en: [/GPT, Gemini(,| or) Google Translate/, /local model/, /Images need Claude Code or "This computer"/],
+    ja: [/GPT、Gemini、Google 翻訳/, /ローカルモデル/, /画像翻訳は Claude Code か「このパソコン」/],
   };
   for (const lang of LANGS) {
-    for (const k of ['claude.envNotice', 'claude.envNoticeRecheck', 'gs.s4Desc']) for (const re of want[lang]) assert.match(I18N[lang][k], re, `${lang} ${k}`);
-    assert.match(I18N[lang]['gs.engineMissing'], want[lang][0], `${lang} gs.engineMissing`);
+    for (const k of ['claude.envNotice', 'claude.envNoticeRecheck', 'gs.engineMissing', 'gs.engineNotFound']) for (const re of want[lang]) assert.match(I18N[lang][k], re, `${lang} ${k}`);
     assert.match(I18N[lang]['claude.needLive'], /Google/, `${lang} claude.needLive`);
   }
   assert.match(I18N['zh-TW']['claude.needLive'], /PLaMo 3（本機）或 Google 翻譯。$/);
+  // 頂端提示另外寫明：直播字幕不能用 GPT、Gemini；寫作輔助不能用本機模型
+  const limits = {
+    'zh-TW': [/直播字幕不能用 GPT、Gemini/, /本機模型（[^）]*寫作輔助不行）/],
+    en: [/no GPT or Gemini for live captions/, /local model \([^)]*not for writing\)/],
+    ja: [/ライブ字幕は GPT・Gemini 不可/, /ローカルモデルも可（[^）]*文章作成は不可）/],
+  };
+  const after = { 'zh-TW': /裝好 Claude Code 後/, en: /After installing Claude Code,/, ja: /Claude Code の導入後は/ };
+  for (const lang of LANGS) for (const k of ['claude.envNotice', 'claude.envNoticeRecheck']) {
+    for (const re of [...limits[lang], after[lang]]) assert.match(I18N[lang][k], re, `${lang} ${k}`);
+  }
+  for (const k of ['claude.envNotice', 'claude.envNoticeRecheck']) assert.match(I18N['zh-TW'][k], /在下方安裝本機模型/, k);
+});
+
+test('功能頁的「找不到 Claude Code」提示叫人按「重新檢查」，不叫人重新啟動伺服器；日文「選んだ」等前後沒有多餘空格；繁中本機模型說明有逗號', () => {
+  const restart = { 'zh-TW': /重新啟動/, en: /restart/i, ja: /再起動/ };
+  for (const lang of LANGS) for (const k of ['claude.needPage', 'claude.needLive']) {
+    assert.ok(I18N[lang][k].includes(I18N[lang]['env.recheck']), `${lang} ${k} 提到「${I18N[lang]['env.recheck']}」`);
+    assert.doesNotMatch(I18N[lang][k], restart[lang], `${lang} ${k}`);
+  }
+  for (const k of ['sel.clickDesc', 'sel.hoverDesc', 'sel.directDesc', 'inp.enabledDesc', 'wrt.enabledDesc', 'cache.desc', 'live.desc']) {
+    assert.doesNotMatch(I18N.ja[k], /[\u3040-\u30ff\u4e00-\u9fff] [\u3040-\u30ff\u4e00-\u9fff]/, `ja ${k}`);
+  }
+  assert.match(I18N['zh-TW']['plamo.desc'], /改用別的模型，約 1 分鐘後/);
 });
 
 test('G3 模型選單由強到弱：伺服器的 ALLOWED_MODELS 與設定頁的 MODEL_LABELS 備援都是 Opus → Sonnet → Haiku；每個功能的模型下拉都照這個順序', () => {
@@ -6659,7 +6681,7 @@ test('開始使用：guideEngineState()——找不到／檢查中／可以用�
   assert.equal(f({ ok: false, reasonCode: 'CLAUDE_UNUSABLE' }, false), 'unusable');
   assert.equal(f({ ok: false, reasonCode: 'NO_INIT' }, false), 'failed');
   const table = run({ vars: ['GS_ENGINE'], env: { tk: tkId } }, 'GS_ENGINE');
-  assert.deepEqual(Object.keys(table).sort(), ['checking', 'credit', 'failed', 'login', 'missing', 'notFound', 'ok', 'unusable']);
+  assert.deepEqual(Object.keys(table).sort(), ['checking', 'credit', 'failed', 'login', 'missing', 'notFound', 'ok', 'otherAi', 'unusable']);
   assert.equal(table.missing.env, true, '找不到時帶到「環境」分頁');
   assert.equal(table.ok.env, false);
   assert.deepEqual(Object.keys(table).filter((k) => table[k].install).sort(), ['missing', 'notFound'], '只有沒裝時給官方安裝說明');
@@ -6837,7 +6859,7 @@ test('開始使用：腳本屬性變動、切換語言（renderUserscript）、C
   assert.match(extractFn('route'), /if \(state\.loaded && page === 'start'\) renderGuide\(\);/);
 });
 
-test('開始使用：文案——三語都寫出 userscriptAutoUpdate、config.json 與設定檔位置，說明設定頁沒有開關；第 4 步寫明寫作輔助與圖片翻譯要 Claude Code；第 2 步寫出擴充功能頁的網址', () => {
+test('開始使用：文案——三語都寫出 userscriptAutoUpdate、config.json 與設定檔位置，說明設定頁沒有開關；第 4 步提到 Claude Code 與 Google 翻譯；第 2 步寫出擴充功能頁的網址', () => {
   for (const lang of LANGS) {
     const how = I18N[lang]['gs.autoHow'] || '';
     for (const s of ['userscriptAutoUpdate', 'config.json', '%LOCALAPPDATA%\\Yakuru\\data\\', 'false']) assert.ok(how.includes(s), `${lang} gs.autoHow 缺 ${s}`);
@@ -6847,7 +6869,6 @@ test('開始使用：文案——三語都寫出 userscriptAutoUpdate、config.j
     assert.ok(s4.includes('Claude Code') && s4.includes('Google'), `${lang} gs.s4Desc`);
   }
   assert.match(I18N['zh-TW']['gs.autoHow'] || '', /設定頁/);
-  assert.match(I18N['zh-TW']['gs.s4Desc'] || '', /圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code/);
   assert.match(I18N['zh-TW']['gs.doneDesc'] || '', /不寫進設定檔/);
 });
 
@@ -7233,6 +7254,19 @@ function ddHarness() {
   };
   return run({ fns: ['el', 'cloneTpl', 'createDropdown'], vars: ['openDropdown', 'ddSeq'], env }, '{ createDropdown }');
 }
+
+test('下拉選單：noDot 的目前值（「請重新選擇」）不顯示圓點；換回一般值又出現；單純 disabled 的照常有圓點', () => {
+  const { createDropdown } = ddHarness();
+  const dd = createDropdown({ labelId: 'lbl', variant: 'scene', onChange: () => {} });
+  dd.setOptions([{ value: 'a', label: 'Alpha' }, { value: 'p', label: 'PLaMo', disabled: true }, { value: 'x', label: '請重新選擇', disabled: true, noDot: true }]);
+  const dot = dd.el.children[0].children[0];
+  dd.setValue('x');
+  assert.deepEqual([dot.hidden, dot.textContent], [true, '']);
+  dd.setValue('a');
+  assert.deepEqual([dot.hidden, dot.textContent], [false, 'A']);
+  dd.setValue('p');
+  assert.deepEqual([dot.hidden, dot.textContent], [false, 'P']);
+});
 
 test('下拉選單：選項可帶 disabled——標 aria-disabled、點了／滑過去沒反應、方向鍵與 Home／End 跳過、打開時目前值不能選就停在第一個能選的；全部不能選也不壞', () => {
   const { createDropdown } = ddHarness();

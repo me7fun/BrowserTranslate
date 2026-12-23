@@ -5,6 +5,7 @@ const path = require('node:path');
 
 const { makeKey } = require('./cache');
 const { runClaudeJson } = require('./claude');
+const { runnerFor, isCliAi } = require('./ai-cli');
 const { TARGET_LANGS } = require('./config');
 const { HttpError } = require('./security');
 
@@ -333,18 +334,18 @@ function withTerms(req, found, workTerms) {
 function translateSubtitles(body, deps, opts = {}) {
   const validated = validateRequest(body);
   const { store, cache, queue, history, ensureIsolation, claudeOptions = {} } = deps;
-  const runClaude = deps.runClaude || runClaudeJson;
   const log = deps.log || { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
 
   const settings = store.get();
   // deps.engine：server.js 在 Claude Code 沒裝／沒登入時暫時改用的引擎（plans/yakuru-claude-onboarding.md；不改設定檔）；沒給＝照設定
   const model = deps.engine || settings.models.subtitles;
+  const runClaude = runnerFor(model, deps, runClaudeJson);
   const timeoutMs = settings.timeouts.subtitles * 1000;
   // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列；思考開關不適用（plans/imt-lite-plamo-all.md）。
   if (model === 'plamo' && validated.cues.length) return translateSubtitlesPlamo(validated, deps, { settings, timeoutMs, log, urgent: opts.urgent === true });
   // Google 翻譯（plans/yakuru-google-all-tasks.md 3.4）：同樣不經 Claude 隔離自檢與佇列；前文、人名對照表、思考都不用
   if (model === 'google' && validated.cues.length) return translateSubtitlesGoogle(validated, deps, { timeoutMs, log });
-  const thinking = !(settings.subtitles && settings.subtitles.thinking === false);
+  const thinking = !isCliAi(model) && !(settings.subtitles && settings.subtitles.thinking === false);
   const promptVersion = PROMPT_VERSION;
   const count = validated.cues.length;
 

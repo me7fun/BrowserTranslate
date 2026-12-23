@@ -8,7 +8,7 @@ const us = require(path.join(__dirname, '..', 'userscript', 'translate.user.js')
 const DEFAULT_VIEW = {
   targetLang: 'zh-TW', uiLang: '', disabledSites: [],
   enabled: true, trigger: 'click', blockedSites: [], translateSameLang: false,
-  timeoutMs: 45000,
+  timeoutMs: 45000, model: '',
 };
 
 // ---------------------------------------------------------------------------
@@ -42,7 +42,7 @@ test('selectionSettingsView：逐欄驗證、不合法用預設；逾時＝timeo
   });
   assert.deepEqual(v, {
     targetLang: 'ja', uiLang: 'en', disabledSites: ['a.com'],
-    enabled: false, trigger: 'direct', blockedSites: ['b.com'], translateSameLang: true, timeoutMs: 75000,
+    enabled: false, trigger: 'direct', blockedSites: ['b.com'], translateSameLang: true, timeoutMs: 75000, model: '',
   });
   assert.ok(!JSON.stringify(v).includes(secret));
   const bad = us.selectionSettingsView({ timeouts: { selection: 0 }, selection: { enabled: 'yes', trigger: 'dblclick', blockedSites: 'x', translateSameLang: 1 } });

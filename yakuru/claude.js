@@ -1192,6 +1192,8 @@ module.exports = {
   selectDescendants,
   spawnOnce,
   spawnChild,
+  SETTLE_NOW,
+  runAttempts,
   runClaudeJson,
   runClaudeJsonStream,
   runClaudeJsonFast,

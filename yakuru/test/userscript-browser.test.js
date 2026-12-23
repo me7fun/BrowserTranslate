@@ -411,6 +411,7 @@ const SETTINGS = (secret, patch = {}) => ({
     subtitles: { primeVideo: true, skipIfTargetLang: true, offsetMs: 0, bottomPercent: 10,
       translation: { fontPercent: 100, color: '#ffffff', bgOpacity: 60 },
       source: { fontPercent: 80, color: '#d0d0d0', bgOpacity: 60 }, ...(patch.subtitles || {}) },
+    models: { subtitles: 'haiku' },
   },
   meta: {},
 });
