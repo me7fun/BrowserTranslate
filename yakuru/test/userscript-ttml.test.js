@@ -1,5 +1,4 @@
 'use strict';
-// 瀏覽器腳本純邏輯：TTML2 解析。樣本 fixtures/sample.ttml2 是自己寫的仿真內容，不是真字幕。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,7 +9,6 @@ const us = require('../userscript/translate.user.js');
 const SAMPLE = fs.readFileSync(path.join(__dirname, 'fixtures', 'sample.ttml2'), 'utf8');
 const EMPTY = { lang: '', cues: [] };
 
-// 小工具：組一份最小的 TTML
 function ttml(body, { head = '', ttAttrs = 'xml:lang="ja"' } = {}) {
   return `<?xml version="1.0"?><tt xmlns="http://www.w3.org/ns/ttml" xmlns:tts="http://www.w3.org/ns/ttml#styling" xmlns:ttp="http://www.w3.org/ns/ttml#parameter" ${ttAttrs}><head>${head}</head><body><div>${body}</div></body></tt>`;
 }
@@ -28,7 +26,6 @@ test('樣本：語言 jp→ja、句數、id 依檔內順序、輸出依 begin �
     assert.deepEqual(Object.keys(c).sort(), ['begin', 'end', 'id', 'text', 'vertical']);
   }
   assert.deepEqual(r.cues[0], { id: 'c1', begin: 1000, end: 3500, text: '♪～', vertical: false });
-  // 換行是 LF 或 CRLF（git 取出時可能轉換）結果都一樣
   const lf = SAMPLE.replace(/\r\n/g, '\n');
   assert.deepEqual(us.parseTtml(lf), r);
   assert.deepEqual(us.parseTtml(lf.replace(/\n/g, '\r\n')), r);
@@ -54,14 +51,11 @@ test('樣本：<br/> 換行、說話者、音效、音樂、實體、直排、�
   assert.equal(by.c9.text, '"約束"だからね');
   assert.equal(by.c16.text, "うん　ここに'北の岬'って");
   assert.equal(by.c13.text, String.fromCodePoint(0x266a, 12316), '&#x…; 與 &#…; 都解開');
-  // 直排：region 對到 tts:writingMode="tbrl"；region 存在但不是直排 → false
   assert.deepEqual(r.cues.filter((c) => c.vertical).map((c) => c.id), ['c6', 'c12']);
   assert.equal(by.c15.vertical, false);
-  // 重疊：c5/c6、c11/c12、c17/c18
   for (const [a, b] of [['c5', 'c6'], ['c11', 'c12'], ['c17', 'c18']]) {
     assert.ok(by[b].begin < by[a].end && by[a].begin < by[b].end, `${a} 與 ${b} 重疊`);
   }
-  // 空白的 <p>（18.5 秒）被丟棄，且不占編號
   assert.ok(!r.cues.some((c) => c.begin === 18500));
   assert.equal(by.c8.begin, 21500);
 });
@@ -73,7 +67,6 @@ test('ruby 樣式 id 換名字後結果相同（不是寫死 id）', () => {
     .replace(/zz9\.txt/g, 'furi_GANA_99');
   assert.notEqual(renamed, SAMPLE);
   assert.deepEqual(us.parseTtml(renamed), us.parseTtml(SAMPLE));
-  // 角色對調：原本是 base 的樣式改成 text → 結果跟著變（證明是看 tts:ruby 而不是看名字）
   const swapped = SAMPLE
     .replace('xml:id="k3-base" tts:ruby="base"', 'xml:id="k3-base" tts:ruby="text"')
     .replace('xml:id="zz9.txt" tts:ruby="text"', 'xml:id="zz9.txt" tts:ruby="base"');
@@ -90,7 +83,6 @@ test('ruby：多個樣式 id、行內 tts:ruby、textContainer、<rt>／<rp>、�
     '<p begin="4s" end="5s">東<rp>(</rp><rt>ひがし</rt><rp>)</rp>京</p>',
     '<p begin="5s" end="6s"><span style="LATE">ちゅう</span>中</p>',
   ].join('');
-  // 樣式出現在 body 之後也要能用（事後解析）
   const doc = ttml(body, { head }).replace('</tt>', '<style xml:id="LATE" tts:ruby="text"/></tt>');
   assert.deepEqual(texts(us.parseTtml(doc)), ['本文', '漢字', '基礎', '東京', '中']);
 });
@@ -197,9 +189,7 @@ test('壞檔、空檔、非 TTML、被截斷的檔：不拋例外', () => {
     assert.doesNotThrow(() => { r = us.parseTtml(bad); }, String(bad));
     assert.deepEqual(r, EMPTY, String(bad));
   }
-  // 沒有句子的 TTML：保留語言、句子為空
   assert.deepEqual(us.parseTtml('<tt xml:lang="ja"><body/></tt>'), { lang: 'ja', cues: [] });
-  // 被截斷在各種位置：不拋例外、只回完整的句子
   const cut = [SAMPLE.indexOf('灯台の朝'), SAMPLE.indexOf('region="縦書き右"><span') + 9, SAMPLE.indexOf('&amp;') + 2, SAMPLE.lastIndexOf('</p>') + 2];
   for (const at of cut) {
     const r = us.parseTtml(SAMPLE.slice(0, at));
@@ -207,11 +197,9 @@ test('壞檔、空檔、非 TTML、被截斷的檔：不拋例外', () => {
     assert.ok(r.cues.length > 0 && r.cues.length < 23, String(at));
     for (const c of r.cues) assert.ok(c.text.length > 0);
   }
-  // 每一個位置都截一次：都不拋例外
   for (let at = 0; at < SAMPLE.length; at += 7) {
     assert.doesNotThrow(() => us.parseTtml(SAMPLE.slice(0, at)));
   }
-  // 截在 CDATA 與屬性引號中間
   assert.deepEqual(us.parseTtml(ttml('<p begin="1s" end="2s">ok</p>').replace('</div>', '<p begin="2s" end="3s"><![CDATA[abc')).cues.map((c) => c.text), ['ok']);
   assert.deepEqual(us.parseTtml('<tt xml:lang="ja"><body><div><p begin="1s" end="2s">ok</p><p begin="2').cues.map((c) => c.text), ['ok']);
 });
@@ -263,7 +251,6 @@ test('normalizeLang', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 人名對照表（腳本端）：說話者抽取與對照表內容檢查。例句與名字都是自己編的。
 // ---------------------------------------------------------------------------
 
 const cue = (text, id = 'x') => ({ id, begin: 0, end: 1000, text });
@@ -308,7 +295,6 @@ test('extractSpeakers：括號內夾著伺服器單行判定擋的字元（\\r�
   assert.deepEqual(speakersOf('（ミド\rリ）あ', '（波乃）い'), ['波乃'], '單獨 \\r');
   assert.deepEqual(speakersOf('（ミド\nリ）あ', '（波乃）い'), ['波乃'], '\\n 本來就拆成兩行、不成對');
   assert.deepEqual(speakersOf('（ ミドリ ）あ'), ['ミドリ'], '只在頭尾 → 去頭尾空白後是單行，照收（與伺服器先 trim 再判定一致）');
-  // 跳過後的清單丟給伺服器的檢查不拋例外
   const { validateGlossaryRequest } = require('../glossary');
   const speakers = speakersOf('（ミド リ）あ', '（ミド リ）い', '（ミド\rリ）う', '（波乃）え', '(Kenta) hi');
   assert.deepEqual(speakers, ['波乃', 'Kenta']);
@@ -330,16 +316,13 @@ test('extractSpeakers：超過上限時依出現次數保留前 60 個（同次�
   assert.equal(us.SPEAKERS_MAX_ITEMS, 60);
   assert.equal(us.SPEAKER_MAX_CHARS, 40);
   const cues = [];
-  // 70 個只出現一次的名字，接著 5 個各出現 3 次的名字
   for (let i = 0; i < 70; i++) cues.push(cue(`（單${i}）せりふ`));
   for (let r = 0; r < 3; r++) for (let k = 0; k < 5; k++) cues.push(cue(`（常連${k}）せりふ`));
   const out = us.extractSpeakers(cues);
   assert.equal(out.length, 60);
   for (let k = 0; k < 5; k++) assert.ok(out.includes(`常連${k}`), `高頻 常連${k} 留下`);
-  // 剩下 55 個名額給只出現一次的、依首次出現：單0～單54
   for (let i = 0; i < 55; i++) assert.ok(out.includes(`單${i}`), `單${i}`);
   for (let i = 55; i < 70; i++) assert.ok(!out.includes(`單${i}`), `單${i} 被擠掉`);
-  // 輸出依首次出現順序
   assert.deepEqual(out, [...Array.from({ length: 55 }, (_, i) => `單${i}`), ...Array.from({ length: 5 }, (_, k) => `常連${k}`)]);
   assert.deepEqual(us.extractSpeakers(cues), out);
 });
@@ -388,17 +371,14 @@ test('validGlossaryEntries：合法時回新的 { source, target } 陣列；任�
   };
   for (const [name, entries] of Object.entries(bad)) assert.equal(us.validGlossaryEntries(entries, sp), null, name);
   assert.ok(us.validGlossaryEntries([{ source: 'ミドリ', target: 'あ'.repeat(80) }, { source: 'Kenta', target: '健太' }], sp), '80 字可以');
-  // 說話者本身異常 → null
   assert.equal(us.validGlossaryEntries(ok, []), null);
   assert.equal(us.validGlossaryEntries(ok, null), null);
-  // 來源長度上限 60、筆數上限 80
   const s61 = 'か'.repeat(61);
   assert.equal(us.validGlossaryEntries([{ source: s61, target: 'x' }], [s61]), null, '來源過長');
   const many = Array.from({ length: 81 }, (_, i) => `n${i}`);
   assert.equal(us.validGlossaryEntries(many.map((s) => ({ source: s, target: s })), many), null, '超過 80 筆');
   const max = many.slice(0, 80);
   assert.equal(us.validGlossaryEntries(max.map((s) => ({ source: s, target: s })), max).length, 80);
-  // __proto__ 之類的名字照常處理（不用物件當表）
   assert.deepEqual(us.validGlossaryEntries([{ source: '__proto__', target: 'p' }], ['__proto__']), [{ source: '__proto__', target: 'p' }]);
 });
 

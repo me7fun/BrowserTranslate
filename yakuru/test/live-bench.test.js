@@ -1,7 +1,5 @@
 'use strict';
 // tools/live-bench.js（直播字幕延遲重播工具，plans/imt-lite-live-interim.md 修訂 2 第 5 條）：
-// 純函式（WAV 解析、切塊、百分位數、每句指標、摘要、比較與門檻）用固定的假資料測；整輪重播用真的伺服器＋假 worker
-// （test-fixtures/fake-whisper.js，新版 worker 的 result 帶 uttId）＋假 claude、合成的 WAV 跑一次（5 倍速）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -60,8 +58,6 @@ test('live-bench 百分位數：最近排名法；空的回 null；忽略不是�
   assert.equal(bench.percentile([3, 1, 2, undefined, NaN], 50), 2);
 });
 
-// 一輪的假 /poll 回應（時間固定）：語段 1 先有暫定（1500 時看到）再定稿（3200）；語段 2 沒有暫定（4100 定稿）；
-// 語段 3 只有暫定（被清掉、沒有定稿）；語段 4 是錯誤（不算延遲）；沒有編號的舊格式項目另計數
 function feed(col) {
   col.add({ interimRev: 1, interim: { uttId: 1, src: 'あ', dst: '', firstSentAt: 1000 }, items: [] }, 1500);
   col.add({ interimRev: 2, interim: { uttId: 1, src: 'あい', dst: '', firstSentAt: 1000 }, items: [] }, 1900);
@@ -134,17 +130,15 @@ test('live-bench 參數：要 --wav；--runs 只收 on／off；不認得的參�
   assert.equal(bench.parseArgs(['--wav', 'a.wav', '--speed', '4']).speed, 4);
 });
 
-// ---- 整輪：真的伺服器＋假 worker＋合成 WAV ----
 async function fastKill(child) {
   if (child.exitCode === null && child.signalCode === null) {
     const closed = new Promise((r) => child.once('close', r));
-    try { child.kill(); } catch { /* ignore */ }
+    try { child.kill(); } catch { }
     await Promise.race([closed, new Promise((r) => setTimeout(r, 3000))]);
   }
   return { clean: true };
 }
 
-// 每塊 0.5 秒：'S:<字>' 是語音塊（開頭寫 QZTEXT:<字>|，假 worker 把它當語音、文字取標記），'Q' 是靜音
 function speechWav(plan) {
   const out = [];
   for (const p of plan) {
@@ -172,10 +166,9 @@ test('live-bench 整輪（假 worker、5 倍速）：關暫定 → 每句只有�
     liveWorkerCommand: () => ({ command: process.execPath, args: [FAKE_WHISPER], checkExists: true }),
     liveLimits: { whisper: { shutdownGraceMs: 1000 } },
   });
-  // 先關伺服器（它的子行程還開著檔案）再刪暫存；刪不掉不算失敗（Windows 的掃毒可能還開著）
   t.after(async () => {
     await srv.close();
-    try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* 留給系統清暫存 */ }
+    try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { }
   });
   await srv.isolationReady;
   const plan = ['Q', 'S:a1', 'S:a2', 'S:a3', 'Q', 'Q', 'S:b1', 'S:b2', 'Q', 'Q'];
@@ -191,7 +184,6 @@ test('live-bench 整輪（假 worker、5 倍速）：關暫定 → 每句只有�
   assert.deepEqual([on.summary.finals, on.summary.withInterim, on.summary.interimOnly], [2, 2, 0], JSON.stringify(on.summary));
   for (const r of on.rows) assert.ok(r.firstCharMs < r.audioToFinalMs && r.earlyMs > 0, JSON.stringify(r));
   assert.ok(on.counts.interimUpdates >= 2);
-  // main：整個命令列流程、結果檔
   const outPath = path.join(root, 'result.json');
   const lines = [];
   const code = await bench.main(['--wav', wavPath, '--config', configPath, '--port', String(srv.port), '--speed', '5', '--tail-sec', '0', '--settle-sec', '1.5', '--out', outPath],

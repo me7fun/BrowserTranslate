@@ -1,7 +1,4 @@
 'use strict';
-// 直播字幕端點（POST /translate/live/start｜chunk｜poll｜stop）的 HTTP 測試：
-// Whisper 用假 worker（test-fixtures/fake-whisper.js），claude 用假替身的常駐模式（test-fixtures/fake-claude.js）；
-// 不呼叫真的 python、Whisper 或 claude。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -67,7 +64,7 @@ function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } 
 async function fastKill(child) {
   if (child.exitCode === null && child.signalCode === null) {
     const closed = new Promise((r) => child.once('close', r));
-    try { child.kill(); } catch { /* ignore */ }
+    try { child.kill(); } catch { }
     await Promise.race([closed, sleep(3000)]);
   }
   return { clean: true };
@@ -97,21 +94,19 @@ async function startServer(t, { env = {}, settings = {}, fakeWorker = true, live
   const claudeCwd = path.join(dir, 'cwd');
   const srv = await createServer({
     configPath, cacheDir, settingsHtmlPath: path.join(dir, 'settings.html'), userscriptPath: scriptPath,
-    port: 0, log, claudeCwd, killTree: fastKill, // 真的殺樹（列行程）由 live-claude.test.js 測
-    // 預熱池（網頁翻譯用）關掉：它的啟動自檢行程會短暫出現在 children，這裡的子行程計數只看直播（預熱池由 claude-pool.test.js 測）
+    port: 0, log, claudeCwd, killTree: fastKill,
     warmPool: { disabled: true },
 
     childEnv: { FAKE_CLAUDE_LOG: claudeLog, FAKE_CLAUDE_VERSION: 'fake-1.0.0', FAKE_WHISPER_LOG: whisperLog, ...env },
     liveWorkerCommand: fakeWorker ? () => ({ command: process.execPath, args: [FAKE_WHISPER], checkExists: true }) : undefined,
     liveLimits: { whisper: { shutdownGraceMs: 1000, ...(liveLimits.whisper || {}) }, session: liveLimits.session, claude: liveLimits.claude, plamo: { healthIntervalMs: 10, ...(liveLimits.plamo || {}) }, plamoHost: liveLimits.plamoHost },
-    // 快速模式一律用假 llama-server 與注入的可用性（這台機器的預設位置可能真的有執行檔與模型）
     livePlamoCommand: (c, port) => ({ command: process.execPath, args: [FAKE_LLAMA, '--host', '127.0.0.1', '--port', String(port)], checkExists: [] }),
     livePlamoAvailability: () => ({ serverPath: 'QZPLAMOSERVER', modelPath: 'QZPLAMOMODEL', serverFound: plamo.serverFound !== false, modelFound: plamo.modelFound !== false }),
     ...extra,
   });
   t.after(() => srv.close());
   await srv.isolationReady;
-  await srv.claudeReady; // 啟動時的登入確認（claude auth status）也結束：子行程計數不受它影響
+  await srv.claudeReady;
   const rows = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   const s = {
     srv, port: srv.port, token, logs, configPath, cacheDir, claudeCwd, dir,
@@ -388,7 +383,6 @@ test('伺服器這次沒有實例（childMarker 回空值）：不啟動 worker�
   assert.equal(s.whisperRows().length, 0, '沒有啟動 worker');
   const live = s.srv.liveService.status();
   assert.deepEqual([live.whisperState, live.errorCode, 'noInstance' in live], ['error', 'WHISPER_LOAD_FAILED', false]);
-  // 一般的錯誤（缺模型）：回應沒有 noInstance
   const m = await startServer(t, { env: { FAKE_WHISPER_MODE: 'fatal-model' } });
   const mid = (await m.start()).json.sessionId;
   let q;
@@ -477,7 +471,6 @@ test('快速模式（HTTP）：設定已是 plamo → 伺服器啟動就載入�
   await until(() => s.srv.children.size === 1, 'releaseAfterSec=0：只有 Whisper 釋放');
   await sleep(100);
   assert.equal((await s.req({ path: '/api/status', headers: s.auth() })).json.live.plamoState, 'ready', 'llama-server 常駐');
-  // 改成 claude：倒數中改回 plamo → 不重載；再改 claude → 到期停
   const put = (live) => s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { live } });
   assert.equal((await put({ engine: 'claude' })).status, 200);
   await sleep(100);
@@ -488,7 +481,6 @@ test('快速模式（HTTP）：設定已是 plamo → 伺服器啟動就載入�
   assert.equal((await put({ engine: 'claude' })).status, 200);
   await until(() => s.srv.children.size === 0, '倒數到期停掉 llama-server');
   assert.equal((await s.req({ path: '/api/status', headers: s.auth() })).json.live.plamoState, 'stopped');
-  // 改回 plamo：重新載入
   assert.equal((await put({ engine: 'plamo' })).status, 200);
   await until(async () => (await s.req({ path: '/api/status', headers: s.auth() })).json.live.plamoState === 'ready', '重新載入');
   assert.equal(s.srv.children.size, 1);
@@ -522,18 +514,14 @@ test('立即釋放（HTTP）：/api/status 帶 plamo 狀態（loaded／releasing
   const status = async () => (await s.req({ path: '/api/status', headers: s.auth() })).json.plamo;
   const release = (headers = s.auth(), body = {}) => s.req({ method: 'POST', path: '/api/plamo/release', headers, body });
   await until(async () => (await status()).state === 'loaded', 'loaded');
-  // slots＝已載入的行程實際同時翻幾段（測試的假命令沒帶格數 → 1）；設定預設要 3 段，比要的少 → slotsReduced
   assert.deepEqual(await status(), { state: 'loaded', releaseInMs: null, inUse: false, features: ['live'], errorCode: null, slots: 1, slotsReduced: true, serverFound: true, modelFound: true });
-  // 還有功能選 PLaMo：409 不動作
   let r = await release();
   assert.deepEqual([r.status, r.json.error.code], [409, 'PLAMO_NOT_RELEASING']);
   assert.equal(s.srv.children.size, 1);
-  // 通行碼與內容型別
   assert.equal((await release({})).status, 401);
   assert.equal((await release({ 'X-Token': 'wrong' })).status, 401);
   assert.equal((await s.req({ method: 'POST', path: '/api/plamo/release', headers: s.auth({ 'Content-Type': 'text/plain' }), body: '{}' })).status, 415);
   assert.equal((await s.req({ path: '/api/plamo/release', headers: s.auth() })).status, 405);
-  // 改成 claude → releasing（倒數 60 秒）→ 立即釋放
   assert.equal((await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { live: { engine: 'claude' } } })).status, 200);
   const st = await status();
   assert.equal(st.state, 'releasing');
@@ -543,11 +531,9 @@ test('立即釋放（HTTP）：/api/status 帶 plamo 狀態（loaded／releasing
   assert.equal(r.json.plamo.state, 'stopped');
   assert.equal(s.srv.children.size, 0, 'Codex#3：回應前 llama-server 已確認結束');
   assert.equal((await status()).state, 'stopped');
-  // 已停：409
   r = await release();
   assert.deepEqual([r.status, r.json.error.code], [409, 'PLAMO_NOT_RELEASING']);
 });
-// 假 llama-server 的啟動紀錄（FAKE_LLAMA_LOG）→ pid 清單；測試結束時把還活著的殺掉（只殺自己啟動的）
 const llamaPids = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.kind === 'launch').map((r) => r.pid) : []);
 const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
@@ -559,7 +545,6 @@ test('語音辨識立即釋放（HTTP）：/api/status 帶 whisper 狀態（stop
   assert.deepEqual(await status(), { state: 'stopped', releaseInMs: null, inUse: false, errorCode: null, engine: 'whisper' });
   let r = await release();
   assert.deepEqual([r.status, r.json.error.code], [409, 'WHISPER_NOT_LOADED']);
-  // 會話中：409、不動作
   const id = (await s.start()).json.sessionId;
   await s.waitReady(id);
   assert.deepEqual(await status(), { state: 'loaded', releaseInMs: null, inUse: true, errorCode: null, engine: 'whisper' });
@@ -568,12 +553,10 @@ test('語音辨識立即釋放（HTTP）：/api/status 帶 whisper 狀態（stop
   assert.equal(launches().length, 1);
   const pid = launches()[0].pid;
   assert.ok(pidAlive(pid));
-  // 通行碼與內容型別
   assert.equal((await release({})).status, 401);
   assert.equal((await release({ 'X-Token': 'wrong' })).status, 401);
   assert.equal((await s.req({ method: 'POST', path: '/api/whisper/release', headers: s.auth({ 'Content-Type': 'text/plain' }), body: '{}' })).status, 415);
   assert.equal((await s.req({ path: '/api/whisper/release', headers: s.auth() })).status, 405);
-  // 會話結束 → 倒數 600 秒 → 立即釋放
   await s.stop(id);
   const st = await status();
   assert.equal(st.state, 'releasing');
@@ -586,7 +569,6 @@ test('語音辨識立即釋放（HTTP）：/api/status 帶 whisper 狀態（stop
   assert.ok(s.logs.some((l) => l.includes('event=release target=whisper reason=manual')));
   r = await release();
   assert.deepEqual([r.status, r.json.error.code], [409, 'WHISPER_NOT_LOADED']);
-  // 再開直播字幕：重新 spawn
   const id2 = (await s.start()).json.sessionId;
   await s.waitReady(id2);
   assert.equal(launches().length, 2, '重新載入');
@@ -624,7 +606,7 @@ test('Codex#2 設定已是 plamo、HTTP 埠被占用 → createServer 失敗，�
   const configPath = path.join(dir, 'config.json');
   const llamaLog = path.join(dir, 'llama.log');
   fs.writeFileSync(configPath, JSON.stringify(deepMerge(defaultConfig(), { token: `QZTOKEN${'b'.repeat(40)}`, claude: { command: process.execPath, argsPrefix: [FAKE_CLAUDE] }, live: { engine: 'plamo' } })));
-  t.after(() => { for (const pid of llamaPids(llamaLog)) if (pidAlive(pid)) try { process.kill(pid); } catch { /* ignore */ } });
+  t.after(() => { for (const pid of llamaPids(llamaLog)) if (pidAlive(pid)) try { process.kill(pid); } catch { } });
   await assert.rejects(createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: path.join(dir, 's.html'), userscriptPath: path.join(dir, 'u.js'),
     port, log: { info() {}, warn() {} }, claudeCwd: path.join(dir, 'cwd'), killTree: fastKill,
@@ -639,7 +621,7 @@ test('Codex#2 設定已是 plamo、HTTP 埠被占用 → createServer 失敗，�
 test('Codex#3 關機：Whisper 卡住到期限，llama-server 仍在同一個期限內被要求停止（作廢會話後 PLaMo 與 Whisper／Claude 的清理同時開始）', async (t) => {
   const dirLog = fs.mkdtempSync(path.join(root, 'llamalog-'));
   const llamaLog = path.join(dirLog, 'llama.log');
-  t.after(() => { for (const pid of llamaPids(llamaLog)) if (pidAlive(pid)) try { process.kill(pid); } catch { /* ignore */ } });
+  t.after(() => { for (const pid of llamaPids(llamaLog)) if (pidAlive(pid)) try { process.kill(pid); } catch { } });
   const s = await startServer(t, {
     settings: { live: { engine: 'plamo' } },
     env: { FAKE_LLAMA_LOAD_MS: '30', FAKE_LLAMA_LOG: llamaLog, FAKE_WHISPER_IGNORE_SHUTDOWN: '1' },
@@ -655,7 +637,6 @@ test('Codex#3 關機：Whisper 卡住到期限，llama-server 仍在同一個期
   await until(() => llamaPids(llamaLog).every((pid) => !pidAlive(pid)), 'llama-server 結束', 3000);
 });
 test('收尾：所有回應都不含通行碼', () => {
-  // 各測試的 token 都以 QZTOKEN 開頭；回應裡不該出現（GET /api/settings 例外：設定頁本來就看得到通行碼）
   for (const text of bodiesSeen) {
     if (text.includes('"settings"')) continue;
     assert.ok(!text.includes('QZTOKEN'), text.slice(0, 80));
@@ -681,7 +662,6 @@ test('Haas（HTTP）：選了 Haas → worker 多帶 --engine haas 與位址、�
   const s = await startServer(t, { settings: { live: { asrEngine: 'haas', haasUrl: svc.url } } });
   let st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
   assert.deepEqual(st.whisper, { state: 'stopped', releaseInMs: null, inUse: false, errorCode: null, engine: 'haas' });
-  // 沒有元件根目錄（測試）＝Haas-ja 元件沒裝：伺服器不開自己的 speech（host.state missing），使用者自己開的服務照舊可用
   assert.deepEqual(st.haas, { url: svc.url, model: 'Haas-ja-v1.0', reachable: true, modelFound: true, installed: false, host: NO_HOST });
   assert.deepEqual(svc.seen, ['GET /v1/models'], '狀態探測只問模型清單');
   const id = (await s.start()).json.sessionId;
@@ -697,7 +677,6 @@ test('Haas（HTTP）：選了 Haas → worker 多帶 --engine haas 與位址、�
   assert.ok(s.logs.some((l) => /event=sentence result=ok .* asr=haas$/.test(l)));
   st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
   assert.deepEqual([st.whisper.state, st.whisper.engine, st.whisper.inUse], ['loaded', 'haas', true]);
-  // 位址與模型名不在設定回應裡，也不能從 PUT 改
   const g = (await s.req({ path: '/api/settings', headers: s.auth() })).json;
   const live = (g.settings || g).live;
   assert.equal(live.asrEngine, 'haas');
@@ -797,7 +776,6 @@ for (const [mode, code] of [['fatal-haas', 'HAAS_UNAVAILABLE'], ['fatal-haas-mod
     assert.ok(launches()[0].argv.includes('haas'));
     const st = (await s.req({ path: '/api/status', headers: s.auth() })).json.whisper;
     assert.deepEqual([st.state, st.errorCode, st.engine], ['error', code, 'haas']);
-    // 使用者到設定頁把辨識引擎改回 Whisper（這時假 worker 換回正常模式）
     fs.rmSync(path.join(root, `mode-${mode}`), { force: true });
     const put = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { live: { asrEngine: 'whisper' } } });
     assert.equal(put.status, 200, put.text);
@@ -813,7 +791,6 @@ for (const [mode, code] of [['fatal-haas', 'HAAS_UNAVAILABLE'], ['fatal-haas-mod
 // ---- 暫定字幕（plans/imt-lite-live-interim.md 包 4）：HTTP＋假 worker（新版 worker：result 一律帶 uttId）----
 test('暫定字幕（HTTP）：開關開著、腳本帶 interim:true → 講話中 /poll 就有 interim（原文、dst 空）與 interimRev；句尾定稿和 interim:null 一起回來、定稿帶 uttId；舊腳本（不帶 interim）同一台伺服器的回應和以前逐字相同', async (t) => {
   const s = await startServer(t, { settings: { live: { interim: true } }, env: { FAKE_WHISPER_UTT: '1' } });
-  // 舊腳本：/start 不帶 interim
   const old = (await s.start({ targetLang: 'zh-TW' })).json.sessionId;
   await s.waitReady(old);
   await s.chunk(old, 0, SPEECH('こんにちは'));
@@ -824,7 +801,6 @@ test('暫定字幕（HTTP）：開關開著、腳本帶 interim:true → 講話�
   assert.deepEqual(Object.keys(got).sort(), ['cursor', 'device', 'droppedMs', 'errorCode', 'items', 'state', 'whisperState']);
   assert.deepEqual(got.items[0], { id: 1, src: 'こんにちは世界', dst: '譯:こんにちは世界', lang: 'ja', skipped: false, error: null, audioMs: 1000 });
   assert.ok(!s.whisperRows().some((r) => r.kind === 'audio' && r.interim), '舊腳本的會話：worker 沒收到 interim 旗標');
-  // 新腳本：/start 帶 interim:true
   const st = await s.start({ targetLang: 'zh-TW', interim: true });
   assert.deepEqual(Object.keys(st.json).sort(), ['device', 'errorCode', 'sessionId', 'state', 'whisperState']);
   const id = st.json.sessionId;

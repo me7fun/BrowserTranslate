@@ -1,7 +1,5 @@
 'use strict';
-// 腳本 0.14.0：網頁、反白、輸入框、影片字幕選了本機 PLaMo 3 而本機模型無法使用時（伺服器回 PLAMO_MISSING／PLAMO_LOAD_FAILED／
 // PLAMO_CRASHED，反白與輸入框另含 PLAMO_NOT_READY），顯示「本機翻譯模型無法使用」提示（plans/imt-lite-plamo-all.md 修訂 5）。
-// 只測純函式；其他錯誤碼的分類不變。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');

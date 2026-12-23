@@ -1,8 +1,4 @@
 'use strict';
-// 網頁翻譯的位置類別 kind（提示詞 webpage-v3）的伺服器端：很短的介面文字由腳本附上 kind＝這段字在網頁上的位置
-// （nav｜button｜label｜heading），模型才知道「ホーム」是導覽的「首頁」。
-// 請求的 kind 欄位驗證、批內身分與快取鍵區分（不帶 kind 的逐字不變）、送給模型的 items 帶 kind、
-// 輸出不帶 kind、PLaMo 路徑不看 kind 但身分與快取鍵照樣區分。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -42,7 +38,6 @@ function inputOf(prompt) {
   return JSON.parse(prompt.match(/<input>\n([\s\S]*?)\n<\/input>/)[1]);
 }
 
-// 模型替身：帶 kind 的段落譯文前面是「類別:」，不帶的是「譯:」；runs 記下每次收到的 items
 function kindRunner(runs) {
   return async (opts) => {
     const input = inputOf(opts.prompt);
@@ -80,7 +75,6 @@ test('驗證：kind 是 nav／button／label／heading 才收、正規化後保�
 
 test('快取鍵：帶 kind 的段落鍵多一個 kind，不帶的鍵和加功能之前逐字相同；不同 kind 各一把鍵；帶標記時 markup 與 kind 並存', () => {
   const base = { model: 'claude-haiku-4-5', targetLang: 'zh-TW', text: 'ホーム' };
-  // 獨立寫出、不經 paragraphKey：加 kind 之前的鍵
   const legacy = makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: 'ホーム' } });
   assert.equal(paragraphKey(base), legacy);
   assert.equal(paragraphKey({ ...base, kind: undefined }), legacy);
@@ -91,7 +85,6 @@ test('快取鍵：帶 kind 的段落鍵多一個 kind，不帶的鍵和加功能
   const t = `${M(1, 'Add')} ${M(2, 'to cart')}`;
   assert.equal(paragraphKey({ ...base, text: t, marks: 2, kind: 'button' }),
     makeKey({ task: 'webpage', model: base.model, promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: t, markup: 'webpage-markers-v4', kind: 'button' } }));
-  // PLaMo、思考開關的鍵也一樣：不帶 kind 逐字不變、帶了才多一個
   assert.equal(paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text: 'ホーム', plamoGlossary: 'fp' }),
     makeKey({ task: 'webpage', model: 'plamo', promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: 'ホーム', plamoGlossary: 'fp' } }));
   assert.equal(paragraphKey({ ...base, thinking: true, kind: 'label' }),
@@ -204,11 +197,9 @@ test('提示詞 webpage-v3：輸入說明 kind 的四個值；規則 10 說 nav�
   for (const ex of ['`ホーム`／`Home` →「首頁」', '`数量`／`Qty` →「數量」', '`カート`／`Cart` →「購物車」', '`10%オフ`／`10% OFF` →「10% 折扣」']) assert.ok(rule.includes(ex), ex);
   assert.match(rule, /同一批的其他段落判斷這是哪一類網站（購物、新聞、文件）/);
   assert.match(rule, /輸出的 JSON 不可以帶 `kind`/);
-  // v3（真機：`でフォロー` 當按鈕送會被翻成「取消追蹤」）：慣用說法不可改變原意；助詞開頭的片段只翻那幾個字
   assert.match(rule, /不可加上原文沒有的否定、取消或相反的動作（`フォロー`／`Follow` →「追蹤」，不可寫成「取消追蹤」）/);
   assert.match(rule, /開頭是助詞或介系詞的片段（`でフォロー`、`で購入`）.*只翻這幾個字（「追蹤」「購買」），不要補上原文沒有的動作或名稱/);
   assert.ok(rule.includes('{"items":[{"id":"...","text":"..."}]}'), '輸出格式不變');
   for (let n = 1; n <= 9; n += 1) assert.ok(PROMPT.split('\n').some((l) => l.startsWith(`${n}. `)), `規則 ${n} 還在`);
-  // v3（真機：徽章 <span>10</span> %オフ 只送後半「%オフ」，譯文漏掉 %）
   assert.ok(PROMPT.split('\n').find((l) => l.startsWith('11. ')).includes('`%オフ`／`% OFF` →「% 折扣」，不可只寫「折扣」'));
 });

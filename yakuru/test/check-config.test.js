@@ -1,7 +1,5 @@
 'use strict';
 // node server.js --check-config（plans/imt-lite-dist-stage3.md 3a）：只載入並驗證設定檔就結束。
-// 0＝讀得進去；1＝讀不進去（印原因）；2＝找不到設定檔。不啟動伺服器、不建立新設定檔、不改任何檔、不印通行碼。
-// 更新失敗回復時，系統匣用舊版的這個參數檢查「現在的設定舊版讀不讀得進去」（3d）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -16,7 +14,6 @@ let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-check-config-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
-// 乾淨的環境：拿掉會影響位置的變數，LOCALAPPDATA 指到暫存（萬一誤寫實例檔、紀錄也不碰真的資料夾）
 function run(extraEnv, args = ['--check-config']) {
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (/^IMT_/i.test(k)) delete env[k];
@@ -126,7 +123,6 @@ test('不啟動伺服器：設定的連接埠沒有被占用，行程自己很�
   const dir = fs.mkdtempSync(path.join(root, 'nolisten-'));
   const net = require('node:net');
   const port = await new Promise((resolve) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
-  // 先把埠占住：真的啟動伺服器的話會因為埠被占用而失敗（結束碼 1、印「已被占用」）
   const blocker = net.createServer();
   await new Promise((r) => blocker.listen(port, '127.0.0.1', r));
   try {
@@ -140,7 +136,6 @@ test('不啟動伺服器：設定的連接埠沒有被占用，行程自己很�
 });
 
 test('S5：IMT_DATA_DIR 有設但不認（\\\\?\\ 前綴）→ 印一行警告（帶那個路徑），照下一條規則找設定檔', async () => {
-  // 設定檔用測試模式指到暫存（不去讀程式目錄裡可能存在的真設定檔）
   const dir = fs.mkdtempSync(path.join(root, 'rejected-'));
   fs.writeFileSync(path.join(dir, 'c.json'), JSON.stringify({ token: TOKEN }));
   const r = await run({ IMT_DATA_DIR: '\\\\?\\C:\\nowhere-imt', IMT_TEST_MODE: '1', IMT_TEST_CONFIG: path.join(dir, 'c.json') });
@@ -159,7 +154,6 @@ test('位置規則和正式啟動相同：測試模式的 IMT_TEST_CONFIG 優先
   const r = await run({ IMT_DATA_DIR: data, IMT_TEST_MODE: '1', IMT_TEST_CONFIG: path.join(other, 'cfg.json') });
   assert.equal(r.code, 0, r.out);
   assert.ok(r.out.includes(path.join(other, 'cfg.json')), r.out);
-  // 沒有測試總開關：IMT_TEST_CONFIG 不認，讀的是 IMT_DATA_DIR 那份（壞的）
   const r2 = await run({ IMT_DATA_DIR: data, IMT_TEST_CONFIG: path.join(other, 'cfg.json') });
   assert.equal(r2.code, 1, r2.out);
 });

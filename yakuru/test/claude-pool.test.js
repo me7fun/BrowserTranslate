@@ -1,7 +1,5 @@
 'use strict';
 // 預熱行程池（claude-pool.js）與 runClaudeJsonFast 帶 pool 的路徑（plans/imt-lite-speed.md 項目 D）。
-// claude 指向假替身：--input-format stream-json＋--include-partial-messages 的行程一啟動就記 pool-spawn，
-// 收到訊息後記 kind:'json'（pooled:true），見 test-fixtures/fake-claude.js。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -55,9 +53,8 @@ function rows(file) {
   return list;
 }
 
-// 測試用殺樹：直接結束本體（真的列行程殺樹由 claude.test.js 測）
 async function fastKill(child) {
-  try { child.kill(); } catch { /* 已結束 */ }
+  try { child.kill(); } catch { }
   return { clean: true };
 }
 
@@ -78,7 +75,6 @@ function makePool(extra = {}) {
   return { pool, lines };
 }
 
-// env 每次相同（鍵才會相同）；mode 走 FAKE_CLAUDE_MODE
 function run(pool, logFile, { env = {}, systemPrompt = '測試用系統提示', ...extra } = {}) {
   return claude.runClaudeJsonFast({
     prompt: `請翻譯\n<input>\n${JSON.stringify({ cues: CUES })}\n</input>`, model: 'haiku', timeoutMs: 15000, config: CONFIG,
@@ -135,7 +131,7 @@ test('兩份系統提示交替（一般／帶標記）：兩組各自保留、�
   await run(pool, logFile, { systemPrompt: 'A' });
   await until(() => pool.idleCount() === 2, 'A 組補滿');
   const groupA = pool.idlePids();
-  await run(pool, logFile, { systemPrompt: 'B' }); // B 組第一批冷啟動
+  await run(pool, logFile, { systemPrompt: 'B' });
   await until(() => pool.idleCount() === 4, 'A、B 各 2 個');
   assert.equal(pool.groupCount(), 2);
   const groupB = pool.idlePids().filter((pid) => !groupA.includes(pid));
@@ -145,7 +141,6 @@ test('兩份系統提示交替（一般／帶標記）：兩組各自保留、�
   let json = rows(logFile).filter((x) => x.kind === 'json');
   assert.equal(json[2].pid, groupA[0], '回到 A 時用的是 A 組先開好的行程');
   await until(() => pool.idleCount() === 4, '補回');
-  // 第三組 C：兩組都剛用過 → C 不用池子、自己啟動，A、B 都不動
   const before = pool.idlePids();
   const rc = await run(pool, logFile, { systemPrompt: 'C' });
   assert.deepEqual(rc.data, GOOD);
@@ -169,7 +164,6 @@ test('組數滿、最久沒用的那組已閒置 evictAfterMs 以上 → 新條�
   await run(pool, logFile, { systemPrompt: 'B' });
   await until(() => pool.idleCount() === 4, 'A、B 各 2 個');
   const groupB = pool.idlePids().filter((pid) => !groupA.includes(pid));
-  // A 已閒置超過 300ms、B 剛用過 → C 擠掉 A
   await run(pool, logFile, { systemPrompt: 'C' });
   assert.equal(pool.stats().bypassed, 0);
   assert.equal(pool.groupCount(), 2);
@@ -329,6 +323,5 @@ test('onText／onReset 丟例外不影響結果', async () => {
 test('收尾：所有假替身都已結束', async () => {
   for (const f of allLogs) rows(f);
   assert.ok(allPids.size > 5);
-  // 整套平行跑時結束行程可能慢：每個最多等 15 秒（已結束的立刻過）
   for (const pid of allPids) assert.equal(await waitGone(pid, 15000), true, `pid ${pid} 仍存在`);
 });
