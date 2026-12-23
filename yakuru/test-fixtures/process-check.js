@@ -60,11 +60,14 @@ function createPidWatch({
   }
 
   async function takeList() {
+    const startedAt = Date.now();
     try {
       const list = await listProcesses({ timeoutMs: LIST_TIMEOUT_MS });
-      return { byPid: new Map(list.map((p) => [p.pid, p])), error: null };
+      const byPid = new Map(list.map((p) => [p.pid, p]));
+      if (!byPid.has(process.pid)) throw new Error('清單不完整，連測試自己都沒列到');
+      return { byPid, startedAt, error: null };
     } catch (error) {
-      return { byPid: new Map(), error };
+      return { byPid: new Map(), startedAt, error };
     }
   }
   function sharedList() {
@@ -76,11 +79,14 @@ function createPidWatch({
     const row = byPid.get(pid);
     return Boolean(row) && Number.isFinite(row.createdAt) && row.createdAt > aliveAtOf(pid) + CLOCK_SLACK_MS;
   }
+  // 行程活著之後才開始列的完整清單裡沒有它＝已結束；編號可能還查得到（plans/yakuru-flaky-tests.md）
+  const isMissing = (pid, snap) => !snap.byPid.has(pid) && snap.startedAt >= aliveAtOf(pid);
+  const isGone = (pid, snap) => !snap.error && (isMissing(pid, snap) || isReused(pid, snap));
   function describe(pid, { byPid, error }) {
     const seen = `最後確認活著 ${timeText(aliveAtOf(pid))}`;
     if (error) return `pid ${pid}：編號仍存在，列行程失敗（${error.message}），${seen}`;
     const row = byPid.get(pid);
-    if (!row) return `pid ${pid}：編號仍存在，但行程清單裡沒有，${seen}`;
+    if (!row) return `pid ${pid}：編號仍存在，但清單開始列的時候還沒有它，${seen}`;
     return `pid ${pid}：${row.name}，建立時間 ${timeText(row.createdAt)}，父編號 ${row.ppid}，${seen}`;
   }
 
@@ -91,14 +97,14 @@ function createPidWatch({
     let firstList = null;
     while (left.length && Date.now() - startedAt < ms) {
       if (!firstList && Date.now() - startedAt >= graceMs) {
-        firstList = sharedList().then((snap) => { left = left.filter((pid) => !isReused(pid, snap)); });
+        firstList = sharedList().then((snap) => { left = left.filter((pid) => !isGone(pid, snap)); });
       }
       await sleep(pollMs);
       left = left.filter(exists);
     }
     if (!left.length) return;
     const last = await takeList();
-    left = left.filter((pid) => exists(pid) && !isReused(pid, last));
+    left = left.filter((pid) => exists(pid) && !isGone(pid, last));
     if (left.length) throw new Error(`${label}：等了 ${ms} ms 還有 ${left.length} 個行程\n${left.map((pid) => describe(pid, last)).join('\n')}`);
   }
 
@@ -107,7 +113,7 @@ function createPidWatch({
     aliveAtOf(pid);
     if (!exists(pid)) return true;
     const snap = await takeList();
-    return isReused(pid, snap) && snap.byPid.get(pid).createdAt <= askedAt;
+    return isGone(pid, snap) && !(snap.byPid.get(pid)?.createdAt > askedAt);
   }
 
   async function killIfSame(pid) {

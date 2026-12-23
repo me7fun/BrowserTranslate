@@ -368,6 +368,7 @@ test('cleanupStale（真行程）：找到帶 marker 的行程並結束；不在
   const bystander = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--', `--imt-instance=${marker}0`], { detached: true, stdio: 'ignore', windowsHide: true });
   const victim2 = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--', '-m', 'C:\\a b\\m.gguf', '--dir', 'C:\\a b\\dir\\', '', 'say "hi"', '--alias', marker], { detached: true, stdio: 'ignore', windowsHide: true, shell: false });
   victim.unref(); bystander.unref(); victim2.unref();
+  const ended = (child) => child.exitCode !== null || child.signalCode !== null;
   const procs = createPidWatch();
   for (const p of [victim, bystander, victim2]) procs.add(p.pid, Date.now());
   try {
@@ -375,9 +376,10 @@ test('cleanupStale（真行程）：找到帶 marker 的行程並結束；不在
     const r = await cleanupStale({ runDir: dir });
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.deepEqual(r.cleaned.map((c) => [...c.killed].sort((a, b) => a - b)), [[victim.pid, victim2.pid].sort((a, b) => a - b)]);
-    assert.equal(await procs.isGoneNow(victim.pid), true);
-    assert.equal(await procs.isGoneNow(victim2.pid), true);
-    assert.equal(await procs.isGoneNow(bystander.pid), false);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(ended(victim), true);
+    assert.equal(ended(victim2), true);
+    assert.equal(ended(bystander), false);
     assert.deepEqual(fs.readdirSync(dir), []);
   } finally {
     await Promise.all([victim, bystander, victim2].map((p) => procs.killIfSame(p.pid)));

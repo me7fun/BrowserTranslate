@@ -13,7 +13,7 @@ const { defaultConfig, deepMerge } = require('../config');
 const { WARMUP_TEXT } = require('../live-claude');
 const { defaultCommand: haasDefaultCommand } = require('../haas-host');
 const { haasSpeechDir, haasModelDir, haasModelFile } = require('../component-paths');
-const { createPidWatch, pidExists } = require('../test-fixtures/process-check');
+const { createPidWatch } = require('../test-fixtures/process-check');
 
 const FAKE_CLAUDE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const FAKE_WHISPER = path.join(__dirname, '..', 'test-fixtures', 'fake-whisper.js');
@@ -536,6 +536,12 @@ test('立即釋放（HTTP）：/api/status 帶 plamo 狀態（loaded／releasing
   assert.deepEqual([r.status, r.json.error.code], [409, 'PLAMO_NOT_RELEASING']);
 });
 const llamaLaunches = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.kind === 'launch') : []);
+const ended = (child) => child.exitCode !== null || child.signalCode !== null;
+function childOf(s, pid) {
+  const child = [...s.srv.children].find((c) => c.pid === pid);
+  assert.ok(child, `伺服器的子行程裡有 pid ${pid}`);
+  return child;
+}
 async function killLeftLlamas(file) {
   const procs = createPidWatch();
   await Promise.all(procs.addRows(llamaLaunches(file)).map((r) => procs.killIfSame(r.pid)));
@@ -555,9 +561,8 @@ test('語音辨識立即釋放（HTTP）：/api/status 帶 whisper 狀態（stop
   r = await release();
   assert.deepEqual([r.status, r.json.error.code], [409, 'WHISPER_IN_USE']);
   assert.equal(launches().length, 1);
-  const procs = createPidWatch();
-  const [{ pid }] = procs.addRows(launches());
-  assert.ok(pidExists(pid));
+  const worker = childOf(s, launches()[0].pid);
+  assert.equal(ended(worker), false);
   assert.equal((await release({})).status, 401);
   assert.equal((await release({ 'X-Token': 'wrong' })).status, 401);
   assert.equal((await s.req({ method: 'POST', path: '/api/whisper/release', headers: s.auth({ 'Content-Type': 'text/plain' }), body: '{}' })).status, 415);
@@ -569,7 +574,7 @@ test('語音辨識立即釋放（HTTP）：/api/status 帶 whisper 狀態（stop
   r = await release();
   assert.equal(r.status, 200, r.text);
   assert.deepEqual(r.json.whisper, { state: 'stopped', releaseInMs: null, inUse: false, errorCode: null, engine: 'whisper' });
-  assert.equal(await procs.isGoneNow(pid), true, 'Codex#3：回應前 worker 已確認結束（不是只送出結束要求）');
+  assert.equal(ended(worker), true, 'Codex#3：回應前 worker 已確認結束（不是只送出結束要求）');
   assert.equal((await status()).state, 'stopped');
   assert.ok(s.logs.some((l) => l.includes('event=release target=whisper reason=manual')));
   r = await release();
@@ -588,18 +593,17 @@ test('Codex#3 語音辨識立即釋放：worker 在等待上限內沒結束 → 
   const status = async () => (await s.req({ path: '/api/status', headers: s.auth() })).json.whisper;
   const id = (await s.start()).json.sessionId;
   await s.waitReady(id);
-  const procs = createPidWatch();
-  const [{ pid }] = procs.addRows(s.whisperRows().filter((r) => r.kind === 'launch'));
+  const worker = childOf(s, s.whisperRows().find((r) => r.kind === 'launch').pid);
   await s.stop(id);
   const t0 = Date.now();
   const r = await s.req({ method: 'POST', path: '/api/whisper/release', headers: s.auth(), body: {} });
   assert.equal(r.status, 200, r.text);
   assert.ok(Date.now() - t0 >= 150, '有等一下才回');
   assert.equal(r.json.whisper.state, 'stopping');
-  assert.ok(pidExists(pid));
+  assert.equal(ended(worker), false);
   assert.equal((await status()).state, 'stopping');
   await until(async () => (await status()).state === 'stopped', '寬限到期殺掉後 stopped', 8000);
-  assert.equal(await procs.isGoneNow(pid), true);
+  assert.equal(ended(worker), true);
 });
 
 test('Codex#2 設定已是 plamo、HTTP 埠被占用 → createServer 失敗，而且沒有啟動任何 llama-server（監聽成功後才啟動 PLaMo）', async (t) => {

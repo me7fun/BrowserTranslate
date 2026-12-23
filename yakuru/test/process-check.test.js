@@ -17,12 +17,12 @@ function spawnSleeper(t) {
   return child;
 }
 
-function fakeWatch({ rows = [], error = null, exists = () => true } = {}) {
+function fakeWatch({ rows = [], error = null, exists = () => true, complete = true } = {}) {
   const killed = [];
   let lists = 0;
   const watch = createPidWatch({
     exists, kill: (pid) => killed.push(pid), graceMs: 0, pollMs: 5,
-    listProcesses: async () => { lists += 1; if (error) throw error; return rows; },
+    listProcesses: async () => { lists += 1; if (error) throw error; return complete ? [{ pid: process.pid, ppid: 4, name: 'node.exe', createdAt: ALIVE_AT }, ...rows] : rows; },
   });
   return { watch, killed, lists: () => lists };
 }
@@ -82,7 +82,7 @@ for (const [name, opts, pattern] of [
   ['建立時間只晚了時鐘誤差以內', { rows: [row(ALIVE_AT + CLOCK_SLACK_MS)] }, /conhost\.exe/],
   ['讀不到建立時間（null）', { rows: [row(null)] }, /建立時間 讀不到/],
   ['讀不到建立時間（NaN）', { rows: [row(NaN)] }, /建立時間 讀不到/],
-  ['清單裡沒有這個編號', { rows: [row(ALIVE_AT + 5000, { pid: PID + 1 })] }, /行程清單裡沒有/],
+  ['清單不完整（連測試自己都沒有）', { rows: [row(ALIVE_AT + 5000, { pid: PID + 1 })], complete: false }, /清單不完整/],
   ['列行程失敗', { error: new Error('模擬列行程逾時') }, /列行程失敗（模擬列行程逾時）/],
 ]) {
   test(`編號還在、${name} → 不放行`, async () => {
@@ -93,6 +93,21 @@ for (const [name, opts, pattern] of [
     assert.equal(await f.watch.isGoneNow(PID), false);
   });
 }
+
+test('編號還查得到、完整的清單裡卻沒有它 → 已結束', async () => {
+  const f = fakeWatch({ rows: [row(ALIVE_AT, { pid: PID + 1 })] });
+  f.watch.add(PID, ALIVE_AT);
+  assert.equal(await f.watch.isGoneNow(PID), true);
+  await f.watch.waitGone(PID, 30);
+  await f.watch.waitAllGone(30);
+});
+
+test('清單在行程啟動之前就開始列、所以沒有它 → 不算已結束', async () => {
+  const f = fakeWatch({ rows: [] });
+  f.watch.add(PID, Date.now() + 60000);
+  assert.equal(await f.watch.isGoneNow(PID), false);
+  await assert.rejects(f.watch.waitGone(PID, 30), /清單.*沒有/);
+});
 
 test('killIfSame：讀不到建立時間、清單裡沒有、列行程失敗都不殺；確定是同一個才殺', async () => {
   for (const opts of [{ rows: [row(null)] }, { rows: [] }, { error: new Error('x') }]) {
