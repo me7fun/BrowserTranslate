@@ -201,10 +201,12 @@ function validateImageOutput(data, { width, height }) {
   return { blocks, keep };
 }
 
+const isSameDst = (dst, targetLang) => targetLang !== 'en' && dst.trim().toLowerCase() === SAME_MARK;
+
 // 模型的一塊 → { box, dir, src, dst } 或同文塊 { box, dir, same: true }；不合格丟錯（訊息只講第幾塊、欄位與上下限）。
 // 精簡格式：[x1,y1,x2,y2,"h|v",原文,譯文]（7 個）或 [x1,y1,x2,y2,"h|v","same"]（6 個）；也收物件格式 {box,dir,src,dst}。
-// 同文塊只認那個 6 個值的陣列：物件少了 src／dst 是壞的塊（不然壞掉的輸出會被當成「不用翻」寫進快取）。
-function decodeEntry(e, n, wh) {
+// 同文塊認 6 個值的陣列，以及非 en 目標而譯文寫 same 的塊。物件少了 src／dst 是壞的塊（不然壞掉的輸出會被當成「不用翻」寫進快取）。
+function decodeEntry(e, n, wh, targetLang) {
   let box;
   let dir;
   let src;
@@ -231,6 +233,7 @@ function decodeEntry(e, n, wh) {
   if (same) return { box: b, dir, same: true };
   checkText(src, `第 ${n} 塊的 src`, MAX_SRC_CHARS);
   checkText(dst, `第 ${n} 塊的 dst`, MAX_DST_CHARS);
+  if (isSameDst(dst, targetLang)) return { box: b, dir, same: true };
   return { box: b, dir, src, dst };
 }
 
@@ -251,7 +254,7 @@ function salvageBox(e, wh) {
 // 不整批退回：先篩出合格的塊，再取前 MAX_BLOCKS 塊（同文塊也算），之後的當保護框；src＋dst 合計超過上限的也算截斷。
 // 只有結構壞掉、或原始回覆非空卻一塊都不合格時才丟錯（走 runClaudeImageJson 的重試）；合法的空結果 {"blocks":[]} 直接接受。
 // 錯誤訊息會進重試提示：只講第幾塊、欄位名與上下限（寬高是請求裡的值），不帶模型回傳的內容。
-function decodeImageOutput(data, wh) {
+function decodeImageOutput(data, wh, targetLang) {
   if (!isPlainObject(data)) throw new Error('輸出必須是一個 JSON 物件');
   if (!Array.isArray(data.blocks)) throw new Error('blocks 必須是陣列');
   const blocks = [];
@@ -265,7 +268,7 @@ function decodeImageOutput(data, wh) {
   data.blocks.forEach((e, i) => {
     let d;
     try {
-      d = decodeEntry(e, i + 1, wh);
+      d = decodeEntry(e, i + 1, wh, targetLang);
     } catch (err) {
       dropped += 1;
       if (firstError === null) firstError = err.message;
@@ -529,6 +532,17 @@ async function readCachedResult(cache, key, log, withRaw = false) {
   }
 }
 
+function moveSameToKeep(cached, targetLang) {
+  if (!cached) return cached;
+  const blocks = [];
+  const keep = [...cached.keep];
+  for (const b of cached.blocks) {
+    if (isSameDst(b.dst, targetLang)) keep.push({ box: b.box, dir: b.dir });
+    else blocks.push(b);
+  }
+  return { ...cached, blocks, keep: keep.slice(0, MAX_KEEP) };
+}
+
 // 讀快取的共用部分：讀不到、讀失敗都回 null（失敗記一行警告，同 readCachedResult）
 async function readCacheData(cache, key, log) {
   let hit = null;
@@ -655,7 +669,7 @@ async function runImageJob(entry, ctx) {
       // 維護中（安裝或移除 Python 環境／譯圖套件）：還沒呼叫 claude 就擋下，不白花一次
       if (ctx.maintenance && ctx.maintenance()) throw Object.assign(new Error('maintenance'), { code: 'COMPONENT_MAINTENANCE' });
       if (!renderer.available()) throw Object.assign(new Error('no renderer'), { code: 'IMAGE_RENDER_UNAVAILABLE', reason: 'no-interpreter' });
-      const cachedBlocks = await readCachedResult(cache, imageCacheKey(keyArgs), log);
+      const cachedBlocks = moveSameToKeep(await readCachedResult(cache, imageCacheKey(keyArgs), log), req.targetLang);
       if (entry.settled) return;
       rec = state.claude.get(renderKey);
       if (!rec) rec = startShared({ ...ctx, renderKey, blocksKey: imageCacheKey(keyArgs), cachedBlocks, buffer: img.buffer, header, desc: { ...d } });
@@ -814,10 +828,10 @@ function startShared(ctx) {
     systemPrompt: loadSystemPrompt(),
     image: () => ({ mediaType, base64: buffer.toString('base64') }),
     // 唯一解碼點：精簡陣列 → 內部物件。原始回覆非空卻一塊都不合格、或結構壞掉才丟錯（走重試）
-    validate: (data) => { decodeImageOutput(data, { width, height }); },
+    validate: (data) => { decodeImageOutput(data, { width, height }, req.targetLang); },
     finish: async (res, start) => {
       let out;
-      try { out = decodeImageOutput(res.data, { width, height }); } catch {
+      try { out = decodeImageOutput(res.data, { width, height }, req.targetLang); } catch {
         throw Object.assign(new Error('輸出不符合格式'), { code: 'SCHEMA_MISMATCH', retried: res.retried });
       }
       const partial = out.dropped > 0 || out.truncated > 0;
