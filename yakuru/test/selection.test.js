@@ -116,7 +116,7 @@ function expectHttp(b, status, re) {
   }, JSON.stringify(b).slice(0, 120));
 }
 
-test('驗證：上限常數；合法輸入只留 text／context／targetLang（預設 zh-TW、去頭尾空白），多的欄位（網址、標題）忽略', () => {
+test('驗證：上限常數；合法輸入只留 text／context／targetLang（預設 zh-TW、去頭尾空白）與選填的 pageTitle，多的欄位（網址）忽略', () => {
   assert.equal(MAX_TEXT_CHARS, 2000);
   assert.equal(MAX_CONTEXT_CHARS, 600);
   assert.equal(MAX_SENSES, 3);
@@ -126,7 +126,7 @@ test('驗證：上限常數；合法輸入只留 text／context／targetLang（�
   assert.equal(MAX_MEANING_CHARS, 200);
   assert.deepEqual(
     validateSelectionRequest({ text: '  apple \n', context: ' I ate an apple. ', url: 'https://x/', pageTitle: 't', foo: 1 }),
-    { text: 'apple', context: 'I ate an apple.', targetLang: 'zh-TW' },
+    { text: 'apple', context: 'I ate an apple.', targetLang: 'zh-TW', pageTitle: 't' },
   );
   for (const context of [undefined, null, '', '   \n\t']) {
     assert.equal(validateSelectionRequest({ text: 'a', context }).context, null, JSON.stringify(context));

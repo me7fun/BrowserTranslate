@@ -17,6 +17,19 @@ const ISOLATION_FLAGS = Object.freeze([
   '--no-session-persistence',
 ]);
 
+// 只給「上網查作品譯名」那一次用：比 ISOLATION_FLAGS 只多 WebSearch 一個工具（plans/yakuru-work-terms.md）
+const SEARCH_FLAGS = Object.freeze([
+  '--setting-sources', '',
+  '--safe-mode',
+  '--strict-mcp-config',
+  '--tools', 'WebSearch',
+  '--allowedTools', 'WebSearch',
+  '--permission-mode', 'dontAsk',
+  '--no-session-persistence',
+  '--effort', 'low',
+]);
+const MAX_SEARCH_USES = 2;
+
 const RETRY_MARKER = '【上一次的回覆無法使用】';
 const MIN_RETRY_MS = 1000;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -75,13 +88,30 @@ const defaultLog = {
 
 const delay = (ms) => new Promise((r) => { const t = setTimeout(r, ms); if (t.unref) t.unref(); });
 
-function childEnv(extra) {
+const API_KEY_VAR = 'ANTHROPIC_API_KEY';
+const OTHER_BILLING_VARS = Object.freeze(['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_PROFILE']);
+const KEY_REDIRECT_VARS = new Set([...OTHER_BILLING_VARS, 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_OAUTH_TOKEN']);
+const PROVIDER_VAR_RE = /^CLAUDE_CODE_USE_/i;
+
+// 繼承來的 API 金鑰一律不給子行程；extra 帶金鑰時連會改送別處的變數也拿掉；extra 的值是 undefined＝刪掉那個變數（plans/yakuru-api-credit.md「做法」4）
+function childEnv(extra, source = process.env) {
+  const added = Object.entries(extra || {});
+  const usesKey = added.some(([k, v]) => k === API_KEY_VAR && v);
+  const removed = new Set([API_KEY_VAR, ...added.filter(([, v]) => v === undefined).map(([k]) => k.toUpperCase())]);
   const env = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (!SESSION_ENV_VARS.has(k.toUpperCase())) env[k] = v;
+  for (const [k, v] of Object.entries(source)) {
+    const name = k.toUpperCase();
+    if (SESSION_ENV_VARS.has(name) || removed.has(name)) continue;
+    if (usesKey && (KEY_REDIRECT_VARS.has(name) || PROVIDER_VAR_RE.test(name))) continue;
+    env[k] = v;
   }
-  if (extra) Object.assign(env, extra);
+  for (const [k, v] of added) if (v !== undefined) env[k] = v;
   return env;
+}
+
+function subscriptionEnv(source = process.env) {
+  const names = [...OTHER_BILLING_VARS, ...Object.keys(source).filter((k) => PROVIDER_VAR_RE.test(k))];
+  return Object.fromEntries(names.map((k) => [k, undefined]));
 }
 
 function ensureWorkDir(dir) {
@@ -586,6 +616,48 @@ function notLoggedIn(envelope) {
   return { ok: false, retryable: false, code: 'CLAUDE_NOT_LOGGED_IN', envelope, message: NOT_LOGGED_IN_MESSAGE };
 }
 
+const CREDIT_ERROR_MESSAGES = Object.freeze({
+  'credit-exhausted': 'Claude API 額度已用完',
+  'spend-limit': 'Claude API 拒絕：已到你在 Console 自己設的花費上限（不是額度用完）',
+  auth: 'Claude API 金鑰無效或已停用：請到設定頁重新貼一把，或取消勾選使用 API 額度',
+  billing: 'Claude API 拒絕：帳單有問題，請到 Console 的帳單頁查看',
+  permission: 'Claude API 拒絕：這把金鑰沒有權限',
+  'rate-limit': 'Claude API 請求太頻繁，請稍後再試',
+  overloaded: 'Claude API 目前過載，請稍後再試',
+  server: 'Claude API 伺服器錯誤，請稍後再試',
+  connection: '連不上 Claude API，請檢查網路',
+  other: 'Claude API 回報錯誤',
+  unknown: '使用 API 額度呼叫 claude 失敗',
+});
+
+const EXHAUSTED_RE = /^Credit balance (?:is )?too low/;
+const EXHAUSTED_OFFICIAL = 'Your credit balance is too low to access the Anthropic API';
+const SPEND_LIMIT_TEXT = 'You have reached your specified API usage limits';
+const API_ERROR_BY_TYPE = Object.freeze({
+  billing_error: 'billing', authentication_error: 'auth', permission_error: 'permission', rate_limit_error: 'rate-limit', overloaded_error: 'overloaded',
+});
+const API_ERROR_BY_STATUS = Object.freeze({ 401: 'auth', 402: 'billing', 403: 'permission', 429: 'rate-limit', 529: 'overloaded' });
+
+// 判斷依據是實測的外殼（plans/yakuru-api-credit.md「實測」、「做法」6）
+function classifyApiError(envelope) {
+  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope) || envelope.is_error !== true) return null;
+  const text = typeof envelope.result === 'string' ? envelope.result : '';
+  if (EXHAUSTED_RE.test(text) || text.includes(EXHAUSTED_OFFICIAL)) return 'credit-exhausted';
+  if (text.includes(SPEND_LIMIT_TEXT)) return 'spend-limit';
+  const status = envelope.api_error_status;
+  const known = (map, key) => (Object.hasOwn(map, key) ? map[key] : null);
+  const code = known(API_ERROR_BY_TYPE, envelope.api_error_type) || known(API_ERROR_BY_STATUS, status);
+  if (code) return code;
+  if (envelope.api_error === 'connection_failed') return 'connection';
+  if (typeof status !== 'number') return null;
+  return status >= 500 ? 'server' : 'other';
+}
+
+function cliFailure(code, message, envelope) {
+  const apiError = classifyApiError(envelope);
+  return { ok: false, retryable: false, code, message, quotesCli: true, ...(envelope ? { envelope } : {}), ...(apiError ? { apiError } : {}) };
+}
+
 function interpretExit(r, validate) {
   let envelope = null;
   try { envelope = JSON.parse(r.stdout); } catch { envelope = null; }
@@ -594,12 +666,11 @@ function interpretExit(r, validate) {
   if (r.code !== 0) {
     if (isEnvelope && isNotLoggedIn(envelope)) return notLoggedIn(envelope);
     const detail = isEnvelope && envelope.result ? envelope.result : (r.stderr || r.stdout);
-    return { ok: false, retryable: false, code: 'CLAUDE_EXIT_ERROR',
-      message: `claude 結束碼 ${r.code === null ? r.signal : r.code}：${snippet(detail) || '（沒有輸出）'}` };
+    return cliFailure('CLAUDE_EXIT_ERROR',
+      `claude 結束碼 ${r.code === null ? r.signal : r.code}：${snippet(detail) || '（沒有輸出）'}`, isEnvelope ? envelope : null);
   }
   if (!isEnvelope) {
-    return { ok: false, retryable: false, code: 'CLAUDE_ENVELOPE_ERROR',
-      message: `claude 的輸出不是預期的 JSON 外殼：${snippet(r.stdout, 200) || '（空白）'}` };
+    return cliFailure('CLAUDE_ENVELOPE_ERROR', `claude 的輸出不是預期的 JSON 外殼：${snippet(r.stdout, 200) || '（空白）'}`, null);
   }
   return interpretEnvelope(envelope, validate);
 }
@@ -607,8 +678,7 @@ function interpretExit(r, validate) {
 function interpretEnvelope(envelope, validate) {
   if (isNotLoggedIn(envelope)) return notLoggedIn(envelope);
   if (envelope.is_error === true || envelope.subtype !== 'success') {
-    return { ok: false, retryable: false, code: 'CLAUDE_EXIT_ERROR', envelope,
-      message: `claude 回報錯誤（${envelope.subtype}）：${snippet(envelope.result)}` };
+    return cliFailure('CLAUDE_EXIT_ERROR', `claude 回報錯誤（${envelope.subtype}）：${snippet(envelope.result)}`, envelope);
   }
 
   let data = envelope.structured_output;
@@ -727,8 +797,8 @@ function interpretStreamExit(r, resultLine, validate) {
   if (r.code !== 0) {
     if (isNotLoggedIn(envelope)) return notLoggedIn(envelope);
     const detail = envelope && envelope.result ? envelope.result : r.stderr;
-    return { ok: false, retryable: false, code: 'CLAUDE_EXIT_ERROR',
-      message: `claude 結束碼 ${r.code === null ? r.signal : r.code}：${snippet(detail) || '（沒有輸出）'}` };
+    return cliFailure('CLAUDE_EXIT_ERROR',
+      `claude 結束碼 ${r.code === null ? r.signal : r.code}：${snippet(detail) || '（沒有輸出）'}`, envelope);
   }
   if (!envelope) {
     return { ok: false, retryable: false, code: 'CLAUDE_ENVELOPE_ERROR', message: 'claude 的串流輸出沒有結果行（type:"result"）' };
@@ -827,11 +897,79 @@ async function runClaudeImageJson(opts) {
   });
 }
 
+function buildSearchArgs({ model, systemPrompt }) {
+  if (!ALLOWED_MODELS.includes(model)) throw new ClaudeError('SPAWN_ERROR', `不允許的模型：${model}`);
+  if (typeof systemPrompt !== 'string' || systemPrompt === '') throw new ClaudeError('SPAWN_ERROR', '缺少系統提示');
+  return ['-p', '--output-format', 'stream-json', '--verbose', '--model', model, ...SEARCH_FLAGS, '--system-prompt', systemPrompt];
+}
+
+function searchInitProblem(msg) {
+  if (!Array.isArray(msg.tools)) return '初始化訊息沒有工具清單';
+  if (msg.tools.length !== 1 || msg.tools[0] !== 'WebSearch') return `子程序的工具不是恰好一個 WebSearch（共 ${msg.tools.length} 個）`;
+  if (!Array.isArray(msg.mcp_servers)) return '初始化訊息沒有 MCP 伺服器清單';
+  if (msg.mcp_servers.length > 0) return `子程序連上 ${msg.mcp_servers.length} 個 MCP 伺服器（應為 0）`;
+  if (msg.permissionMode !== 'dontAsk') return '權限模式不是 dontAsk';
+  return null;
+}
+
+// 唯一帶工具的呼叫：每次都驗 init、限制搜尋次數（plans/yakuru-work-terms.md）
+async function runClaudeSearchJson(opts) {
+  const { model, systemPrompt, validate } = opts;
+  return runAttempts(opts, {
+    makeArgs: () => buildSearchArgs({ model, systemPrompt }),
+    newAttempt: () => {
+      let initOk = false;
+      let problem = null;
+      let uses = 0;
+      let resultLine = null;
+      const badInit = (why) => { initOk = false; problem = why; return { isolation: why }; };
+      return {
+        onLine: (line) => {
+          if (resultLine) return undefined;
+          let msg;
+          try { msg = JSON.parse(line); } catch { return undefined; }
+          if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return undefined;
+          if (msg.type === 'system' && msg.subtype === 'init') {
+            const p = searchInitProblem(msg);
+            if (p) return badInit(p);
+            initOk = true;
+            return undefined;
+          }
+          if (msg.type === 'assistant' && msg.message && Array.isArray(msg.message.content)) {
+            const n = msg.message.content.filter((c) => c && c.type === 'tool_use').length;
+            if (n > 0 && !initOk) return badInit('沒有讀到合格的初始化訊息就使用工具');
+            uses += n;
+            if (uses > MAX_SEARCH_USES) return { tooManySearches: uses };
+            return undefined;
+          }
+          if (msg.type === 'result') {
+            if (!initOk) return badInit('沒有讀到合格的初始化訊息就出現結果');
+            resultLine = msg;
+            return SETTLE_NOW;
+          }
+          return undefined;
+        },
+        interpret: (r) => {
+          const isolationFailed = (why) => ({ ok: false, retryable: false, code: 'ISOLATION_CHECK_FAILED',
+            message: `上網查詢的隔離檢查不通過，已結束 claude 子程序：${why}` });
+          if (r.kind === 'stopped') {
+            return problem ? isolationFailed(problem)
+              : { ok: false, retryable: false, code: 'CLAUDE_EXIT_ERROR', message: `搜尋超過 ${MAX_SEARCH_USES} 次，已結束 claude 子程序` };
+          }
+          if (r.kind === 'settled') return interpretEnvelope(resultLine, validate);
+          if (r.code === 0 && !initOk) return isolationFailed('沒有讀到合格的初始化訊息');
+          return interpretStreamExit(r, resultLine, validate);
+        },
+      };
+    },
+  });
+}
+
 async function runAttempts({
   prompt, timeoutMs, config,
   resolveCommand = resolveClaudeCommand,
   killTree: killFn = killTree, log = defaultLog, signal, env, track,
-  maxOutputBytes, closeWaitMs, cwd, lingerMs, maxLingering, onNotLoggedIn,
+  maxOutputBytes, closeWaitMs, cwd, lingerMs, maxLingering, onNotLoggedIn, billing,
 }, { makeArgs, newAttempt, makeInput, keepStdinOpen = false, takeWarm }) {
   const started = Date.now();
   const deadline = started + timeoutMs;
@@ -847,7 +985,9 @@ async function runAttempts({
   let currentPrompt = prompt;
   let lastFailure = null;
   const jsonDiags = [];
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  let subscriptionOnly = false;
+  let attempt = 1;
+  while (attempt <= 2) {
     const retried = attempt === 2;
     const remaining = deadline - Date.now();
     if (retried && remaining < MIN_RETRY_MS) {
@@ -855,11 +995,14 @@ async function runAttempts({
     }
     if (remaining <= 0) throw new ClaudeError('TIMEOUT', `翻譯超過時限 ${timeoutSec} 秒`, { retried });
 
+    const lease = billing ? billing.lease({ subscriptionOnly }) : null;
+    const credit = Boolean(lease && lease.source === 'credit');
+    const attemptEnv = lease && lease.env ? { ...lease.env, ...env } : env;
     const run = newAttempt();
-    const warm = takeWarm && !(signal && signal.aborted) ? takeWarm({ resolved, args, env, cwd }) : null;
+    const warm = takeWarm && !(signal && signal.aborted) ? takeWarm({ resolved, args, env: attemptEnv, cwd }) : null;
     const r = await spawnOnce({
       resolved, args, input: makeInput ? makeInput(currentPrompt) : currentPrompt, timeoutMs: remaining,
-      killTree: killFn, log, signal, env, track, maxOutputBytes, closeWaitMs, cwd, onLine: run.onLine, keepStdinOpen, lingerMs, maxLingering,
+      killTree: killFn, log, signal, env: attemptEnv, track, maxOutputBytes, closeWaitMs, cwd, onLine: run.onLine, keepStdinOpen, lingerMs, maxLingering,
       warm: warm || undefined,
     });
 
@@ -877,6 +1020,16 @@ async function runAttempts({
     }
 
     const outcome = run.interpret(r);
+    if (credit) {
+      if (outcome.envelope) billing.addCost(lease.gen, outcome.envelope.total_cost_usd);
+      if (outcome.apiError === 'credit-exhausted' && !subscriptionOnly) {
+        billing.exhausted(lease.gen, outcome.apiError);
+        subscriptionOnly = true;
+        continue;
+      }
+      if (outcome.apiError) billing.noteApiError(lease.gen, outcome.apiError);
+      if (outcome.quotesCli) outcome.message = CREDIT_ERROR_MESSAGES[outcome.apiError || 'unknown'];
+    }
     if (outcome.ok) {
       const ok = { data: outcome.data, rawEnvelope: outcome.envelope, retried, durationMs: Date.now() - started };
       if (jsonDiags.length) ok.jsonDiags = jsonDiags;
@@ -891,6 +1044,7 @@ async function runAttempts({
     lastFailure = outcome;
     if (outcome.code === 'INVALID_MODEL_JSON') jsonDiags.push(outcome.jsonDiag);
     currentPrompt = retryPrompt(prompt, outcome.retryHint);
+    attempt += 1;
   }
   const extra = { retried: true };
   if (lastFailure.code === 'INVALID_MODEL_JSON') Object.assign(extra, { jsonDiag: lastFailure.jsonDiag, jsonDiags });
@@ -989,6 +1143,14 @@ async function checkIsolation({
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 
+const PLAN_FIELD_RE = /^[\w.-]{1,40}$/;
+
+function planOf(status) {
+  const field = (v) => (typeof v === 'string' && PLAN_FIELD_RE.test(v) ? v : null);
+  const plan = { subscriptionType: field(status.subscriptionType), planTier: field(status.planTier) };
+  return plan.subscriptionType || plan.planTier ? plan : null;
+}
+
 async function checkLogin({
   config, resolveCommand = resolveClaudeCommand, killTree: killFn = killTree, log = defaultLog,
   env, track, signal, cwd, timeoutMs = LOGIN_CHECK_TIMEOUT_MS,
@@ -1002,7 +1164,7 @@ async function checkLogin({
   let obj = null;
   try { obj = JSON.parse(String(r.stdout || '').trim()); } catch { obj = null; }
   if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
-    if (obj.loggedIn === true && r.code === 0) return { state: 'ok', reason: null };
+    if (obj.loggedIn === true && r.code === 0) return { state: 'ok', reason: null, plan: planOf(obj) };
     if (obj.loggedIn === false) return { state: 'not-logged-in', reason: null };
   }
   return { state: 'unknown', reason: `exit=${r.code}` };
@@ -1010,6 +1172,7 @@ async function checkLogin({
 
 module.exports = {
   ISOLATION_FLAGS,
+  SEARCH_FLAGS,
   RETRY_MARKER,
   MIN_RETRY_MS,
   MAX_OUTPUT_BYTES,
@@ -1018,6 +1181,9 @@ module.exports = {
   HTTP_STATUS,
   ClaudeError,
   childEnv,
+  subscriptionEnv,
+  classifyApiError,
+  CREDIT_ERROR_MESSAGES,
   resolveClaudeCommand,
   buildArgs,
   killTree,
@@ -1033,6 +1199,7 @@ module.exports = {
   MAX_LINGERING,
   lingeringCount: () => lingering.size,
   runClaudeImageJson,
+  runClaudeSearchJson,
   IMAGE_MEDIA_TYPES,
   getClaudeVersion,
   ISOLATION_REASON_CODES,

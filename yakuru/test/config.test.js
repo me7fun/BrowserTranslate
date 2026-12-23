@@ -2223,7 +2223,7 @@ test('S1：沒有給 preserved 的 store（舊的呼叫法）照舊寫記憶體�
 test('S2：「關掉／排除」性質的鍵值不合 → 退到保守的那一邊（開關＝false、快捷鍵＝off、清單＝只留合格的項目），紀錄標明 conservative', async () => {
   const { CONSERVATIVE_KEYS } = require('../config');
   assert.deepEqual(Object.keys(CONSERVATIVE_KEYS).sort(), [
-    'floatingBall.enabled', 'image.enabled', 'image.follow', 'input.enabled', 'input.shortcut', 'live.enabled', 'live.interim', 'live.shortcut',
+    'floatingBall.enabled', 'general.workTerms', 'image.enabled', 'image.follow', 'input.enabled', 'input.shortcut', 'live.enabled', 'live.interim', 'live.shortcut',
     'selection.enabled', 'subtitles.primeVideo', 'userscriptAutoUpdate', 'webpage.autoTranslate', 'webpage.continuous', 'webpage.inlineReorder',
     'write.enabled', 'write.shortcut',
   ]);
@@ -2358,4 +2358,14 @@ test('放寬：已退役的鍵（google、input.triggerSpaces）照舊安靜丟�
   assert.deepEqual(warnings, []);
   assert.equal(config.google, undefined);
   assert.equal(config.input.triggerSpaces, undefined);
+});
+
+test('general.workTerms（plans/yakuru-work-terms.md）：預設開；舊檔沒有這個鍵 → 開；關掉照用；壞值 → 關', async () => {
+  assert.equal(defaultConfig().general.workTerms, true);
+  for (const [general, want] of [[{}, true], [{ workTerms: false }, false], [{ workTerms: 'true' }, false], [{ workTerms: null }, false], [{ workTerms: 1 }, false]]) {
+    const p = freshPath('work-terms');
+    fs.writeFileSync(p, JSON.stringify({ token: 'a'.repeat(64), general }));
+    const { config } = await loadOrCreateConfig(p);
+    assert.equal(config.general.workTerms, want, JSON.stringify(general));
+  }
 });

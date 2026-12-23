@@ -20,6 +20,7 @@ const PROMPT_VERSION = 'selection-v1';
 const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
 const MAX_TEXT_CHARS = 2000;
 const MAX_CONTEXT_CHARS = 600;
+const MAX_PAGE_TITLE_CHARS = 500;
 const MAX_SENSES = 3;
 const MAX_TRANSLATION_CHARS = 20000;
 const MAX_READING_CHARS = 200;
@@ -51,18 +52,22 @@ function validateSelectionRequest(body) {
     if (!isBlank(context)) ctx = context.trim();
   }
   const targetLang = normalizeTargetLang(body.targetLang);
-  return { text: text.trim(), context: ctx, targetLang };
+  const { pageTitle } = body;
+  if (pageTitle === undefined || pageTitle === null) return { text: text.trim(), context: ctx, targetLang };
+  if (typeof pageTitle !== 'string' || pageTitle.length > MAX_PAGE_TITLE_CHARS) throw badRequest(`pageTitle 必須是字串（最長 ${MAX_PAGE_TITLE_CHARS} 字元）`);
+  return { text: text.trim(), context: ctx, targetLang, ...(isBlank(pageTitle) ? {} : { pageTitle }) };
 }
 
-function selectionCacheKey({ model, targetLang, text, context, thinking = false, plamoGlossary }) {
+function selectionCacheKey({ model, targetLang, text, context, thinking = false, plamoGlossary, terms }) {
   const contextHash = context ? crypto.createHash('sha256').update(context, 'utf8').digest('hex') : undefined;
-  const input = { targetLang, text, contextHash, thinking: thinking === true ? true : undefined, plamoGlossary };
+  const input = { targetLang, text, contextHash, thinking: thinking === true ? true : undefined, plamoGlossary, terms };
   return makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input });
 }
 
-function buildSelectionPrompt({ targetLang, text, context }) {
+function buildSelectionPrompt({ targetLang, text, context, termsLines = [] }) {
   return [
     `請把 <input> 中的 text（使用者反白選取的文字）翻譯成「${LANG_NAMES[targetLang] || targetLang}」（targetLang = ${targetLang}），依照系統指示只輸出 JSON。`,
+    ...termsLines,
     '<input>',
     safeJson({ targetLang, text, ...(context ? { context } : {}) }),
     '</input>',
@@ -350,8 +355,21 @@ async function runSharedJob(entry, ctx) {
   }
 }
 
+// 反白的時限扣掉等譯名的時間；時限設得很短時最多等一半，翻譯才有時間跑（plans/yakuru-work-terms.md）
+async function waitForTerms(lookup, cancelled, maxMs) {
+  const start = Date.now();
+  let timer = null;
+  const late = new Promise((resolve) => { timer = setTimeout(() => resolve([]), maxMs); });
+  try {
+    const found = (await Promise.race([lookup, late, cancelled])) || [];
+    return { found, waitedMs: Date.now() - start };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function translateSelection(body, deps) {
-  const req = validateSelectionRequest(body);
+  const { pageTitle, ...req } = validateSelectionRequest(body);
   const { store, cache, queue, history, ensureIsolation, claudeOptions = {} } = deps;
   const runClaude = deps.runClaude || runClaudeJsonStream;
   const log = deps.log || { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
@@ -365,7 +383,6 @@ function translateSelection(body, deps) {
   // Google 翻譯：同樣不經 Claude 隔離自檢與佇列（plans/yakuru-google-all-tasks.md 3.1）
   if (model === GOOGLE_MODEL) return translateSelectionGoogle(req, deps, { timeoutMs, log });
   const thinking = Boolean(settings.selection && settings.selection.thinking === true);
-  const key = selectionCacheKey({ model, ...req, thinking });
   const inflight = getInflightMap(queue);
   const desc = `chars=${req.text.length} hasContext=${req.context !== null}`;
 
@@ -375,13 +392,21 @@ function translateSelection(body, deps) {
   let waiter = null;
   let joinedExisting = false;
   const cancelledError = () => publicError({ code: 'CANCELLED' });
+  let stopWaiting = null;
+  const cancelledWhileWaiting = new Promise((resolve) => { stopWaiting = resolve; });
   const summary = (t0, result) => `task=${TASK} model=${model} ${desc} durationMs=${Date.now() - t0} result=${result}`;
 
   const promise = (async () => {
     const t0 = Date.now();
     try {
+      const lookup = deps.workTerms && pageTitle ? deps.workTerms.forTitle({ title: pageTitle, targetLang: req.targetLang }) : null;
       if (ensureIsolation) await ensureIsolation();
       if (cancelled) throw cancelledError();
+      const { found, waitedMs } = lookup ? await waitForTerms(lookup, cancelledWhileWaiting, timeoutMs / 2) : { found: [], waitedMs: 0 };
+      if (cancelled) throw cancelledError();
+      const terms = found.length ? deps.workTerms.matchTerms(req.text, found) : undefined;
+      const termsLines = terms ? deps.workTerms.termsBlock(terms) : [];
+      const key = selectionCacheKey({ model, ...req, thinking, terms });
 
       const waited = new Promise((resolve, reject) => { waiter = { resolve, reject }; });
       const existing = inflight.get(key);
@@ -395,7 +420,7 @@ function translateSelection(body, deps) {
         entry = { key, started: false, settled: false, waiters: new Set([waiter]), job: null, partial: { rev: 0, text: null } };
         inflight.set(key, entry);
         runSharedJob(entry, {
-          req, key, model, thinking, timeoutMs, desc, store, cache, queue, history, log,
+          req: { ...req, termsLines }, key, model, thinking, timeoutMs: timeoutMs - waitedMs, desc, store, cache, queue, history, log,
           ensureIsolation, runClaude, claudeOptions, inflight,
         }).catch(() => log.warn(`[yakuru] ${ts()} 警告：反白翻譯共用工作意外錯誤`));
       }
@@ -420,7 +445,7 @@ function translateSelection(body, deps) {
 
   const cancel = () => {
     if (cancelled || finished) return false;
-    if (!entry) { cancelled = true; return true; }
+    if (!entry) { cancelled = true; stopWaiting(); return true; }
     if (entry.settled || entry.started) return false;
     if (!entry.waiters.has(waiter)) return false;
     const last = entry.waiters.size === 1;

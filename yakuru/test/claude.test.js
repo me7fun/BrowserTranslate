@@ -798,6 +798,82 @@ test('runClaudeJsonStream：中文字與表情符號的位元組被切在兩塊�
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 
+function runSearch(env = {}, extra = {}) {
+  const logFile = newLog('search');
+  const { log } = quietLog();
+  const p = claude.runClaudeSearchJson({
+    prompt: '查表 <input>\n{"work":"W"}\n</input>', model: 'sonnet', timeoutMs: 15000, config: CONFIG, systemPrompt: SYSTEM_PROMPT, log, cwd: cwd(),
+    validate: (d) => { if (!d || !Array.isArray(d.entries)) throw new Error('缺少 entries 陣列'); },
+    ...extra,
+    env: { FAKE_CLAUDE_LOG: logFile, ...env },
+  });
+  return { p, launches: () => readLaunches(logFile) };
+}
+
+test('runClaudeSearchJson：參數逐項＝SEARCH_FLAGS（只多 WebSearch 與 --effort low），忽略 jsonSchema、tools；ISOLATION_FLAGS 不變；回資料與費用', async () => {
+  const s = runSearch({ MAX_THINKING_TOKENS: '0' }, { jsonSchema: SCHEMA, tools: 'Bash' });
+  const res = await s.p;
+  assert.deepEqual(res.data, { entries: [['MJ', 'MJ'], ['Happy', '哈皮']] });
+  assert.equal(res.rawEnvelope.total_cost_usd, 0.02);
+  assert.equal(res.retried, false);
+  assert.ok(res.durationMs >= 0);
+  const [row] = s.launches();
+  assert.deepEqual(row.argv, [
+    '-p', '--output-format', 'stream-json', '--verbose', '--model', 'sonnet',
+    '--setting-sources', '', '--safe-mode', '--strict-mcp-config', '--tools', 'WebSearch', '--allowedTools', 'WebSearch',
+    '--permission-mode', 'dontAsk', '--no-session-persistence', '--effort', 'low', '--system-prompt', SYSTEM_PROMPT,
+  ]);
+  assert.equal(row.thinkingTokens, '0');
+  assert.ok(Object.isFrozen(claude.SEARCH_FLAGS) && Object.isFrozen(ISOLATION_FLAGS));
+  assert.deepEqual([...ISOLATION_FLAGS], ['--setting-sources', '', '--safe-mode', '--strict-mcp-config', '--tools', '', '--permission-mode', 'dontAsk', '--no-session-persistence']);
+  await assert.rejects(runSearch({}, { model: 'gpt-4' }).p, (e) => e instanceof ClaudeError && e.code === 'SPAWN_ERROR');
+});
+
+for (const [label, spec] of [
+  ['多一個工具', '{"tools":["WebSearch","Read"]}'],
+  ['工具不是 WebSearch', '{"tools":["Bash"]}'],
+  ['沒有工具', '{"tools":[]}'],
+  ['tools 不是陣列', '{"tools":"WebSearch"}'],
+  ['有 MCP', '{"mcp_servers":[{"name":"x"}]}'],
+  ['mcp_servers 缺漏', '{"mcp_servers":null}'],
+  ['權限是 bypassPermissions', '{"permissionMode":"bypassPermissions"}'],
+  ['權限不是 dontAsk', '{"permissionMode":"default"}'],
+]) {
+  test(`runClaudeSearchJson：init ${label} → ISOLATION_CHECK_FAILED、不重試、子程序結束`, async () => {
+    const s = runSearch({ FAKE_CLAUDE_SEARCH_INIT: spec, FAKE_CLAUDE_SEARCH_HANG: '1' });
+    await assert.rejects(s.p, (e) => e instanceof ClaudeError && e.code === 'ISOLATION_CHECK_FAILED' && e.retried === false);
+    assert.equal(s.launches().length, 1);
+    assert.equal(await waitGone(s.launches()[0].pid), true);
+  });
+}
+
+test('runClaudeSearchJson：沒有 init 就出現搜尋或結果 → ISOLATION_CHECK_FAILED 且子程序結束', async () => {
+  for (const uses of ['0', '1']) {
+    const s = runSearch({ FAKE_CLAUDE_SEARCH_INIT: 'none', FAKE_CLAUDE_SEARCH_USES: uses });
+    await assert.rejects(s.p, (e) => e.code === 'ISOLATION_CHECK_FAILED', uses);
+    assert.equal(s.launches().length, 1);
+    assert.equal(await waitGone(s.launches()[0].pid), true);
+  }
+});
+
+test('runClaudeSearchJson：第 2 次搜尋還可以；第 3 次就停 → CLAUDE_EXIT_ERROR、不重試、子程序結束', async () => {
+  assert.equal((await runSearch({ FAKE_CLAUDE_SEARCH_USES: '2' }).p).data.entries.length, 2);
+  const s = runSearch({ FAKE_CLAUDE_SEARCH_USES: '3', FAKE_CLAUDE_SEARCH_HANG: '1' });
+  await assert.rejects(s.p, (e) => e.code === 'CLAUDE_EXIT_ERROR' && e.retried === false);
+  assert.equal(s.launches().length, 1);
+  assert.equal(await waitGone(s.launches()[0].pid), true);
+});
+
+test('runClaudeSearchJson：不是 JSON → 重試一次（搜尋次數每次重算）；逾時 → TIMEOUT；沒登入 → CLAUDE_NOT_LOGGED_IN', async () => {
+  const s = runSearch({ FAKE_CLAUDE_SEARCH_BAD_ONCE: '1', FAKE_CLAUDE_SEARCH_USES: '2' });
+  assert.equal((await s.p).retried, true);
+  assert.equal(s.launches().length, 2);
+  await assert.rejects(runSearch({ FAKE_CLAUDE_SEARCH_HANG: '1' }, { timeoutMs: 1500 }).p, (e) => e.code === 'TIMEOUT');
+  const out = runSearch({ FAKE_CLAUDE_AUTH: 'not-logged-in' });
+  await assert.rejects(out.p, (e) => e.code === 'CLAUDE_NOT_LOGGED_IN');
+  assert.equal(await waitGone(out.launches()[0].pid), true);
+});
+
 const IMG_W = 1200;
 const IMG_H = 800;
 const IMG_BYTES = Buffer.from('89504e470d0a1a0a0000000d49484452000004b000000320', 'hex');
