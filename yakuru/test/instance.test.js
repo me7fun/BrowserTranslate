@@ -4,9 +4,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn, execFileSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 
 const { cleanupStale, createInstance, prepareInstance, hasMarker, splitArgs, ownerAlive, defaultRunDir } = require('../instance');
+const { createPidWatch } = require('../test-fixtures/process-check');
 
 let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-instance-test-')); });
@@ -367,19 +368,18 @@ test('cleanupStale（真行程）：找到帶 marker 的行程並結束；不在
   const bystander = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--', `--imt-instance=${marker}0`], { detached: true, stdio: 'ignore', windowsHide: true });
   const victim2 = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--', '-m', 'C:\\a b\\m.gguf', '--dir', 'C:\\a b\\dir\\', '', 'say "hi"', '--alias', marker], { detached: true, stdio: 'ignore', windowsHide: true, shell: false });
   victim.unref(); bystander.unref(); victim2.unref();
-  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const procs = createPidWatch();
+  for (const p of [victim, bystander, victim2]) procs.add(p.pid, Date.now());
   try {
     writeRec(dir, id, { pid: 999999, startedAt: 1 });
     const r = await cleanupStale({ runDir: dir });
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.deepEqual(r.cleaned.map((c) => [...c.killed].sort((a, b) => a - b)), [[victim.pid, victim2.pid].sort((a, b) => a - b)]);
-    assert.equal(alive(victim.pid), false);
-    assert.equal(alive(victim2.pid), false);
-    assert.equal(alive(bystander.pid), true);
+    assert.equal(await procs.isGoneNow(victim.pid), true);
+    assert.equal(await procs.isGoneNow(victim2.pid), true);
+    assert.equal(await procs.isGoneNow(bystander.pid), false);
     assert.deepEqual(fs.readdirSync(dir), []);
   } finally {
-    for (const p of [victim, bystander, victim2]) {
-      try { if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(p.pid), '/F'], { stdio: 'ignore' }); else process.kill(p.pid, 'SIGKILL'); } catch { }
-    }
+    await Promise.all([victim, bystander, victim2].map((p) => procs.killIfSame(p.pid)));
   }
 });
