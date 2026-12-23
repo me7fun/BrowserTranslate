@@ -52,3 +52,37 @@ set SET=C:\Work\SideProject\yakuru-image-samples\manga-local
   門檻是用同一批 56 頁定的。
 - 速度（`time`，10 頁各 3 次取中位數，顯示卡空閒時）：cuda 每頁 detect＋build_blocks 中位數 0.30 秒（最大 0.37）；
   cpu 4.2 秒（最大 5.1）。
+
+## erase_check.py：擦字
+
+`net` 以外的子指令（`pixel`、`page`、`count`、`speed`）與共同選項見檔頭。
+
+```
+%PY% -I -B erase_check.py net   --device cuda|cpu|both [--pages id1,id2] [--crops-ref <pixel.json>]
+%PY% -I -B erase_check.py speed --device cuda|cpu|both --net old|new
+```
+
+| 子指令 | 做什麼 | 寫到哪 |
+|---|---|---|
+| `net` | repo 內建的網路（`render/mangalocal/lama_net.py`，直接載漫畫版權重）對舊載法（`big-lama.pt` 這個 TorchScript 檔換上漫畫版權重；程式留在本工具，產品改掉後照樣能比）。同一批 crop、補邊與整頁流程，比 8 位元、浮點、整頁，並核對 crop 清單和 `out\p35-erase-fix1\pixel.json` 是同一批 | `out\p35b-erase\net-<裝置>.json` |
+| `speed --net` | 載入時間、暖機後每頁擦字時間，量舊載法或內建網路；量的時候不要同時跑別的 | `out\p35b-erase\speed-<裝置>-<old\|new>.json` |
+
+- `net` 先跑完舊的、放掉顯存再跑新的，兩個網路不會同時佔顯示卡；記憶體不夠直接失敗（結束碼 3），不退 CPU。
+  結果檔的 `summary` 記輸出實際在哪個裝置（`devicesUsed`）與 `cpu_retries`。
+- `net` 要 `big-lama.pt`（預設 `manga-local-models\p34-inpaint\lama\`）；內建網路本身不讀它。
+
+### 結果（2026-12-23，RTX 5070 Ti Laptop、torch 2.11.0+cu128）
+
+- `net`：cuda、cpu 各 105 個 crop、44 頁整頁全部相同（8 位元最大差 0、浮點最大差 0）；crop 清單和 `p35-erase-fix1` 同一批；`cpu_retries` 0。
+- 速度（10 頁；使用者自己的程式開著，處理器負載約 10–40%，新舊輪流量，單次差一兩成是雜訊）：
+
+| | 舊載法 | 內建網路 |
+|---|---|---|
+| cuda 載入（最後兩輪） | 1.4–1.5 秒 | 0.5–0.6 秒 |
+| cuda 每頁擦字中位數（最後兩輪） | 295–298 ms | 246–256 ms |
+| cpu 載入 | 0.9 秒 | 0.2 秒 |
+| cpu 每頁擦字中位數（兩輪） | 4.7、5.2 秒 | 5.2、5.2 秒 |
+| cuda 顯存峰值 allocated／reserved | 951／1456 MiB | 1104／1610 MiB |
+
+- 顯存是真的多用：單一 1136×1016 的 crop，allocated 1060 → 1236 MiB（峰值在第一層下採樣）。`net` 結果檔的 `maxReserved`
+  （約 2.0 → 2.4 GiB）差得更多，那是跑完 44 頁的最高保留量，含 PyTorch 留著備用的快取。

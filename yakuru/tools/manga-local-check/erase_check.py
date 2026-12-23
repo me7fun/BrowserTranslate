@@ -7,12 +7,18 @@
          （manga-image-translator 的 clone，只在執行時從 repo 外匯入、當黑盒）逐像素比對，8 位元輸出要完全相同。
          兩邊的浮點輸出都用 erase.to_u8（夾 0–1、×255、四捨五入）轉 8 位元。另把整頁流程（crop→補邊→模型→裁回→
          灰階→貼回）用兩邊的輸出各跑一次比整頁。印每個 crop 的最大差與是否全等，寫 out\\p35-erase\\pixel.json。
+  net    repo 內建的網路（render/mangalocal/lama_net.py）對 big-lama.pt（TorchScript）換權重的舊載法，逐像素比對：同 pixel 的
+         crop、補邊與整頁流程，兩邊都走 Inpainter.forward_u8。同一個裝置先跑完舊的、放掉顯存再跑新的（兩個網路不同時佔
+         顯示卡）。cuda 記憶體不夠直接失敗（不退 CPU）。舊載法的程式留在這裡（_OldNet），不跟著產品改。
+         比 8 位元、浮點最大差、餵進去的輸入、整頁結果，另核對 crop 清單和 --crops-ref 那份 pixel.json 是同一批。
+         寫 out\\p35b-erase\\net-<裝置>.json。
   page   指定頁：用 runs\\p32-free-best 的框當 block（每框一塊；text_bubble→bubble、text_free→free），probe＋erase，
          寫「原圖｜遮罩｜結果」並排圖（整頁）與不是單色的塊的放大並排圖到 out\\p35-erase\\pages\\。
   count  56 頁全部框跑 probe（不用模型）：solid／ink2 各幾塊；另算和 P3-4 框內字填色試驗（boxed_check.py，
          ogkalu-t04 的 text_bubble 框對上要翻的參考塊：385 塊裡 373 填色）可比的子集。寫 out\\p35-erase\\count.json。
   speed  有框外字的頁（預設 10 頁），cuda 與 cpu 各量：載入時間、暖機後每頁 erase 秒數（重複 3 次取中位數；probe 另記）、
-         cuda 顯存峰值。寫 out\\p35-erase\\speed-<裝置>.json。
+         cuda 顯存峰值。寫 out\\p35-erase\\speed-<裝置>.json。加 --net old|new 改量舊載法／內建網路，
+         寫 out\\p35b-erase\\speed-<裝置>-<old|new>.json。
 
 GPL：manga-image-translator 的程式一行都不進 repo。這裡只在執行時用 importlib 載入 clone 的
   manga_translator/inpainting/inpainting_lama_mpe.py（它相對匯入的三個名稱用自己寫的替身：空的 OfflineInpainter、
@@ -24,14 +30,17 @@ font（字級 f，ink2 用）：產品由 boxes.py 估；這裡沒有 boxes.py �
 
 用法（PY＝manga-local-venv\\Scripts\\python.exe）：
   %PY% erase_check.py pixel [--device cuda|cpu|both] [--pages id,…]
+  %PY% erase_check.py net [--device cuda|cpu|both] [--pages id,…] [--crops-ref <pixel.json>]
   %PY% erase_check.py page --pages cw-heian-p09,cw-kingyo-p26,… [--device cuda]
   %PY% erase_check.py count
-  %PY% erase_check.py speed [--device cuda|cpu|both] [--pages id,…] [--repeat 3]
+  %PY% erase_check.py speed [--device cuda|cpu|both] [--pages id,…] [--repeat 3] [--net old|new]
 共同選項：--root <樣本根>（預設 C:\\Work\\SideProject\\yakuru-image-samples\\manga-local）、--models <模型資料夾>
   （預設 樣本根旁的 manga-local-models）、--repo <clone>（預設 <模型>\\p34-inpaint\\mit\\repo）。
-結束碼：0 正常（pixel：全部全等）；1 pixel 有不相等的；2 參數或環境錯誤。
+結束碼：0 正常（pixel、net：全部全等）；1 pixel、net 有不相等的（net 另含 crop 清單對不上）；2 參數或環境錯誤；
+  3 net 在 cuda 記憶體不夠。
 """
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -51,6 +60,8 @@ from mangalocal import erase as E  # noqa: E402
 DEFAULT_ROOT = r'C:\Work\SideProject\yakuru-image-samples\manga-local'
 RUN = 'p32-free-best'
 OUT = 'p35-erase'
+OUT_NET = 'p35b-erase'      # net 與 speed --net 的結果
+CROPS_REF = os.path.join('out', 'p35-erase-fix1', 'pixel.json')     # net 核對 crop 清單用
 # 驗收頁（brief 指定看圖的 6 頁）與速度頁的預設
 PAGE_SET = ['cw-heian-p09', 'cw-kingyo-p26', 'hr-kutsujoku', 'cw-harebare-p00', 'cw-kaito-p08', 'cw-kingyo-p07']
 # 看過圖的底（pixel 表用；沒列的頁用自動粗分）
@@ -428,6 +439,165 @@ def cmd_pixel(a):
 
 
 # ---------------------------------------------------------------------------
+# net：內建網路對舊載法（TorchScript 檔換權重）
+# ---------------------------------------------------------------------------
+class _OldNet(E.Inpainter):
+    """舊載法：big-lama.pt（TorchScript）當網路，漫畫版權重的 key 加前綴載進去。寫在這裡，產品改掉後照樣能比。"""
+
+    def build(self, device):
+        import torch
+        self._torch = torch
+        net = torch.jit.load(self.lama_pt, map_location=device)
+        sd = torch.load(self.lama_ckpt, map_location='cpu', weights_only=True)['gen_state_dict']
+        net.load_state_dict({'model.generator.' + k: v for k, v in sd.items()}, strict=True)
+        net.eval()
+
+        def fwd(xt, mt):
+            with torch.jit.optimized_execution(False):
+                return net(xt, mt)
+        return fwd
+
+
+class _NewNet(E.Inpainter):
+    """內建網路（lama_net.py）直接載漫畫版權重；不讀 big-lama.pt。"""
+
+    def build(self, device):
+        import torch
+        from mangalocal import lama_net
+        self._torch = torch
+        ck = torch.load(self.lama_ckpt, map_location='cpu', weights_only=True)
+        return lama_net.build_net(ck['gen_state_dict'], device)
+
+
+NETS = {'old': _OldNet, 'new': _NewNet}
+
+
+def recording(cls):
+    """記下每個 crop 的輸入、浮點輸出、8 位元輸出；直接呼叫 forward_u8，記憶體不夠時例外往外丟（不退 CPU）。"""
+    class Rec(cls):
+        def __init__(self, *a):
+            super().__init__(*a)
+            self.recs = []
+
+        def build(self, device):
+            net = super().build(device)
+
+            def fwd(xt, mt):
+                y = net(xt, mt)
+                self.recs.append({'device': y.device.type, 'dtype': str(y.dtype), 'float': y[0].permute(1, 2, 0).cpu().numpy()})
+                return y
+            return fwd
+
+        def _infer(self, x, m):
+            y = self.forward_u8(x, m)
+            self.recs[-1].update(u8=y, x=x.copy(), m=m.copy())
+            return y
+    return Rec
+
+
+def net_pages(root, pages, pids):
+    """要給模型補的頁：(頁, 填好單色塊的圖, 遮罩)；同 pixel。"""
+    out = []
+    for pid in pids:
+        img = read_rgb(os.path.join(root, *pages[pid]['file'].split('/')))
+        H, W = img.shape[:2]
+        ps = probe_page(img, page_blocks(root, pid, W, H))
+        img = img.copy()
+        for p in ps:
+            if p['solid']:
+                x0, y0, x1, y1 = p['win']
+                img[y0:y1, x0:x1][p['mask']] = np.array(p['bg'], np.uint8)
+        M = E.page_mask(img.shape, [p for p in ps if not p['solid']])
+        if M.any():
+            out.append((pid, img, M))
+    return out
+
+
+def sha256_file(p):
+    h = hashlib.sha256()
+    with open(p, 'rb') as f:
+        for b in iter(lambda: f.read(1 << 20), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
+def cmd_net(a):
+    import torch
+    root = a.root
+    pt, ck, _ = model_paths(a)
+    pages = load_pages(root)
+    data = net_pages(root, pages, a.pages.split(',') if a.pages else free_pages(root, sorted(pages)))
+    crops = [(pid, c['crop']) for pid, _, M in data for c in E.plan_crops(M)]
+    ref_path = a.crops_ref or os.path.join(root, CROPS_REF)
+    ref = read_json(ref_path)
+    files = {'old': {'path': pt, 'sha256': sha256_file(pt)}, 'weights': {'path': ck, 'sha256': sha256_file(ck)}}
+    ok_all = True
+    for dev in devices_of(a):
+        if dev == 'cuda' and not torch.cuda.is_available():
+            raise SystemExit('torch 看不到 CUDA')
+        sides, mem = {}, {}
+        for name in ('old', 'new'):
+            if dev == 'cuda':
+                torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats()
+                mem[name] = {'allocatedBefore': torch.cuda.memory_allocated(), 'gpuFreeBefore': torch.cuda.mem_get_info()[0]}
+            inp = recording(NETS[name])(pt, ck, dev)
+            try:
+                outs = [inp.run(img, M) for _, img, M in data]
+            except Exception as e:
+                if not E._is_oom(e, torch):
+                    raise
+                print('%s 記憶體不夠（%s，跑到第 %d 個 crop）：不退 CPU，直接結束' % (dev, name, len(inp.recs)), file=sys.stderr)
+                return 3
+            sides[name] = {'recs': inp.recs, 'outs': outs, 'cpuRetries': inp.cpu_retries, 'loadMs': inp.load_ms}
+            if dev == 'cuda':
+                mem[name]['maxReserved'] = torch.cuda.max_memory_reserved()
+            inp._nets.clear()       # fwd 抓著 inp（循環參照），只 del 不會馬上放掉顯存
+            print('%-5s %s：%d 個 crop 跑完' % (dev, name, len(sides[name]['recs'])), flush=True)
+        so, sn = sides['old'], sides['new']
+        rows = []
+        for (pid, crop), o, n in zip(crops, so['recs'], sn['recs']):
+            d = np.abs(o['u8'].astype(np.int16) - n['u8'].astype(np.int16)).max(axis=2)
+            rows.append({'page': pid, 'crop': crop, 'inShape': [int(o['x'].shape[1]), int(o['x'].shape[0])],
+                         'holePx': int(o['m'].sum()), 'devices': [o['device'], n['device']], 'dtypes': [o['dtype'], n['dtype']],
+                         'inputEqual': bool(np.array_equal(o['x'], n['x']) and np.array_equal(o['m'], n['m'])),
+                         'equal': bool(np.array_equal(o['u8'], n['u8'])), 'maxDiff': int(d.max()), 'diffPx': int((d > 0).sum()),
+                         'floatEqual': bool(np.array_equal(o['float'], n['float'])),
+                         'floatMaxDiff': float(np.abs(o['float'].astype(np.float64) - n['float']).max())})
+        prow = [{'page': pid, 'equal': bool(np.array_equal(p, q)),
+                 'maxDiff': int(np.abs(p.astype(np.int16) - q.astype(np.int16)).max())}
+                for (pid, _, _), p, q in zip(data, so['outs'], sn['outs'])]
+        used = sorted({d for r in rows for d in r['devices']})
+        key = [(r['page'], r['crop'], r['inShape'], r['holePx']) for r in rows]
+        same_crops = key == [(r['page'], r['crop'], r['inShape'], r['holePx']) for r in ref['rows']
+                             if r['device'] == ref['rows'][0]['device'] and r['page'] in {p for p, _, _ in data}]
+        n = len(crops)
+        s = {'device': dev, 'devicesUsed': used, 'cpu_retries': so['cpuRetries'] + sn['cpuRetries'],
+             'crops': n, 'equal': sum(r['equal'] for r in rows), 'maxDiff': max(r['maxDiff'] for r in rows),
+             'floatEqual': sum(r['floatEqual'] for r in rows), 'floatMaxDiff': max(r['floatMaxDiff'] for r in rows),
+             'inputEqual': sum(r['inputEqual'] for r in rows), 'pages': len(prow), 'pagesEqual': sum(p['equal'] for p in prow),
+             'cropsRef': ref_path, 'cropsSameAsRef': same_crops, 'loadMs': {'old': so['loadMs'], 'new': sn['loadMs']}}
+        ok = (len(so['recs']) == len(sn['recs']) == len(rows) == n and s['equal'] == s['inputEqual'] == n
+              and s['pagesEqual'] == len(prow) and used == [dev] and s['cpu_retries'] == 0 and same_crops)
+        s['allEqual'] = bool(ok)
+        ok_all &= ok
+        write_json(os.path.join(root, 'out', OUT_NET, 'net-%s.json' % dev), {
+            'rule': '舊＝torch.jit.load(big-lama.pt) 換漫畫版權重；新＝lama_net.build_net(gen_state_dict)。兩邊都走 '
+                    'Inpainter.forward_u8（fp32、四捨五入成 8 位元），各跑一次完整的整頁流程',
+            'summary': s, 'files': files, 'torch': torch.__version__,
+            'gpu': torch.cuda.get_device_name(0) if dev == 'cuda' else None, 'mem': mem or None,
+            'flags': {'cudnnBenchmark': torch.backends.cudnn.benchmark, 'cudnnDeterministic': torch.backends.cudnn.deterministic,
+                      'cudaTf32': torch.backends.cuda.matmul.allow_tf32, 'cudnnTf32': torch.backends.cudnn.allow_tf32},
+            'rows': rows, 'pages': prow})
+        for r in rows:
+            if not (r['equal'] and r['inputEqual']):
+                print('不同 %s %s 最大差 %d、%d px、輸入%s' % (r['page'], r['crop'], r['maxDiff'], r['diffPx'],
+                                                    '相同' if r['inputEqual'] else '不同'), flush=True)
+        print('== ' + json.dumps(s, ensure_ascii=False), flush=True)
+    return 0 if ok_all else 1
+
+
+# ---------------------------------------------------------------------------
 # page：並排圖
 # ---------------------------------------------------------------------------
 def overlay(img, solid_m, ink_m, boxes=None):
@@ -580,7 +750,7 @@ def cmd_speed(a):
         if dev == 'cuda':
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats()
-        inp = E.Inpainter(pt, ck, dev)
+        inp = NETS.get(a.net, E.Inpainter)(pt, ck, dev)
         t = time.perf_counter()
         inp.load()
         if dev == 'cuda':
@@ -610,7 +780,7 @@ def cmd_speed(a):
                          'cropPx': sum(c['px'] for c in inp.last_log), 'stats': st, 'cpuRetries': inp.cpu_retries})
             print('%-5s %-18s probe %5d ms  erase %6d ms（crop %d 個）' % (dev, pid, rows[-1]['msProbe'], rows[-1]['msErase'], crops),
                   flush=True)
-        rec = {'device': dev, 'loadMs': round(load_ms), 'warmMs': round(warm_ms), 'warmPage': pid0, 'repeat': a.repeat,
+        rec = {'device': dev, 'net': a.net or 'product', 'cpuRetries': inp.cpu_retries, 'loadMs': round(load_ms), 'warmMs': round(warm_ms), 'warmPage': pid0, 'repeat': a.repeat,
                'torchThreads': torch.get_num_threads(), 'cpuCount': os.cpu_count(), 'pages': rows,
                'msEraseMedian': round(statistics.median(r['msErase'] for r in rows)),
                'msProbeMedian': round(statistics.median(r['msProbe'] for r in rows))}
@@ -618,7 +788,8 @@ def cmd_speed(a):
             rec['gpu'] = torch.cuda.get_device_name(0)
             rec['maxAllocatedMiB'] = round(torch.cuda.max_memory_allocated() / 2 ** 20, 1)
             rec['maxReservedMiB'] = round(torch.cuda.max_memory_reserved() / 2 ** 20, 1)
-        write_json(os.path.join(root, 'out', OUT, 'speed-%s.json' % dev), rec)
+        write_json(os.path.join(root, 'out', OUT_NET, 'speed-%s-%s.json' % (dev, a.net)) if a.net else
+                   os.path.join(root, 'out', OUT, 'speed-%s.json' % dev), rec)
         print('== %s：載入 %d ms、暖機 %d ms；每頁 erase 中位數 %d ms、probe %d ms%s' % (
             dev, rec['loadMs'], rec['warmMs'], rec['msEraseMedian'], rec['msProbeMedian'],
             '；顯存峰值 allocated %.0f MiB／reserved %.0f MiB' % (rec['maxAllocatedMiB'], rec['maxReservedMiB']) if dev == 'cuda' else ''),
@@ -631,19 +802,21 @@ def cmd_speed(a):
 
 def main():
     ap = argparse.ArgumentParser(description='漫畫本機擦字的開發用檢查')
-    ap.add_argument('cmd', choices=['pixel', 'page', 'count', 'speed'])
+    ap.add_argument('cmd', choices=['pixel', 'net', 'page', 'count', 'speed'])
     ap.add_argument('--root', default=DEFAULT_ROOT)
     ap.add_argument('--models', default=None)
     ap.add_argument('--repo', default=None)
     ap.add_argument('--device', default='cuda', choices=['cuda', 'cpu', 'both'])
     ap.add_argument('--pages', default=None)
     ap.add_argument('--repeat', type=int, default=3)
+    ap.add_argument('--net', default=None, choices=sorted(NETS), help='speed：改量舊載法或內建網路（預設量產品的 Inpainter）')
+    ap.add_argument('--crops-ref', default=None, help='net：核對 crop 清單的 pixel.json')
     a = ap.parse_args()
     a.root = os.path.abspath(a.root)
     if a.cmd == 'page' and a.device == 'both':
         print('page 只能選一個裝置', file=sys.stderr)
         return 2
-    return {'pixel': cmd_pixel, 'page': cmd_page, 'count': cmd_count, 'speed': cmd_speed}[a.cmd](a)
+    return {'pixel': cmd_pixel, 'net': cmd_net, 'page': cmd_page, 'count': cmd_count, 'speed': cmd_speed}[a.cmd](a)
 
 
 if __name__ == '__main__':
