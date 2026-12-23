@@ -20578,12 +20578,47 @@ function startSelection(diag, loaderHost, web) {
     return { left: finiteOr(b.left, 0), top: finiteOr(b.top, 0), right: finiteOr(b.right, 0), bottom: finiteOr(b.bottom, 0) };
   }
 
+  function inkEndRange(range) {
+    try {
+      const { startContainer, startOffset, endContainer, endOffset, commonAncestorContainer: common } = range;
+      const inked = (n, from, to) => /\S/.test(String(n.nodeValue || '').slice(from, to));
+      const fromOf = (n) => (n === startContainer ? startOffset : 0);
+      if (endContainer.nodeType === 3 && inked(endContainer, fromOf(endContainer), endOffset)) return null;
+      if (typeof range.cloneRange !== 'function' || endContainer.isConnected === false) return null;
+      let n = endContainer;
+      let down = false;
+      if (n.nodeType === 1 && endOffset > 0) { n = n.childNodes[endOffset - 1]; down = true; }
+      for (let step = 0; n && step < 512; step++) {
+        if (down) {
+          while (n.lastChild && step < 512) { n = n.lastChild; step++; }
+          if (n.nodeType === 3 && inked(n, fromOf(n))) {
+            const probe = range.cloneRange();
+            probe.setStart(n, fromOf(n));
+            probe.setEnd(n, n.nodeValue.length);
+            if (Array.prototype.some.call(probe.getClientRects(), (b) => b.width > 0)) {
+              const copy = range.cloneRange();
+              copy.setEnd(n, n.nodeValue.length);
+              return copy.collapsed ? null : copy;
+            }
+          }
+          if (n === startContainer) return null;
+        }
+        while (n && n !== common && !n.previousSibling) n = n.parentNode;
+        if (!n || n === common || n.nodeType === 11) return null;
+        n = n.previousSibling;
+        down = true;
+      }
+    } catch (_) { }
+    return null;
+  }
+
   function rectOf(range) {
+    const measured = inkEndRange(range) || range;
     let all = null;
     let last = null;
-    try { all = range.getBoundingClientRect(); } catch (_) { all = null; }
+    try { all = measured.getBoundingClientRect(); } catch (_) { all = null; }
     try {
-      const list = typeof range.getClientRects === 'function' ? range.getClientRects() : null;
+      const list = typeof measured.getClientRects === 'function' ? measured.getClientRects() : null;
       if (list && list.length) last = list[list.length - 1];
     } catch (_) { last = null; }
     return { all: boxOf(all || last), last: boxOf(last || all) };

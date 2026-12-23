@@ -51,6 +51,12 @@ function makeDom() {
       if (!p) return null;
       return p.childNodes[p.childNodes.indexOf(this) + 1] || null;
     }
+    get previousSibling() {
+      const p = this.parentNode;
+      if (!p) return null;
+      return p.childNodes[p.childNodes.indexOf(this) - 1] || null;
+    }
+    get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
     get isConnected() {
       let n = this;
       while (n) {
@@ -2817,4 +2823,151 @@ test('API 額度提示：反白的回應帶 X-Yakuru-Notice → 網頁上跳一�
   const hidden = makeEnv({ gmStore: paired() });
   hidden.dom.document.visibilityState = 'hidden';
   assert.equal('X-Yakuru-Caps' in (await sendBank(hidden)).opts.headers, false);
+});
+
+function tripleDom(env) {
+  const p1 = byId(env, 'p1');
+  const p2 = byId(env, 'p2');
+  const text = p1.childNodes[0];
+  const nextText = p2.childNodes[0];
+  text.box = { left: 640, right: 850, top: 74, bottom: 94, width: 210, height: 20 };
+  nextText.box = { left: 900, right: 1037, top: 440, bottom: 460, width: 137, height: 20 };
+  return { p1, p2, text, nextText, main: p1.parentNode };
+}
+
+function textsIn(root) {
+  if (root.nodeType === 3) return [root];
+  return root.childNodes.flatMap(textsIn);
+}
+
+function fakeRange(env, root, start, startOffset, end, endOffset, { strayWidth = 137, calls = [] } = {}) {
+  const order = [];
+  (function walk(n) { order.push(n); for (const c of n.childNodes) walk(c); }(root));
+  const after = (n) => { let x = n; while (x.childNodes.length) x = x.childNodes[x.childNodes.length - 1]; return order.indexOf(x) + 1; };
+  const point = (n, o) => {
+    if (n.nodeType === 3) return order.indexOf(n) + o / (n.nodeValue.length + 1);
+    return (o < n.childNodes.length ? order.indexOf(n.childNodes[o]) : after(n)) - 0.001;
+  };
+  const make = (sc, so, ec, eo, original) => ({
+    startContainer: sc, startOffset: so, endContainer: ec, endOffset: eo, commonAncestorContainer: root,
+    get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; },
+    cloneRange() { return make(this.startContainer, this.startOffset, this.endContainer, this.endOffset, false); },
+    setStart(n, o) {
+      assert.ok(!original, '不可改動使用者的選取');
+      this.startContainer = n; this.startOffset = o;
+      if (point(n, o) > point(this.endContainer, this.endOffset)) { this.endContainer = n; this.endOffset = o; }
+    },
+    setEnd(n, o) {
+      assert.ok(!original, '不可改動使用者的選取');
+      calls.push([n, o]);
+      this.endContainer = n; this.endOffset = o;
+      if (point(n, o) < point(this.startContainer, this.startOffset)) { this.startContainer = n; this.startOffset = o; }
+    },
+    getClientRects() {
+      const a = point(this.startContainer, this.startOffset);
+      const b = point(this.endContainer, this.endOffset);
+      const out = [];
+      for (const t of textsIn(root)) {
+        const i = order.indexOf(t);
+        if (t.box && Math.max(a, i) < Math.min(b, i + t.nodeValue.length / (t.nodeValue.length + 1))) out.push({ ...t.box });
+      }
+      if (this.endOffset === 0 && !this.collapsed) {
+        const next = textsIn(this.endContainer).find((t) => t.box);
+        if (next) out.push({ ...next.box, width: strayWidth, right: next.box.left + strayWidth });
+      }
+      return out;
+    },
+    getBoundingClientRect() {
+      const list = this.getClientRects();
+      if (!list.length) return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+      const left = Math.min(...list.map((r) => r.left));
+      const top = Math.min(...list.map((r) => r.top));
+      const right = Math.max(...list.map((r) => r.right));
+      const bottom = Math.max(...list.map((r) => r.bottom));
+      return { left, top, right, bottom, width: right - left, height: bottom - top };
+    },
+  });
+  return make(start, startOffset, end, endOffset, true);
+}
+
+function selectRange(env, el, range, text = 'bank') {
+  env.sel = { isCollapsed: false, rangeCount: 1, toString: () => text, getRangeAt: () => range };
+  fireDoc(env, 'selectionchange');
+  dispatch(env, el, 'mouseup');
+}
+
+const posOf = (el) => [el.style.props.left, el.style.props.top];
+
+function measured(range, el, env) {
+  selectRange(env, el, range);
+  const iconAt = posOf(icon(env));
+  clickIcon(env);
+  return { iconAt, panelAt: posOf(panel(env)) };
+}
+
+const AT_SELECTED = { iconAt: ['852px', '96px'], panelAt: ['640px', '100px'] };
+
+test('三連點：結尾在下一塊 offset 0 → 圖示放在選到的字尾、浮層量的範圍不含下一塊（多出的方框整塊或寬 0 都一樣）', () => {
+  for (const strayWidth of [137, 0]) {
+    const env = makeEnv({ gmStore: paired() });
+    const d = tripleDom(env);
+    const calls = [];
+    const range = fakeRange(env, d.main, d.text, 0, d.p2, 0, { strayWidth, calls });
+    assert.deepEqual(measured(range, d.p1, env), AT_SELECTED);
+    assert.ok(calls.length > 0);
+    assert.equal(range.endContainer, d.p2);
+    assert.equal(range.endOffset, 0);
+  }
+});
+
+test('結尾在元素節點上（前面夾空白節點、display:none 的字）→ 退回最後一段看得到的字', () => {
+  const env = makeEnv({ gmStore: paired() });
+  const d = tripleDom(env);
+  d.main.insertBefore(new env.dom.Text('\n  '), d.p2);
+  d.main.insertBefore(env.h('span', {}, 'hidden words'), d.p2);
+  const range = fakeRange(env, d.main, d.text, 0, d.p2, 0);
+  assert.deepEqual(measured(range, d.p1, env), AT_SELECTED);
+});
+
+test('跨多段選取、結尾在下一塊開頭 → 圖示在最後一段有字的地方、浮層量整個有字的範圍', () => {
+  const env = makeEnv({ gmStore: paired() });
+  const d = tripleDom(env);
+  d.nextText.box = { left: 100, right: 300, top: 200, bottom: 220, width: 200, height: 20 };
+  const p3 = byId(env, 'zh');
+  p3.childNodes[0].box = { left: 900, right: 1037, top: 440, bottom: 460, width: 137, height: 20 };
+  const range = fakeRange(env, d.main, d.text, 0, p3, 0);
+  assert.deepEqual(measured(range, d.p1, env), { iconAt: ['302px', '222px'], panelAt: ['100px', '226px'] });
+});
+
+test('結尾在文字中間（一般拖曳選字）：位置照舊、不建副本', () => {
+  const env = makeEnv({ gmStore: paired() });
+  const d = tripleDom(env);
+  const range = fakeRange(env, d.main, d.text, 0, d.text, 8);
+  range.cloneRange = () => assert.fail('不該建副本');
+  assert.deepEqual(measured(range, d.p1, env), AT_SELECTED);
+});
+
+test('退回原量法：cloneRange 丟例外、沒有文字節點、往回超過上限、選取開頭之後沒有字', () => {
+  const stray = { iconAt: ['1039px', '462px'], panelAt: ['640px', '466px'] };
+  const thrown = makeEnv({ gmStore: paired() });
+  const a = tripleDom(thrown);
+  const r1 = fakeRange(thrown, a.main, a.text, 0, a.p2, 0);
+  r1.cloneRange = () => { throw new Error('cloneRange'); };
+  assert.deepEqual(measured(r1, a.p1, thrown), stray);
+
+  const far = makeEnv({ gmStore: paired() });
+  const b = tripleDom(far);
+  for (let i = 0; i < 600; i++) b.main.insertBefore(new far.dom.Text(' '), b.p2);
+  assert.deepEqual(measured(fakeRange(far, b.main, b.text, 0, b.p2, 0), b.p1, far), stray);
+
+  const noText = { iconAt: ['1039px', '462px'], panelAt: ['900px', '466px'] };
+  for (const startOffset of [1, 0]) {
+    const env = makeEnv({ gmStore: paired() });
+    const c = tripleDom(env);
+    if (startOffset === 0) c.p1.appendChild(env.h('img'));
+    const range = startOffset === 0
+      ? fakeRange(env, c.main, c.p1, 1, c.p2, 0)
+      : fakeRange(env, c.main, c.text, c.text.nodeValue.length, c.p2, 0);
+    assert.deepEqual(measured(range, c.p1, env), noText);
+  }
 });
