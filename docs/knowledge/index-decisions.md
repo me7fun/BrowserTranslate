@@ -1,7 +1,7 @@
 # 决策 — 子索引
 
 - [google-translate-endpoint](/decisions/google-translate-endpoint.md) — Google 引擎以 translate-pa（公開金鑰）為主、失敗退回免費端點，設定頁不放官方金鑰欄位；主端點偶發失敗要連續兩次才冷卻，短字亂翻換端點救不回來，改用介面常見字對照表。
-- [iframe-activation-scope](/decisions/iframe-activation-scope.md) — 框架裡反白、圖片、輸入框預設不啟動是為了避開廣告框、而且有測試鎖住，常被誤當 bug；定案只放寬同網域、佔畫面一半以上的框，廣告框不變。
+- [iframe-activation-scope](/decisions/iframe-activation-scope.md) — 框架裡反白、圖片、輸入框預設不啟動是為了避開廣告框、而且有測試鎖住，常被誤當 bug；定案只放寬同網域、佔畫面一半以上的框，另外只有 YouTube 聊天室按網址放行；廣告框不變。
 - [image-render-erase-and-redraw](/decisions/image-render-erase-and-redraw.md) — 在網頁上把譯文框直接疊在圖上，真實商品圖上字被裁、56 塊蓋滿整張而驗收不過；改由本機伺服器擦掉原字、補背景、嵌入譯文，代價是沒有 Python 環境就沒有圖片翻譯。
 - [image-translation-claude-not-local-ocr](/decisions/image-translation-claude-not-local-ocr.md) — 非漫畫圖片（商業網站圖等）的翻譯只用 Claude 讀圖：本機 OCR＋Google／PLaMo 快但會把圖示當字、併掉並排按鈕、擦不乾淨描邊字，試驗不合格；附重新評估的條件
 - [input-panel-security-boundary](/decisions/input-panel-security-boundary.md) — 寫作面板用 closed Shadow DOM 並擋掉事件外傳，但比腳本更早註冊的網頁監聽仍讀得到按鍵，這個限制已接受；另外定下「網頁文字不可信、結果不自動送出、不寫快取歷史」的邊界。
