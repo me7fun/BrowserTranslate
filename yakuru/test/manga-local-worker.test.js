@@ -136,10 +136,15 @@ test('(b) render：透明 PNG 的擦字範圍與譯文變不透明，其餘 alph
   assert.equal(c.ghostOnlyGlyph, false, '不是只有原字形狀變成白色剪影');
 });
 
-test('(b) analyze：假的找字與讀字；沒對話框裡的字＝不是漫畫，有就回塊', { skip: SKIP }, async () => {
+test('(b) analyze：假的找字與讀字；有對話框、只有框外字、完全沒字都走同一條（沒有對話框不提早回）', { skip: SKIP }, async () => {
   const c = get(await cases(), 'analyze');
-  assert.deepEqual(c.notManga, [true, false, 'no-bubble']);
-  assert.deepEqual(c.manga, [true, true, 'bubble-text', 'manga-ocr', 1]);
+  assert.deepEqual(c.bubble, [true, 'bubble-text', 'manga-ocr', 1]);
+  assert.deepEqual(c.freeOnly, [true, 'no-bubble', 'manga-ocr', 1]);
+  assert.deepEqual([c.freeBlock.kind, c.freeBlock.src, c.freeBlock.skip, c.freeBlock.bubble], ['free', 'こんにちは', null, null]);
+  assert.deepEqual(c.empty, [true, 'no-bubble', 'manga-ocr', 0]);
+  assert.deepEqual(c.emptyReads, 0, '沒有塊就不叫讀字器');
+  assert.equal(c.lazyReader, 'manga-ocr', '讀字器還沒載入（退 CPU 那組）而且沒有塊：照樣回得出讀字器名');
+  assert.deepEqual(c.mangaField, [false, false, false], '回應不再有 manga 欄位');
   assert.equal(c.block.kind, 'bubble');
   assert.equal(c.block.src, 'こんにちは');
   assert.equal(c.block.skip, null);

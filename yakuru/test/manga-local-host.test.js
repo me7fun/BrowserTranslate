@@ -66,7 +66,6 @@ test('懶啟動：建立時不啟動；第一件才啟動並先 hello；之後�
   assert.equal(t.host.status().state, 'stopped');
   const a = await t.host.analyze(IMG);
   assert.equal(a.ok, true);
-  assert.equal(a.manga, true);
   assert.equal(a.blocks.length, 3);
   await t.host.analyze(IMG);
   assert.equal(t.spawns.length, 1);

@@ -1,6 +1,6 @@
 'use strict';
 // 漫畫本機路線（image-local.js，plans/yakuru-manga-local.md）：worker 輸出的驗證、快取鍵、翻譯（Google／PLaMo）、組回應，
-// 以及 image.js 的分流（mangaEngine＝local 才走、不是漫畫交回原路線、失敗不退回 Claude、快取、取消、維護鎖、關機、不需要 Claude）。
+// 以及 image.js 的分流（mangaEngine＝local 才走、走了就不管有沒有對話框都不碰 Claude、失敗也不退回、快取、取消、維護鎖、關機、不需要 Claude）。
 // worker 用注入的替身 host（同 manga-local-host.js 的介面）；行程層級另見 manga-local-host.test.js。
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -11,17 +11,16 @@ const crypto = require('node:crypto');
 
 const { translateImage } = require('../image');
 const imageLocal = require('../image-local');
-const imageManga = require('../image-manga');
 const imageRender = require('../image-render');
 const { renderError } = imageRender;
-const { createCache } = require('../cache');
+const { createCache, makeKey } = require('../cache');
 const { TaskQueue } = require('../queue');
 const { TranslationHistory } = require('../history');
 const { defaultConfig, deepMerge } = require('../config');
 const { glossaryFingerprint } = require('../plamo-translate');
 
 const {
-  LOCAL_VERSION, checkAnalyzeOutput, checkRenderOutput, localTextCacheKey, localRenderCacheKey, localRouteCacheKey,
+  LOCAL_VERSION, checkAnalyzeOutput, checkRenderOutput, localTextCacheKey, localRenderCacheKey,
   historyFor, translateBlocks, resultBlocks, parseCachedText, localContext,
 } = imageLocal;
 
@@ -66,7 +65,7 @@ function blk(id, extra = {}) {
   };
 }
 const analyzeOk = (blocks = [blk(1), blk(2), blk(3)], extra = {}) => ({
-  ok: true, rid: 1, version: LOCAL_VERSION, manga: true, why: 'bubble-text', reader: 'manga-ocr', device: 'cuda', blocks, ms: { detect: 5, ocr: 7, total: 15 }, ...extra,
+  ok: true, rid: 1, version: LOCAL_VERSION, why: 'bubble-text', reader: 'manga-ocr', device: 'cuda', blocks, ms: { detect: 5, ocr: 7, total: 15 }, ...extra,
 });
 
 // host 替身：analyze／render 的結果可換；hold 時等 open()；照 signal 中止（CANCELLED）、照 blocked 擋（COMPONENT_MAINTENANCE）
@@ -167,6 +166,24 @@ const fakeRenderer = () => {
   return { calls, r: { available: () => true, render: async (o) => { calls.push(o); return { mediaType: 'image/png', base64: SAMPLE_B64, stats: {} }; } } };
 };
 
+// 一般圖片（沒有對話框）：全是框外字
+const freeBlk = (id, extra = {}) => blk(id, { kind: 'free', bubble: null, ...extra });
+// Claude 這一側的任何東西一被呼叫就丟錯並記數（錯誤會被 runImageJob 收成結算，所以每個案例最後還要看 calls 是空的）
+function noClaude() {
+  const calls = [];
+  const trap = (name) => async () => { calls.push(name); throw new Error(`本機模式不該呼叫 ${name}`); };
+  return {
+    calls,
+    over: {
+      ensureIsolation: trap('ensureIsolation'), runClaude: trap('runClaude'),
+      manga: { detector: { available: () => true, detect: trap('detect') }, renderer: { available: () => true, render: trap('manga-render') } },
+      renderer: { available: () => { calls.push('available'); return true; }, render: trap('render') },
+    },
+  };
+}
+// 改版前寫進快取的「這張圖不是漫畫」紀錄（鍵照舊版的算法手寫；現在的程式不讀它）
+const oldRouteKey = () => makeKey({ task: 'image-route', model: 'local', promptVersion: LOCAL_VERSION, input: { imageHash: sha256(SAMPLE) } });
+
 let seq = 0;
 function makeDeps({
   settings = {}, host = fakeHost(), google = fakeGoogle(), plamo = fakePlamo(), claude = fakeClaude(), detector = fakeDetector(),
@@ -209,14 +226,15 @@ const has = async (cache, key) => Boolean(await cache.get(key));
 // 驗證
 // ---------------------------------------------------------------------------
 
-test('checkAnalyzeOutput：合法輸出照收（neighbors 去重）；manga:false 只回 why；ms 不合的欄位當 0', () => {
+test('checkAnalyzeOutput：合法輸出照收（neighbors 去重）；沒有塊也合法；why 不合當 null；ms 不合的欄位當 0', () => {
   const a = checkAnalyzeOutput(analyzeOk([blk(1, { neighbors: [2, 2] }), blk(2, { neighbors: [1] })], { ms: { detect: -1, ocr: 3 } }), WH);
-  assert.equal(a.manga, true);
+  assert.equal(a.why, 'bubble-text');
   assert.equal(a.blocks.length, 2);
   assert.deepEqual(a.blocks[0].neighbors, [2]);
   assert.deepEqual(a.ms, { detect: 0, ocr: 3, total: 0 });
   assert.equal(a.degraded, false);
-  assert.deepEqual(checkAnalyzeOutput({ ok: true, version: LOCAL_VERSION, manga: false, why: 'no-bubble' }, WH), { manga: false, why: 'no-bubble' });
+  assert.deepEqual(checkAnalyzeOutput(analyzeOk([], { why: 'no-bubble' }), WH).blocks, []);
+  assert.equal(checkAnalyzeOutput(analyzeOk([], { why: '有 空白' }), WH).why, null);
   assert.equal(checkAnalyzeOutput(analyzeOk([], { degraded: true, device: 'cpu' }), WH).degraded, true);
 });
 
@@ -224,7 +242,7 @@ test('checkAnalyzeOutput：不合 → IMAGE_RENDER_FAILED（版本、多的欄�
   const bads = [
     { ...analyzeOk(), version: 'manga-local-v0' },
     { ...analyzeOk(), extra: 1 },
-    { ...analyzeOk(), manga: 'yes' },
+    { ...analyzeOk(), manga: true },
     { ...analyzeOk(), reader: 'tesseract' },
     { ...analyzeOk(), device: 'tpu' },
     analyzeOk([blk(2)]),
@@ -272,17 +290,15 @@ test('checkRenderOutput：圖片照 checkOutputImage（寬高、格式）；draw
   }
 });
 
-test('快取鍵：文字、譯圖、路線三把互不相同；目標語言、翻譯器、讀字器、PLaMo 指紋（只有翻譯器是 PLaMo 才算）都換鍵；路線只看圖', () => {
+test('快取鍵：文字、譯圖兩把不同；目標語言、翻譯器、讀字器、PLaMo 指紋（只有翻譯器是 PLaMo 才算）都換鍵', () => {
   const a = keyArgs();
-  const set = new Set([localTextCacheKey(a), localRenderCacheKey(a), localRouteCacheKey(a)]);
-  assert.equal(set.size, 3);
+  assert.notEqual(localTextCacheKey(a), localRenderCacheKey(a));
   for (const change of [{ targetLang: 'en' }, { translator: 'plamo', plamo: 'f1' }, { reader: 'paddle' }, { imageHash: 'x'.repeat(64) }]) {
     assert.notEqual(localTextCacheKey({ ...a, ...change }), localTextCacheKey(a), JSON.stringify(change));
     assert.notEqual(localRenderCacheKey({ ...a, ...change }), localRenderCacheKey(a), JSON.stringify(change));
   }
   assert.equal(localTextCacheKey({ ...a, plamo: 'f1' }), localTextCacheKey(a), 'Google 不看 PLaMo 指紋');
   assert.notEqual(localTextCacheKey({ ...a, translator: 'plamo', plamo: 'f1' }), localTextCacheKey({ ...a, translator: 'plamo', plamo: 'f2' }));
-  assert.equal(localRouteCacheKey({ ...a, targetLang: 'en', translator: 'plamo' }), localRouteCacheKey(a));
   assert.notEqual(localRenderCacheKey(a), localRenderCacheKey({ ...a, renderVersion: 'manga-local-render-v0' }));
 });
 
@@ -438,14 +454,46 @@ test('本機路線走通：analyze → Google 翻譯 → render；回應只放�
   assert.equal(t.google.calls.length, 1);
 });
 
-test('Claude 沒裝、沒登入（自檢丟錯）也能用本機路線；不是漫畫交回原路線時才自檢', async () => {
-  const deny = async () => { throw Object.assign(new Error('x'), { code: 'CLAUDE_NOT_LOGGED_IN' }); };
-  const t = makeDeps({ ensureIsolation: deny });
-  const v = await run(req(), t.deps);
-  assert.equal(v.result.blocks.length, 3);
-  const n = makeDeps({ ensureIsolation: deny, host: fakeHost({ analyze: () => ({ ok: true, version: LOCAL_VERSION, manga: false, why: 'no-bubble' }) }) });
-  await rejectsCode(run(req(), n.deps), 'CLAUDE_NOT_LOGGED_IN');   // 不是漫畫 → 交回 Claude 路線 → 照舊被自檢擋下
-  assert.equal(n.detector.calls.length, 0);
+test('本機模式完全不碰 Claude：有對話框、只有框外字、完全沒字、元件沒裝、維護中、worker 失敗、輸出不合、翻譯失敗——runClaude、自檢、Claude 版偵測與畫圖一次都不叫', async () => {
+  const google = (code) => fakeGoogle({ error: Object.assign(new Error('x'), { code }) });
+  const free = () => analyzeOk([freeBlk(1), freeBlk(2)], { why: 'no-bubble' });
+  const none = () => analyzeOk([], { why: 'no-bubble' });
+  const cases = [
+    ['有對話框', {}, 3],
+    ['只有框外字', { host: fakeHost({ analyze: free }) }, 2],
+    ['完全沒字', { host: fakeHost({ analyze: none }) }, 0],
+    ['元件沒裝', { host: fakeHost({ available: false }) }, 'IMAGE_RENDER_UNAVAILABLE'],
+    ['維護中', { maintenance: () => true }, 'COMPONENT_MAINTENANCE'],
+    ['worker 失敗', { host: fakeHost({ analyze: () => renderError('IMAGE_RENDER_FAILED', 'crashed') }) }, 'IMAGE_RENDER_FAILED'],
+    ['worker 載不起模型', { host: fakeHost({ analyze: () => renderError('IMAGE_RENDER_UNAVAILABLE', 'load:detector') }) }, 'IMAGE_RENDER_UNAVAILABLE'],
+    ['舊協定的輸出（manga:false）', { host: fakeHost({ analyze: () => ({ ok: true, version: LOCAL_VERSION, manga: false, why: 'no-bubble' }) }) }, 'IMAGE_RENDER_FAILED'],
+    ['畫圖失敗', { host: fakeHost({ analyze: free, render: () => renderError('IMAGE_RENDER_FAILED', 'renderer') }) }, 'IMAGE_RENDER_FAILED'],
+    ['Google 限流', { host: fakeHost({ analyze: free }), google: google('GOOGLE_RATE_LIMITED') }, 'GOOGLE_RATE_LIMITED'],
+    ['PLaMo 沒裝', { settings: { image: { mangaTranslator: 'plamo' } }, plamo: fakePlamo({ errors: { QZSRC1: Object.assign(new Error('x'), { code: 'PLAMO_MISSING' }) } }) }, 'PLAMO_MISSING'],
+  ];
+  for (const oldRoute of [false, true]) {
+    for (const [name, opts, want] of cases) {
+      const label = `${name}${oldRoute ? '（有舊的「不是漫畫」紀錄）' : ''}`;
+      const t = makeDeps({ ...opts, host: opts.host || fakeHost() });
+      const c = noClaude();
+      Object.assign(t.deps, c.over);
+      if (oldRoute) await t.deps.cache.set(oldRouteKey(), { task: 'image-route', model: 'local', promptVersion: LOCAL_VERSION, data: { manga: false } });
+      const before = t.host.calls.analyze.length;
+      if (typeof want === 'number') {
+        const v = await run(req(), t.deps);
+        assert.equal(v.result.blocks.length, want, label);
+        assert.equal(Boolean(v.result.rendered), want > 0, label);
+        assert.equal(v.result.partial, undefined, label);
+        assert.equal(t.host.calls.analyze.length, before + 1, `${label}：analyze 要被呼叫`);
+      } else {
+        await rejectsCode(run(req(), t.deps), want);
+      }
+      assert.deepEqual(c.calls, [], label);
+      assert.equal(t.claude.calls.length + t.detector.calls.length, 0, label);
+      const rows = t.deps.history.list();
+      assert.deepEqual(rows.map((r) => [r.model, r.ok]), [['local', typeof want === 'number']], label);
+    }
+  }
 });
 
 test('文字快取命中 → 不 analyze、不翻譯、只畫圖；快取讀回來的 blocks 照同一套驗證', async () => {
@@ -468,20 +516,17 @@ test('文字快取命中 → 不 analyze、不翻譯、只畫圖；快取讀回�
   assert.equal(b.host.calls.analyze.length, 1);
 });
 
-test('不是漫畫 → 寫路線快取、這次交回 Claude 版漫畫路線（偵測器被叫到）；同一張圖之後不再 analyze', async () => {
-  const host = fakeHost({ analyze: () => ({ ok: true, rid: 1, version: LOCAL_VERSION, manga: false, why: 'no-bubble' }) });
-  const t = makeDeps({ host });
+test('完全沒字的圖：不翻譯、不叫 render；回 blocks=[]、rendered=null、不標 partial（腳本據此顯示「沒有需要翻譯的文字」）；記一筆成功；再來命中快取，不寫路線紀錄', async () => {
+  const t = makeDeps({ host: fakeHost({ analyze: () => analyzeOk([], { why: 'no-bubble' }) }) });
   const v = await run(req(), t.deps);
-  assert.equal(v.result.blocks[0].dst, '一', '走到一段式（偵測器說不是漫畫）');
-  assert.equal(t.detector.calls.length, 1);
-  assert.ok(t.isolation.calls >= 1, '交回 Claude 路線前照舊自檢');
-  assert.ok(await has(t.deps.cache, localRouteCacheKey(keyArgs())));
-  assert.equal(host.calls.render.length, 0);
-  // 換目標語言：路線快取只看圖 → 不再 analyze
-  await run(req({ targetLang: 'en' }), t.deps);
-  assert.equal(host.calls.analyze.length, 1);
-  assert.ok(t.logs.some((l) => /route=fallback reason=not-manga why=no-bubble/.test(l)));
-  assert.ok(t.logs.some((l) => /route=fallback reason=route-cached/.test(l)));
+  assert.deepEqual(v.result, { width: W, height: H, blocks: [], rendered: null });
+  assert.equal(t.google.calls.length + t.host.calls.render.length, 0);
+  assert.equal(await has(t.deps.cache, oldRouteKey()), false);
+  const v2 = await run(req(), t.deps);
+  assert.equal(v2.cached, true);
+  assert.deepEqual(v2.result, v.result);
+  assert.equal(t.host.calls.analyze.length, 1);
+  assert.ok(t.logs.some((l) => /漫畫本機找字 .* result=ok why=no-bubble blocks=0 /.test(l)), t.logs.join('\n'));
 });
 
 test('失敗不退回 Claude：元件沒裝 → IMAGE_RENDER_UNAVAILABLE；worker 錯誤原樣；輸出不合 → IMAGE_RENDER_FAILED；紀錄一筆失敗；不寫快取', async () => {
@@ -503,7 +548,6 @@ test('失敗不退回 Claude：元件沒裝 → IMAGE_RENDER_UNAVAILABLE；worke
     await rejectsCode(run(req(), t.deps), code);
     assert.equal(t.claude.calls.length + t.detector.calls.length, 0);
     assert.equal(t.deps.history.list().length, 1);
-    assert.equal(await has(t.deps.cache, localRouteCacheKey(keyArgs())), false);
     assert.equal(await has(t.deps.cache, localTextCacheKey(keyArgs())), false);
   }
   const r = makeDeps({ host: fakeHost({ render: () => renderError('IMAGE_RENDER_FAILED', 'renderer') }) });

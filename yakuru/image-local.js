@@ -1,15 +1,15 @@
 'use strict';
-// 漫畫本機翻譯路線（plans/yakuru-manga-local.md 第 1、3、5 節）：image.mangaEngine＝'local' 而且 image.manga 開著時，
-// image.js 的 runImageJob 在 Claude 版漫畫路線之前先走這裡。
+// 本機翻譯路線（plans/yakuru-manga-local.md 第 1、3、5 節）：image.mangaEngine＝'local' 而且 image.manga 開著時，
+// image.js 的 runImageJob 把每一張圖都交給這裡做完（有沒有對話框都一樣），不會再走 Claude 的路線。
 //
 // 流程（同內容同設定共用一份，登記在 state.claude，取消與關機照 image.js 的 abortEntry／getState 收）：
 //   ① 本機譯圖快取 → 命中直接回（不啟動 worker）
-//   ② 本機路線快取（{manga:false}）→ 這次交回原路線（Claude 版漫畫路線 → 一段式）
-//   ③ 本機文字快取（analyze 的 blocks＋譯文）→ 命中就只畫圖
-//   ④ 等 render 名額（state.render，MAX_RENDERS＝1，和既有的譯圖行程共用）→ worker analyze（manga-local-host.js）
-//      → manga:false：寫路線快取、交回原路線
-//   ⑤ 翻譯（Google：translatePlain 一批；PLaMo：逐塊、帶前文）→ 寫文字快取
-//   ⑥ 等 render 名額 → worker render（擦字貼字）→ 寫譯圖快取、記紀錄
+//   ② 本機文字快取（analyze 的 blocks＋譯文）→ 命中就只畫圖
+//   ③ 等 render 名額（state.render，MAX_RENDERS＝1，和既有的譯圖行程共用）→ worker analyze（manga-local-host.js）
+//   ④ 翻譯（Google：translatePlain 一批；PLaMo：逐塊、帶前文）→ 寫文字快取
+//   ⑤ 等 render 名額 → worker render（擦字貼字）→ 寫譯圖快取、記紀錄
+//   沒有要翻的字（找不到字、全是 skip、譯文都等於原文）：不叫 render，回 blocks:[]、rendered:null、不標 partial
+//   （腳本據此顯示「這張圖沒有需要翻譯的文字」），快取照寫。
 //   回應形狀和其他路線相同：{ width, height, blocks:[{box, dir, src, dst}]（只放真的畫上去的塊）, rendered, partial? }。
 //
 // 規則：
@@ -27,8 +27,7 @@
 //   排版放不下、畫不出（render 的 drawnIds 少了）→ 回應標 partial（missed），譯圖快取照寫（重試結果一樣，同 render-v6）。
 // - worker 回 degraded（顯存不足改用 CPU）或實際用的讀字器和要求的不同 → 這次不寫快取。
 // - 快取鍵（計畫第 5 節）：文字 {task:'image', model:'local', promptVersion:LOCAL_VERSION, input:{imageHash, targetLang, translator,
-//   reader, plamo?}}（reader＝Node 要求的那個；plamo＝翻譯器是 PLaMo 時的詞彙表＋模型指紋）；譯圖再加 renderVersion；
-//   路線 {task:'image-route', model:'local', promptVersion:LOCAL_VERSION, input:{imageHash}}，只記 {manga:false}。
+//   reader, plamo?}}（reader＝Node 要求的那個；plamo＝翻譯器是 PLaMo 時的詞彙表＋模型指紋）；譯圖再加 renderVersion。
 // - 紀錄（history）：整條管線一筆，model 'local'、route 'manga'（同 Claude 版漫畫路線的欄位）；失敗記一筆（取消、關機不記）。
 // - log 只印主機名、位元組、寬高、塊數、毫秒數、裝置、讀字器、翻譯器與結果代碼；不印圖、原文、譯文。
 
@@ -40,11 +39,10 @@ const { isFatal, publicCode, glossaryFingerprint, plamoGlossaryOf } = require('.
 
 const { renderError } = imageRender;
 
-// 改了 worker 的找字／讀字／分塊／分類規則加一（文字與路線快取都失效）；只改擦字貼字加 LOCAL_RENDER_VERSION（只重畫）
+// 改了 worker 的找字／讀字／分塊／分類規則加一（文字與譯圖快取都失效）；只改擦字貼字加 LOCAL_RENDER_VERSION（只重畫）
 const LOCAL_VERSION = 'manga-local-v2';
 const LOCAL_RENDER_VERSION = 'manga-local-render-v1';
 const LOCAL_MODEL = 'local';
-const ROUTE_TASK = 'image-route';
 const TRANSLATORS = new Set(['google', 'plamo']);
 const READERS = new Set(['manga-ocr', 'paddle']);
 const DEVICES = new Set(['cuda', 'cpu']);
@@ -59,7 +57,7 @@ const MAX_NEIGHBORS = 16;         // 同 worker
 const MAX_HISTORY = 3;            // PLaMo 前文最多幾塊
 const MAX_WHY = 40;
 const BLOCK_KEYS = new Set(['id', 'box', 'parts', 'kind', 'bubble', 'dir', 'font', 'score', 'neighbors', 'src', 'conf', 'hitLimit', 'skip']);
-const ANALYZE_KEYS = new Set(['ok', 'rid', 'version', 'manga', 'why', 'reader', 'device', 'blocks', 'ms', 'degraded']);
+const ANALYZE_KEYS = new Set(['ok', 'rid', 'version', 'why', 'reader', 'device', 'blocks', 'ms', 'degraded']);
 // render 的 stats 白名單（非負整數；log 用）：draw（排版、畫字）、erase（填色、擦字模型、退回 cv2）與 worker 自己的計時
 // draw.py 的 STAT_KEYS（plan＋paint 逐鍵相加）＋ erase 的 filled／inpainted／fallback 與 ms.fill／ms.lama ＋ worker 的計時
 const LOCAL_STAT_KEYS = [
@@ -110,19 +108,17 @@ function checkBlocks(blocks, wh) {
   });
 }
 
-// analyze 的成功輸出 → { manga:false, why } 或 { manga:true, why, reader, device, degraded, blocks, ms:{detect,ocr,total} }
+// analyze 的成功輸出 → { why, reader, device, degraded, blocks（可以是空的）, ms:{detect,ocr,total} }；why 只給 log
 function checkAnalyzeOutput(res, wh) {
   if (!isPlainObject(res) || !Object.keys(res).every((k) => ANALYZE_KEYS.has(k))) throw bad('bad-output');
   if (res.version !== LOCAL_VERSION) throw bad('worker-version');
-  if (typeof res.manga !== 'boolean') throw bad('bad-output');
   const why = typeof res.why === 'string' && /^[\w-]{1,40}$/.test(res.why) ? res.why.slice(0, MAX_WHY) : null;
-  if (!res.manga) return { manga: false, why };
   if (!READERS.has(res.reader) || !DEVICES.has(res.device)) throw bad('bad-output');
   const blocks = checkBlocks(res.blocks, wh);
   const m = isPlainObject(res.ms) ? res.ms : {};
   const ms = {};
   for (const k of ['detect', 'ocr', 'total']) ms[k] = isInt(m[k]) && m[k] >= 0 ? m[k] : 0;
-  return { manga: true, why, reader: res.reader, device: res.device, degraded: res.degraded === true, blocks, ms };
+  return { why, reader: res.reader, device: res.device, degraded: res.degraded === true, blocks, ms };
 }
 
 // render 的成功輸出 → { mediaType, base64, stats, drawnIds, degraded, device }；itemIds＝這次送去畫的 id
@@ -153,9 +149,6 @@ function localTextCacheKey(a) {
 }
 function localRenderCacheKey({ renderVersion = LOCAL_RENDER_VERSION, ...a }) {
   return makeKey({ task: 'image', model: LOCAL_MODEL, promptVersion: LOCAL_VERSION, input: { ...localInput(a), renderVersion } });
-}
-function localRouteCacheKey({ imageHash }) {
-  return makeKey({ task: ROUTE_TASK, model: LOCAL_MODEL, promptVersion: LOCAL_VERSION, input: { imageHash } });
 }
 
 // ---------------------------------------------------------------------------
@@ -291,9 +284,9 @@ function parseCachedText(data, wh) {
 // ---------------------------------------------------------------------------
 
 // image.js 給的接點（不在這裡重寫既有規則）：
-//   hooks = { readCacheData, readCachedResult, renderedFrom, readCachedRoute, registerRec, publicError, markRecorded, errorInfo }
+//   hooks = { readCacheData, readCachedResult, renderedFrom, registerRec, publicError, markRecorded, isRecorded, errorInfo }
 // runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downloadMs, hooks })：
-//   回 true＝這份工作已結算（快取命中、翻好、失敗）或已取消；false＝這次交回原路線（路線快取或 worker 說不是漫畫）。
+//   做完時這份工作一定已結算（快取命中、翻好、沒字、失敗）或已取消；沒有回傳值、沒有「交回別條路線」。
 //   錯誤在這裡記 log、紀錄並結算（不丟回 runImageJob）。
 async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downloadMs, hooks }) {
   const { state, cache, log, local, req, history } = ctx;
@@ -305,34 +298,26 @@ async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downlo
     // ① 譯圖快取（命中：不啟動 worker）
     const base = await hooks.readCachedResult(cache, renderKey, log, true);
     const hit = base ? hooks.renderedFrom(base) : null;
-    if (entry.settled) return true;
+    if (entry.settled) return;
     if (hit) {
       d.route = 'local';
       const durationMs = Date.now() - t0;
       log.info(`[yakuru] ${ts()} 圖片翻譯 ${tag()} blocks=${hit.blocks.length} cached=true durationMs=${durationMs} result=ok src=${d.src}`);
       history.add({ task: 'image', model: LOCAL_MODEL, count: hit.blocks.length, route: 'manga', durationMs, cached: true, retried: false, ok: true });
       settleEntry(state.jobs, entry, true, { result: hit, cached: true, retried: false, durationMs });
-      return true;
+      return;
     }
-    // ② 路線快取：記著「這張圖不是漫畫」→ 交回原路線
-    const routeKey = localRouteCacheKey(keyArgs);
-    const notManga = await hooks.readCachedRoute(cache, routeKey, log);
-    if (entry.settled) return true;
-    if (notManga) {
-      log.info(`[yakuru] ${ts()} 圖片翻譯路線 ${tag()} route=fallback reason=route-cached`);
-      return false;
-    }
-    // ③ 同內容同設定正在做 → 接上；否則讀文字快取，新開一份
+    // ② 同內容同設定正在做 → 接上；否則讀文字快取，新開一份
     let rec = state.claude.get(renderKey);
     if (!rec) {
       if (ctx.maintenance && ctx.maintenance()) throw codeError('COMPONENT_MAINTENANCE');
       if (!local.host || !local.host.available()) throw renderError('IMAGE_RENDER_UNAVAILABLE', 'not-installed');
       const cachedText = parseCachedText(await hooks.readCacheData(cache, localTextCacheKey(keyArgs), log), header);
-      if (entry.settled) return true;
+      if (entry.settled) return;
       rec = state.claude.get(renderKey);
       if (!rec) {
         rec = startLocal(ctx, {
-          keys: { render: renderKey, text: localTextCacheKey(keyArgs), route: routeKey }, cachedText, buffer, header, desc: { ...d }, hooks,
+          keys: { render: renderKey, text: localTextCacheKey(keyArgs) }, cachedText, buffer, header, desc: { ...d }, hooks,
         });
       }
     }
@@ -341,21 +326,13 @@ async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downlo
     entry.claudeRec = rec;
     d.route = 'local';
     const value = await rec.promise;
-    if (entry.settled) return true;
-    if (value.fallback) {
-      delete d.route;
-      entry.stage = 'start';
-      entry.claudeRec = null;
-      log.info(`[yakuru] ${ts()} 圖片翻譯路線 ${tag()} route=fallback reason=${value.fallback}${value.why ? ` why=${value.why}` : ''}`);
-      return entry.settled;
-    }
+    if (entry.settled) return;
     const tm = value.timing || {};
     const r = value.result;
     const part = r.partial || r.missed > 0 ? `partial=true${r.missed > 0 ? ` missed=${r.missed}` : ''} ` : '';
     log.info(`[yakuru] ${ts()} 圖片翻譯 ${tag()} blocks=${r.blocks.length} cached=${value.cached} durationMs=${Date.now() - t0} downloadMs=${downloadMs} `
       + `analyzeMs=${tm.analyzeMs || 0} translateMs=${tm.translateMs || 0} renderMs=${tm.renderMs || 0} ${part}result=ok src=${d.src}`);
     settleEntry(state.jobs, entry, true, value);
-    return true;
   } catch (err) {
     const pub = hooks.publicError(err, log);
     if (pub.code !== 'CANCELLED' && !entry.settled) {
@@ -367,13 +344,12 @@ async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downlo
       } catch { /* 記錄失敗也要結算 */ }
     }
     settleEntry(state.jobs, entry, false, pub);
-    return true;
   }
 }
 
 // 同內容同設定共用的一份本機工作。rec（形狀同 image.js 的 startShared，abortEntry 照樣用）：
 //   phase：'wait-render'（等名額）｜'analyzing'｜'translating'｜'rendering'；job 一直是 null（沒有 claude 排隊可取消）
-//   promise 成功值：{ fallback:'not-manga', why } 或 { result, cached（文字快取命中＝沒有 analyze、沒有翻譯）, retried:false, durationMs,
+//   promise 成功值：{ result, cached（文字快取命中＝沒有 analyze、沒有翻譯）, retried:false, durationMs,
 //   timing:{ analyzeMs, translateMs, renderMs } }；失敗丟 publicError（已記過紀錄，取消與關機不記）
 function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, hooks }) {
   const { req, cache, history, log, state, local, timeoutMs } = ctx;
@@ -419,16 +395,10 @@ function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, hooks })
         const res = await slot('analyzing', (signal) => local.host.analyze(image(), { signal, blocked }));
         timing.analyzeMs = Date.now() - t1;
         const a = checkAnalyzeOutput(res, { width, height });
-        if (!a.manga) {
-          log.info(`[yakuru] ${ts()} 漫畫本機找字 ${tag} durationMs=${timing.analyzeMs} result=not-manga${a.why ? ` why=${a.why}` : ''}`);
-          await cacheSet(cache, keys.route, { task: ROUTE_TASK, model: LOCAL_MODEL, promptVersion: LOCAL_VERSION, data: { manga: false } }, log);
-          buffer = null;
-          return { fallback: 'not-manga', why: a.why };
-        }
         ({ blocks } = a);
         device = a.device;
         const skipped = blocks.filter((b) => b.skip !== null).length;
-        log.info(`[yakuru] ${ts()} 漫畫本機找字 ${tag} durationMs=${timing.analyzeMs} result=manga blocks=${blocks.length} skipped=${skipped} `
+        log.info(`[yakuru] ${ts()} 漫畫本機找字 ${tag} durationMs=${timing.analyzeMs} result=ok${a.why ? ` why=${a.why}` : ''} blocks=${blocks.length} skipped=${skipped} `
           + `reader=${a.reader} device=${a.device}${a.degraded ? ' degraded=true' : ''} detectMs=${a.ms.detect} ocrMs=${a.ms.ocr}`);
         if (a.degraded || a.reader !== local.reader) noCache = true;
         if (rec.ctl.signal.aborted) throw stopped();
@@ -519,7 +489,6 @@ module.exports = {
   checkRenderOutput,
   localTextCacheKey,
   localRenderCacheKey,
-  localRouteCacheKey,
   historyFor,
   translateBlocks,
   resultBlocks,

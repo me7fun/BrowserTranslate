@@ -159,8 +159,8 @@ function defaultConfig() {
       thinking: false,           // 翻譯前要不要讓模型先思考：false＝子行程帶 MAX_THINKING_TOKENS=0；true＝不干預
       follow: true,              // 按 Alt+P 翻了畫面上的圖之後，換頁自動翻新的一頁（腳本讀；每一頁用掉一次圖片翻譯）
       manga: true,               // 黑白漫畫頁先在本機找對話框再請 Claude 讀字翻譯（plans/yakuru-manga-two-stage.md）；false＝全部照一段式
-      // 漫畫頁用哪一條路翻（manga 開著才有作用；plans/yakuru-manga-local.md）：'claude'＝上面的兩段式（行為不變）；
-      // 'local'＝本機元件找字讀字、擦字貼字（image-local.js），翻譯用 mangaTranslator
+      // 圖片用哪一條路翻（manga 開著才有作用；plans/yakuru-manga-local.md）：'claude'＝上面的兩段式（行為不變）；
+      // 'local'＝所有圖片（不只漫畫）都用本機元件找字讀字、擦字貼字（image-local.js），翻譯用 mangaTranslator
       mangaEngine: 'claude',     // MANGA_ENGINES 其中之一
       mangaTranslator: 'google', // MANGA_TRANSLATORS 其中之一：本機路線的翻譯（PLaMo 沒裝或不可用時回 PLaMo 的錯誤，不偷偷改用 Google）
     },

@@ -1455,10 +1455,10 @@
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
             <span><span id="img-us-gate-text"></span> <a href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.reinstall"></a></span>
           </div>
-          <!-- 找不到 Claude Code 時提示（一般圖片只能用 Claude）；漫畫頁選本機模式時多一句「漫畫頁不需要、其他圖片仍要」（img-claude-gate-local）；renderClaudeMarks() 決定顯示 -->
+          <!-- 找不到 Claude Code 時提示；選了本機模式（漫畫頁開著而且選「本機」）時所有圖片都不用 Claude，不提示；renderClaudeMarks() 決定顯示 -->
           <div class="imt-banner" id="img-claude-gate" role="status" hidden>
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
-            <span><span data-i18n="claude.needPage"></span> <span id="img-claude-gate-local" data-i18n="img.claudeMangaLocal" hidden></span> <a href="#env" data-i18n="claude.seeEnv"></a></span>
+            <span><span data-i18n="claude.needPage"></span> <a href="#env" data-i18n="claude.seeEnv"></a></span>
           </div>
           <!-- 需要的元件（Python 環境＋圖片翻譯的 Python 套件）確定沒裝：下面卡片除了總開關都變灰（不改設定值）＋這一行與「去安裝」；renderCompGates() 決定 -->
           <div class="imt-banner" id="img-comp-gate" role="status" hidden>
@@ -2328,7 +2328,7 @@
       "wrt.sitesDesc": "在這些網站按快速鍵不會叫出面板；改完重新整理該網頁後生效。",
       "wrt.sitesEmpty": "目前沒有不使用寫作輔助的網站。",
       "img.title": "圖片翻譯",
-      "img.desc": "按了「譯」的那張圖片，會由本機伺服器照網址下載，交給 Claude 辨識與翻譯；沒按的圖片不會送出。伺服器把原文擦掉、在原來的位置寫上譯文，做成一張一樣大的譯圖換上去；再按一次就換回原圖。產生譯圖需要本機 Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv，含 opencv 與 pillow），沒有的話會顯示錯誤。漫畫閱讀器這類網站，頁面只存在瀏覽器裡、伺服器下載不到：這時按「譯」或 Alt+P，是由瀏覽器把畫面上的內容交給本機伺服器（不是伺服器去下載）。",
+      "img.desc": "按了「譯」的那張圖片，會由本機伺服器照網址下載，交給 Claude 辨識與翻譯（下面「漫畫翻譯用」選「本機」時，改在這台電腦處理）；沒按的圖片不會送出。伺服器把原文擦掉、在原來的位置寫上譯文，做成一張一樣大的譯圖換上去；再按一次就換回原圖。產生譯圖需要本機 Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv，含 opencv 與 pillow），沒有的話會顯示錯誤。漫畫閱讀器這類網站，頁面只存在瀏覽器裡、伺服器下載不到：這時按「譯」或 Alt+P，是由瀏覽器把畫面上的內容交給本機伺服器（不是伺服器去下載）。",
       "img.enabledTitle": "啟用圖片翻譯",
       "img.enabledDesc": "打開時，游標移到夠大的圖片上，右上角會出現紫色的「譯」；按了才會送出那一張。關掉就不出現按鈕。",
       "img.minSizeTitle": "最小圖片尺寸（像素）",
@@ -2338,17 +2338,16 @@
       "img.followTitle": "翻頁後自動翻譯",
       "img.followDesc": "按 Alt+P 翻了畫面上的圖之後，換頁會自動翻新的一頁，再按一次 Alt+P 結束。每一頁都會用掉一次圖片翻譯。",
       "img.mangaTitle": "漫畫頁先找對話框再翻",
-      "img.mangaDesc": "開著時，黑白漫畫頁會先在這台電腦找出對話框，再請 Claude 讀字翻譯，譯文畫回對話框裡；彩色頁、橫書的漫畫和一般圖片照原本的做法。關掉就全部照原本的做法。",
+      "img.mangaDesc": "開著時，黑白漫畫頁會先在這台電腦找出對話框，再請 Claude 讀字翻譯，譯文畫回對話框裡；彩色頁、橫書的漫畫和一般圖片照原本的做法。關掉就全部照原本的做法（都用 Claude）。下面選「本機」時，所有圖片改在這台電腦處理。",
       "img.mangaEngineTitle": "漫畫翻譯用",
-      "img.mangaEngineDesc": "選「Claude」就是上面說的做法。選「本機」時，漫畫頁在這台電腦找字、讀字、擦掉原文再畫上譯文，不用登入 Claude；第一次使用（或閒置幾分鐘後）要先載入模型，會慢幾十秒，有顯示卡較快。只處理漫畫頁，其他圖片仍用 Claude。要先裝好本機元件才能選「本機」。",
+      "img.mangaEngineDesc": "選「Claude」就是上面說的做法。選「本機」時，所有圖片（不只漫畫）都在這台電腦找字、讀字、擦掉原文再畫上譯文，不用 Claude；讀字以日文為主，其他語言的圖可能讀不準或讀錯。第一次使用（或閒置幾分鐘後）要先載入模型，會慢幾十秒，有顯示卡較快。要先裝好本機元件才能選「本機」。",
       "img.mangaEngineClaude": "Claude",
       "img.mangaEngineLocal": "本機（不用登入 Claude）",
       "img.mangaEngineLocalShort": "本機",
       "img.mangaLocalGate": "要用「本機」，先到「環境」分頁安裝「漫畫本機翻譯」元件；裝好之前不能選。",
       "img.mangaLocalMissing": "本機元件（「漫畫本機翻譯」）沒裝，現在所有圖片翻譯都會失敗（不會改用 Claude）；請到「環境」分頁安裝元件，或改回 Claude。",
       "img.mangaTranslatorTitle": "本機模式的翻譯",
-      "img.mangaTranslatorDesc": "「漫畫翻譯用」選「本機」時，讀出來的台詞交給誰翻。Google 翻譯免費、要連網，台詞會送到 Google（圖片本身不送）；PLaMo 3 在這台電腦翻、不用連網，要先安裝 PLaMo 模型。",
-      "img.claudeMangaLocal": "漫畫頁用本機模式不需要 Claude；其他圖片仍要。",
+      "img.mangaTranslatorDesc": "「漫畫翻譯用」選「本機」時，從圖片讀出來的文字交給誰翻。Google 翻譯免費、要連網，文字會送到 Google（圖片本身不送）；PLaMo 3 在這台電腦翻、不用連網，要先安裝 PLaMo 模型。",
       "img.howTitle": "怎麼用",
       "img.howDesc": "游標移到圖片上 → 按右上角的「譯」→ 圖片中央顯示「翻譯中…」，等幾秒圖片就換成譯圖；按「原」換回原圖。文字多的圖片可能要 10 秒以上。同一張圖片再翻一次會直接用伺服器的快取。需要登入才看得到的圖片抓不到；有些網站不允許顯示譯圖，會提示並保留原圖。漫畫閱讀器這類把頁面畫在畫面上的網站，圖片上不會出現「譯」：按 Alt+P，畫面上看得到的頁面一起翻（游標經過這種頁面後，Tampermonkey 選單和懸浮球面板也會多一項「翻譯畫面上的圖」）；再按一次 Alt+P 換回原圖。有些網站把畫面保護起來（例如少年ジャンプ＋），按 Alt+P 時瀏覽器會問要不要分享這個分頁，按允許才讀得到；同一頁之後不用再按。這種頁面開著「翻頁後自動翻譯」時：在新版的 Edge 或 Chrome 上，按鍵、點擊或滾輪不會讓譯圖閃回原圖，換了頁約半秒內舊的譯圖會收掉，新的一頁接著自動翻譯；頁面捲到只剩一小部分看得到、或瀏覽器不支援時，按鍵、點擊或滾輪照舊會讓譯圖先藏起來，換了頁就翻新的一頁、沒換就顯示回來。關著時只要按鍵、點擊或滾輪，譯圖就會收掉，要再按一次 Alt+P。網站自己換頁（沒有按鍵、點擊或滾輪）時舊譯圖可能留著，動一下就會藏起來或收掉。翻譯用的是螢幕上顯示的大小，字太小時先把頁面放大。瀏覽器不能分享分頁、或頁面在內嵌框架裡時，會提示讀不到內容。",
 
@@ -2670,9 +2669,9 @@
       "env.gpuNone": "沒有 NVIDIA 顯示卡",
       "env.diskTitle": "磁碟剩餘空間",
       "env.diskDesc": "安裝位置（%LOCALAPPDATA%\\Yakuru\\）所在的磁碟",
-      "claude.envNotice": "這台電腦上找不到 Claude Code。沒有 Claude Code 也能用：網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」可以改用 Google 翻譯；有 NVIDIA 顯示卡的話，可以改用本機模型（在下方安裝）。圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code；裝好後請重新啟動伺服器。",
+      "claude.envNotice": "這台電腦上找不到 Claude Code。沒有 Claude Code 也能用：網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」可以改用 Google 翻譯；有 NVIDIA 顯示卡的話，可以改用本機模型（在下方安裝）。圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code（圖片翻譯選「本機」時不用）；裝好後請重新啟動伺服器。",
       "claude.envNoticeLink": "到「模型」分頁換引擎",
-      "claude.envNoticeRecheck": "這台電腦上找不到 Claude Code。沒有 Claude Code 也能用：網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」可以改用 Google 翻譯；有 NVIDIA 顯示卡的話，可以改用本機模型（在下方安裝）。圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code；裝好後按上方的「重新檢查」就好，不用重新啟動伺服器。",
+      "claude.envNoticeRecheck": "這台電腦上找不到 Claude Code。沒有 Claude Code 也能用：網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」可以改用 Google 翻譯；有 NVIDIA 顯示卡的話，可以改用本機模型（在下方安裝）。圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code（圖片翻譯選「本機」時不用）；裝好後按上方的「重新檢查」就好，不用重新啟動伺服器。",
       "claude.needPage": "這個功能需要 Claude Code，這台電腦上找不到。請安裝 Claude Code，裝好後重新啟動伺服器。",
       "claude.needLive": "翻譯模型選的是 Claude，但這台電腦上找不到 Claude Code。請安裝 Claude Code（裝好後重新啟動伺服器），或把翻譯模型改成 PLaMo 3（本機）或 Google 翻譯。",
       "claude.seeEnv": "查看「環境」",
@@ -2694,7 +2693,7 @@
       "gs.autoOff": "腳本自動更新目前關著：伺服器更新之後，請回到這裡重新安裝腳本（或等 Tampermonkey 自己定期檢查更新）。",
       "gs.autoHow": "自動更新的開關不在設定頁上，在設定檔 config.json 的 \"userscriptAutoUpdate\"（true＝開、false＝關）：先在右下角的 Yakuru 圖示選「停止」，用記事本改好存檔，再選「啟動」。設定檔在 %LOCALAPPDATA%\\Yakuru\\data\\；從原始碼執行時在 yakuru 資料夾裡。",
       "gs.s4Title": "選翻譯引擎",
-      "gs.s4Desc": "各功能預設用 Claude，透過這台電腦上的 Claude Code 執行，用的是你自己的 Claude 額度。沒有 Claude Code 也能用一部分：網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」可以在「模型」分頁換成 Google 翻譯；有 NVIDIA 顯示卡的話，可以在「環境」分頁安裝本機翻譯模型，再到「模型」分頁換引擎。圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code。",
+      "gs.s4Desc": "各功能預設用 Claude，透過這台電腦上的 Claude Code 執行，用的是你自己的 Claude 額度。沒有 Claude Code 也能用一部分：網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」可以在「模型」分頁換成 Google 翻譯；有 NVIDIA 顯示卡的話，可以在「環境」分頁安裝本機翻譯模型，再到「模型」分頁換引擎。圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code（圖片翻譯選「本機」時不用）。",
       "gs.engineChecking": "正在檢查這台電腦上的 Claude Code…",
       "gs.engineOk": "找到 Claude Code，不用另外設定就能用。想換模型或引擎，到「模型」分頁。",
       "gs.engineMissing": "這台電腦上找不到 Claude Code。可以到「模型」分頁把網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」換成 Google 翻譯，或到「環境」分頁安裝本機翻譯模型（要 NVIDIA 顯示卡）。之後裝了 Claude Code，請重新啟動伺服器。",
@@ -3338,7 +3337,7 @@
       "wrt.sitesDesc": "The shortcut won't open the panel on these sites. Reload the page after changing.",
       "wrt.sitesEmpty": "No sites turn off the writing assistant yet.",
       "img.title": "Image translation",
-      "img.desc": "When you press \"T\" on an image, the local server downloads that image from its address and gives it to Claude to read and translate; images you don't press are never sent. The server erases the original text, writes the translation in the same place, and swaps in a translated copy of the same size; press again to switch back to the original. Making the translated image needs the local Python environment (%LOCALAPPDATA%\\Yakuru\\whisper-venv, with opencv and pillow); without it you'll see an error. On comic readers, where pages exist only in the browser and the server can't download them, pressing \"T\" or Alt+P makes the browser hand what's on screen to the local server (the server doesn't download anything).",
+      "img.desc": "When you press \"T\" on an image, the local server downloads that image from its address and gives it to Claude to read and translate (or handles it on this computer when \"Translate comic pages with\" below is set to \"This computer\"); images you don't press are never sent. The server erases the original text, writes the translation in the same place, and swaps in a translated copy of the same size; press again to switch back to the original. Making the translated image needs the local Python environment (%LOCALAPPDATA%\\Yakuru\\whisper-venv, with opencv and pillow); without it you'll see an error. On comic readers, where pages exist only in the browser and the server can't download them, pressing \"T\" or Alt+P makes the browser hand what's on screen to the local server (the server doesn't download anything).",
       "img.enabledTitle": "Turn on image translation",
       "img.enabledDesc": "When on, a purple \"T\" appears in the top-right corner when the pointer is over a large enough image; only the image you press is sent. Turn it off to hide the button.",
       "img.minSizeTitle": "Minimum image size (pixels)",
@@ -3348,17 +3347,16 @@
       "img.followTitle": "Translate the next page automatically",
       "img.followDesc": "After Alt+P, each new page is translated automatically until you press Alt+P again. Every page uses one image translation.",
       "img.mangaTitle": "Find speech bubbles first on comic pages",
-      "img.mangaDesc": "When on, black-and-white comic pages are first searched on this computer for speech bubbles, then Claude reads and translates the text, and the translation is drawn back into the bubbles. Color pages, comics written horizontally, and other images are translated the usual way. When off, everything is translated the usual way.",
+      "img.mangaDesc": "When on, black-and-white comic pages are first searched on this computer for speech bubbles, then Claude reads and translates the text, and the translation is drawn back into the bubbles. Color pages, comics written horizontally, and other images are translated the usual way. When off, everything is translated the usual way (with Claude). If you choose \"This computer\" below, all images are handled on this computer instead.",
       "img.mangaEngineTitle": "Translate comic pages with",
-      "img.mangaEngineDesc": "\"Claude\" works as described above. With \"This computer\", comic pages are scanned for text, read, erased, and redrawn with the translation on this computer, with no Claude sign-in needed. The first use (or the first after a few idle minutes) loads the models first and takes tens of seconds longer; a graphics card makes it faster. Only comic pages are handled this way; other images still use Claude. \"This computer\" can be chosen only after the local component is installed.",
+      "img.mangaEngineDesc": "\"Claude\" works as described above. With \"This computer\", all images, not just comics, are scanned for text, read, erased, and redrawn with the translation on this computer, without using Claude. Reading works best with Japanese; text in other languages may be misread. The first use (or the first after a few idle minutes) loads the models first and takes tens of seconds longer; a graphics card makes it faster. \"This computer\" can be chosen only after the local component is installed.",
       "img.mangaEngineClaude": "Claude",
       "img.mangaEngineLocal": "This computer (no Claude sign-in)",
       "img.mangaEngineLocalShort": "This computer",
       "img.mangaLocalGate": "To use \"This computer\", first install the \"Local manga translation\" component on the Environment tab; it can't be chosen until then.",
       "img.mangaLocalMissing": "The local component (\"Local manga translation\") isn't installed, so every image translation will fail for now (Claude isn't used instead). Install the component on the Environment tab, or switch back to Claude.",
       "img.mangaTranslatorTitle": "Translation for local mode",
-      "img.mangaTranslatorDesc": "Who translates the text read from comic pages when \"Translate comic pages with\" is set to \"This computer\". Google Translate is free and needs an internet connection; the text goes to Google (the image itself doesn't). PLaMo 3 translates on this computer without an internet connection and needs a PLaMo model installed first.",
-      "img.claudeMangaLocal": "Comic pages are set to local mode, so they don't need Claude; other images still do.",
+      "img.mangaTranslatorDesc": "Who translates the text read from images when \"Translate comic pages with\" is set to \"This computer\". Google Translate is free and needs an internet connection; the text goes to Google (the image itself doesn't). PLaMo 3 translates on this computer without an internet connection and needs a PLaMo model installed first.",
       "img.howTitle": "How to use it",
       "img.howDesc": "Move the pointer over an image → press \"T\" in the top-right corner → \"Translating…\" appears in the middle of the image, and after a few seconds the image is replaced by the translated one; press the button again to switch back. Images with a lot of text can take over 10 seconds. Translating the same image again uses the server's cache. Images that need you to sign in can't be downloaded; some sites don't allow showing the translated image, in which case you'll see a note and the original stays. On comic readers that draw pages on the screen, there is no \"T\" on those pages: press Alt+P to translate the pages you can see at once (after the pointer passes over such a page, the Tampermonkey menu and the floating ball panel also get \"Translate images on screen\"); press Alt+P again to switch back. Some sites protect what's on screen (for example Shonen Jump+): when you press Alt+P, the browser asks whether to share this tab, and the page can be read only if you allow it; after that you won't be asked again on the same page. On these pages, with \"Translate the next page automatically\" on: in recent versions of Edge or Chrome, a key press, click, or scroll doesn't make the translated images flash back to the original, and when the page changes, the old translated images are removed within about half a second and the new page is then translated automatically; if the page is scrolled so that only a small part of it is visible, or the browser doesn't support this, a key press, click, or scroll still hides the translated images first: if the page changed, the new page is translated; if not, they come back. With it off, any key press, click, or scroll removes the translated images, so press Alt+P again. If the site turns the page by itself (without a key press, click, or scroll), the old translation may stay until you do something. Translation uses the size shown on screen, so zoom in on the page first if the text is small. If the browser can't share the tab, or the page is inside an embedded frame, you'll see a note that it can't be read.",
 
@@ -3680,9 +3678,9 @@
       "env.gpuNone": "No NVIDIA graphics card",
       "env.diskTitle": "Free disk space",
       "env.diskDesc": "On the drive that holds the install location (%LOCALAPPDATA%\\Yakuru\\)",
-      "claude.envNotice": "Claude Code wasn't found on this computer. You can still use Yakuru without it: web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate can use Google Translate, and with an NVIDIA graphics card you can use the local model (install it below). Image translation and the writing assistant's Polish and Write from notes require Claude Code; after installing it, restart the server.",
+      "claude.envNotice": "Claude Code wasn't found on this computer. You can still use Yakuru without it: web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate can use Google Translate, and with an NVIDIA graphics card you can use the local model (install it below). Image translation and the writing assistant's Polish and Write from notes require Claude Code (image translation doesn't when it's set to \"This computer\"); after installing it, restart the server.",
       "claude.envNoticeLink": "Change engines on the Models tab",
-      "claude.envNoticeRecheck": "Claude Code wasn't found on this computer. You can still use Yakuru without it: web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate can use Google Translate, and with an NVIDIA graphics card you can use the local model (install it below). Image translation and the writing assistant's Polish and Write from notes require Claude Code; after installing it, just press Recheck above. There's no need to restart the server.",
+      "claude.envNoticeRecheck": "Claude Code wasn't found on this computer. You can still use Yakuru without it: web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate can use Google Translate, and with an NVIDIA graphics card you can use the local model (install it below). Image translation and the writing assistant's Polish and Write from notes require Claude Code (image translation doesn't when it's set to \"This computer\"); after installing it, just press Recheck above. There's no need to restart the server.",
       "claude.needPage": "This feature needs Claude Code, which wasn't found on this computer. Install Claude Code, then restart the server.",
       "claude.needLive": "The translation model is set to Claude, but Claude Code wasn't found on this computer. Install Claude Code (then restart the server), or switch the translation model to PLaMo 3 (local) or Google Translate.",
       "claude.seeEnv": "See Environment",
@@ -3704,7 +3702,7 @@
       "gs.autoOff": "Automatic script updates are off: after the server is updated, come back here and reinstall the script (or wait for Tampermonkey's own periodic update check).",
       "gs.autoHow": "The switch isn't on the settings page; it's \"userscriptAutoUpdate\" in the settings file config.json (true = on, false = off). Choose \"停止\" (Stop) on the Yakuru tray icon, edit and save the file in Notepad, then choose \"啟動\" (Start). The file is in %LOCALAPPDATA%\\Yakuru\\data\\; when running from source it's in the yakuru folder.",
       "gs.s4Title": "Choose a translation engine",
-      "gs.s4Desc": "Every feature uses Claude by default, run through Claude Code on this computer with your own Claude usage. Without Claude Code you can still use part of Yakuru: web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate can switch to Google Translate on the Models tab, and with an NVIDIA graphics card you can install the local translation model on the Environment tab and pick it on the Models tab. Image translation and the writing assistant's Polish and Write from notes require Claude Code.",
+      "gs.s4Desc": "Every feature uses Claude by default, run through Claude Code on this computer with your own Claude usage. Without Claude Code you can still use part of Yakuru: web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate can switch to Google Translate on the Models tab, and with an NVIDIA graphics card you can install the local translation model on the Environment tab and pick it on the Models tab. Image translation and the writing assistant's Polish and Write from notes require Claude Code (image translation doesn't when it's set to \"This computer\").",
       "gs.engineChecking": "Checking for Claude Code on this computer…",
       "gs.engineOk": "Claude Code found; it works without further setup. To change models or engines, use the Models tab.",
       "gs.engineMissing": "Claude Code wasn't found on this computer. You can switch web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate to Google Translate on the Models tab, or install the local translation model on the Environment tab (needs an NVIDIA graphics card). If you install Claude Code later, restart the server.",
@@ -4348,7 +4346,7 @@
       "wrt.sitesDesc": "これらのサイトではショートカットキーを押してもパネルは開きません。変更後はそのページを再読み込みしてください。",
       "wrt.sitesEmpty": "文章作成アシストを使わないサイトはありません。",
       "img.title": "画像翻訳",
-      "img.desc": "「訳」を押した画像は、ローカルサーバーがそのアドレスからダウンロードし、Claude に渡して文字を読み取り翻訳します。押していない画像は送信されません。サーバーが元の文字を消して同じ位置に訳文を書き込み、同じ大きさの翻訳画像に差し替えます。もう一度押すと元の画像に戻ります。翻訳画像の作成にはこのパソコンの Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv、opencv と pillow 入り）が必要です。ない場合はエラーになります。漫画ビューアーのようにページがブラウザーの中にしかなく、サーバーがダウンロードできないサイトでは、「訳」や Alt+P を押すと、ブラウザーが画面の内容をローカルサーバーに渡します（サーバーはダウンロードしません）。",
+      "img.desc": "「訳」を押した画像は、ローカルサーバーがそのアドレスからダウンロードし、Claude に渡して文字を読み取り翻訳します（下の「漫画の翻訳に使うもの」が「このパソコン」のときは、このパソコンで処理します）。押していない画像は送信されません。サーバーが元の文字を消して同じ位置に訳文を書き込み、同じ大きさの翻訳画像に差し替えます。もう一度押すと元の画像に戻ります。翻訳画像の作成にはこのパソコンの Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv、opencv と pillow 入り）が必要です。ない場合はエラーになります。漫画ビューアーのようにページがブラウザーの中にしかなく、サーバーがダウンロードできないサイトでは、「訳」や Alt+P を押すと、ブラウザーが画面の内容をローカルサーバーに渡します（サーバーはダウンロードしません）。",
       "img.enabledTitle": "画像翻訳を有効にする",
       "img.enabledDesc": "オンのとき、十分な大きさの画像にポインターを合わせると右上に紫の「訳」が出ます。押した画像だけが送信されます。オフにするとボタンは出ません。",
       "img.minSizeTitle": "最小の画像サイズ（ピクセル）",
@@ -4358,17 +4356,16 @@
       "img.followTitle": "ページをめくったら自動で翻訳",
       "img.followDesc": "Alt+P のあと、ページをめくるたびに自動で翻訳します。もう一度 Alt+P で終了。ページごとに画像翻訳を 1 回使います。",
       "img.mangaTitle": "漫画ページは先に吹き出しを探して翻訳",
-      "img.mangaDesc": "オンのときは、白黒の漫画ページはこのパソコンで先に吹き出しを見つけてから Claude に文字を読んで翻訳させ、訳文を吹き出しの中に描き戻します。カラーのページ、横書きの漫画、ふつうの画像はこれまでどおりの方法で翻訳します。オフにするとすべてこれまでどおりの方法で翻訳します。",
+      "img.mangaDesc": "オンのときは、白黒の漫画ページはこのパソコンで先に吹き出しを見つけてから Claude に文字を読んで翻訳させ、訳文を吹き出しの中に描き戻します。カラーのページ、横書きの漫画、ふつうの画像はこれまでどおりの方法で翻訳します。オフにするとすべてこれまでどおりの方法（Claude）で翻訳します。下で「このパソコン」を選ぶと、すべての画像をこのパソコンで処理します。",
       "img.mangaEngineTitle": "漫画の翻訳に使うもの",
-      "img.mangaEngineDesc": "「Claude」は上で説明した方法です。「このパソコン」を選ぶと、漫画ページの文字を探す・読む・消す・訳文を描くまでをこのパソコンで行い、Claude へのログインは要りません。初めて使うとき（または数分使わなかったあと）はモデルの読み込みで数十秒遅くなります。グラフィックボードがあると速くなります。この方法で処理するのは漫画ページだけで、ほかの画像はこれまでどおり Claude を使います。「このパソコン」はローカル用のコンポーネントをインストールしてから選べます。",
+      "img.mangaEngineDesc": "「Claude」は上で説明した方法です。「このパソコン」を選ぶと、漫画に限らずすべての画像について、文字を探す・読む・消す・訳文を描くまでをこのパソコンで行い、Claude は使いません。文字の読み取りは日本語が中心で、ほかの言語の画像はうまく読めないことがあります。初めて使うとき（または数分使わなかったあと）はモデルの読み込みで数十秒遅くなります。グラフィックボードがあると速くなります。「このパソコン」はローカル用のコンポーネントをインストールしてから選べます。",
       "img.mangaEngineClaude": "Claude",
       "img.mangaEngineLocal": "このパソコン（Claude のログイン不要）",
       "img.mangaEngineLocalShort": "このパソコン",
       "img.mangaLocalGate": "「このパソコン」を使うには、先に「環境」タブで「漫画のローカル翻訳」コンポーネントをインストールしてください。インストールするまでは選べません。",
       "img.mangaLocalMissing": "ローカル用のコンポーネント（「漫画のローカル翻訳」）がインストールされていないため、今はすべての画像の翻訳が失敗します（Claude に切り替わることはありません）。「環境」タブでコンポーネントをインストールするか、Claude に戻してください。",
       "img.mangaTranslatorTitle": "ローカルモードの翻訳",
-      "img.mangaTranslatorDesc": "「漫画の翻訳に使うもの」が「このパソコン」のとき、読み取ったセリフを何で翻訳するか。Google 翻訳は無料でインターネット接続が必要、セリフは Google に送られます（画像そのものは送りません）。PLaMo 3 はこのパソコンで翻訳し、インターネット接続は不要ですが、先に PLaMo モデルのインストールが必要です。",
-      "img.claudeMangaLocal": "漫画ページはローカルモードなので Claude は不要です。ほかの画像には必要です。",
+      "img.mangaTranslatorDesc": "「漫画の翻訳に使うもの」が「このパソコン」のとき、画像から読み取った文字を何で翻訳するか。Google 翻訳は無料でインターネット接続が必要、文字は Google に送られます（画像そのものは送りません）。PLaMo 3 はこのパソコンで翻訳し、インターネット接続は不要ですが、先に PLaMo モデルのインストールが必要です。",
       "img.howTitle": "使い方",
       "img.howDesc": "画像にポインターを合わせる → 右上の「訳」を押す → 画像の中央に「翻訳中…」が出て、数秒で翻訳画像に差し替わります。「原」を押すと元の画像に戻ります。文字の多い画像は 10 秒以上かかることがあります。同じ画像をもう一度翻訳するとサーバーのキャッシュを使います。ログインしないと見られない画像は取得できません。翻訳画像の表示を許可しないサイトでは、お知らせを出して元の画像のままにします。画面にページを描く漫画ビューアーでは、そのページに「訳」は出ません。Alt+P を押すと、見えているページをまとめて翻訳します（ポインターがそのようなページを通ると、Tampermonkey のメニューとフローティングボールのパネルにも「画面の画像を翻訳」が加わります）。もう一度 Alt+P を押すと元に戻ります。画面を保護しているサイト（例：少年ジャンプ＋）では、Alt+P を押すとブラウザーがこのタブを共有するか確認します。許可すると読み取れます。同じページでは次から押す必要はありません。このようなページでは、「ページをめくったら自動で翻訳」がオンのとき、新しい Edge や Chrome では、キー操作・クリック・スクロールをしても翻訳画像が原画像に戻ってちらつくことはなく、ページが変わると約 0.5 秒で古い翻訳画像が消え、続けて新しいページを自動で翻訳します。ページのごく一部しか見えないところまでスクロールしたときや、ブラウザーが対応していないときは、これまでどおりキー操作・クリック・スクロールをすると翻訳画像がいったん隠れ、ページが変わっていれば新しいページを翻訳し、変わっていなければ元に戻ります。オフのときは、キー操作・クリック・スクロールをすると翻訳画像が消えるので、もう一度 Alt+P を押してください。サイトが自分でページを切り替えたとき（キー操作・クリック・スクロールなし）は古い翻訳画像が残ることがありますが、操作すると隠れるか消えます。翻訳には画面に表示されている大きさを使うので、文字が小さいときは先にページを拡大してください。ブラウザーがタブを共有できない場合や、ページが埋め込みフレームの中にある場合は、読み取れないとお知らせします。",
 
@@ -4690,9 +4687,9 @@
       "env.gpuNone": "NVIDIA のグラフィックカードがありません",
       "env.diskTitle": "ディスクの空き容量",
       "env.diskDesc": "インストール先（%LOCALAPPDATA%\\Yakuru\\）のあるドライブ",
-      "claude.envNotice": "このパソコンに Claude Code が見つかりません。Claude Code がなくても使えます：ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」は Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあればローカルモデル（下でインストール）も使えます。画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です。インストールしたらサーバーを再起動してください。",
+      "claude.envNotice": "このパソコンに Claude Code が見つかりません。Claude Code がなくても使えます：ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」は Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあればローカルモデル（下でインストール）も使えます。画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です（画像翻訳は「このパソコン」を選べば不要）。インストールしたらサーバーを再起動してください。",
       "claude.envNoticeLink": "「モデル」タブでエンジンを変更",
-      "claude.envNoticeRecheck": "このパソコンに Claude Code が見つかりません。Claude Code がなくても使えます：ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」は Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあればローカルモデル（下でインストール）も使えます。画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です。インストールしたら上の「再チェック」を押すだけで、サーバーの再起動は不要です。",
+      "claude.envNoticeRecheck": "このパソコンに Claude Code が見つかりません。Claude Code がなくても使えます：ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」は Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあればローカルモデル（下でインストール）も使えます。画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です（画像翻訳は「このパソコン」を選べば不要）。インストールしたら上の「再チェック」を押すだけで、サーバーの再起動は不要です。",
       "claude.needPage": "この機能には Claude Code が必要ですが、このパソコンに見つかりません。Claude Code をインストールして、サーバーを再起動してください。",
       "claude.needLive": "翻訳モデルが Claude になっていますが、このパソコンに Claude Code が見つかりません。Claude Code をインストールする（その後サーバーを再起動）か、翻訳モデルを PLaMo 3（ローカル）か Google 翻訳に切り替えてください。",
       "claude.seeEnv": "「環境」を見る",
@@ -4714,7 +4711,7 @@
       "gs.autoOff": "スクリプトの自動更新は現在オフです。サーバーを更新したら、ここに戻ってスクリプトを入れ直してください（または Tampermonkey 自身の定期的な更新チェックを待ちます）。",
       "gs.autoHow": "自動更新のスイッチは設定ページにはなく、設定ファイル config.json の \"userscriptAutoUpdate\" です（true＝オン、false＝オフ）。タスクトレイの Yakuru アイコンで「停止」を選び、メモ帳で書き換えて保存してから「啟動」（起動）を選びます。設定ファイルは %LOCALAPPDATA%\\Yakuru\\data\\ にあります。ソースコードから実行している場合は yakuru フォルダーの中です。",
       "gs.s4Title": "翻訳エンジンを選ぶ",
-      "gs.s4Desc": "各機能は既定で Claude を使い、このパソコンの Claude Code を通して実行します（ご自身の Claude の利用枠を使います）。Claude Code がなくても一部は使えます：ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」は「モデル」タブで Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあれば「環境」タブでローカル翻訳モデルをインストールして「モデル」タブで選べます。画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です。",
+      "gs.s4Desc": "各機能は既定で Claude を使い、このパソコンの Claude Code を通して実行します（ご自身の Claude の利用枠を使います）。Claude Code がなくても一部は使えます：ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」は「モデル」タブで Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあれば「環境」タブでローカル翻訳モデルをインストールして「モデル」タブで選べます。画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です（画像翻訳は「このパソコン」を選べば不要）。",
       "gs.engineChecking": "このパソコンの Claude Code を確認しています…",
       "gs.engineOk": "Claude Code が見つかりました。追加の設定なしで使えます。モデルやエンジンを変えるときは「モデル」タブへ。",
       "gs.engineMissing": "このパソコンに Claude Code が見つかりません。「モデル」タブでウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」を Google 翻訳に切り替えるか、「環境」タブでローカル翻訳モデルをインストールできます（NVIDIA のグラフィックカードが必要）。あとで Claude Code をインストールしたら、サーバーを再起動してください。",
@@ -8303,13 +8300,13 @@
     var missing = claudeMissing();
     $('env-claude-banner').hidden = !missing;
     $('wrt-claude-gate').hidden = !(missing && mdl(s).write !== 'google');
-    $('img-claude-gate').hidden = !missing;
-    // 漫畫頁開著而且選了本機模式：同一則提示多一句「漫畫頁不需要 Claude、其他圖片仍要」（一般圖片只能用 Claude，提示照舊顯示）
+    // 圖片翻譯走本機模式（漫畫頁開著而且選了「本機」）：所有圖片都不用 Claude（伺服器 image-local.js），圖片頁不提示、模型分頁不標
     var im = s.image && typeof s.image === 'object' ? s.image : {};
-    $('img-claude-gate-local').hidden = !(missing && im.manga === true && im.mangaEngine === 'local');
+    var imgLocal = im.manga === true && im.mangaEngine === 'local';
+    $('img-claude-gate').hidden = !(missing && !imgLocal);
     $('live-claude-gate').hidden = !(missing && lv(s).engine !== 'plamo' && lv(s).engine !== 'google');
     ['webpage', 'selection', 'input', 'write', 'subtitles', 'image', 'live'].forEach(function (task) {
-      $('m-claude-' + task).hidden = !(missing && claudeOnlyTask(task, s, meta));
+      $('m-claude-' + task).hidden = !(missing && claudeOnlyTask(task, s, meta) && !(task === 'image' && imgLocal));
     });
   }
   // 記下 /api/status 的 isolation 與 claude（伺服器分頁的定時更新、載入時與進環境頁時的讀取都經過這裡）
@@ -8519,6 +8516,7 @@
   // 沒換、而設定是用 Claude 的功能（含沒有替代引擎的寫作輔助、圖片翻譯）列為暫停；設定還沒讀到又沒有任何備援 → 通用的「暫停」一句
   var CLAUDE_FALLBACK_ORDER = ['webpage', 'selection', 'input', 'subtitles', 'live', 'write', 'image'];
   function claudeUsesTask(task, s) {
+    if (task === 'image' && s.image && s.image.manga === true && s.image.mangaEngine === 'local') return false; // 本機模式：圖片都不用 Claude
     var v = modelValue(task, s);
     return typeof v === 'string' && v !== 'plamo' && v !== 'google';
   }

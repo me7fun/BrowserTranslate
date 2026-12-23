@@ -3246,7 +3246,7 @@ const IMG_SAMPLE = { enabled: false, minSize: 240, thinking: true };
 const imgPublic = (image = IMG_SAMPLE) => config.toPublicSettings({ ...config.defaultConfig(), image });
 const IMG_UI_KEYS = ['nav.image', 'us.imgGateOld', 'us.imgGateNone', 'img.title', 'img.desc', 'img.enabledTitle', 'img.enabledDesc', 'img.minSizeTitle', 'img.minSizeDesc',
   'img.thinkingTitle', 'img.thinkingDesc', 'img.followTitle', 'img.followDesc', 'img.mangaTitle', 'img.mangaDesc', 'img.howTitle', 'img.howDesc',
-  'img.mangaEngineTitle', 'img.mangaEngineDesc', 'img.mangaEngineClaude', 'img.mangaEngineLocal', 'img.mangaEngineLocalShort', 'img.mangaLocalGate', 'img.mangaLocalMissing', 'img.mangaTranslatorTitle', 'img.mangaTranslatorDesc', 'img.claudeMangaLocal'];
+  'img.mangaEngineTitle', 'img.mangaEngineDesc', 'img.mangaEngineClaude', 'img.mangaEngineLocal', 'img.mangaEngineLocalShort', 'img.mangaLocalGate', 'img.mangaLocalMissing', 'img.mangaTranslatorTitle', 'img.mangaTranslatorDesc'];
 
 test('圖片翻譯：字典三語都有新鍵；每個 image.* 都有 field.* 與 detail.*（清單取自 config.js）；錯誤代碼 FEATURE_DISABLED／IMAGE_* 都有說明', () => {
   for (const k of IMG_UI_KEYS) for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
@@ -3468,9 +3468,9 @@ test('圖片翻譯：漫畫頁先找對話框再翻（image.manga，plans/yakuru
   const at = ['row-img-follow', 'row-img-manga', 'row-img-how'].map((id) => card.indexOf(`id="${id}"`));
   assert.ok(at[0] >= 0 && at[1] > at[0] && at[2] > at[1], JSON.stringify(at));
   const want = {
-    'zh-TW': ['漫畫頁先找對話框再翻', '開著時，黑白漫畫頁會先在這台電腦找出對話框，再請 Claude 讀字翻譯，譯文畫回對話框裡；彩色頁、橫書的漫畫和一般圖片照原本的做法。關掉就全部照原本的做法。'],
-    en: ['Find speech bubbles first on comic pages', 'When on, black-and-white comic pages are first searched on this computer for speech bubbles, then Claude reads and translates the text, and the translation is drawn back into the bubbles. Color pages, comics written horizontally, and other images are translated the usual way. When off, everything is translated the usual way.'],
-    ja: ['漫画ページは先に吹き出しを探して翻訳', 'オンのときは、白黒の漫画ページはこのパソコンで先に吹き出しを見つけてから Claude に文字を読んで翻訳させ、訳文を吹き出しの中に描き戻します。カラーのページ、横書きの漫画、ふつうの画像はこれまでどおりの方法で翻訳します。オフにするとすべてこれまでどおりの方法で翻訳します。'],
+    'zh-TW': ['漫畫頁先找對話框再翻', '開著時，黑白漫畫頁會先在這台電腦找出對話框，再請 Claude 讀字翻譯，譯文畫回對話框裡；彩色頁、橫書的漫畫和一般圖片照原本的做法。關掉就全部照原本的做法（都用 Claude）。下面選「本機」時，所有圖片改在這台電腦處理。'],
+    en: ['Find speech bubbles first on comic pages', 'When on, black-and-white comic pages are first searched on this computer for speech bubbles, then Claude reads and translates the text, and the translation is drawn back into the bubbles. Color pages, comics written horizontally, and other images are translated the usual way. When off, everything is translated the usual way (with Claude). If you choose "This computer" below, all images are handled on this computer instead.'],
+    ja: ['漫画ページは先に吹き出しを探して翻訳', 'オンのときは、白黒の漫画ページはこのパソコンで先に吹き出しを見つけてから Claude に文字を読んで翻訳させ、訳文を吹き出しの中に描き戻します。カラーのページ、横書きの漫画、ふつうの画像はこれまでどおりの方法で翻訳します。オフにするとすべてこれまでどおりの方法（Claude）で翻訳します。下で「このパソコン」を選ぶと、すべての画像をこのパソコンで処理します。'],
   };
   for (const lang of LANGS) {
     assert.deepEqual([I18N[lang]['img.mangaTitle'], I18N[lang]['img.mangaDesc']], want[lang], lang);
@@ -3518,12 +3518,12 @@ test('圖片翻譯：漫畫翻譯用／本機模式的翻譯——在漫畫頁�
   const card = HTML.slice(HTML.indexOf('id="h-img"'), HTML.indexOf('id="st-image"'));
   const at = ['row-img-manga', 'row-img-manga-engine', 'row-img-manga-translator', 'row-img-how'].map((id) => card.indexOf(`id="${id}"`));
   assert.ok(at.every((x, i) => x >= 0 && (i === 0 || x > at[i - 1])), JSON.stringify(at));
-  for (const id of ['row-img-manga-engine', 'row-img-manga-translator', 'img-manga-local-gate', 'img-manga-plamo-gate', 'img-claude-gate-local']) assert.match(markupTag(id), /\shidden[\s>]/, `${id} 預設隱藏`);
+  for (const id of ['row-img-manga-engine', 'row-img-manga-translator', 'img-manga-local-gate', 'img-manga-plamo-gate']) assert.match(markupTag(id), /\shidden[\s>]/, `${id} 預設隱藏`);
   assert.match(markupTag('row-img-manga-engine'), /^<div class="imt-row" id="row-img-manga-engine" hidden>$/);
   assert.match(markupTag('row-img-manga-translator'), /^<div class="imt-row" id="row-img-manga-translator" hidden>$/);
   assert.match(markup, /id="img-manga-local-gate" hidden><span id="img-manga-local-gate-need" data-i18n="img\.mangaLocalGate"><\/span><span id="img-manga-local-gate-missing" data-i18n="img\.mangaLocalMissing" hidden><\/span> <a href="#env" data-gate="mangaLocal" data-i18n="gate\.goInstall"><\/a>/);
   assert.match(markup, /id="img-manga-plamo-gate" hidden><span data-i18n="gate\.plamo"><\/span> <a href="#env" data-gate="plamo" data-i18n="gate\.goInstall"><\/a>/);
-  assert.match(markup, /id="img-claude-gate"[^>]*>[\s\S]{0,300}data-i18n="claude\.needPage"><\/span> <span id="img-claude-gate-local" data-i18n="img\.claudeMangaLocal" hidden><\/span>/, '找不到 Claude 的提示照舊、多一句');
+  assert.doesNotMatch(HTML, /img-claude-gate-local|img\.claudeMangaLocal/, '「其他圖片仍要 Claude」已不成立，拿掉');
   for (const id of ['lbl-img-manga-engine', 'slot-img-manga-engine', 'lbl-img-manga-translator', 'slot-img-manga-translator']) markupTag(id);
   assert.match(mainCode, /labelId: 'lbl-img-manga-engine',\n    onChange: function \(v\) \{ save\('image', \{ image: \{ mangaEngine: v \} \}\); \}/);
   assert.match(mainCode, /labelId: 'lbl-img-manga-translator',\n    onChange: function \(v\) \{ save\('image', \{ image: \{ mangaTranslator: v \} \}\); \}/);
@@ -3534,22 +3534,22 @@ test('圖片翻譯：漫畫翻譯用／本機模式的翻譯——在漫畫頁�
   assert.doesNotMatch(extractFn('renderImageManga'), /save\(|api\(|state\.settings\s*=/, '只改畫面、不送設定');
   const want = {
     'zh-TW': {
-      engine: [/不用登入 Claude/, /第一次使用（或閒置幾分鐘後）要先載入模型，會慢幾十秒/, /有顯示卡較快/, /只處理漫畫頁，其他圖片仍用 Claude/],
+      engine: [/所有圖片（不只漫畫）都在這台電腦/, /不用 Claude；/, /讀字以日文為主，其他語言的圖可能讀不準或讀錯/, /第一次使用（或閒置幾分鐘後）要先載入模型，會慢幾十秒/, /有顯示卡較快/],
       gate: [/「環境」分頁/, /「漫畫本機翻譯」元件/, /裝好之前不能選/],
-      tr: [/Google 翻譯免費、要連網/, /台詞會送到 Google/, /PLaMo 3 在這台電腦翻/, /要先安裝 PLaMo 模型/],
-      claude: /漫畫頁用本機模式不需要 Claude；其他圖片仍要/,
+      tr: [/Google 翻譯免費、要連網/, /文字會送到 Google/, /PLaMo 3 在這台電腦翻/, /要先安裝 PLaMo 模型/],
+      page: /關掉就全部照原本的做法（都用 Claude）。下面選「本機」時，所有圖片改在這台電腦處理/,
     },
     en: {
-      engine: [/no Claude sign-in needed/, /loads the models first and takes tens of seconds longer/, /a graphics card makes it faster/, /Only comic pages are handled this way; other images still use Claude/],
+      engine: [/all images, not just comics/, /without using Claude/, /works best with Japanese; text in other languages may be misread/, /loads the models first and takes tens of seconds longer/, /a graphics card makes it faster/],
       gate: [/Environment tab/, /"Local manga translation" component/, /can't be chosen until then/],
       tr: [/Google Translate is free and needs an internet connection/, /the text goes to Google/, /PLaMo 3 translates on this computer/, /needs a PLaMo model installed first/],
-      claude: /don't need Claude; other images still do/,
+      page: /When off, everything is translated the usual way \(with Claude\)\. If you choose "This computer" below, all images are handled on this computer/,
     },
     ja: {
-      engine: [/Claude へのログインは要りません/, /モデルの読み込みで数十秒遅くなります/, /グラフィックボードがあると速くなります/, /ほかの画像はこれまでどおり Claude を使います/],
+      engine: [/漫画に限らずすべての画像/, /Claude は使いません/, /日本語が中心で、ほかの言語の画像はうまく読めない/, /モデルの読み込みで数十秒遅くなります/, /グラフィックボードがあると速くなります/],
       gate: [/「環境」タブ/, /「漫画のローカル翻訳」コンポーネント/, /インストールするまでは選べません/],
-      tr: [/Google 翻訳は無料でインターネット接続が必要/, /セリフは Google に送られます/, /PLaMo 3 はこのパソコンで翻訳/, /PLaMo モデルのインストールが必要/],
-      claude: /Claude は不要です。ほかの画像には必要です/,
+      tr: [/Google 翻訳は無料でインターネット接続が必要/, /文字は Google に送られます/, /PLaMo 3 はこのパソコンで翻訳/, /PLaMo モデルのインストールが必要/],
+      page: /これまでどおりの方法（Claude）で翻訳します。下で「このパソコン」を選ぶと、すべての画像をこのパソコンで処理します/,
     },
   };
   for (const lang of LANGS) {
@@ -3557,7 +3557,8 @@ test('圖片翻譯：漫畫翻譯用／本機模式的翻譯——在漫畫頁�
     for (const re of want[lang].engine) assert.match(d['img.mangaEngineDesc'], re, `${lang} img.mangaEngineDesc`);
     for (const re of want[lang].gate) assert.match(d['img.mangaLocalGate'], re, `${lang} img.mangaLocalGate`);
     for (const re of want[lang].tr) assert.match(d['img.mangaTranslatorDesc'], re, `${lang} img.mangaTranslatorDesc`);
-    assert.match(d['img.claudeMangaLocal'], want[lang].claude, `${lang} img.claudeMangaLocal`);
+    assert.match(d['img.mangaDesc'], want[lang].page, `${lang} img.mangaDesc`);
+    assert.doesNotMatch(d['img.mangaEngineDesc'], /其他圖片仍|other images still|ほかの画像はこれまで/, `${lang} 舊說法（其他圖片仍用 Claude）拿掉`);
     assert.equal(d['img.mangaEngineClaude'], 'Claude');
     assert.ok(d['img.mangaEngineLocal'].includes(d['img.mangaLocalGate'].match(/[「"]([^」"]+)[」"]/)[1]), `${lang} 提示裡的選項名和下拉一致`);
     assert.ok(d['img.mangaEngineLocal'].startsWith(d['img.mangaEngineLocalShort']), `${lang} 按鈕上的短名是整句的開頭`);
@@ -3686,18 +3687,22 @@ test('翻譯紀錄表：模型欄 local（漫畫本機路線）顯示三語的�
   for (const lang of LANGS) assert.ok(I18N[lang]['img.mangaEngineLocalShort'] && I18N[lang]['img.mangaEngineLocalShort'] !== 'local', lang);
 });
 
-test('圖片翻譯：找不到 Claude 時，漫畫頁開著而且選本機，圖片頁的提示照舊顯示、多一句「漫畫頁不需要 Claude，其他圖片仍要」', () => {
+test('圖片翻譯：找不到 Claude 時，漫畫頁開著而且選本機 → 圖片頁不提示要 Claude、模型分頁不標「需要 Claude Code」、環境頁不列為暫停；選 Claude 或漫畫頁關著照舊', () => {
   function marks(image, iso = { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' }) {
     const nodes = {};
     const $ = (id) => (nodes[id] = nodes[id] || { hidden: true });
     const settings = { ...config.toPublicSettings(config.defaultConfig()), image };
     run({ fns: ['liveAvailable', 'lv', 'mdl', 'plamoTaskList', 'plamoSelectable', 'claudeMissing', 'claudeOnlyTask', 'renderClaudeMarks'], env: { state: { settings, meta: {}, iso, comp: null }, $ } }, 'renderClaudeMarks()');
-    return [nodes['img-claude-gate'].hidden, nodes['img-claude-gate-local'].hidden];
+    return [nodes['img-claude-gate'].hidden, nodes['m-claude-image'].hidden];
   }
-  assert.deepEqual(marks({ ...IMG_MANGA_ON, mangaEngine: 'local' }), [false, false]);
-  assert.deepEqual(marks(IMG_MANGA_ON), [false, true], '選 Claude');
-  assert.deepEqual(marks({ ...IMG_MANGA_ON, manga: false, mangaEngine: 'local' }), [false, true], '漫畫頁關著');
-  assert.deepEqual(marks({ enabled: true, minSize: 100 }), [false, true], '舊伺服器');
+  assert.deepEqual(marks({ ...IMG_MANGA_ON, mangaEngine: 'local' }), [true, true], '本機模式：所有圖片都不用 Claude');
+  assert.deepEqual(marks(IMG_MANGA_ON), [false, false], '選 Claude');
+  assert.deepEqual(marks({ ...IMG_MANGA_ON, manga: false, mangaEngine: 'local' }), [false, false], '漫畫頁關著：照舊用 Claude');
+  assert.deepEqual(marks({ enabled: true, minSize: 100 }), [false, false], '舊伺服器');
+  const paused = (image) => fallbackText(clState('missing'), { ...config.toPublicSettings(config.defaultConfig()), image });
+  assert.doesNotMatch(paused({ ...IMG_MANGA_ON, mangaEngine: 'local' }), /圖片翻譯/);
+  assert.match(paused(IMG_MANGA_ON), /圖片翻譯/);
+  assert.match(paused({ ...IMG_MANGA_ON, manga: false, mangaEngine: 'local' }), /圖片翻譯/);
   assert.deepEqual(marks({ ...IMG_MANGA_ON, mangaEngine: 'local' }, null), [true, true], 'Claude 找得到：都不顯示');
 });
 

@@ -18,10 +18,10 @@
 #       裝置：--device auto → 有 CUDA 且空的顯存 ≥ MIN_FREE_CUDA 用 cuda，否則 cpu。
 #       讀字器：--reader paddle 而且給了 --vl-dir、是 cuda、空的顯存 ≥ MIN_FREE_VL → 試 PaddleOCR-VL，載不起來退 manga-ocr；回實際用的。
 #   - {cmd:'analyze', imageBase64, mediaType, width, height}
-#       → {ok, version, manga:false, why} 或
-#         {ok, version, manga:true, why, reader, device, blocks:[{id, box, parts, kind, bubble, dir, font, score, neighbors,
+#       → {ok, version, why, reader, device, blocks:[{id, box, parts, kind, bubble, dir, font, score, neighbors,
 #          src, conf, hitLimit, skip}], ms:{detect, ocr, total}[, degraded:true]}
-#       manga＝整頁有任何 text_bubble 字框或 bubble 框（否則不讀字直接回）。src 超過 MAX_SRC_CHARS 截斷並標 skip:'runaway'。
+#       每張圖都照樣分塊、讀字、分類（不分是不是漫畫）；圖上找不到字＝blocks 是空的、照樣 ok。
+#       why＝找字看到什麼（'bubble-text'｜'bubble'｜'no-bubble'），只給 Node 記 log。src 超過 MAX_SRC_CHARS 截斷並標 skip:'runaway'。
 #   - {cmd:'render', imageBase64, mediaType, width, height, targetLang, blocks, items:[{id, dst}]}
 #       blocks＝Node 驗證過的 analyze 結果（這裡再做一次形狀檢查：框在圖內、id 唯一）；worker 不存狀態、不重找字、不重讀字。
 #       → {ok, mediaType, base64, width, height, stats, drawnIds:[id…][, device:'cpu', degraded:true]}
@@ -484,12 +484,11 @@ def num(v, lo, hi, default):
 # analyze／render
 # ---------------------------------------------------------------------------
 
-def is_manga(det):
+def why_of(det):
+    """回應的 why：找字看到對話框沒有。只給 log，不影響流程。"""
     if any(isinstance(d, dict) and d.get('cls') == 'text_bubble' for d in (det.get('page') or [])):
-        return True, 'bubble-text'
-    if det.get('bubbles'):
-        return True, 'bubble'
-    return False, 'no-bubble'
+        return 'bubble-text'
+    return 'bubble' if det.get('bubbles') else 'no-bubble'
 
 
 def crop(rgb, box):
@@ -503,9 +502,6 @@ def analyze(models, req):
     _fmt, _rgb, _alpha, work, W, H = decode_image(req)
     t1 = time.perf_counter()
     det = models.detector.detect(work)
-    manga, why = is_manga(det)
-    if not manga:
-        return {'ok': True, 'version': VERSION, 'manga': False, 'why': why}
     blocks = mod('boxes').build_blocks(work, det)
     if len(blocks) > MAX_BLOCKS:
         blocks = blocks[:MAX_BLOCKS]
@@ -547,7 +543,8 @@ def analyze(models, req):
             'conf': round(b['conf'], 4), 'hitLimit': b['hitLimit'], 'skip': b.get('skip'),
         })
     return {
-        'ok': True, 'version': VERSION, 'manga': True, 'why': why, 'reader': models.reader_name, 'device': models.device,
+        # 沒有塊時不碰讀字器：退 CPU 那組的讀字器可能還沒載入、reader_name 是 None，改回它會用的那個（Node 只收已知的名字）
+        'ok': True, 'version': VERSION, 'why': why_of(det), 'reader': models.reader_name or models.want_reader, 'device': models.device,
         'blocks': out, 'ms': {'detect': t_det, 'ocr': t_ocr, 'total': ms_since(t0)},
     }
 

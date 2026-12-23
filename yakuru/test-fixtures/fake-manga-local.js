@@ -4,9 +4,8 @@
 //
 // FAKE_ML_MODE（逗號分隔，可多個）：
 //   （空）：hello → {ok, version, device:FAKE_ML_DEVICE（預設 cuda）, readers, reader}；
-//          analyze → manga:true、FAKE_ML_BLOCKS 塊（預設 3；src＝「原文<id>」，FAKE_ML_SKIP＝要標 skip:'sfx' 的 id，逗號分隔）；
+//          analyze → FAKE_ML_BLOCKS 塊（預設 3；0＝圖上沒字；src＝「原文<id>」，FAKE_ML_SKIP＝要標 skip:'sfx' 的 id，逗號分隔）；
 //          render → 原圖照樣回、drawnIds＝items 的 id 去掉 FAKE_ML_MISSED（逗號分隔）、stats＝{items, drawn, missed, filled}
-//   not-manga：analyze 回 manga:false why:'no-bubble'
 //   hello-fail：hello 回 {ok:false, code:'RENDER_UNAVAILABLE', reason:'load:detector'}
 //   hello-hang：hello 不回
 //   analyze-error:<CODE>／render-error:<CODE>：回 {ok:false, code:CODE, reason:'fake'}
@@ -79,11 +78,10 @@ function handle(req) {
       const err = modeArg('analyze-error:');
       if (err) { out({ rid, ok: false, code: err, reason: 'fake' }); return; }
       const version = has('bad-version') ? 'manga-local-v0' : 'manga-local-v2';
-      if (has('not-manga')) { out({ rid, ok: true, version, manga: false, why: 'no-bubble' }); return; }
       const blocks = blocksFor(Number(process.env.FAKE_ML_BLOCKS || 3), req.width, req.height);
       if (has('bad-analyze') && blocks.length) blocks[0].box = [0, 0, req.width + 5, 10];
       out({
-        rid, ok: true, version, manga: true, why: 'bubble-text', reader: process.env.FAKE_ML_READER || wantReader,
+        rid, ok: true, version, why: blocks.length ? 'bubble-text' : 'no-bubble', reader: process.env.FAKE_ML_READER || wantReader,
         device: has('degraded') ? 'cpu' : (process.env.FAKE_ML_DEVICE || 'cuda'), blocks, ms: { detect: 5, ocr: 7, total: 15 },
         ...(has('degraded') ? { degraded: true } : {}),
       });

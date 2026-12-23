@@ -308,22 +308,39 @@ class FakeDet:
 
 
 class FakeReader:
+    calls = 0
+
     def read_batch(self, crops):
+        self.calls += 1
         return [{'text': 'こんにちは', 'raw': 'こんにちは', 'conf': 0.8, 'hitLimit': False} for _ in crops]
 
 
 def case_analyze():
     img, blocks = two_bubbles()
-    m = FakeModels()
-    m.detector = FakeDet({'page': [], 'tiles': [], 'bubbles': [], 'ms': {}})
-    m.reader = FakeReader()
-    r0 = W.analyze(m, {'imageBase64': png_b64(img), 'mediaType': 'image/png', 'width': 640, 'height': 480})
-    m.detector = FakeDet({'page': [{'box': [425.0, 145.0, 495.0, 335.0], 'cls': 'text_bubble', 'score': 0.9}],
-                          'tiles': [], 'bubbles': [{'box': [340.0, 50.0, 580.0, 430.0], 'score': 0.9}], 'ms': {}})
-    r1 = W.analyze(m, {'imageBase64': png_b64(img), 'mediaType': 'image/png', 'width': 640, 'height': 480})
-    return {'notManga': [r0['ok'], r0['manga'], r0['why']],
-            'manga': [r1['ok'], r1['manga'], r1['why'], r1['reader'], len(r1['blocks'])],
-            'block': {k: r1['blocks'][0][k] for k in ('id', 'kind', 'dir', 'src', 'skip', 'bubble')} if r1['blocks'] else None}
+    r = {'imageBase64': png_b64(img), 'mediaType': 'image/png', 'width': 640, 'height': 480}
+    word = [425.0, 145.0, 495.0, 335.0]
+
+    def go(page, bubbles, reader=None, **attrs):
+        m = FakeModels()
+        m.detector = FakeDet({'page': page, 'tiles': [], 'bubbles': bubbles, 'ms': {}})
+        m.reader = reader or FakeReader()
+        for k, v in attrs.items():
+            setattr(m, k, v)
+        return W.analyze(m, dict(r))
+
+    def head(x):
+        return [x['ok'], x['why'], x['reader'], len(x['blocks'])]
+
+    def pick(x):
+        return {k: x['blocks'][0][k] for k in ('id', 'kind', 'dir', 'src', 'skip', 'bubble')} if x['blocks'] else None
+    bub = go([{'box': word, 'cls': 'text_bubble', 'score': 0.9}], [{'box': [340.0, 50.0, 580.0, 430.0], 'score': 0.9}])
+    free = go([{'box': word, 'cls': 'text_free', 'score': 0.9}], [])
+    rd = FakeReader()
+    empty = go([], [], reader=rd)
+    lazy = go([], [], reader_name=None, want_reader='manga-ocr')
+    return {'bubble': head(bub), 'block': pick(bub), 'freeOnly': head(free), 'freeBlock': pick(free),
+            'empty': head(empty), 'emptyReads': rd.calls, 'lazyReader': lazy['reader'],
+            'mangaField': ['manga' in x for x in (bub, free, empty)]}
 
 
 # ---------------------------------------------------------------------------

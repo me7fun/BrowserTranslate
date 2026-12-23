@@ -9,6 +9,7 @@ const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
 
+const { ClaudeError } = require('../claude');
 const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
 const H = require('../test-fixtures/components-harness');
@@ -300,17 +301,17 @@ const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e)
 const readJsonl = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
 // 漫畫本機路線開著的伺服器：worker＝假 worker（resolve 固定「元件齊」）、圖片下載與 Google 用替身
-async function startLocalServer(t, { mode = '', hangMs } = {}) {
+async function startLocalServer(t, { mode = '', hangMs, childEnv = {}, extra = {} } = {}) {
   const mlLog = path.join(require('node:os').tmpdir(), `yakuru-ml-route-${crypto.randomBytes(6).toString('hex')}.jsonl`);
   t.after(() => fs.rmSync(mlLog, { force: true }));
   const s = await startServer(t, {
     settings: { image: { enabled: true, manga: true, mangaEngine: 'local', mangaTranslator: 'google' } },
-    childEnv: { FAKE_ML_LOG: mlLog, FAKE_ML_MODE: mode, ...(hangMs ? { FAKE_ML_HANG_MS: String(hangMs) } : {}) },
+    childEnv: { FAKE_ML_LOG: mlLog, FAKE_ML_MODE: mode, ...(hangMs ? { FAKE_ML_HANG_MS: String(hangMs) } : {}), ...childEnv },
     mangaLocal: {
       resolve: () => ({ complete: true, vlComplete: false, python: process.execPath, detectorDir: 'D', ocrDir: 'O', lamaPt: 'P', lamaCkpt: 'C', vlDir: null }),
       workerCommand: (setup, { reader }) => ({ command: process.execPath, args: [FAKE_ML, '--reader', reader] }),
     },
-    extra: { fetchImage: fakeImage, googleFetch, warmPool: { disabled: true } },
+    extra: { fetchImage: fakeImage, googleFetch, warmPool: { disabled: true }, ...extra },
   });
   s.mlReqs = () => readJsonl(mlLog);
   s.mlPids = () => [...new Set(s.mlReqs().map((r) => r.pid))];
@@ -361,6 +362,18 @@ test('漫畫本機 HTTP 交件：mangaEngine=local → 假 worker analyze → Go
   // 紀錄：本機路線一筆、model local
   const h = await s.req({ path: '/api/status', headers: s.auth() });
   assert.ok(JSON.stringify(h.json).includes('"model":"local"'), '翻譯紀錄有本機路線那筆');
+});
+
+test('漫畫本機 HTTP 交件：Claude 沒裝也沒登入、圖上完全沒字 → 200、blocks 空、沒有譯圖、不標 partial，不回 CLAUDE_*', async (t) => {
+  for (const [name, childEnv, extra] of [['not-logged-in', { FAKE_CLAUDE_AUTH: 'not-logged-in' }, {}], ['missing', {}, { resolveCommand: () => { throw new ClaudeError('SPAWN_ERROR', '找不到 claude 可執行檔（測試）', { notFound: true }); } }]]) {
+    const s = await startLocalServer(t, { childEnv: { FAKE_ML_BLOCKS: '0', ...childEnv }, extra });
+    await s.srv.claudeReady;
+    assert.equal(s.srv.getClaudeState().state, name, 'Claude 真的不能用');
+    const res = await s.imageResult('empty');
+    assert.equal(res.status, 'done', `${name}：${JSON.stringify(res)}`);
+    assert.deepEqual(res.result, { width: 1200, height: 800, blocks: [], rendered: null }, name);
+    assert.deepEqual(s.mlReqs().map((r) => r.cmd), ['hello', 'analyze'], name);
+  }
 });
 
 test('漫畫本機 元件維護：worker 閒置時安裝 venv 類元件 → worker 被收掉、安裝照常；有件在跑 → 409 COMPONENT_IN_USE（不強停）；close() 後沒有殘留的 worker', async (t) => {

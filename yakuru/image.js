@@ -12,7 +12,8 @@
 //   → urgent 排隊呼叫 runClaudeImageJson（圖＝偵測的標號圖、提示 image-manga-v2、decodeMangaOutput）→ 寫漫畫文字快取
 //   → 等 render 名額 → 漫畫畫法（Python）→ 寫漫畫譯圖快取與紀錄。image.manga 關著＝完全是一段式（不偵測、不讀這三把鍵）。
 //   漫畫本機路線（image.manga 開著且 image.mangaEngine＝'local'，在 Claude 版漫畫路線之前；流程與規則見 image-local.js）：
-//   常駐 Python worker 找字讀字 → Google／PLaMo 翻譯 → worker 擦字貼字；worker 說不是漫畫才照舊往下走。失敗不退回 Claude。
+//   常駐 Python worker 找字讀字 → Google／PLaMo 翻譯 → worker 擦字貼字。所有圖片都走這條（不看是不是漫畫），
+//   成功、沒字、失敗都在這裡結束：任何情況都不自檢、不呼叫 Claude。
 //   回應的 result＝{ width, height, blocks, rendered:{ mediaType, base64 } | null（沒有文字）, partial?: true }（兩條路線同形狀）。
 //   partial：有塊不合格被丟掉、超過 MAX_BLOCKS 被截斷、或舊腳本（沒宣告 maxBlocks）只拿到前 80 塊；
 //   前兩種不寫快取（下次重試）。純保護框（keep）只給 renderer、不送腳本。
@@ -586,7 +587,7 @@ async function runImageJob(entry, ctx) {
     settleEntry(state.jobs, entry, true, { result, cached: true, retried: false, durationMs });
   };
   try {
-    // 自檢不過連快取也不給。漫畫本機路線不用 Claude（沒裝、沒登入也能翻）：先不檢查，本機路線交回原路線時才檢查
+    // 自檢不過連快取也不給。本機路線不用 Claude（沒裝、沒登入也能翻）：不檢查
     if (ensureIsolation && !ctx.local) await ensureIsolation();
     if (entry.settled) return;
 
@@ -631,16 +632,13 @@ async function runImageJob(entry, ctx) {
     d.dims = `${header.width}x${header.height}`;
     imageRender.inspectRenderable(img.buffer, header); // render 不了的圖（太大、動圖、EXIF 要旋轉）不呼叫 claude
     const keyArgs = { imageHash: sha256(img.buffer), targetLang: req.targetLang, model, thinking };
-    const renderKey = imageRenderCacheKey(keyArgs);
-
-    // 漫畫本機路線（image.manga 開著且 image.mangaEngine＝'local'，image-local.js）：結算了（快取命中、翻好、失敗、取消）就結束；
-    // 回 false＝worker 說不是漫畫（或路線快取記著）→ 照舊往下走 Claude 版漫畫路線與一段式。失敗不退回 Claude
+    // 本機路線（image.manga 開著且 image.mangaEngine＝'local'，image-local.js）：一定在裡面結算（翻好、沒字、失敗、取消），
+    // 下面全是 Claude 的路線，不可以走到
     if (ctx.local) {
-      if (await imageLocal.runLocalRoute(entry, ctx, { buffer: img.buffer, header, imageHash: keyArgs.imageHash, t0, downloadMs, hooks: LOCAL_HOOKS })) return;
-      if (entry.settled) return;
-      if (ensureIsolation) await ensureIsolation();   // 交回 Claude 的路線：照舊先自檢
+      await imageLocal.runLocalRoute(entry, ctx, { buffer: img.buffer, header, imageHash: keyArgs.imageHash, t0, downloadMs, hooks: LOCAL_HOOKS });
+      return;
     }
-    if (entry.settled) return;
+    const renderKey = imageRenderCacheKey(keyArgs);
 
     // 漫畫路線（image.manga 開著）：結算了（快取命中、翻好、失敗、取消）就結束；回 false＝這次走下面的一段式
     if (ctx.manga && await runMangaRoute(entry, ctx, { buffer: img.buffer, header, keyArgs, t0, downloadMs, line, settleCached })) return;
@@ -786,7 +784,7 @@ function registerRec(state, rec) {
 
 // 漫畫本機路線（image-local.js）用的接點：快取讀取與驗證、共用工作登記、對外錯誤與紀錄標記都沿用這裡的同一份
 const LOCAL_HOOKS = Object.freeze({
-  readCacheData, readCachedResult, renderedFrom, readCachedRoute, registerRec, errorInfo,
+  readCacheData, readCachedResult, renderedFrom, registerRec, errorInfo,
   publicError: (err, log) => publicError(err, log),
   markRecorded: (pub) => { if (!pub[RECORDED]) Object.defineProperty(pub, RECORDED, { value: true }); },
   isRecorded: (pub) => Boolean(pub && pub[RECORDED]),
