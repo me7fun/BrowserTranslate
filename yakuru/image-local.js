@@ -1,35 +1,18 @@
 'use strict';
-// 本機翻譯路線（plans/yakuru-manga-local.md 第 1、3、5 節）：image.mangaEngine＝'local' 而且 image.manga 開著時，
-// image.js 的 runImageJob 把每一張圖都交給這裡做完（有沒有對話框都一樣），不會再走 Claude 的路線。
-//
-// 流程（同內容同設定共用一份，登記在 state.claude，取消與關機照 image.js 的 abortEntry／getState 收）：
-//   ① 本機譯圖快取 → 命中直接回（不啟動 worker）
-//   ② 本機文字快取（analyze 的 blocks＋譯文）→ 命中就只畫圖
-//   ③ 等 render 名額（state.render，MAX_RENDERS＝1，和既有的譯圖行程共用）→ worker analyze（manga-local-host.js）
-//   ④ 翻譯（Google：translatePlain 一批；PLaMo：逐塊、帶前文）→ 寫文字快取
-//   ⑤ 等 render 名額 → worker render（擦字貼字）→ 寫譯圖快取、記紀錄
-//   沒有要翻的字（找不到字、全是 skip、譯文都等於原文）：不叫 render，回 blocks:[]、rendered:null、不標 partial
-//   （腳本據此顯示「這張圖沒有需要翻譯的文字」），快取照寫。
-//   回應形狀和其他路線相同：{ width, height, blocks:[{box, dir, src, dst}]（只放真的畫上去的塊）, rendered, partial? }。
-//
-// 規則：
-// - 本機元件不可用（host.available() 為 false）→ IMAGE_RENDER_UNAVAILABLE；worker 失敗、輸出不合 → IMAGE_RENDER_FAILED／
-//   IMAGE_RENDER_UNAVAILABLE。都**不退回 Claude**（使用者選本機可能就是沒登入或不想用額度）、不寫 state.mangaFailed。
-//   取消、關機、維護鎖照舊（CANCELLED／SHUTTING_DOWN／COMPONENT_MAINTENANCE）。
-// - 要翻的塊＝skip 為 null 且 src 去空白後非空，照 id 順序。譯文去頭尾空白後是空的或等於原文 → 不畫（不算 partial）。
-// - Google：translatePlain（urgent），null＝這塊沒翻。Google 沒有前後文參數（計畫「待決策」：先照各塊獨立翻）。
-// - PLaMo：plamo.begin({ caller:'image', urgent:true, timeoutMs, settings })，逐塊 session.translate(src, { targetLang, history })；
-//   history＝前面最多 3 塊的 { src, dst }（相連的對話框 neighbors 優先、取最近的，其餘照 id 由近到遠），排成由舊到新。
-//   致命錯誤（plamo-translate.js 的 isFatal）整件失敗；非致命的那塊當沒翻。
-// - 有塊沒翻成而且沒有任何一塊可畫（其餘都等於原文也算）→ 整件失敗（PLaMo：最後一個翻譯錯誤的對外代碼；
-//   Google 回 null：GOOGLE_BAD_RESPONSE），紀錄記失敗、不叫 render、不寫快取。譯文全部等於原文（沒有塊失敗）不算失敗。
-// - partial：有塊該翻沒翻（翻譯單塊失敗、譯文超過上限）→ 回應標 partial、兩把快取都不寫（下次重試）；
-//   排版放不下、畫不出（render 的 drawnIds 少了）→ 回應標 partial（missed），譯圖快取照寫（重試結果一樣，同 render-v6）。
-// - worker 回 degraded（顯存不足改用 CPU）或實際用的讀字器和要求的不同 → 這次不寫快取。
-// - 快取鍵（計畫第 5 節）：文字 {task:'image', model:'local', promptVersion:LOCAL_VERSION, input:{imageHash, targetLang, translator,
-//   reader, plamo?}}（reader＝Node 要求的那個；plamo＝翻譯器是 PLaMo 時的詞彙表＋模型指紋）；譯圖再加 renderVersion。
-// - 紀錄（history）：整條管線一筆，model 'local'、route 'manga'（同 Claude 版漫畫路線的欄位）；失敗記一筆（取消、關機不記）。
-// - log 只印主機名、位元組、寬高、塊數、毫秒數、裝置、讀字器、翻譯器與結果代碼；不印圖、原文、譯文。
+/*
+ 圖片翻譯的本機路線（plans/yakuru-manga-local.md 第 1、3、5 節）：image.manga 開著且 image.mangaEngine＝'local' 時，
+ image.js 的 runImageJob 把每一張圖都交給這裡做完，任何情況都不交給 Claude。計畫沒寫到的規則：
+ - 等 render 名額（state.render）才叫 worker，和既有的譯圖行程共用；翻譯時不佔名額。
+ - 沒有要翻的字（找不到字、全是 skip、譯文都等於原文）→ 不叫 render，回 blocks:[]、rendered:null、不標 partial，快取照寫；
+   腳本據此顯示「這張圖沒有需要翻譯的文字」。
+ - 有塊沒翻成而且沒有任何一塊可畫 → 整件失敗、不寫快取（PLaMo：最後一個錯誤的對外代碼；Google 回 null：GOOGLE_BAD_RESPONSE）。
+ - partial 分兩種：該翻沒翻（單塊失敗、譯文過長）→ 快取都不寫，下次重試；排版放不下、畫不出 → 譯圖快取照寫（重試結果一樣）。
+ - worker 回 degraded（改用 CPU）或實際用的讀字器和要求的不同 → 這次不寫快取。
+ - PLaMo 的前文最多 3 塊：相連的對話框優先、取最近的，其餘照 id 由近到遠，排成由舊到新。
+ - 錯誤在這裡記 log 與紀錄並結算，不丟回 runImageJob；取消、關機不記。log 不印圖、原文、譯文。
+ - 要一起改的值：MAX_BLOCKS、MAX_SRC_CHARS、MAX_DST_CHARS、MAX_TOTAL_CHARS 同 image.js；MAX_BLOCKS、MAX_PARTS、MAX_NEIGHBORS 同 worker；
+   LOCAL_STAT_KEYS 同 render/mangalocal/draw.py 的 STAT_KEYS 加上擦字與 worker 的計數、計時。
+ */
 
 const { makeKey } = require('./cache');
 const { ts, settleEntry } = require('./subtitles');
@@ -39,7 +22,6 @@ const { isFatal, publicCode, glossaryFingerprint, plamoGlossaryOf } = require('.
 
 const { renderError } = imageRender;
 
-// 改了 worker 的找字／讀字／分塊／分類規則加一（文字與譯圖快取都失效）；只改擦字貼字加 LOCAL_RENDER_VERSION（只重畫）
 const LOCAL_VERSION = 'manga-local-v3';
 const LOCAL_RENDER_VERSION = 'manga-local-render-v2';
 const LOCAL_MODEL = 'local';
@@ -48,18 +30,16 @@ const READERS = new Set(['manga-ocr', 'paddle']);
 const DEVICES = new Set(['cuda', 'cpu']);
 const KINDS = new Set(['bubble', 'free']);
 const SKIPS = new Set([null, 'empty', 'runaway', 'pageno', 'margin', 'sfx']);
-const MAX_BLOCKS = 200;           // 同 image.js 的 MAX_BLOCKS、worker 的 MAX_BLOCKS
-const MAX_SRC_CHARS = 1000;       // 同 image.js
-const MAX_DST_CHARS = 2000;       // 同 image.js
-const MAX_TOTAL_CHARS = 40000;    // 同 image.js（回應與快取裡的 src＋dst 合計）
-const MAX_PARTS = 64;             // 同 worker
-const MAX_NEIGHBORS = 16;         // 同 worker
-const MAX_HISTORY = 3;            // PLaMo 前文最多幾塊
+const MAX_BLOCKS = 200;
+const MAX_SRC_CHARS = 1000;
+const MAX_DST_CHARS = 2000;
+const MAX_TOTAL_CHARS = 40000;
+const MAX_PARTS = 64;
+const MAX_NEIGHBORS = 16;
+const MAX_HISTORY = 3;
 const MAX_WHY = 40;
 const BLOCK_KEYS = new Set(['id', 'box', 'parts', 'kind', 'bubble', 'dir', 'font', 'score', 'neighbors', 'src', 'conf', 'hitLimit', 'skip']);
 const ANALYZE_KEYS = new Set(['ok', 'rid', 'version', 'why', 'reader', 'device', 'blocks', 'ms', 'degraded']);
-// render 的 stats 白名單（非負整數；log 用）：draw（排版、畫字）、erase（填色、擦字模型、退回 cv2）與 worker 自己的計時
-// draw.py 的 STAT_KEYS（plan＋paint 逐鍵相加）＋ erase 的 filled／inpainted／fallback 與 ms.fill／ms.lama ＋ worker 的計時
 const LOCAL_STAT_KEYS = [
   'items', 'planned', 'drawn', 'missed', 'unmatched', 'tooLong', 'unrenderable', 'vertical', 'shrunk', 'enlarged', 'free', 'stroked',
   'level2', 'glyphFallback', 'missingGlyphs', 'filled', 'inpainted', 'fallback', 'msFill', 'msLama', 'msPlan', 'msErase', 'msPaint', 'msTotal',
@@ -67,11 +47,10 @@ const LOCAL_STAT_KEYS = [
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isInt = (v) => Number.isInteger(v);
-const strip = (s) => String(s).replace(/^[\s\x1c-\x1f\x85]+|[\s\x1c-\x1f\x85]+$/g, '');   // 同 image-manga.js：加上 Python strip() 的空白
+const strip = (s) => String(s).replace(/^[\s\x1c-\x1f\x85]+|[\s\x1c-\x1f\x85]+$/g, '');
 const bad = (reason) => renderError('IMAGE_RENDER_FAILED', reason);
 
 // ---------------------------------------------------------------------------
-// worker 輸出的驗證
 // ---------------------------------------------------------------------------
 
 function checkBox(b, { width, height }) {
@@ -81,8 +60,6 @@ function checkBox(b, { width, height }) {
 }
 const unit = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1;
 
-// blocks（analyze 回的、或文字快取讀回來的）：1..200 塊之內、id 照順序 1..N 連號、只有介面裡的欄位、框是整數且在圖內、
-// 值域都對。合格回新陣列，否則丟 IMAGE_RENDER_FAILED（reason 只講哪一項）。
 function checkBlocks(blocks, wh) {
   if (!Array.isArray(blocks) || blocks.length > MAX_BLOCKS) throw bad('bad-blocks');
   const n = blocks.length;
@@ -108,7 +85,6 @@ function checkBlocks(blocks, wh) {
   });
 }
 
-// analyze 的成功輸出 → { why, reader, device, degraded, blocks（可以是空的）, ms:{detect,ocr,total} }；why 只給 log
 function checkAnalyzeOutput(res, wh) {
   if (!isPlainObject(res) || !Object.keys(res).every((k) => ANALYZE_KEYS.has(k))) throw bad('bad-output');
   if (res.version !== LOCAL_VERSION) throw bad('worker-version');
@@ -121,7 +97,6 @@ function checkAnalyzeOutput(res, wh) {
   return { why, reader: res.reader, device: res.device, degraded: res.degraded === true, blocks, ms };
 }
 
-// render 的成功輸出 → { mediaType, base64, stats, drawnIds, degraded, device }；itemIds＝這次送去畫的 id
 function checkRenderOutput(res, { width, height, itemIds }) {
   const img = imageRender.checkOutputImage(res, { width, height });
   if (!Array.isArray(res.drawnIds) || res.drawnIds.length > itemIds.size) throw bad('bad-drawn');
@@ -137,10 +112,8 @@ function checkRenderOutput(res, { width, height, itemIds }) {
 }
 
 // ---------------------------------------------------------------------------
-// 快取鍵
 // ---------------------------------------------------------------------------
 
-// translator＝'google'｜'plamo'；reader＝Node 要求的讀字器；plamo＝PLaMo 的詞彙表＋模型指紋（翻譯器是 PLaMo 才有）
 function localInput({ imageHash, targetLang, translator, reader, plamo }) {
   return { imageHash, targetLang, translator, reader, plamo: translator === 'plamo' ? plamo : undefined };
 }
@@ -152,11 +125,8 @@ function localRenderCacheKey({ renderVersion = LOCAL_RENDER_VERSION, ...a }) {
 }
 
 // ---------------------------------------------------------------------------
-// 翻譯
 // ---------------------------------------------------------------------------
 
-// PLaMo 的前文：前面已翻好的塊裡，相連的對話框（neighbors）優先（由近到遠找，超過上限取最近的），其餘照 id 由近到遠補，
-// 最多 MAX_HISTORY 塊，排成由舊到新
 function historyFor(block, done) {
   const picked = [];
   const nb = new Set(block.neighbors);
@@ -167,17 +137,11 @@ function historyFor(block, done) {
 
 const codeError = (code, extra = {}) => Object.assign(new Error(code), { code, ...extra });
 
-// 回 { items:[{id, dst}]（要畫的，照 id 排）, todo（要翻的塊數）, failed（該翻沒翻的塊數）, same（譯文等於原文或空白、不畫的塊數）}
-// 錯誤：Google 的錯誤原樣（GOOGLE_*、TIMEOUT、CANCELLED…）；PLaMo 的致命錯誤換成對外代碼（publicCode）。
-// 有塊沒翻成（failed > 0）而且沒有任何一塊可畫（items 為空，其餘都等於原文也算）→ 整件失敗：PLaMo 丟最後一個翻譯錯誤的
-// 對外代碼；Google（translatePlain 回 null＝Google 回空白或解不回來）丟 GOOGLE_BAD_RESPONSE；譯文過長而沒有錯誤可用時
-// Google 同上、PLaMo 用 PLAMO_INVALID。譯文全部等於原文（failed 為 0）照常回。
 async function translateBlocks(blocks, { translator, google, plamo, targetLang, signal, timeoutMs, settings }) {
   const todo = blocks.filter((b) => b.skip === null && strip(b.src) !== '').sort((a, b) => a.id - b.id);
   const out = { items: [], todo: todo.length, failed: 0, same: 0 };
   if (!todo.length) return out;
   let lastCode = translator === 'google' ? 'GOOGLE_BAD_RESPONSE' : 'PLAMO_INVALID';
-  // 有塊失敗而且沒有任何一塊可畫（其餘都等於原文也算）→ 整件失敗；全部等於原文（failed 為 0）照常回
   const allFailed = () => {
     if (out.failed > 0 && out.items.length === 0) throw codeError(lastCode);
   };
@@ -229,10 +193,8 @@ async function translateBlocks(blocks, { translator, google, plamo, targetLang, 
 }
 
 // ---------------------------------------------------------------------------
-// 回應
 // ---------------------------------------------------------------------------
 
-// 畫上去的塊 → 回應與快取的 blocks（{box, dir, src, dst}，照 id；src＋dst 合計超過上限的之後不放、算 over）
 function resultBlocks(blocks, items, drawnIds) {
   const dstOf = new Map(items.map((it) => [it.id, it.dst]));
   const out = [];
@@ -249,7 +211,6 @@ function resultBlocks(blocks, items, drawnIds) {
 }
 
 // ---------------------------------------------------------------------------
-// 快取讀寫
 // ---------------------------------------------------------------------------
 
 async function cacheSet(cache, key, entry, log) {
@@ -258,8 +219,6 @@ async function cacheSet(cache, key, entry, log) {
   }
 }
 
-// 文字快取 { route:'local', width, height, blocks, items:[[id, dst]] }：blocks 照 analyze 的驗證、items 的 id 要在 blocks 裡、
-// 譯文非空白且在上限內、不重複；寬高和這張圖不同或任何一項不合 → 當作沒有快取。回 { blocks, items } 或 null
 function parseCachedText(data, wh) {
   if (!isPlainObject(data) || data.route !== 'local' || data.width !== wh.width || data.height !== wh.height || !Array.isArray(data.items)) return null;
   try {
@@ -280,14 +239,8 @@ function parseCachedText(data, wh) {
 }
 
 // ---------------------------------------------------------------------------
-// 路線
 // ---------------------------------------------------------------------------
 
-// image.js 給的接點（不在這裡重寫既有規則）：
-//   hooks = { readCacheData, readCachedResult, renderedFrom, registerRec, publicError, markRecorded, isRecorded, errorInfo }
-// runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downloadMs, hooks })：
-//   做完時這份工作一定已結算（快取命中、翻好、沒字、失敗）或已取消；沒有回傳值、沒有「交回別條路線」。
-//   錯誤在這裡記 log、紀錄並結算（不丟回 runImageJob）。
 async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downloadMs, hooks }) {
   const { state, cache, log, local, req, history } = ctx;
   const d = entry.desc;
@@ -295,7 +248,6 @@ async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downlo
   const keyArgs = { imageHash, targetLang: req.targetLang, translator: local.translator, reader: local.reader, plamo: local.plamoFp };
   const renderKey = localRenderCacheKey(keyArgs);
   try {
-    // ① 譯圖快取（命中：不啟動 worker）
     const base = await hooks.readCachedResult(cache, renderKey, log, true);
     const hit = base ? hooks.renderedFrom(base) : null;
     if (entry.settled) return;
@@ -307,7 +259,6 @@ async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downlo
       settleEntry(state.jobs, entry, true, { result: hit, cached: true, retried: false, durationMs });
       return;
     }
-    // ② 同內容同設定正在做 → 接上；否則讀文字快取，新開一份
     let rec = state.claude.get(renderKey);
     if (!rec) {
       if (ctx.maintenance && ctx.maintenance()) throw codeError('COMPONENT_MAINTENANCE');
@@ -341,16 +292,12 @@ async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downlo
         if (!hooks.isRecorded(pub)) {
           history.add({ task: 'image', model: LOCAL_MODEL, count: 0, route: 'manga', durationMs: Date.now() - t0, cached: false, retried: Boolean(pub.retried), ok: false, error: hooks.errorInfo(pub) });
         }
-      } catch { /* 記錄失敗也要結算 */ }
+      } catch { }
     }
     settleEntry(state.jobs, entry, false, pub);
   }
 }
 
-// 同內容同設定共用的一份本機工作。rec（形狀同 image.js 的 startShared，abortEntry 照樣用）：
-//   phase：'wait-render'（等名額）｜'analyzing'｜'translating'｜'rendering'；job 一直是 null（沒有 claude 排隊可取消）
-//   promise 成功值：{ result, cached（文字快取命中＝沒有 analyze、沒有翻譯）, retried:false, durationMs,
-//   timing:{ analyzeMs, translateMs, renderMs } }；失敗丟 publicError（已記過紀錄，取消與關機不記）
 function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, hooks }) {
   const { req, cache, history, log, state, local, timeoutMs } = ctx;
   let buffer = buf;
@@ -362,7 +309,6 @@ function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, hooks })
   const blocked = ctx.maintenance || undefined;
   const image = () => ({ imageBase64: buffer.toString('base64'), mediaType, width, height });
 
-  // 等 render 名額 → run(signal)。名額和既有的譯圖行程共用（server.js 的「有 render 在跑就不能維護元件」照樣成立）
   async function slot(phase, run) {
     rec.phase = 'wait-render';
     rec.renderWait = state.render.acquire();
@@ -402,7 +348,6 @@ function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, hooks })
           + `reader=${a.reader} device=${a.device}${a.degraded ? ' degraded=true' : ''} detectMs=${a.ms.detect} ocrMs=${a.ms.ocr}`);
         if (a.degraded || a.reader !== local.reader) noCache = true;
         if (rec.ctl.signal.aborted) throw stopped();
-        // 翻譯（不佔 render 名額：worker 這時可以先處理別張圖）
         rec.phase = 'translating';
         const t2 = Date.now();
         const tr = await translateBlocks(blocks, {
@@ -441,7 +386,6 @@ function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, hooks })
       const result = { width, height, blocks: rb.blocks, keep: [], rendered: rb.blocks.length ? rendered : null };
       const missed = items.length - drawnIds.size + rb.over;
       if (missed > 0) result.missed = missed;
-      // 有塊該翻沒翻：回應標 partial、不寫譯圖快取（下次重試）；退 CPU、讀字器不是要求的那個：這次不寫快取
       if (failed > 0) result.partial = true;
       if (failed === 0 && !noCache) {
         await cacheSet(cache, keys.render, { task: 'image', model: LOCAL_MODEL, promptVersion: LOCAL_VERSION, data: result }, log);
@@ -463,15 +407,11 @@ function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, hooks })
   return hooks.registerRec(state, rec);
 }
 
-// 圖片翻譯現在走不走本機路線（image.manga 開著且 mangaEngine＝'local'）。唯一的判斷：localContext（image.js 分流）與
-// server.js（本機模式的圖片交件不確認 Claude 狀態）都用這個
 function isLocalMode(settings) {
   const block = isPlainObject(settings.image) ? settings.image : {};
   return block.manga !== false && block.mangaEngine === 'local';
 }
 
-// translateImage 用：這筆請求的本機路線設定（isLocalMode 才有；否則 null）
-//   { host, translator, reader（Node 要求的讀字器）, plamoFp, settings, google, plamo }
 function localContext(settings, deps) {
   if (!isLocalMode(settings)) return null;
   const block = settings.image;

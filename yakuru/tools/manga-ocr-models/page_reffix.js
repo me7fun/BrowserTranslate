@@ -1,17 +1,6 @@
 #!/usr/bin/env node
-// 參考答案修正前後對照頁（P3-3）：P3-3 校對時把參考答案（ref\）改了一些塊，這頁讓使用者逐塊比「修前／修後」。開發用，不進產品路徑。
-//
-//   node yakuru/tools/manga-ocr-models/page_reffix.js --set <樣本根> [--before ref-before-p33-fix] [--fixes p33-reffix/applied]
-//        [--rows-set <樣本根>\p33-root] [--rows-run <run>] [--out p33-reffix] [--py <python.exe>] [--no-images]
-//
-// 資料：修前＝<樣本根>\<--before>\*.json、修後＝<樣本根>\ref\*.json、類型與理由＝<樣本根>\<--fixes>\*.json（reffix.py 的修正檔格式）。
-// 列哪些塊：修正檔裡 changed:true 的（改字或改成不計分），加上修前修後 box 不同的（修框；自動找出）。
-// 類型：拿不準＝sure:false 且修後有字；改不計分＝修後 text 是 null；修框＝box 不同；確定＝其他。
-// 每格標題用「頁 #列編號」：列編號由 page_p33.js 的 rowIndex() 算（和四個模型那頁、兩模型對照頁同一支函式、同一個樣本根與第一欄 run），
-// 三頁同一塊字是同一個 #N；那兩頁不列的塊（改成不計分、不用翻的字）標「對照頁不列這一塊」。參考檔的區塊 id 另用小字寫。
-// 輸出 <樣本根>\out\<--out>\：index.html、img\*.jpg（裁圖）、_job.json（給 page_reffix_crops.py）、_manifest.json（這次寫的檔；
-// 重跑只刪清單上的）、.p33-reffix-page（標記檔）。單一靜態 HTML、圖用相對路徑、不連網；樣本來的文字都經 esc() 跳脫。
 'use strict';
+// 開發用：漫畫本機讀字模型的比較（docs/knowledge/decisions/manga-local-ocr-model.md），用法與規則見同資料夾 README.md。
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -21,11 +10,9 @@ const { align, rowIndex } = require('./page_p33');
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const MARKER = '.p33-reffix-page';
 const DEFAULT_PY = 'C:\\Work\\SideProject\\yakuru-image-samples\\manga-local-venv\\Scripts\\python.exe';
-// 裁圖：框四周多留 30%（至少 12 px）；顯示時短邊放大到約 300 px、長邊最多 620 px、最多放大 8 倍
 const PAD_FRAC = 0.3; const PAD_MIN = 12;
 const SHORT_TARGET = 300; const LONG_MAX = 620; const UPSCALE_MAX = 8;
 
-// 給使用者看的白話理由（修正檔的 why 偏技術）。沒有列在這裡的塊用修正檔的 why（並印注意）。
 const PLAIN_WHY = {
   'bw1-spread#7': '原本把手寫的一條長波浪線看成「くへ」兩個字；圖上其實是「ば」後面拉長音的波浪線（「ばーか」拉長來說）。拿不準的是波浪號該寫幾個：線大約兩個字長，先寫兩個「〜」；也可能只該寫一個。',
   'cw-keroro-p12#18': '字非常小（大約 7 個像素高）。最後一筆是一條細長的直線，放大看下面沒有驚嘆號的點，所以先寫成長音「ー」。也可能原本的「！」才對（點太小印不出來），或那條線其實是畫的一部分、不是字。',
@@ -40,7 +27,6 @@ const PLAIN_WHY = {
   'cw-keroro-p19#8': '第二、三個字右上角是小圓圈（゜），不是兩點（゛），所以是「ぴ」「パ」，不是「び」「バ」。',
   'cw-hbr4-p07#17': '句尾「からぁ」後面的長線量起來有四個字長，原本只寫兩個「―」，少寫兩個。',
   'cw-keroro-p08#16': '左邊那行的波浪線量起來有三個字長，原本只寫兩個「〜」，少寫一個。',
-  // 修框（文字沒改）
   'cw-keroro-p12#8': '原本的框底太高，好幾行最後的字（「事」「いにさ」「か」「こない」）在框外。把框往下放大到包住整段字。',
   'cw-kaito-p03#5': '原本的框底切掉最後的「を」，左邊也切到最左一行字的邊。把框往下、往左放大。',
   'cw-kaito-p03#6': '原本的框左邊切在「擁」字中間（只框到右邊三分之二），把框往左放大到包住「擁し」那一行。',
@@ -58,7 +44,6 @@ const TYPES = [
 
 const USAGE = '用法：node page_reffix.js --set <樣本根> [--before ref-before-p33-fix] [--fixes p33-reffix/applied] [--rows-set <樣本根>\\p33-root] [--rows-run <run>] [--out p33-reffix] [--py <python.exe>] [--no-images]';
 class UsageError extends Error {}
-// 讀字對照頁（四個模型、兩模型）的輸出資料夾名：頁首連結用（相對路徑）
 const READ_OUT = 'p33-read'; const AB_OUT = 'p33-read-ab';
 
 function parseArgs(argv) {
@@ -88,7 +73,6 @@ function loadDir(dir) {
   return out;
 }
 
-// ---------- 資料 ----------
 function build(root, beforeDir, fixDir) {
   const pagesDoc = readJson(path.join(root, 'pages.json'));
   const pages = new Map((pagesDoc.pages || pagesDoc).map((p) => [p.id, p]));
@@ -96,7 +80,7 @@ function build(root, beforeDir, fixDir) {
   const notes = [];
   const fixFiles = fs.readdirSync(fixDir).filter((x) => x.endsWith('.json')).sort();
   if (!fixFiles.length) throw new UsageError(`${fixDir} 裡沒有修正檔`);
-  const fixes = new Map(); // 'page#id' → fix（後面的檔蓋前面的，同 reffix.py）
+  const fixes = new Map();
   for (const f of fixFiles) for (const fx of readJson(path.join(fixDir, f)).blocks) fixes.set(`${fx.page}#${fx.id}`, { ...fx, file: f });
   const blk = (docs, pid, id) => (docs[pid] ? docs[pid].blocks.find((b) => b.id === id) : undefined);
   const cards = [];
@@ -116,7 +100,6 @@ function build(root, beforeDir, fixDir) {
     cards.push({ key, page: fx.page, id: fx.id, type, before: b0.text, after: b1.text, boxBefore: b0.box, boxAfter: b1.box, why: PLAIN_WHY[key] || fx.why || '' });
     if (!PLAIN_WHY[key]) notes.push(`${key}：沒有白話理由，用修正檔的 why`);
   }
-  // 修框：修前修後 box 不同的塊（不管有沒有在修正檔）
   for (const pid of Object.keys(after).sort()) {
     for (const b1 of after[pid].blocks) {
       const b0 = blk(before, pid, b1.id);
@@ -127,7 +110,6 @@ function build(root, beforeDir, fixDir) {
       if (!PLAIN_WHY[key]) notes.push(`${key}：修框沒有白話理由`);
     }
   }
-  // 參考答案的其他差別（不在修正檔、也不是框）：只核對、印注意
   for (const pid of Object.keys(after)) {
     if (!before[pid]) { notes.push(`${pid}：修前沒有這頁`); continue; }
     for (const b1 of after[pid].blocks) {
@@ -147,8 +129,6 @@ function build(root, beforeDir, fixDir) {
   return { cards: cards.filter((c) => c.pageInfo), unchanged, metaOnly, notes, fixFiles };
 }
 
-// 列編號：R＝page_p33.js 的 rowIndex(算分樣本根, 第一欄 run)。查到＝c.row { no, refIds }；
-// 查不到＝四個模型那頁、兩模型頁都不列這一塊，c.unlisted 寫白話原因（看算分樣本根的參考檔）。
 function attachRows(cards, R, rowsRoot, notes) {
   const docs = {};
   const refOf = (pid) => {
@@ -167,7 +147,6 @@ function attachRows(cards, R, rowsRoot, notes) {
   }
 }
 
-// ---------- 裁圖 ----------
 const unionBox = (bs) => [Math.min(...bs.map((b) => b[0])), Math.min(...bs.map((b) => b[1])), Math.max(...bs.map((b) => b[2])), Math.max(...bs.map((b) => b[3]))];
 function regionFor(box, W, H) {
   const w = box[2] - box[0]; const h = box[3] - box[1];
@@ -179,11 +158,9 @@ function sizes(region) {
   let s = SHORT_TARGET / Math.min(w, h);
   if (Math.max(w, h) * s > LONG_MAX) s = LONG_MAX / Math.max(w, h);
   s = Math.min(s, UPSCALE_MAX);
-  const store = 2 * s; // 存顯示的 2 倍（手機高解析螢幕上小字比較銳利；放大的部分在 Pillow 用 LANCZOS 內插，比瀏覽器放大清楚）
+  const store = 2 * s;
   return { dw: Math.round(w * s), dh: Math.round(h * s), sw: Math.max(1, Math.round(w * store)), sh: Math.max(1, Math.round(h * store)), scale: s };
 }
-// 修框：框邊移動 ≥ ZOOM_MIN px 的那幾邊，各另裁一張「修改處放大」：沿著那條邊（兩端多留 ZOOM_PAD），
-// 往框外多留 ZOOM_PAD、往框內多留 ZOOM_IN（看得到被切的字）
 const ZOOM_MIN = 4; const ZOOM_PAD = 16; const ZOOM_IN = 36;
 const SIDE_LABEL = { top: '框頂', bottom: '框底', left: '左邊', right: '右邊' };
 function zoomRegions(o, n, W, H) {
@@ -221,8 +198,6 @@ function planImages(root, cards) {
   return { version: 1, quality: 88, crops };
 }
 
-// ---------- 修前／修後標色 ----------
-// align(修前, 修後)：sub＝這個字改成別的字、ins＝修後加上的字、del＝修前有、修後拿掉的字（page_p33.js 的對齊，距離相同時相同字最多）
 function diffHtml(before, after) {
   if (before === null || after === null) {
     const none = '<span class="none">（沒有原文，不計分）</span>';
@@ -251,7 +226,6 @@ function diffHtml(before, after) {
   return { b: B.join(''), a: A.join(''), what: what.join('；') };
 }
 
-// ---------- HTML ----------
 const CSS = `
 :root{--bg:#fff;--fg:#1d1d1f;--mut:#5e5e66;--line:#d4d4da;--card:#f6f6f8;--th:#ececf0;--blue:#1e6fff;
 --chbg:#ffe7a8;--chbd:#b07800;--adbg:#d4f5dd;--adbd:#178a3a;--dlbg:#ffdcdc;--dlbd:#d01c1c;--qbg:#fff;--qbd:#b8b8c2;
@@ -319,7 +293,6 @@ footer{margin-top:32px;border-top:1px solid var(--line);padding-top:10px;color:v
 `;
 
 const fmtScale = (s) => (s >= 1 ? s.toFixed(1) : s.toFixed(2));
-// 格子標題的「頁 #N」（和另兩頁同一套列編號）＋參考檔區塊 id 小字
 function rowLabelHtml(c) {
   const pid = `<span class="pid">${esc(c.page)}</span>`;
   if (!c.row) {
@@ -406,7 +379,6 @@ ${body}
 `;
 }
 
-// ---------- 輸出資料夾 ----------
 function prepareOut(dir) {
   if (fs.existsSync(dir)) {
     if (!fs.lstatSync(dir).isDirectory()) throw new Error(`${dir} 不是資料夾`);

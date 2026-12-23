@@ -1,19 +1,6 @@
 #!/usr/bin/env node
-// 讀字分項分析（P3-3）：包 manga-compare 的 score.js（只 require、不改），把每個讀字群組依參考塊的屬性歸類後彙總。
-//
-//   node yakuru/tools/manga-ocr-models/analyze.js --set <樣本根> --runs a,b,c [--only new] --out p33-xxx
-//   node yakuru/tools/manga-ocr-models/analyze.js --set <樣本根> --selftest [--tmp <暫存資料夾>]
-//
-// 每個 run、每頁照 cli.js 的規則算讀字（S.scoreOcr；run 沒有那頁或結果檔壞了＝全漏、框沒 text 當空字串），
-// 每個計分群組依群內參考塊歸類：
-//   font  hand（全部 kind:"hand"）／typeset（沒有 hand）／mixed
-//   where note 開頭 boxed／free；沒標＝(未標)；群內不一致＝mixed
-//   dir   參考塊的 dir（沒有＝v）；群內不一致＝mixed
-//   kind  參考塊的 kind；群內不一致＝mixed
-//   set、genre（頁的欄位；null＝(無)）
-//   len   群組的參考字數（正規化後）：01-03／04-10／11+
-// 寫 <樣本根>/out/<out>/analyze.json、diffs.json 與 groups.json（每個 run 所有計分群組，含 dist 0 的；mix.py 用）。
 'use strict';
+// 開發用：漫畫本機讀字模型的比較（docs/knowledge/decisions/manga-local-ocr-model.md），用法與規則見同資料夾 README.md。
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -25,7 +12,6 @@ const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const NONE = '(無)';
 const UNTAGGED = '(未標)';
 const FIELDS = ['font', 'where', 'dir', 'set', 'genre', 'kind', 'len'];
-// 參考字數分組（群組的參考文字正規化後的字數；鍵名讓字典序＝大小順序）
 const lenBucket = (n) => (n <= 3 ? '01-03' : n <= 10 ? '04-10' : '11+');
 
 const USAGE = `用法：
@@ -73,7 +59,6 @@ function loadRun(root, name, id) {
   } catch (e) { return { doc: null, absent: true, error: e.message }; }
 }
 
-// 一個參考塊的屬性
 function blockAttrs(b) {
   const note = typeof b.note === 'string' ? b.note : '';
   const m = /^(boxed|free)\b/.exec(note);
@@ -85,7 +70,6 @@ function blockAttrs(b) {
   };
 }
 
-// 一個群組的分類：群內參考塊屬性一致就用它，不一致 mixed
 function groupClass(refBlocks, page) {
   const out = {};
   for (const f of ['font', 'where', 'dir', 'kind']) {
@@ -106,7 +90,6 @@ function finishAgg(a) {
   return { ...a, cer: a.chars ? a.errors / a.chars : null, exactRate: a.groups ? a.exact / a.groups : null };
 }
 
-// 一個 run 在這些頁上的分析。回 { all, typeset, by:{field:{value:agg}}, scoredRefs:{page:[ids]}, groups:[…], absent:[…] }
 function analyzeRun(root, name, pages, refs) {
   const EMPTY = { blocks: [] };
   const all = emptyAgg(); const typeset = emptyAgg();
@@ -142,7 +125,6 @@ function analyzeRun(root, name, pages, refs) {
   return { all: finishAgg(all), typeset: finishAgg(typeset), by: byOut, scoredRefs, groups, absent, errors, skippedGroups: skipped };
 }
 
-// 計分範圍：每個 run 和第一個比每頁計分的參考塊 id 集合
 function scopeCheck(names, res) {
   const base = names[0];
   const out = [];
@@ -204,7 +186,6 @@ function analyze(root, runNames, only) {
     for (const e of res[n].errors) warnings.push(`${n} ${e}`);
   }
   const scope = scopeCheck(runNames, res);
-  // 參考塊在各 run 讀錯（所在群組 dist>0）
   const wrongBy = {};
   for (const n of runNames) {
     for (const g of res[n].groups) {
@@ -281,7 +262,6 @@ function writeOutputs(root, outName, runNames, only, A) {
   return dir;
 }
 
-// 自我檢查：把參考答案原樣當 run（text、dir 照抄）→ 每個分類 CER 0、沒有漏塊。暫存樣本根不寫進 --set。
 function selftest(root, tmpBase) {
   const base = tmpBase || os.tmpdir();
   fs.mkdirSync(base, { recursive: true });

@@ -1,8 +1,5 @@
 'use strict';
-// render/mangalocal/lama_net.py：漫畫本機翻譯擦字模型（LaMa）的網路定義。真 Python、要 torch（只用 CPU）、不用模型檔；
-//   本機沒有 venv 或 venv 裡沒有 torch 就跳過（同 manga-local-erase.test.js；IMT_TEST_PYTHON 可指定有 torch 的直譯器）。
-//   案例在 test-fixtures/manga_local_lama_net_cases.py（隨機權重），它只印一行 JSON，斷言在這裡做。
-//   載入漫畫版權重後和 big-lama.pt 的逐像素比對不在這裡跑：要 repo 外的模型，見 tools/manga-local-check/erase_check.py 的 net。
+// render/mangalocal/lama_net.py：擦字模型的網路定義（docs/knowledge/decisions/manga-local-inpaint.md）。真 Python、要 torch；sha256 是漫畫版權重檔「key 形狀」（一行一個、依 key 排序）的雜湊，對不上權重就載不進去。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -40,7 +37,6 @@ function runPy(args, { timeout = 180000 } = {}) {
   });
 }
 
-// 回傳案例；venv 裡沒有 torch 時把這個測試標成跳過、回 null
 async function get(t, name) {
   if (!result) {
     const r = await runPy([CASES, RENDER]);
@@ -68,7 +64,6 @@ test('網路結構：989 個張量、51,057,179 個數；每個 key 的名字與
   if (!c) return;
   assert.equal(c.keys, 989);
   assert.equal(c.numel, 51057179);
-  // 「key 形狀」一行一個、依 key 排序；從權重檔算出來的（key 名稱對不上就載不進去）
   assert.equal(c.sha256, '1022d1ac9b2da601e9c5004dd4029ce89f5f4567b387a50f6541296cace205ee');
 });
 

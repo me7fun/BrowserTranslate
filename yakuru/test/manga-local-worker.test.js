@@ -1,10 +1,5 @@
 'use strict';
-// render/manga_local_worker.py：漫畫本機翻譯的常駐 Python 行程（plans/yakuru-manga-local.md 第 3 節）。真 Python、不用 torch、
-//   不用模型；本機沒有 venv 就跳過（同 image-manga-render.test.js；IMT_TEST_PYTHON 可指定直譯器）。
-//   (a) 真的啟動 worker（模型路徑不存在），走 stdin／stdout 協定：壞 JSON、沒 hello 的 analyze、不認得的 cmd、hello、shutdown；
-//   (b)～(d) 用 test-fixtures/manga_local_worker_cases.py（importlib 載 worker、換假模型）：render 的畫字結果、不畫的塊不被擦、
-//   透明 PNG、analyze、check_blocks 的拒絕、detect.py 的純函式、擦字模型載入錯誤、顯存不夠退 CPU。
-//   案例檔只印一行 JSON，斷言在這裡做。
+// render/manga_local_worker.py：漫畫本機翻譯的常駐 Python 行程（plans/yakuru-manga-local.md 第 1 節）。真 Python、換假模型，案例在 test-fixtures/manga_local_worker_cases.py。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -75,7 +70,7 @@ test('(a) 真的啟動 worker：壞 JSON、沒 hello 的 analyze、不認得的 
     JSON.stringify({ rid: { x: 1 }, cmd: 'fly' }),
     JSON.stringify({ rid: 4, cmd: 'hello' }),
     JSON.stringify({ rid: 5, cmd: 'shutdown' }),
-    JSON.stringify({ rid: 6, cmd: 'hello' }),   // shutdown 之後不該再處理
+    JSON.stringify({ rid: 6, cmd: 'hello' }),
   ].join('\n') + '\n';
   const r = await runPy([WORKER, '--detector-dir', nope, '--ocr-dir', nope, 
     '--lama-ckpt', path.join(nope, 'b.ckpt'), '--device', 'cpu'], { input });

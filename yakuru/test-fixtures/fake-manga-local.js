@@ -1,22 +1,19 @@
 'use strict';
-// 假的漫畫本機 worker（替代 render/manga_local_worker.py，協定相同：stdin 一行一個 JSON 請求、stdout 一行一個 JSON 回應、同 rid）。
-// 常駐：stdin 結束或收到 shutdown 才退出。命令列的 --reader 照收（hello 回報；FAKE_ML_READER 可蓋掉＝模擬退到別的讀字器）。
-//
-// FAKE_ML_MODE（逗號分隔，可多個）：
-//   （空）：hello → {ok, version, device:FAKE_ML_DEVICE（預設 cuda）, readers, reader}；
-//          analyze → FAKE_ML_BLOCKS 塊（預設 3；0＝圖上沒字；src＝「原文<id>」，FAKE_ML_SKIP＝要標 skip:'sfx' 的 id，逗號分隔）；
-//          render → 原圖照樣回、drawnIds＝items 的 id 去掉 FAKE_ML_MISSED（逗號分隔）、stats＝{items, drawn, missed, filled}
-//   hello-fail：hello 回 {ok:false, code:'RENDER_UNAVAILABLE', reason:'load:detector'}
-//   hello-hang：hello 不回
-//   analyze-error:<CODE>／render-error:<CODE>：回 {ok:false, code:CODE, reason:'fake'}
-//   analyze-hang／render-hang：不回（等著被殺或期限到；FAKE_ML_HANG_MS 有給時改成那麼久之後才回）
-//   analyze-crash／render-crash：收到就以結束碼 3 結束；analyze-crash-once：只有這個 FAKE_ML_STATE 檔還不存在時崩潰（崩潰前建檔）
-//   garbage：每個回覆前先印一行不是 JSON 的字、一行 rid 對不上的 JSON、一行 JSON 陣列
-//   degraded：analyze 回 degraded:true（device:'cpu'）；render-degraded：render 回 degraded:true
-//   bad-analyze：analyze 第 1 塊的 box 超出圖片；bad-version：analyze 的 version 是 manga-local-v0
-//   bad-drawn：render 的 drawnIds 有一個不在 items 裡
-// FAKE_ML_LOG：每個請求追加一行 {pid, cmd, rid, width?, height?, items?, blocks?（塊數）, targetLang?, imageBytes?}
-// FAKE_ML_PIDFILE：啟動時寫 pid
+/*
+ 假的漫畫本機 worker，替代 render/manga_local_worker.py（協定見 plans/yakuru-manga-local.md 第 1 節）。stdin 結束或收到 shutdown 才退出。
+ FAKE_ML_MODE（逗號分隔，可多個）：
+   （空）：hello、analyze、render 都成功；analyze 回 FAKE_ML_BLOCKS 塊（預設 3，0＝圖上沒字），FAKE_ML_SKIP 的 id 標 skip:'sfx'；
+          render 回原圖，drawnIds 去掉 FAKE_ML_MISSED 的 id
+   hello-fail｜hello-hang｜analyze-hang｜render-hang｜analyze-crash｜render-crash
+   analyze-crash-once：FAKE_ML_STATE 檔還不存在時才崩潰（崩潰前建檔）
+   analyze-error:<CODE>｜render-error:<CODE>：回 {ok:false, code:CODE}
+   garbage：每個回覆前先印不是 JSON 的一行、rid 對不上的一行、JSON 陣列一行
+   degraded｜render-degraded：回 degraded:true
+   bad-analyze（框超出圖片）｜bad-version｜bad-drawn（drawnIds 有不認得的 id）
+ FAKE_ML_DEVICE：hello 回的裝置（預設 cuda）。FAKE_ML_READER：蓋掉 --reader，模擬退到別的讀字器。
+ FAKE_ML_HANG_MS：hang 改成那麼久之後才回。FAKE_ML_LOG：每個請求追加一行 JSON。FAKE_ML_PIDFILE：啟動時寫 pid。
+ */
+
 const fs = require('node:fs');
 
 const modes = new Set(String(process.env.FAKE_ML_MODE || '').split(',').map((s) => s.trim()).filter(Boolean));

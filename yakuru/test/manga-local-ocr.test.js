@@ -1,9 +1,5 @@
 'use strict';
-// render/mangalocal/ocr.py：漫畫本機翻譯的讀字層（plans/yakuru-manga-local.md 第 2 節）。這裡只測純邏輯
-//   （manga-ocr 的解碼與後處理、半形轉全形、PaddleOCR-VL 的後處理與去振假名、重複截斷、前處理尺寸、錯誤處理），
-//   真 Python、不用 torch、不用模型；本機沒有 venv 就跳過（同 image-manga-render.test.js；IMT_TEST_PYTHON 可指定直譯器）。
-//   案例在 test-fixtures/manga_local_ocr_cases.py，它只印一行 JSON，斷言在這裡做。
-//   兩個讀字器在 56 頁樣本上和試驗結果逐塊相同的檢查要 torch 與 repo 外的模型，見 tools/manga-local-check/ocr_check.py。
+// render/mangalocal/ocr.py：漫畫本機翻譯讀字層的純邏輯（plans/yakuru-manga-local.md 第 2 節）。真 Python，案例在 test-fixtures/manga_local_ocr_cases.py；讀字結果和試驗逐塊比對見 tools/manga-local-check/ocr_check.py。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

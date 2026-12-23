@@ -393,8 +393,6 @@ test('0.15.63 腳本、沒登入、本機模型可用：字幕回應同時有 fa
   assert.equal(s.claudeRuns().length, 0);
 });
 
-// 圖片翻譯選「本機」就完全不靠 Claude：交件不能順便去確認 Claude 的狀態（解析執行檔、自檢、claude auth status）。
-// retryAfterMs: 0＝冷卻時間一定已過。圖片只有交件／取件（沒有同步端點）；交件有「給網址」與「直接帶圖片內容」兩種
 const LOCAL_WORKER = {
   resolve: () => ({ complete: true, vlComplete: false, python: process.execPath, detectorDir: 'D', ocrDir: 'O', lamaCkpt: 'C', vlDir: null }),
   workerCommand: (setup, { reader }) => ({ command: process.execPath, args: [FAKE_MANGA_LOCAL, '--reader', reader] }),

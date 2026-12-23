@@ -1,21 +1,6 @@
 #!/usr/bin/env node
-// 讀字並排頁（P3-3）：給使用者逐塊對照四個讀字模型讀到的字。開發用，不進產品路徑。
-//
-//   node yakuru/tools/manga-ocr-models/page_p33.js --set <樣本根>\p33-root [--out p33-read]
-//        [--cols "名稱=run,名稱=run,…"] [--only <set>] [--py <python.exe>] [--no-images]
-//
-// 算分照 analyze.js（require 它的 analyze()，它再用 manga-compare 的 score.js；兩支都不改）：
-// 每一列＝一個讀字計分群組（＝一塊該翻的字；不計群組不列），各模型欄是那群讀到的字和參考原文的逐字比對。
-// 輸出 <樣本根>\out\<out>\：index.html、pages\*.jpg（整頁縮圖，畫參考框與列編號）、crops\*.jpg（每塊字的裁圖）、
-// _job.json（給 page_p33_crops.py 的工作檔）、_manifest.json（這次寫了哪些檔；重跑時只刪清單上的）、.p33-read-page（標記檔）。
-// 裁圖由 page_p33_crops.py（Pillow）做：預設用 --py 的 Python 呼叫；--no-images 只寫 HTML 與工作檔（之後自己跑 Python）。
-// 頁面是單一靜態 HTML，圖用相對路徑，不連網；所有來自樣本的文字都經 esc() 跳脫。
-//
-// --ab "名稱=run,名稱=run"：兩模型對照頁（給要在兩個模型之間選一個的人）。只列兩個模型讀到的字（正規化後）不一樣的塊，
-// 每列：圖上的字 → 參考原文 → 模型甲 → 模型乙 → 誰對（對＝和參考原文完全相同；找字沒框到／框互相套疊＝不算）。
-// 裁圖不另存，直接引用 out\<--img-from>\crops\（預設 p33-read；先產那頁，產生時逐張核對範圍相同）；
-// 縮圖另畫（只畫列出的塊、顏色照誰對）。列編號和四個模型那頁同一塊相同。預設 --out p33-read-ab。
 'use strict';
+// 開發用：漫畫本機讀字模型的比較（docs/knowledge/decisions/manga-local-ocr-model.md），用法與規則見同資料夾 README.md。
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -27,21 +12,14 @@ const AN = require('./analyze');
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const MARKER = '.p33-read-page';
 const DEFAULT_COLS = 'manga-ocr=p33-mangaocr-best,PaddleOCR-VL=p33-paddlevl-best,RapidOCR=p33-rapidocr-best,mit48px（授權不能放進產品，只當對照）=p33-mit48px-best';
-// 一塊字用到的框裡，小框面積有這個比例以上落在另一個框裡＝互相套疊（同一段字會被讀兩次）
 const NEST_FRAC = 0.5;
-// 兩模型對照頁、修正對照頁的預設輸出資料夾名（四個模型那頁頁首的連結用）
 const AB_OUT = 'p33-read-ab'; const REFFIX_OUT = 'p33-reffix'; const DEFAULT_IMG_FROM = 'p33-read';
 const DEFAULT_PY ='C:\\Work\\SideProject\\yakuru-image-samples\\manga-local-venv\\Scripts\\python.exe';
 
-// 裁圖：參考框四周多留 15%（另有下限，直排長條左右不會只留幾 px）
 const PAD_FRAC = 0.15;
-// 一個框比參考框大很多時不整個裁進來（裁圖面積上限＝參考範圍的幾倍；超過就只裁參考範圍，藍框畫到邊）
 const GROW_MAX = 2.5;
-// 裁圖顯示尺寸（CSS px）：高上限 220、寬上限 280；直排長條寬至少 90（高可放到 440）；最多放大 2.5 倍
 const DISP_H = 220; const DISP_W = 280; const STRIP_W = 90; const STRIP_H = 440; const UPSCALE = 2.5;
-// 存檔解析度＝顯示的 2 倍（手機高解析螢幕），不超過原圖
 const STORE_X = 2;
-// 縮圖：存 720 寬、顯示 360
 const THUMB_W = 720; const THUMB_DISP = 360;
 const COLOR_BAD = '#d92020'; const COLOR_OK = '#178a3a';
 
@@ -82,11 +60,6 @@ const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/,
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pct = (x) => (typeof x === 'number' && Number.isFinite(x) ? `${(x * 100).toFixed(1)}%` : '—');
 
-// ---------- 形近字 ----------
-// 讀錯成「長得幾乎一樣的字」時，紅字上的小字和紅字看起來一樣，所以另外用一行字說差在哪。
-// 假名：拆成 文字（平／片假名）、大小（小的 ぁ／大的 あ）、點（濁點／半濁點／沒有點），基本字相同就算形近；
-// 平假名↔片假名只限長得像的（HK_SIMILAR，以平假名的基本字記；へ 也涵蓋 べ／ぺ）。
-// 其他（片假名↔漢字、符號）用 LOOK_GROUPS：同一組裡的字互為形近，後面是那個字的說明（空字串＝不寫說明，只寫「原本是」）。
 const SMALL_KANA = { ぁ: 'あ', ぃ: 'い', ぅ: 'う', ぇ: 'え', ぉ: 'お', っ: 'つ', ゃ: 'や', ゅ: 'ゆ', ょ: 'よ', ゎ: 'わ', ゕ: 'か', ゖ: 'け' };
 const HK_SIMILAR = new Set(['へ', 'り', 'か', 'き', 'や', 'も', 'せ']);
 const LOOK_GROUPS = [
@@ -107,10 +80,9 @@ const LOOK_GROUPS = [
   [['』', '雙括號'], ['」', '單括號']],
   [['〝', '日式引號'], ['〟', '日式引號'], ['”', '西式引號'], ['“', '西式引號'], ['"', '西式引號']],
 ];
-const LOOK_DESC = new Map(); // 字 → { g: 組號, d: 說明 }
+const LOOK_DESC = new Map();
 LOOK_GROUPS.forEach((grp, gi) => { for (const [c, d] of grp) LOOK_DESC.set(c, { g: gi, d }); });
 
-// 假名拆解：回 { base（大的平假名、沒有點）, script: 'h'|'k', small, mark: ''|'daku'|'handaku' }，不是假名回 null
 function kanaInfo(c) {
   const d = c.normalize('NFD');
   const b = d.codePointAt(0);
@@ -123,7 +95,6 @@ function kanaInfo(c) {
   return { base: small ? SMALL_KANA[h] : h, script, small, mark };
 }
 
-// ref（參考的字）被讀成 got：形近就回 { got, ref, gotDesc, refDesc }（說明可能是空字串），不形近回 null
 const lookCache = new Map();
 function lookalike(ref, got) {
   if (ref === got) return null;
@@ -148,15 +119,12 @@ function lookalike(ref, got) {
   return res;
 }
 
-// 一個形近替換的說明（HTML）：「[卜] 是漢字，原本是片假名 [ト]」；字用小方框框起來（括號、引號這種字也看得清楚）
 function lookNoteHtml(L) {
   const q = (c) => `<span class="q jp">${esc(c)}</span>`;
-  // 前後兩半各自成一段（inline-block），欄窄時在兩半之間換行，不把「原本是…」拆開
   const nb = (s) => `<span class="nb">${s}</span>`;
   return L.gotDesc ? `${nb(`${q(L.got)} 是${esc(L.gotDesc)}，`)}${nb(`原本是${esc(L.refDesc)} ${q(L.ref)}`)}` : `${nb(q(L.got))} ${nb(`原本是 ${q(L.ref)}`)}`;
 }
 
-// 一格裡所有形近替換的說明（同樣的只寫一次，照出現順序）
 function lookNotes(ops) {
   const seen = new Set(); const out = [];
   for (const o of ops) {
@@ -169,19 +137,12 @@ function lookNotes(ops) {
   return out;
 }
 
-// ---------- 逐字比對 ----------
-// 參考 vs 讀到（都已正規化）的對齊：回 [{op:'eq'|'sub'|'ins'|'del', ref?, got?}]，照讀到的字的順序。
-// sub＝讀錯（換成別的字）、ins＝多讀出來的字、del＝漏掉的字（參考有、讀到沒有）。三種合計＝編輯距離（和 score.js 的 editDistance 相同）。
-// 距離相同的對齊有好幾種時，選「相同的字最多」的那一種（例：參考「ば〜〜か!!!」、讀到「ばく〜〜か」→ 多讀「く」、漏讀「!!!」，
-// 不會把「ば」標成讀錯）；相同字數也一樣時，選「讀錯的那一對是形近字（lookalike）」最多的那一種
-// （例：參考「ば〜〜か!!!」、讀到「ぱ〜か!!」→ ば讀成ぱ、漏〜、漏!，不標成漏ば＋〜讀成ぱ）；
-// 再相同時回溯先後是斜走 → 多讀 → 漏讀。只改哪幾個字被標，不改距離。
 function align(ref, got) {
   const s = Array.from(ref); const t = Array.from(got);
   const grid = () => Array.from({ length: s.length + 1 }, () => new Array(t.length + 1).fill(0));
   const D = grid();
-  const M = grid(); // 距離最小的對齊裡，相同字最多幾個
-  const L = grid(); // 再其次，形近的讀錯最多幾個
+  const M = grid();
+  const L = grid();
   for (let i = 0; i <= s.length; i++) D[i][0] = i;
   for (let j = 0; j <= t.length; j++) D[0][j] = j;
   const lk = (i, j) => (s[i - 1] !== t[j - 1] && lookalike(s[i - 1], t[j - 1]) ? 1 : 0);
@@ -218,9 +179,6 @@ function align(ref, got) {
   return { ops, dist: D[s.length][t.length] };
 }
 
-// 標示：相同＝原字；多讀＝淡紅底紅字；讀錯＝淡紅底紅字、上面用 <ruby> 小字標「應為」的字（逐字，對得齊）；
-// （不靠底線：讀錯的字本身是「_」時底線會和它疊在一起）
-// 漏讀＝淡紅底虛線框的小方塊，前面一個小「漏」字。連續的多讀、漏讀各併成一塊。形近字另見 lookNotes。
 function renderOps(ops) {
   const out = [];
   let k = 0;
@@ -240,8 +198,6 @@ function renderOps(ops) {
   return out.join('');
 }
 
-// 一塊字用到的框之間誰包誰：回 { inside: [[外框索引…]…], contains: [[內框索引…]…] }，沒有套疊回 null。
-// 兩框中面積小的那個有 NEST_FRAC 以上落在大的裡面＝大框包小框（面積相同時，前面的算小框）。
 function nesting(boxes) {
   const inside = boxes.map(() => []); const contains = boxes.map(() => []);
   let any = false;
@@ -257,20 +213,17 @@ function nesting(boxes) {
   return any ? { inside, contains } : null;
 }
 
-// ---------- 裁圖範圍 ----------
 const unionBox = (bs) => [Math.min(...bs.map((b) => b[0])), Math.min(...bs.map((b) => b[1])), Math.max(...bs.map((b) => b[2])), Math.max(...bs.map((b) => b[3]))];
 const boxArea = (b) => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
 function interBox(a, b) {
   const r = [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])];
   return r[2] > r[0] && r[3] > r[1] ? r : null;
 }
-// 四周多留：寬方向 max(15% 寬, 6% 高, 8 px)，高方向同理；取整往外、夾在圖內
 function expand(b, W, H) {
   const w = b[2] - b[0]; const h = b[3] - b[1];
   const mx = Math.max(PAD_FRAC * w, 0.06 * h, 8); const my = Math.max(PAD_FRAC * h, 0.06 * w, 8);
   return [Math.max(0, Math.floor(b[0] - mx)), Math.max(0, Math.floor(b[1] - my)), Math.min(W, Math.ceil(b[2] + mx)), Math.min(H, Math.ceil(b[3] + my))];
 }
-// 顯示與存檔尺寸
 function sizes(region) {
   const w = region[2] - region[0]; const h = region[3] - region[1];
   let s = DISP_H / h;
@@ -284,7 +237,6 @@ function sizes(region) {
   };
 }
 
-// 一個群組的裁圖：沒框到＝參考範圍一張；一個框＝參考與框的聯集一張（框大太多就只裁參考範圍）；兩個以上的框＝每個框一張
 function cropsFor(refBoxes, detBoxes, W, H) {
   const R = unionBox(refBoxes);
   const ER = expand(R, W, H);
@@ -303,7 +255,6 @@ function cropsFor(refBoxes, detBoxes, W, H) {
   });
 }
 
-// ---------- 輸出資料夾 ----------
 function prepareOut(dir) {
   if (fs.existsSync(dir)) {
     const st = fs.lstatSync(dir);
@@ -327,10 +278,6 @@ function prepareOut(dir) {
 
 const safeName = (s) => String(s).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 60);
 
-// ---------- 列編號（三頁共用） ----------
-// 每頁照第一欄 run 的計分群組順序編 1、2、3…（analyze 的 groups 已排掉不計分的群組：參考原文是 null、不用翻的字，這些不佔編號）。
-// 四個模型那頁、兩模型對照頁（--ab）、修正對照頁（page_reffix.js 經 rowIndex）都用這一支，所以同一塊字在三頁是同一個「#N」。
-// 回 Map：頁 id → [{ no, g }]（g＝analyze 的群組）
 function numberRows(groups) {
   const byPage = new Map();
   for (const g of groups) {
@@ -341,8 +288,6 @@ function numberRows(groups) {
   return byPage;
 }
 
-// 給別的頁查列編號：root＝算分用的樣本根（ROOT\p33-root）、run＝第一欄的 run（預設＝DEFAULT_COLS 第一欄，和四個模型那頁、兩模型頁相同）。
-// 回 { run, idx: Map('頁#參考塊id' → { no, refIds }), warnings }；不在 idx 裡＝那兩頁不列這一塊。
 function rowIndex(root, run, only) {
   const r = run || parseCols(DEFAULT_COLS)[0].run;
   const A = AN.analyze(root, [r], only);
@@ -353,7 +298,6 @@ function rowIndex(root, run, only) {
   return { run: r, idx, warnings: A.warnings };
 }
 
-// ---------- 主流程：資料 ----------
 function build(root, cols, only) {
   const runNames = cols.map((c) => c.run);
   const A = AN.analyze(root, runNames, only);
@@ -362,7 +306,6 @@ function build(root, cols, only) {
     const f = path.join(root, 'ref', `${p.id}.json`);
     refs[p.id] = fs.existsSync(f) ? readJson(f) : null;
   }
-  // 框：每個 run 自己的結果檔（各 run 吃同一份輸入框，群組結構相同；不同時記注意）
   const runDocs = {};
   for (const n of runNames) {
     runDocs[n] = {};
@@ -398,7 +341,6 @@ function build(root, cols, only) {
         if (al.dist !== rg.dist) throw new Error(`比對字數對不上（${p.id} ${g.refIds}，${n}）：${al.dist} ≠ ${rg.dist}`);
         return { dist: rg.dist, got: rg.got, html: renderOps(al.ops), looks: lookNotes(al.ops), empty: rg.got === '' };
       });
-      // 框的一致性：各 run 這一群的框 id 與座標
       for (let c = 1; c < runNames.length; c++) {
         const rg = byRun[c].get(k);
         if (!rg) continue;
@@ -416,7 +358,6 @@ function build(root, cols, only) {
   return { A, pages, notes, skippedGroups, emptyPages, translatedPages };
 }
 
-// ---------- 圖檔工作 ----------
 function planImages(root, data) {
   const job = { version: 1, quality: 85, thumbQuality: 80, pages: [] };
   data.pages.forEach((P, pi) => {
@@ -435,7 +376,6 @@ function planImages(root, data) {
         const sz = sizes(c.region);
         const out = `crops/${stem}-${String(r.no).padStart(2, '0')}-${k + 1}.jpg`;
         crops.push({ out, region: c.region, w: sz.sw, h: sz.sh, outlines: c.outlines });
-        // 套疊：兩個以上的框時每張裁圖＝一個框（k 對到 detBoxes 的索引），標出誰包誰
         let label = c.label;
         if (r.nest && r.detBoxes.length > 1) {
           const nm = (xs) => xs.map((x) => `框${x + 1}`).join('、');
@@ -454,7 +394,6 @@ function planImages(root, data) {
   return job;
 }
 
-// ---------- HTML ----------
 const CSS = `
 :root{--bg:#fff;--fg:#1d1d1f;--mut:#62626a;--line:#d4d4da;--card:#f5f5f7;--th:#ececf0;--ok:#178a3a;--okbg:#e9f7ee;--bad:#d01c1c;--missbg:#ffdede;--missbd:#d01c1c;--blue:#1e6fff;--hi:#fff4d6;--hibd:#c98a00;--wrbg:#ffe0e0;--qbg:#fff;--qbd:#b8b8c2}
 @media (prefers-color-scheme:dark){:root{--bg:#16171a;--fg:#e8e8ec;--mut:#a0a0a8;--line:#3a3b42;--card:#202127;--th:#2a2b31;--ok:#4fd17a;--okbg:#17301f;--bad:#ff6464;--missbg:#5a1f24;--missbd:#ff7a7a;--blue:#5b9bff;--hi:#3a3220;--hibd:#e0a830;--wrbg:#4a1c22;--qbg:#26272d;--qbd:#5a5b64}}
@@ -585,7 +524,6 @@ const TYPES = [
 ];
 const CLS_LABEL = { font: { typeset: '排版字', hand: '手寫', mixed: '排版＋手寫' }, where: { boxed: '對話框裡', free: '對話框外', mixed: '框裡＋框外' }, dir: { v: '直書', h: '橫書', mixed: '直＋橫' } };
 
-// 短名：去掉欄名裡的全形括號說明（「mit48px（授權不能放進產品，只當對照）」→「mit48px」）；總表第一欄與篩選選單用
 const shortName = (n) => String(n).replace(/（[^）]*）/g, '').trim() || String(n);
 
 function summaryTable(cols, A) {
@@ -595,30 +533,25 @@ function summaryTable(cols, A) {
   ];
   const first = pick(A.res[cols[0].run]);
   const head = first.map(([label, a]) => `<th>${esc(label)}<small>${a ? `<span class="nw">${a.groups} 塊</span>・<span class="nw">${a.chars} 字</span>` : '—'}</small></th>`).join('');
-  // 每欄最低的加粗（同分都加粗）
   const cers = cols.map((c) => pick(A.res[c.run]).map(([, a]) => (a && typeof a.cer === 'number' ? a.cer : null)));
   const best = first.map((_, k) => { const v = cers.map((r) => r[k]).filter((x) => x !== null); return v.length ? Math.min(...v) : null; });
   const body = cols.map((c, ci) => `<tr><td>${esc(shortName(c.name))}${shortName(c.name) !== c.name ? '<sup>＊</sup>' : ''}</td>${cers[ci].map((v, k) => `<td class="${v !== null && Math.abs(v - best[k]) < 1e-12 ? 'best' : ''}">${pct(v)}</td>`).join('')}</tr>`).join('');
   return `<div class="tw"><table class="sum"><thead><tr><th>錯字率</th>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
-// 一列的裁圖（prefix＝圖的相對路徑前綴；四個模型那頁是空字串）
 function cropsHtml(r, prefix) {
   return r.crops.map((c) => `<figure><img src="${esc(prefix + c.out)}" width="${c.dw}" height="${c.dh}" loading="lazy" alt="第 ${r.no} 塊${c.label ? `（${esc(c.label)}）` : ''}">${c.label ? `<figcaption class="${!c.outlines.length ? 'nf' : c.nested ? 'ns' : ''}">${esc(c.label)}</figcaption>` : ''}</figure>`).join('');
 }
 
-// 參考原文格
 function refCellHtml(r) {
   const cls = r.g.cls;
   const clsTxt = ['font', 'where', 'dir'].map((f) => CLS_LABEL[f][cls[f]]).filter(Boolean).join('・');
   return `<td class="rf"><span class="lab">參考原文</span><div class="tx jp">${esc(r.g.ref)}</div><div class="cls">${esc(clsTxt)}（${r.g.len} 字）</div></td>`;
 }
 
-// 一個模型的格
 function cellHtml(x, r, name) {
   const lab = `<span class="lab">${esc(name)}</span>`;
   if (x.diffGroup) return `<td class="md">${lab}<span class="note">分組不同（見頁尾注意）</span></td>`;
-  // 找字沒框到、框互相套疊：錯是找字造成的，錯字數照算但用灰字
   if (x.missing) return `<td class="md gy">${lab}<span class="nf">找字沒框到</span><div class="note">不是讀字模型的錯</div><span class="ct">錯 ${x.dist} 字</span></td>`;
   const ok = x.dist === 0;
   const rb = x.html.includes('<ruby') ? ' rb' : '';
@@ -626,7 +559,6 @@ function cellHtml(x, r, name) {
   return `<td class="md ${ok ? 'okc' : r.nest ? 'gy' : 'bd'}">${lab}<div class="tx jp${rb}">${x.html}</div>${x.empty ? '<div class="note">（沒讀出任何字）</div>' : ''}${looks}<span class="ct">${ok ? '全對' : `錯 ${x.dist} 字`}</span></td>`;
 }
 
-// 框互相套疊的黃底說明列
 function nestNoteHtml(r, nCol, extra) {
   return r.nest
     ? `<tr class="rn"><td colspan="${nCol}"><span class="tag">第 ${r.no} 列・框互相套疊</span>這塊字的框互相套疊（大框包小框），同一段字會被讀兩次；重複多出來的字不是讀字模型的錯，之後接進產品時會先去掉重疊的框。${extra || ''}</td></tr>`
@@ -646,14 +578,12 @@ function pageHtml(P, cols) {
   const { p } = P;
   const work = p.work ? esc(p.work) : '（沒記作品名）';
   const nBad = P.rows.filter((r) => r.anyBad).length;
-  // 欄名的括號說明換到第二行小字，不把欄撐寬
   const th = `<tr><th>圖上的字</th><th>參考原文</th>${cols.map((c) => { const s = shortName(c.name); return `<th>${esc(s)}${s !== c.name ? `<small class="thn">${esc(c.name.slice(c.name.indexOf(s) + s.length).trim() || c.name)}</small>` : ''}</th>`; }).join('')}</tr>`;
   return `<section class="pg" id="pg-${esc(safeName(p.id))}"><h2>${esc(p.id)}　<span class="small">${work}・${P.rows.length} 塊（有模型讀錯 ${nBad} 塊）</span></h2>`
     + `<div class="pgw"><div class="thumb"><a href="${esc(P.thumb.out)}" target="_blank" rel="noopener"><img src="${esc(P.thumb.out)}" width="${P.thumb.dispW}" height="${P.thumb.dispH}" loading="lazy" alt="${esc(p.id)} 整頁縮圖"></a></div>`
     + `<div class="tbw"><table class="rd"><thead>${th}</thead><tbody>${P.rows.map((r) => rowHtml(r, cols)).join('')}</tbody></table></div></div></section>`;
 }
 
-// 原圖是譯圖的頁（pages.json 的 tags 有 translated-source）：有列出來的（圖上還留著幾塊日文）與整頁沒列的（要翻的字全是中文）分開寫
 function transTextOf(data) {
   const transPages = data.translatedPages;
   const listedIds = new Set(data.pages.map((P) => P.p.id));
@@ -750,9 +680,7 @@ ${foot}
 `;
 }
 
-// ---------- 兩模型對照頁（--ab） ----------
 const COLOR_SKIP = '#8a8a92';
-// 速度、下載大小、會讀的語言：在這台電腦量的固定數字（不是這支算的），依短名對；沒寫的模型顯示「—」
 const AB_FIXED_ROWS = [
   ['gpu', '速度：有顯示卡，一頁'], ['cpu', '速度：只用 CPU，一頁'], ['size', '要下載的模型檔'], ['lang', '會讀的語言'],
 ];
@@ -762,7 +690,6 @@ const AB_FIXED = {
 };
 const V_COLOR = { m: COLOR_OK, p: COLOR_OK, both: COLOR_BAD, skip: COLOR_SKIP };
 
-// 誰對：m＝第一個模型對、p＝第二個對、both＝兩個都有錯（fewer：錯得少的欄 0／1，一樣多 -1）、skip＝找字的問題不算
 function abVerdict(r) {
   const [a, b] = r.cells;
   if (a.diffGroup || b.diffGroup) return { v: 'skip', why: '分組不同' };
@@ -773,7 +700,6 @@ function abVerdict(r) {
   return { v: 'both', fewer: a.dist < b.dist ? 0 : b.dist < a.dist ? 1 : -1 };
 }
 
-// 挑出兩個模型讀得不一樣的列（讀到的字是正規化後的字串）並計數
 function abSelect(data) {
   const st = { total: 0, diff: 0, m: 0, p: 0, both: 0, skip: 0, fewer: [0, 0, 0], skipWhy: {}, same: 0, sameOk: 0, sameBad: 0, missing: 0 };
   const pages = [];
@@ -799,7 +725,6 @@ function abSelect(data) {
   return { st, pages };
 }
 
-// 引用的裁圖要和這次算的一樣（範圍、尺寸、藍框），檔案也要在
 function abCheckImages(srcDir, imgFrom, job) {
   const jf = path.join(srcDir, '_job.json');
   if (!fs.existsSync(jf)) throw new Error(`找不到 ${jf}：先產 ${imgFrom} 那頁（page_p33.js 不加 --ab、--out ${imgFrom}）`);
@@ -818,7 +743,6 @@ function abCheckImages(srcDir, imgFrom, job) {
   return job.pages.reduce((s, p) => s + p.crops.length, 0);
 }
 
-// 縮圖工作檔：只畫列出的塊，顏色照誰對；不切裁圖
 function abJobOf(job, sel) {
   return {
     version: 1, quality: job.quality, thumbQuality: job.thumbQuality,
@@ -909,7 +833,6 @@ function abPageHtml(S, cols, names, imgPrefix) {
     + `<div class="tbw"><table class="rd"><thead>${th}</thead><tbody>${rows.map(({ r, v }) => abRowHtml(r, v, cols, names, imgPrefix)).join('')}</tbody></table></div></div></section>`;
 }
 
-// 整體數字：讀錯比例（這支算）＋速度、大小、語言（固定文字）
 function abSummaryHtml(cols, names, A) {
   const items = [
     ['全部', (r) => r.all], ['排版字（印刷字體）', (r) => r.typeset], ['對話框外的字', (r) => r.by.where.free], ['橫書（橫排的字）', (r) => r.by.dir.h],
@@ -1078,7 +1001,6 @@ function main(argv) {
   const job = planImages(root, data);
   prepareOut(outDir);
   const files = ['index.html', '_job.json', ...job.pages.flatMap((p) => [p.thumb.out, ...p.crops.map((c) => c.out)])];
-  // 先寫清單（就算後面失敗，重跑也刪得到這次的檔）
   fs.writeFileSync(path.join(outDir, '_manifest.json'), `${JSON.stringify({ version: 1, files }, null, 1)}\n`, 'utf8');
   fs.writeFileSync(path.join(outDir, '_job.json'), `${JSON.stringify(job)}\n`, 'utf8');
   const meta = { setName: path.basename(root), generatedAt: new Date().toLocaleString('zh-TW', { hour12: false }), only: o.only || null };
@@ -1094,7 +1016,6 @@ function main(argv) {
     const r = spawnSync(py, ['-I', '-B', path.join(__dirname, 'page_p33_crops.py'), '--job', path.join(outDir, '_job.json'), '--out-dir', outDir], { stdio: 'inherit' });
     if (r.error) { console.error(`跑不了 Python（${py}）：${r.error.message}`); code = 1; } else if (r.status !== 0) code = 1;
   }
-  // 總表數字（核對用）
   for (const c of cols) {
     const r = data.A.res[c.run];
     console.log(`${c.name}\t全部 ${pct(r.all.cer)}\t排版字 ${pct(r.typeset.cer)}\t手寫 ${pct(r.by.font.hand && r.by.font.hand.cer)}\t框裡 ${pct(r.by.where.boxed && r.by.where.boxed.cer)}\t框外 ${pct(r.by.where.free && r.by.where.free.cer)}\t直 ${pct(r.by.dir.v && r.by.dir.v.cer)}\t橫 ${pct(r.by.dir.h && r.by.dir.h.cer)}`);

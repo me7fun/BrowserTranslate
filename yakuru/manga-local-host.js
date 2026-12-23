@@ -1,29 +1,20 @@
 'use strict';
-// 漫畫本機翻譯的常駐 Python worker（render/manga_local_worker.py）的生命週期與指令排隊（plans/yakuru-manga-local.md 第 1、5 節）。
-// 協定見 manga_local_worker.py 檔頭；這裡只管行程、排隊、期限與錯誤代碼，回來的內容由 image-local.js 驗證。
-//
-// - 懶啟動：第一次 analyze／render 才啟動（伺服器啟動時不動）。python -I -B、cwd＝暫存資料夾、shell:false、windowsHide；
-//   環境 HF_HUB_OFFLINE=1、TRANSFORMERS_OFFLINE=1、PYTHONIOENCODING=utf-8、USE_HUB_KERNELS=NO（transformers 5.x 預設要 kernels 套件）。
-//   有 childMarker 時命令列多帶 --imt-instance=<marker>（同 live-whisper.js：伺服器異常結束後 instance.js 清得到）；回空值＝不啟動。
-// - 啟動後先送 hello（期限 helloTimeoutMs＝180 秒：第一次用顯示卡要編譯運算核心、匯入 torch 要十幾到五十秒）。
-//   hello 回 ok:false（缺套件、模型載不起來）＝這一件 IMAGE_RENDER_UNAVAILABLE，行程收掉，下一件再試。
-// - 指令一次一件（FIFO）。每件期限 commandTimeoutMs（60 秒；hello 回 cpu 時 cpuCommandTimeoutMs＝180 秒）；
-//   逾時＝殺行程（只殺自己開的那棵：claude.killTree，不用 taskkill /T）、這件 IMAGE_RENDER_FAILED／timeout，下一件重新啟動。
-// - 崩潰（行程結束而這件還沒回）：同一件最多重啟一次再送一次；第二次還是崩潰 → IMAGE_RENDER_FAILED／crashed。
-// - 取消（signal abort）：呼叫端立刻收到 CANCELLED；排隊中的移出佇列；已送出的不殺 worker（否則每次翻頁都要重載模型），
-//   等 worker 回覆或期限到才處理下一件（回覆丟掉）。
-// - 閒置 idleMs（5 分鐘）沒有指令 → 送 shutdown、關 stdin，shutdownGraceMs 內沒結束就殺樹（釋放顯存）。
-// - stdout 逐行解析：不是 JSON、rid 對不上的行略過；一行超過 maxLineBytes（32 MB）＝殺行程（這件 IMAGE_RENDER_FAILED／overflow）。
-//   stderr 讀掉丟棄（不進 log）。
-// - stop(why)：排隊的件以 IMAGE_RENDER_UNAVAILABLE／stopped 結束、行程收掉，等它結束（元件維護、關機）。之後的請求可以重新啟動。
-//   close()：stop 之後不再接受請求；正在等舊行程結束的那件也不再啟動新的 worker（IMAGE_RENDER_UNAVAILABLE／closed）。
-// - 路徑：測試模式的 JSON（IMT_TEST_MANGA_LOCAL_JSON，server.js 只在 IMT_TEST_MODE=1 時讀）整組取代；否則由元件根目錄推
-//   （component-paths.js 的 mangaLocalPaths 等；直譯器＝<根>\whisper-venv\Scripts\python.exe，同 image-render.js）。
-//   available()＝直譯器在而且本機元件齊（只看檔案，不跑 Python）。readerWanted()（快取鍵用）：PaddleOCR-VL 元件齊 → 'paddle'，否則 'manga-ocr'；
-//   worker 回報過實際用的讀字器（沒有顯示卡、顯存不到 6 GB 時自己退 manga-ocr）就改用那個，免得這種電腦每次都對不上而永遠不寫快取。
-//   元件維護（stop）後忘掉，回到只看檔案（裝或移除了 PaddleOCR-VL）
-//   （worker 沒有顯示卡或顯存不夠時自己退 manga-ocr，回應寫實際用的）。
-// log 只印事件、裝置、讀字器、毫秒數、結束碼與原因標記；不印圖、原文、譯文。
+/*
+ 漫畫本機翻譯的常駐 Python worker 的生命週期與指令排隊（plans/yakuru-manga-local.md 第 1、5 節）。協定見 render/manga_local_worker.py 檔頭；
+ 回來的內容由 image-local.js 驗證。計畫沒寫到的規則：
+ - 環境帶 USE_HUB_KERNELS=NO（docs/knowledge/pitfalls/local-model-runtime.md）。childMarker() 回空值＝不啟動。
+ - hello 回 ok:false（缺套件、模型載不起來）→ 這一件 IMAGE_RENDER_UNAVAILABLE、行程收掉，下一件再試。
+ - 崩潰：同一件最多重啟一次再送一次，第二次還是崩潰 → IMAGE_RENDER_FAILED／crashed。直譯器啟動不了不算崩潰、不重啟。
+ - 逾時、單行超過 maxLineBytes → 只殺自己開的那棵行程（claude.killTree），這件 IMAGE_RENDER_FAILED／timeout｜overflow。
+   協定只用 ASCII，所以拿字元數當位元組數比。
+ - 取消已送出的件：呼叫端立刻收到 CANCELLED，worker 不殺，回覆丟掉後才處理下一件。
+ - 啟動新行程前先等舊行程結束（最多 exitWaitMs），不讓兩個 worker 同時佔顯存；等的期間被取消或 close() 了就不再啟動。
+ - stop(why)：排隊的件以 IMAGE_RENDER_UNAVAILABLE／stopped 結束，之後的請求可以重新啟動；close() 之後不再接受請求（closed）。
+ - readerWanted() 給快取鍵用：先看 PaddleOCR-VL 元件齊不齊；worker 回報過實際用的讀字器（顯存不夠時自己退 manga-ocr）就改用那個，
+   否則這種電腦每次都對不上、永遠不寫快取。stop()（元件維護）後忘掉。
+ - 測試模式的 JSON（IMT_TEST_MANGA_LOCAL_JSON）整組取代元件根目錄推出來的路徑。
+ - log 只印事件、裝置、讀字器、毫秒數、結束碼與原因標記；stderr 讀掉丟棄。
+ */
 
 const { spawn: nodeSpawn } = require('node:child_process');
 const { StringDecoder } = require('node:string_decoder');
@@ -43,7 +34,7 @@ const DEFAULT_LIMITS = Object.freeze({
   idleMs: 5 * 60 * 1000,
   shutdownGraceMs: 5000,
   maxLineBytes: 32 * 1024 * 1024,
-  exitWaitMs: 10000,         // 收掉舊行程時最多等它結束多久（不讓兩個 worker 同時佔顯存）
+  exitWaitMs: 10000,
 });
 const READERS = new Set(['manga-ocr', 'paddle']);
 const DEVICES = new Set(['cuda', 'cpu']);
@@ -54,17 +45,12 @@ const isFile = (p) => { try { return typeof p === 'string' && p !== '' && fs.sta
 const isDir = (p) => { try { return typeof p === 'string' && p !== '' && fs.statSync(p).isDirectory(); } catch { return false; } };
 
 // ---------------------------------------------------------------------------
-// 路徑
 // ---------------------------------------------------------------------------
-
-// 元件根目錄底下的路徑與「完整」判斷一律用 component-paths.js（components.js 的安裝、狀態用同一份）：
-//   mangaLocalPaths(root)、mangaLocalComplete(root)（installed.json 記號對、必要檔都在、大小相符）、mangaOcrVlDir／mangaOcrVlComplete
 
 function interpreterOf(root) {
   return typeof root === 'string' && root ? path.join(path.resolve(root), 'whisper-venv', 'Scripts', 'python.exe') : null;
 }
 
-// 測試模式的 JSON：{ python, detectorDir, ocrDir, lamaCkpt, vlDir? }（字串；多的鍵不看）。讀不到或格式不對 → null（元件不可用）
 function readTestJson(file) {
   if (typeof file !== 'string' || !file) return null;
   let v;
@@ -76,8 +62,6 @@ function readTestJson(file) {
   return { python: v.python, detectorDir: v.detectorDir, ocrDir: v.ocrDir, lamaCkpt: v.lamaCkpt, vlDir: v.vlDir || null };
 }
 
-// 現在的設定：{ python, detectorDir, ocrDir, lamaCkpt, vlDir（null＝沒有）, complete, vlComplete }
-// testJson：測試模式的 JSON 路徑（有給就整組取代；只在 IMT_TEST_MODE=1 時由 server.js 給）
 function resolveSetup({ root, testJson } = {}) {
   if (testJson) {
     const t = readTestJson(testJson);
@@ -97,7 +81,6 @@ function resolveSetup({ root, testJson } = {}) {
   return { python, ...p, vlDir: vlComplete ? componentPaths.mangaOcrVlDir(root) : null, complete, vlComplete };
 }
 
-// 真的 worker 的命令列
 function defaultWorkerCommand(setup, { reader }) {
   const args = ['-I', '-B', WORKER_SCRIPT, '--detector-dir', setup.detectorDir, '--ocr-dir', setup.ocrDir,
     '--lama-ckpt', setup.lamaCkpt];
@@ -107,21 +90,17 @@ function defaultWorkerCommand(setup, { reader }) {
 }
 
 // ---------------------------------------------------------------------------
-// host
 // ---------------------------------------------------------------------------
 
-// opts：root（元件根目錄）、testJson（測試模式的 JSON 路徑）、log、track（server 的 children）、killTree、env（額外環境變數）、
-//   childMarker()、limits（只供測試覆寫）、spawn（只供測試）、resolve(opts)（只供測試：換掉 resolveSetup）、
-//   workerCommand(setup, { reader })（只供測試：換成假 worker）
 function createMangaLocalHost({
   root = null, testJson = null, log = defaultLog, track, killTree = claude.killTree, env, childMarker,
   limits = {}, spawn = nodeSpawn, resolve = resolveSetup, workerCommand = defaultWorkerCommand,
 } = {}) {
   const L = { ...DEFAULT_LIMITS, ...limits };
   const queue = [];
-  let running = null;        // 正在處理的那一件
-  let cur = null;            // 目前的行程紀錄
-  const alive = new Set();   // 還沒結束的行程（含收尾中的）
+  let running = null;
+  let cur = null;
+  const alive = new Set();
   let idleTimer = null;
   let closed = false;
   let rid = 0;
@@ -133,7 +112,7 @@ function createMangaLocalHost({
   const setup = () => { try { return resolve({ root, testJson }); } catch { return { complete: false, vlComplete: false }; } };
 
   const available = () => setup().complete === true;
-  let actualReader = null;   // 最近一次 hello 回的實際讀字器（stop 時清掉）
+  let actualReader = null;
   const readerWanted = () => {
     const files = setup().vlComplete === true ? 'paddle' : 'manga-ocr';
     return files === 'paddle' && actualReader ? actualReader : files;
@@ -165,7 +144,6 @@ function createMangaLocalHost({
     Promise.resolve().then(() => killTree(p.child, { log, spawnedAt: p.spawnedAt })).catch(() => {});
   }
 
-  // 優雅收掉：送 shutdown、關 stdin，期限內沒結束就殺樹
   function retire(p, why) {
     if (p.retiring || p.killed) return;
     p.retiring = true;
@@ -174,7 +152,7 @@ function createMangaLocalHost({
     try {
       p.child.stdin.write(`${JSON.stringify({ rid: 0, cmd: 'shutdown' })}\n`);
       p.child.stdin.end();
-    } catch { /* 已結束 */ }
+    } catch { }
     p.graceTimer = setTimeout(() => { if (!p.closed) kill(p, 'grace-timeout'); }, L.shutdownGraceMs);
     if (p.graceTimer.unref) p.graceTimer.unref();
   }
@@ -185,7 +163,6 @@ function createMangaLocalHost({
     return alive.size === 0;
   }
 
-  // 送一個指令、等同 rid 的回覆（逾時＝殺行程）。回 worker 的物件（ok 與否由呼叫端看）
   function send(p, cmd, payload, timeoutMs) {
     return new Promise((resolveP, rejectP) => {
       if (p.closed || p.killed || p.retiring) { rejectP(Object.assign(renderError('IMAGE_RENDER_FAILED', 'crashed'), { crashed: true })); return; }
@@ -216,7 +193,7 @@ function createMangaLocalHost({
     try { msg = JSON.parse(line); } catch { return; }
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
     const w = Number.isInteger(msg.rid) ? p.pending.get(msg.rid) : undefined;
-    if (!w) return;   // rid 對不上（或已逾時）：略過
+    if (!w) return;
     p.pending.delete(msg.rid);
     clearTimeout(w.timer);
     w.resolve(msg);
@@ -264,7 +241,6 @@ function createMangaLocalHost({
       };
       let i;
       while ((i = buf.indexOf('\n')) !== -1) {
-        // 協定只用 ASCII：字元數＝位元組數
         if (i > L.maxLineBytes) { overflow(); return; }
         const line = buf.slice(0, i).trim();
         buf = buf.slice(i + 1);
@@ -272,8 +248,8 @@ function createMangaLocalHost({
       }
       if (buf.length > L.maxLineBytes) overflow();
     });
-    child.stderr.on('data', () => { /* 讀掉丟棄 */ });
-    child.stdin.on('error', () => { /* 行程提早結束時的 EPIPE */ });
+    child.stderr.on('data', () => { });
+    child.stdin.on('error', () => { });
     const onGone = (code) => {
       if (p.closed) return;
       p.closed = true;
@@ -290,21 +266,17 @@ function createMangaLocalHost({
         : Object.assign(renderError('IMAGE_RENDER_FAILED', 'crashed'), { crashed: true });
       failPending(p, err);
     };
-    // 啟動不了（直譯器不見了等）：不是崩潰，不重啟
     child.once('error', () => { if (!child.pid) { p.killReason = 'spawn'; onGone(null); } });
     child.once('close', (code) => onGone(code));
     info(`event=worker-spawn reader=${reader}`);
     return p;
   }
 
-  // 確保有一個 hello 過的行程。回行程紀錄；失敗丟 renderError（crashed 的帶 crashed:true）
-  // job：這次要送的那一件（等舊行程結束期間被取消或 host 關了 → 不再啟動新的，免得 close() 之後還留下 worker）
   async function ensureProc(job) {
     if (cur && !cur.closed && !cur.killed && !cur.retiring) {
       await cur.ready;
       return cur;
     }
-    // 舊行程還在收尾：等它結束（不讓兩個 worker 同時佔顯存）
     if (alive.size > 0) await waitExited(L.exitWaitMs);
     if (closed) throw renderError('IMAGE_RENDER_UNAVAILABLE', 'closed');
     if (job && job.settled) throw renderError('CANCELLED', 'aborted');
@@ -342,7 +314,6 @@ function createMangaLocalHost({
     fn(v);
   }
 
-  // 這件做完（worker 已回覆、或行程已收掉）：先放掉「正在處理」再結算，呼叫端拿到結果時 inUse()／status() 已經是新的狀態
   function release(job) {
     if (running !== job) return;
     running = null;
@@ -356,7 +327,7 @@ function createMangaLocalHost({
       try {
         if (typeof job.blocked === 'function' && job.blocked()) throw renderError('COMPONENT_MAINTENANCE', 'maintenance');
         const p = await ensureProc(job);
-        if (job.settled) return;   // 啟動期間取消了：不送（worker 留著給下一件）
+        if (job.settled) return;
         const t0 = Date.now();
         const res = await send(p, job.cmd, job.payload, p.device === 'cpu' ? L.cpuCommandTimeoutMs : L.commandTimeoutMs);
         if (job.settled) {
@@ -388,7 +359,6 @@ function createMangaLocalHost({
     runJob(job).catch(() => {}).finally(() => release(job));
   }
 
-  // 送一件（cmd＝'analyze'｜'render'）。opts：signal（取消）、blocked()（維護鎖：回 true＝不啟動、丟 COMPONENT_MAINTENANCE）
   function request(cmd, payload, { signal, blocked } = {}) {
     if (signal && signal.aborted) return Promise.reject(renderError('CANCELLED', 'aborted'));
     if (typeof blocked === 'function' && blocked()) return Promise.reject(renderError('COMPONENT_MAINTENANCE', 'maintenance'));

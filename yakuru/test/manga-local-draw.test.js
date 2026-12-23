@@ -1,8 +1,5 @@
 'use strict';
-// render/mangalocal/draw.py：漫畫本機翻譯的貼譯文（plans/yakuru-manga-local.md 第 4 節「貼字規則」）。
-//   真 Python：跑 test-fixtures/manga_local_draw_cases.py（程式畫的合成圖，只依賴 numpy、cv2、PIL），
-//   它對每條貼字規則跑 plan＋paint，回畫出來的像素量測與 info；這裡逐條斷言。
-//   本機沒有 venv（IMT_TEST_PYTHON 可指定直譯器）就跳過；找不到畫字用的字型（Windows 的微軟正黑體）也跳過。
+// render/mangalocal/draw.py：漫畫本機翻譯的貼譯文（plans/yakuru-manga-local.md 第 4 節「貼字規則」）。真 Python，案例在 test-fixtures/manga_local_draw_cases.py。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -175,7 +172,6 @@ test('規則 4：直排的縱中橫——「12」「AB」各佔一格、打橫�
     const m = c.col.mid;
     assert.ok(m.w > m.h && m.w <= q.size + 2, `${name} 中間那格打橫、不比一格寬：${JSON.stringify(m)}（字級 ${q.size}）`);
   }
-  // Claude 版另外載入的 manga_render 不受影響：「AB」照舊轉向
   assert.deepEqual(o.claudeCells, [['ch', '第'], ['rot', 'AB'], ['ch', '話']]);
   assert.deepEqual(o.localCells, [['ch', '第'], ['tcy', 'AB'], ['ch', '話']]);
 });
@@ -330,7 +326,6 @@ test('規則 3：框外字在窄長方框裡、框外畫面很碎（避開畫面
     assert.equal(c.rangeBad, 0, `${name} 可排字範圍落在框線上與框外的像素`);
     assert.ok(c.l1InL2, `${name} 第二級包含第一級`);
   }
-  // 沒有框、整片連在一起的密網點：分不出哪條是框線，退路的範圍照舊（字框外擴 0.25 字），不扣碎
   for (const name of ['freeToneOnly', 'freeToneHalo']) {
     const n = o.by[name];
     assert.equal(n.gaveUp, true, `${name} 真的走到放棄避開的退路`);

@@ -1,8 +1,5 @@
 'use strict';
-// render/mangalocal/erase.py：漫畫本機翻譯的擦字（plans/yakuru-manga-local.md 第 4 節）。真 Python、只要 numpy／cv2／PIL
-//   （不用 torch、不用模型）；本機沒有 venv 就跳過（同 image-manga-render.test.js；IMT_TEST_PYTHON 可指定直譯器）。
-//   案例在 test-fixtures/manga_local_erase_cases.py（合成圖），它只印一行 JSON，斷言在這裡做。
-//   擦字模型本身（漫畫版 LaMa 權重）對原程式的逐像素比對不在這裡跑：要 torch 與 repo 外的模型，見 tools/manga-local-check/erase_check.py。
+// render/mangalocal/erase.py：漫畫本機翻譯的擦字（plans/yakuru-manga-local.md 第 4 節）。真 Python，案例在 test-fixtures/manga_local_erase_cases.py；對原程式的逐像素比對見 tools/manga-local-check/erase_check.py。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

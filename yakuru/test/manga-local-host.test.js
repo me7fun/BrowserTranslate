@@ -1,7 +1,5 @@
 'use strict';
-// 漫畫本機 worker 的生命週期與排隊（manga-local-host.js）：用 test-fixtures/fake-manga-local.js 當 worker（協定相同）。
-// 懶啟動、hello、一次一件、期限（hello／一般／CPU）、崩潰重啟一次、取消不殺 worker、閒置收掉、stop／close、維護鎖、亂印的行、單行上限、
-// 錯誤代碼對應、命令列與環境、路徑（測試模式的 JSON、元件根目錄）。
+// 漫畫本機 worker 的生命週期與排隊（manga-local-host.js，plans/yakuru-manga-local.md 第 1 節）：用 test-fixtures/fake-manga-local.js 當 worker。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -40,7 +38,6 @@ function readLog(file) {
   try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; }
 }
 
-// 假 worker 的 host：resolve 固定「元件齊」；spawn 記下每次的參數；env 給假 worker 的模式
 function makeHost({ env = {}, limits = {}, complete = true, vlComplete = false, childMarker, opts = {} } = {}) {
   seq += 1;
   const logFile = path.join(root, `log-${seq}.jsonl`);
@@ -72,7 +69,6 @@ test('懶啟動：建立時不啟動；第一件才啟動並先 hello；之後�
   assert.deepEqual(t.reqs().map((r) => r.cmd), ['hello', 'analyze', 'analyze']);
   assert.equal(t.pids().length, 1);
   assert.deepEqual(t.host.status(), { state: 'ready', device: 'cuda', reader: 'manga-ocr', busy: false, queued: 0 });
-  // 送給 worker 的圖原樣（寬高、位元組）
   assert.deepEqual(t.reqs()[1], { pid: t.pids()[0], cmd: 'analyze', rid: t.reqs()[1].rid, width: 1200, height: 800, imageBytes: 7 });
 });
 
@@ -110,7 +106,6 @@ test('元件不齊 → available() false；analyze 丟 IMAGE_RENDER_UNAVAILABLE�
   await v.host.analyze(IMG);
   assert.deepEqual(v.spawns[0].args.slice(1, 3), ['--reader', 'paddle'], '要求的讀字器照 PaddleOCR-VL 元件');
   assert.equal(v.host.readerWanted(), 'paddle', 'worker 真的用 paddle');
-  // worker 退 manga-ocr（沒有顯示卡、顯存不夠）：之後的快取鍵跟著實際的讀字器（閒置收掉也記得）；stop（元件維護）後回到只看檔案
   const f = makeHost({ vlComplete: true, env: { FAKE_ML_READER: 'manga-ocr' }, limits: { idleMs: 100 } });
   await f.host.analyze(IMG);
   assert.equal(f.host.readerWanted(), 'manga-ocr');
@@ -146,11 +141,10 @@ test('指令超過期限 → IMAGE_RENDER_FAILED（timeout）、殺掉行程；�
 });
 
 test('等舊行程結束期間取消並 close()：不再啟動新的 worker（close 之後沒有新的 spawn、沒有殘留行程）', async () => {
-  // 殺樹慢（400ms）：逾時那件的行程還沒結束，第二件卡在「等舊行程結束」；這時取消＋close，舊行程結束後不可再 spawn
   const t = makeHost({
     env: { FAKE_ML_MODE: 'analyze-hang' },
     limits: { commandTimeoutMs: 200 },
-    opts: { killTree: (child) => new Promise((r) => setTimeout(() => { try { child.kill(); } catch { /* 已結束 */ } r(); }, 400)) },
+    opts: { killTree: (child) => new Promise((r) => setTimeout(() => { try { child.kill(); } catch { } r(); }, 400)) },
   });
   await rejectsCode(t.host.analyze(IMG), 'IMAGE_RENDER_FAILED', 'timeout');
   assert.equal(t.host.aliveCount(), 1, '舊行程還在收尾');
@@ -163,11 +157,10 @@ test('等舊行程結束期間取消並 close()：不再啟動新的 worker（cl
   await new Promise((r) => setTimeout(r, 800));
   assert.equal(t.spawns.length, 1, 'close 之後沒有新的 spawn');
   assert.equal(t.host.aliveCount(), 0, '沒有殘留行程');
-  // 只 close、沒取消（第二件還在等）：同樣不可再 spawn
   const u = makeHost({
     env: { FAKE_ML_MODE: 'analyze-hang' },
     limits: { commandTimeoutMs: 200 },
-    opts: { killTree: (child) => new Promise((r) => setTimeout(() => { try { child.kill(); } catch { /* 已結束 */ } r(); }, 400)) },
+    opts: { killTree: (child) => new Promise((r) => setTimeout(() => { try { child.kill(); } catch { } r(); }, 400)) },
   });
   await rejectsCode(u.host.analyze(IMG), 'IMAGE_RENDER_FAILED', 'timeout');
   const r3 = rejectsCode(u.host.analyze(IMG), 'IMAGE_RENDER_UNAVAILABLE', 'closed');
@@ -195,7 +188,6 @@ test('崩潰：同一件重啟一次再送一次（第二次成功就回成功�
   const c = makeHost({ env: { FAKE_ML_MODE: 'analyze-crash' } });
   await rejectsCode(c.host.analyze(IMG), 'IMAGE_RENDER_FAILED', 'crashed');
   assert.equal(c.spawns.length, 2, '最多重啟一次');
-  // 下一件照樣可以再啟動（不是永久停用）
   await rejectsCode(c.host.analyze(IMG), 'IMAGE_RENDER_FAILED', 'crashed');
   assert.equal(c.spawns.length, 4);
 });
@@ -225,7 +217,7 @@ test('worker 回 ok:false：代碼照 image-render 的對應（IMAGE_TOO_LARGE�
 
 test('取消：已送出的那件呼叫端立刻收到 CANCELLED、不殺 worker；下一件等 worker 回完上一件才送；排隊中的取消直接移出、不送', async () => {
   const t = makeHost({ env: { FAKE_ML_MODE: 'analyze-hang', FAKE_ML_HANG_MS: '400' } });
-  await t.host.analyze(IMG);   // 先暖好行程（hello）
+  await t.host.analyze(IMG);
   const c1 = new AbortController();
   const c3 = new AbortController();
   const r1 = rejectsCode(t.host.analyze(IMG, { signal: c1.signal }), 'CANCELLED');
@@ -243,7 +235,6 @@ test('取消：已送出的那件呼叫端立刻收到 CANCELLED、不殺 worker
   assert.equal(v.ok, true);
   assert.equal(t.pids().length, 1, '取消不殺 worker');
   assert.equal(t.reqs().filter((r) => r.cmd === 'analyze').length, 3, '排隊中取消的那件沒送出');
-  // 第二件是在第一件回覆之後才送：worker 一次只處理一件
   assert.ok(t.logs.some((l) => /event=worker-result-dropped cmd=analyze/.test(l)), '取消那件的回覆丟掉並記 log');
 });
 
@@ -316,7 +307,6 @@ test('路徑：測試模式的 JSON 整組取代（檔都在才算齊；vlDir �
   assert.equal(resolveSetup({ testJson: jf }).complete, false);
   fs.writeFileSync(jf, JSON.stringify({ python: 'x' }));
   assert.equal(readTestJson(jf), null, '缺欄位');
-  // 元件根目錄：沒有直譯器 → 不齊；沒有根目錄 → 不齊
   assert.equal(resolveSetup({ root: path.join(dir, 'empty-root') }).complete, false);
   assert.equal(resolveSetup({ root: null }).complete, false);
   const h = createMangaLocalHost({ testJson: jf });

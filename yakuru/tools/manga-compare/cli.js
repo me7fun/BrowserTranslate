@@ -1,10 +1,5 @@
 'use strict';
-// 開發用（不在伺服器執行、不進打包）：漫畫翻譯換本機模型時的比較工具——指令入口。
-// 讀寫樣本集（repo 外、著作權內容）：pages.json、pages/、ref/、runs/、out/、marked/、ref-draft/。
-// 算分規則在 score.js、並排頁在 page.js、標號圖在 mark.py；格式與用法見同資料夾 README.md。
-//
-// 用法：node tools/manga-compare/cli.js <指令> --set <樣本根目錄> [選項]
-//   list | detect-current | score | page | mark | union（各指令的選項見 USAGE）
+// 開發用：漫畫翻譯換本機模型時的比較工具，格式、算分規則與用法見同資料夾 README.md（算分為什麼這樣定：docs/knowledge/pitfalls/scoring-tool-denominator-and-self-check.md）。
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -30,20 +25,16 @@ const USAGE = `用法：node tools/manga-compare/cli.js <指令> --set <樣本�
 
 const DETECT_SCRIPT = path.join(__dirname, '..', '..', 'render', 'manga_detect.py');
 const MARK_SCRIPT = path.join(__dirname, 'mark.py');
-const DETECT_TIMEOUT_MS = 60000;   // 一頁的偵測（含 Python 啟動）；正式路徑是 15 秒，這裡跑批次放寬
+const DETECT_TIMEOUT_MS = 60000;
 const DEFAULT_DETECT_RUN = 'current-detect';
 
-// run／輸出資料夾名稱：只收這些字元（會拿來組路徑）
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-// detect-current 寫的 run.json 的 msNote
 const DETECT_MS_NOTE = '每頁一個 Python 行程，含行程啟動';
 
 class UsageError extends Error {}
-// 檢查出問題、要以結束碼 1 結束（不印用法）
 class CheckError extends Error {}
 
 // ---------------------------------------------------------------------------
-// 參數與檔案
 // ---------------------------------------------------------------------------
 
 const VALUE_OPTS = new Set(['set', 'only', 'run', 'runs', 'step', 'out', 'from', 'python']);
@@ -92,7 +83,6 @@ function loadPages(root) {
   return data.pages;
 }
 
-// pages.json 的基本檢查（id 格式與重複、file 是安全的相對路徑）；有問題就印出、以結束碼 1 結束
 function loadPagesChecked(root) {
   const pages = loadPages(root);
   const problems = S.checkPagesBasic(pages);
@@ -108,7 +98,6 @@ function filterPages(pages, only) {
 const pagePath = (root, p) => path.join(root, ...String(p.file).split(/[\\/]/));
 const mediaTypeOf = (type) => (type === 'png' ? 'image/png' : 'image/jpeg');
 
-// 讀一頁的參考答案：沒有 → null；壞了 → { error }
 function loadRef(root, id) {
   const file = path.join(root, 'ref', `${id}.json`);
   if (!fs.existsSync(file)) return null;
@@ -121,7 +110,6 @@ function loadRef(root, id) {
   }
 }
 
-// 讀一個 run 對一頁的結果檔：沒有 → null；壞了 → { error }；正常 → { doc, imageExists }
 function loadRun(root, name, id) {
   const dir = path.join(root, 'runs', name);
   const file = path.join(dir, `${id}.json`);
@@ -134,7 +122,6 @@ function loadRun(root, name, id) {
   return { doc, imageExists };
 }
 
-// 讀 run 說明檔 runs/<run>/run.json（選填）：沒有 → { info:null }；壞了 → { info:null, error }
 function loadRunInfo(root, name) {
   const file = path.join(root, 'runs', name, 'run.json');
   if (!fs.existsSync(file)) return { info: null };
@@ -145,7 +132,6 @@ function loadRunInfo(root, name) {
 }
 
 // ---------------------------------------------------------------------------
-// 文字表（中日文字算 2 格寬）
 // ---------------------------------------------------------------------------
 
 function strWidth(s) {
@@ -158,7 +144,6 @@ function strWidth(s) {
   return w;
 }
 
-// rows：二維陣列（第一列是表頭）；right：靠右對齊的欄位索引
 function table(rows, right = new Set()) {
   const widths = rows[0].map((_, i) => Math.max(...rows.map((r) => strWidth(r[i]))));
   return rows.map((r) => r.map((c, i) => {
@@ -172,7 +157,6 @@ const num = (x) => (typeof x === 'number' && Number.isFinite(x) ? String(Math.ro
 const idList = (a) => a.map((x) => `#${x}`).join(' ');
 
 // ---------------------------------------------------------------------------
-// list
 // ---------------------------------------------------------------------------
 
 function cmdList(root) {
@@ -236,10 +220,8 @@ function cmdList(root) {
 }
 
 // ---------------------------------------------------------------------------
-// detect-current
 // ---------------------------------------------------------------------------
 
-// 跑一次偵測腳本：stdin 一行 JSON、stdout 最後一行 JSON。回 { res, ms }；失敗丟錯
 function runDetect(python, input) {
   return new Promise((resolve, reject) => {
     const t0 = process.hrtime.bigint();
@@ -305,7 +287,6 @@ async function cmdDetectCurrent(root, opts) {
   }
   console.log(table(rows, new Set([1, 2])));
   if (versions.size) {
-    // run 說明檔：ms 的量法寫清楚（和別的 run 比耗時要先看這個）
     writeJson(path.join(outDir, 'run.json'), {
       model: `render/manga_detect.py ${[...versions].join(',')}`, device: 'cpu', loadMs: null,
       msNote: DETECT_MS_NOTE, note: 'detect-current 自動寫（規則式偵測，沒有模型載入）',
@@ -317,7 +298,6 @@ async function cmdDetectCurrent(root, opts) {
 }
 
 // ---------------------------------------------------------------------------
-// score／page
 // ---------------------------------------------------------------------------
 
 function buildScoreFor(root, opts) {
@@ -351,7 +331,6 @@ function buildScoreFor(root, opts) {
   return { score, warnings };
 }
 
-// 會讓比較結論不可信、要以結束碼 1 結束的情況：缺頁、算讀字的 run（兩個以上）計分的頁／參考塊不一致。回要印的「注意」行。
 function scoreProblems(score) {
   const out = [];
   for (const n of score.runs) {
@@ -466,10 +445,8 @@ function cmdPage(root, opts) {
 }
 
 // ---------------------------------------------------------------------------
-// mark／union
 // ---------------------------------------------------------------------------
 
-// --from：ref、ref-draft/<名稱>、或 run 名稱 → { dir, isRef, draft }
 function sourceOf(root, from) {
   if (from === 'ref') return { dir: path.join(root, 'ref'), isRef: true, draft: false };
   const m = /^ref-draft\/(.+)$/.exec(String(from || ''));
@@ -512,10 +489,9 @@ function cmdMark(root, opts) {
     const done = (code) => {
       if (finished) return;
       finished = true;
-      try { fs.unlinkSync(jobFile); } catch { /* 暫存檔刪不掉不影響結果 */ }
+      try { fs.unlinkSync(jobFile); } catch { }
       process.stdout.write(out);
       if (code !== 0 && err.trim()) console.log(err.trim().split(/\r?\n/).slice(-3).join('\n'));
-      // 只算 mark.py 回報「ok」的張數（失敗的頁不算）
       const ok = out.split(/\r?\n/).filter((l) => l.startsWith('ok ')).length;
       const failed = jobs.length - ok;
       console.log(`標號圖 ${ok} 張 → ${outDir}${failed ? `（失敗 ${failed} 張）` : ''}`);

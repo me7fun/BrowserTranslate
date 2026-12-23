@@ -1,33 +1,15 @@
 'use strict';
-// 開發用（不在伺服器執行、不進打包）：漫畫翻譯各步驟換本機模型時的比較工具——純函式部分。
-// 結果檔／參考答案的格式檢查、找字與讀字的算分、彙總與分組、兩個 run 的比較、多個 run 合成候選框、圖檔頭解析。
-// 這裡不讀檔、不印東西；讀寫檔在 cli.js，並排頁在 page.js。格式與規則的說明見同資料夾 README.md。
-//
-// 座標一律是原圖像素 [x0, y0, x1, y1]（左上含、右下不含，整數或小數都收）。
+// 開發用：漫畫翻譯換本機模型時的比較工具，格式、算分規則與用法見同資料夾 README.md（算分為什麼這樣定：docs/knowledge/pitfalls/scoring-tool-denominator-and-self-check.md）。
 
-// ---------------------------------------------------------------------------
-// 門檻（README「算分規則」逐條說明）
-// ---------------------------------------------------------------------------
-
-// 參考塊「找到」：和它相交的所有框的聯集蓋住參考塊面積的比例 ≥ 這個值（沿用舊試驗「候選框蓋住真值框面積一半以上」）
 const FOUND_COVER = 0.5;
-// 參考塊「部分找到」partial：不到 found，但有框「自己面積 ≥ OWN_COVER 落在這塊裡」、且相交框的聯集蓋住它 ≥ 這個值
 const PARTIAL_COVER = 0.2;
-// 「框自己的面積有多少落在某塊裡」的門檻（partial、讀字配對、框主要落在中性塊上，都用這個）
 const OWN_COVER = 0.5;
-// 分塊問題 split：主要歸屬一個參考塊（和它的交集面積最大）的框有 ≥2 個、且各自蓋住它 ≥ 這個比例
 const SPLIT_COVER = 0.2;
-// 分塊問題 merged：一個框同時蓋住 ≥2 個該翻的參考塊、每塊各 ≥ 這個比例
 const MERGE_COVER = 0.5;
-// 多框 extra：框的面積被所有參考塊（含中性塊）的聯集蓋住的比例 < 這個值
 const EXTRA_COVER = 0.2;
-// 讀字配對：框蓋住參考塊 ≥ 這個比例（或框自己面積 ≥ OWN_COVER 在參考塊裡）就連成同一群
 const MATCH_COVER = 0.2;
-// 合成候選框（union）：兩個框 IoU ≥ 這個值視為同一塊
 const UNION_IOU = 0.5;
-// 兩個 run 的錯字率差 ≤ 這個百分點數＝「差不多」（使用者定的標準）
 const CLOSE_PP = 2;
-// 浮點誤差的容許量（比門檻時用：0.1＋0.2 這類誤差不能讓「剛好等於門檻」翻面）
 const EPS = 1e-9;
 
 const STEPS = new Set(['detect', 'ocr', 'inpaint', 'render', 'full']);
@@ -38,19 +20,16 @@ const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArr
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 
 // ---------------------------------------------------------------------------
-// 框的幾何
 // ---------------------------------------------------------------------------
 
 const area = (b) => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
 
-// 兩框交集（沒交集回 null）
 function interBox(a, b) {
   const x0 = Math.max(a[0], b[0]); const y0 = Math.max(a[1], b[1]);
   const x1 = Math.min(a[2], b[2]); const y1 = Math.min(a[3], b[3]);
   return x1 > x0 && y1 > y0 ? [x0, y0, x1, y1] : null;
 }
 
-// cover(ref, det)＝交集面積／ref 面積。反過來 cover(det, ref)＝框自己的面積有多少落在 ref 裡。
 function cover(ref, det) {
   const a = area(ref);
   if (!(a > 0)) return 0;
@@ -65,8 +44,6 @@ function iou(a, b) {
   return ia / (area(a) + area(b) - ia);
 }
 
-// 多個框的聯集面積（重疊只算一次）。座標壓縮：所有框邊切出的每一格，格中心在任一框內就算進去。
-// 一頁的框只有幾十個，O(n³) 足夠；簡單正確優先。
 function unionArea(boxes) {
   const bs = boxes.filter((b) => area(b) > 0);
   if (!bs.length) return 0;
@@ -85,7 +62,6 @@ function unionArea(boxes) {
   return total;
 }
 
-// target 被 boxes 的聯集蓋住的比例（先把每個框裁到 target 裡，再算聯集）
 function coverByUnion(target, boxes) {
   const a = area(target);
   if (!(a > 0)) return 0;
@@ -101,7 +77,6 @@ function median(nums) {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
 
-// 第 p 百分位（最近序位法：排序後第 ceil(p/100·n) 個）
 function percentile(nums, p) {
   const s = nums.filter(isNum).sort((a, b) => a - b);
   if (!s.length) return null;
@@ -109,17 +84,10 @@ function percentile(nums, p) {
   return s[k - 1];
 }
 
-// 閱讀順序。
-// 直書（預設）：框中心 x 大的在前；中心 x 差小於「框寬中位數的一半」的視為同一欄，欄內 y 小的在前。
-// 橫書（horizontal）：框中心 y 小的在前；中心 y 差小於「框高中位數的一半」的視為同一列，列內 x 小的在前。
-// 做法：依主軸排序，從第一個框開欄（列），之後的框和本欄第一個框的中心差 < 門檻就併入，否則開新欄。
-// （直接用「x 接近就比 y」當排序比較函式不滿足遞移律，結果會隨排序實作而變，所以先分欄。）
-// size 不給時用這些框自己的寬（橫書用高）中位數。回新陣列，不改輸入。
 function readingOrder(blocks, size, horizontal = false) {
   const items = blocks.map((b) => ({ b, cx: (b.box[0] + b.box[2]) / 2, cy: (b.box[1] + b.box[3]) / 2 }));
   const dim = horizontal ? (b) => b.box[3] - b.box[1] : (b) => b.box[2] - b.box[0];
   const tol = (isNum(size) ? size : median(blocks.map(dim)) || 0) / 2;
-  // 主軸 key：直書＝−cx（大的在前），橫書＝cy；副軸 key：直書＝cy，橫書＝cx
   const main = horizontal ? (it) => it.cy : (it) => -it.cx;
   const sub = horizontal ? (it) => it.cx : (it) => it.cy;
   items.sort((p, q) => main(p) - main(q) || sub(p) - sub(q));
@@ -132,12 +100,10 @@ function readingOrder(blocks, size, horizontal = false) {
   return lines.flatMap((line) => line.sort((p, q) => sub(p) - sub(q) || main(p) - main(q))).map((it) => it.b);
 }
 
-// 一群框（或參考塊）的閱讀順序：全部帶 dir:"h" → 橫書，否則直書；分欄門檻用這一群自己的框寬（高）中位數
 const isAllH = (blocks) => blocks.length > 0 && blocks.every((b) => b.dir === 'h');
 const groupOrder = (blocks) => readingOrder(blocks, undefined, isAllH(blocks));
 
 // ---------------------------------------------------------------------------
-// 格式檢查
 // ---------------------------------------------------------------------------
 
 function checkBox(box, where, errors) {
@@ -149,13 +115,11 @@ function checkBox(box, where, errors) {
   if (box[0] < 0 || box[1] < 0) errors.push(`${where}.box 不能是負座標（拿到 [${box.join(',')}]）`);
 }
 
-// 相對路徑、不能跳出所在資料夾（給並排頁組相對路徑用）
 function isSafeRelPath(p) {
   return typeof p === 'string' && p !== '' && !p.includes('\\') && !p.startsWith('/') && !/^[A-Za-z]:/.test(p)
     && !p.split('/').some((seg) => seg === '..' || seg === '' || seg === '.');
 }
 
-// required：參考答案的 id 必填。結果檔的 id 可以全部省略，但不能部分給、部分省略（補號會和給的號撞）。
 function checkIds(blocks, where, errors, required) {
   const seen = new Set();
   let given = 0; let omitted = 0;
@@ -175,7 +139,6 @@ function checkDir(b, w, errors) {
   if (b.dir !== undefined && b.dir !== null && b.dir !== 'v' && b.dir !== 'h') errors.push(`${w}.dir 只能是 v 或 h`);
 }
 
-// 結果檔（runs/<run>/<id>.json）。回 { ok, errors:[…] }；pageId 給了就比對 page 欄位。
 function validateRun(obj, { pageId } = {}) {
   const errors = [];
   if (!isPlainObject(obj)) return { ok: false, errors: ['結果檔要是 JSON 物件'] };
@@ -203,7 +166,6 @@ function validateRun(obj, { pageId } = {}) {
   return { ok: errors.length === 0, errors };
 }
 
-// 參考答案（ref/<id>.json）。draft:true 時收 ref-draft 的 translate:null。
 function validateRef(obj, { pageId, draft = false } = {}) {
   const errors = [];
   if (!isPlainObject(obj)) return { ok: false, errors: ['參考答案要是 JSON 物件'] };
@@ -228,7 +190,6 @@ function validateRef(obj, { pageId, draft = false } = {}) {
   return { ok: errors.length === 0, errors };
 }
 
-// run 說明檔（runs/<run>/run.json，選填）：{ model, device, loadMs, msNote, note }
 function validateRunInfo(obj) {
   const errors = [];
   if (!isPlainObject(obj)) return { ok: false, errors: ['run.json 要是 JSON 物件'] };
@@ -238,8 +199,6 @@ function validateRunInfo(obj) {
   return { ok: errors.length === 0, errors };
 }
 
-// pages.json 的基本檢查（score／page／list 開頭都做）：id 格式、id 重複、file 是安全的相對路徑。回問題字串陣列。
-// 頁 id 會當檔名用：不收路徑分隔與 Windows 檔名的保留字元；也不能叫 run（和 runs/<run>/run.json 撞名）。
 const ID_BAD_RE = /[\\/:*?"<>|\x00-\x1f]|^\.{1,2}$/;
 const isGoodPageId = (id) => typeof id === 'string' && id !== '' && !ID_BAD_RE.test(id) && id !== 'run';
 function checkPagesBasic(pages) {
@@ -259,26 +218,17 @@ function checkPagesBasic(pages) {
   return problems;
 }
 
-// run 的 blocks 沒帶 id 時補上（第幾個框，從 1 起；validateRun 擋掉了部分給、部分省略）
 const runBlocks = (run) => (run && Array.isArray(run.blocks) ? run.blocks : []).map((b, i) => ({ ...b, id: b.id === undefined ? i + 1 : b.id }));
 
 // ---------------------------------------------------------------------------
-// 找字算分
 // ---------------------------------------------------------------------------
 
-// 一頁的 ref 對一個 run 的框。ref 為 null（這頁還沒有參考答案）→ { noRef:true, detN }，不計入總分。
-// 回 { refN, found, partial, missed, split, merged, extra, neutral, hit, recall, recallLoose, detN, covers }：
-//   partial／missed／split／extra／neutral／hit 是 id 陣列；merged 是 [[detId, [refId…]]…]；covers＝{refId: 聯集覆蓋率}（並排頁顯示用）。
-//   found 是個數（不在 partial／missed 裡的該翻塊）。
-//   hit＝不是 extra、且框到的主要是該翻的字（該翻參考塊的聯集蓋住它 ≥ EXTRA_COVER）；neutral＝不是 extra 但主要框到中性塊。
 function scoreDetect(ref, run) {
   const dets = runBlocks(run);
   if (!ref) return { noRef: true, detN: dets.length };
   const refs = ref.blocks;
   const want = refs.filter((r) => r.translate === true);
   const out = { refN: want.length, found: 0, partial: [], missed: [], split: [], merged: [], extra: [], neutral: [], hit: [], recall: null, recallLoose: null, detN: dets.length, covers: {} };
-  // 每個框和各該翻塊的交集面積最大值（split 只算「主要歸屬這塊」＝和這塊交集面積最大的框；並列最大就都算）。
-  // 不用覆蓋比例比：小鄰塊被框沾到一點，比例就很高，會把大塊的框搶走。
   const interArea = (a, b) => { const i = interBox(a, b); return i ? area(i) : 0; };
   const best = dets.map((d) => Math.max(0, ...want.map((r) => interArea(r.box, d.box))));
   for (const r of want) {
@@ -309,14 +259,8 @@ function scoreDetect(ref, run) {
 }
 
 // ---------------------------------------------------------------------------
-// 讀字算分
 // ---------------------------------------------------------------------------
 
-// 比字前的正規化（README「讀字的正規化」逐條列）：
-// NFKC → 去掉所有空白與換行、零寬字元與軟連字號（U+200B–U+200D、U+2060、U+FEFF、U+00AD）
-// → 連續 2 個以上的「.／・」（含 NFKC 從 … ‥ 拆出來的點）合成一個「…」
-// → 波浪號（〜、～、NFKC 後的 ~）統一成「〜」→ 長音與橫線（ー ― — – ─ － ‐ −，以及 NFKC 後的 -）統一成「ー」。
-// 其餘不動：平假名片假名不互轉、不去標點、漢字「一」不動、ー 和 〜 不合併。
 function normalizeText(s) {
   if (typeof s !== 'string') return '';
   return s.normalize('NFKC')
@@ -326,7 +270,6 @@ function normalizeText(s) {
     .replace(/[―—–─\u2010\u2212\-]/gu, 'ー');
 }
 
-// Levenshtein 編輯距離（以 Unicode 字元為單位：代理對算一個字）
 function editDistance(a, b) {
   const s = Array.from(a); const t = Array.from(b);
   if (!s.length) return t.length;
@@ -342,8 +285,6 @@ function editDistance(a, b) {
   return prev[t.length];
 }
 
-// 讀到的字逐字標記哪些是錯的（並排頁標紅底用）：回 [{ ch, bad }]（bad＝被替換或多出來的字）。
-// 參考裡有、讀到的沒有的字（刪除）不在讀到的字上，只反映在編輯距離。
 function diffMarks(ref, got) {
   const s = Array.from(ref); const t = Array.from(got);
   const D = Array.from({ length: s.length + 1 }, (_, i) => {
@@ -370,8 +311,6 @@ function diffMarks(ref, got) {
   return marks;
 }
 
-// 框「主要落在中性塊上」：框面積 ≥ OWN_COVER 在中性塊（聯集）裡，而且和中性塊的最佳 IoU 高於和該翻塊的最佳 IoU
-// （後者讓「剛好框住一個疊在中性塊上的該翻塊」的框不被誤判）。這種框不參與讀字配對。
 function mostlyNeutral(box, want, neutral) {
   if (!neutral.length) return false;
   if (coverByUnion(box, neutral.map((r) => r.box)) + EPS < OWN_COVER) return false;
@@ -380,23 +319,14 @@ function mostlyNeutral(box, want, neutral) {
   return bestN > bestT;
 }
 
-// 讀字配對的邊：框蓋住參考塊 ≥ MATCH_COVER，或框自己面積 ≥ OWN_COVER 在這個參考塊裡
 const linked = (refBox, detBox) => cover(refBox, detBox) + EPS >= MATCH_COVER || cover(detBox, refBox) + EPS >= OWN_COVER;
 
-// 一頁的讀字（以「群組」為單位）。
-// 參考塊（translate:true）與框之間依 linked() 連邊，取連通分量為群組；一個框連到多個參考塊時它們併成一群。
-// 群組的參考文字＝群內參考塊照閱讀順序接起來；讀到的字＝群內框照閱讀順序接起 text（沒有 text 當空字串）；兩者比編輯距離。
-// 群內任一參考塊 text 是 null（或整群參考字數是 0）→ skipped，不計分。沒連到任何框的參考塊＝漏塊（自己一群）。
-// 只連到中性塊或沒連到參考塊的框、主要落在中性塊上的框，不參與。
-// 回 { groups:[{refIds, detIds, ref, got, dist, len, missing, skipped}], n, refBlocks, chars, errors, cer, cerFound,
-//      missingBlocks, exact, exactRate, skipped }；n／missingBlocks／exact 以群組為單位，refBlocks＝計分群組裡的參考塊數。
 function scoreOcr(ref, run) {
   if (!ref) return { noRef: true };
   const dets = runBlocks(run);
   const want = ref.blocks.filter((r) => r.translate === true);
   const neutral = ref.blocks.filter((r) => r.translate === false);
   const usable = dets.filter((d) => !mostlyNeutral(d.box, want, neutral));
-  // 併查集：0..R-1 是參考塊，R.. 是框
   const R = want.length;
   const parent = Array.from({ length: R + usable.length }, (_, i) => i);
   const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
@@ -435,16 +365,11 @@ function scoreOcr(ref, run) {
   return out;
 }
 
-// run 的框有沒有任何 text（--step auto 用：一個 run 只要有一頁帶 text 就整個 run 算讀字分）
 const hasText = (run) => runBlocks(run).some((b) => typeof b.text === 'string');
 
 // ---------------------------------------------------------------------------
-// 彙總、分組、比較
 // ---------------------------------------------------------------------------
 
-// 一個 run 在一組頁上的合計。entries：[{ id, present, det, ocr, ms }]
-//   present:false＝這頁沒有結果檔或結果檔壞了（缺頁）：照樣帶 det／ocr（有參考答案時當全漏算），計入分母。
-// 找字只合計有參考答案的頁；讀字只合計有計分群組的頁；耗時取所有有 ms 的頁。
 function summarize(entries) {
   const s = {
     pages: entries.length, present: 0, absent: 0, absentScored: 0, scored: 0, detN: 0,
@@ -492,7 +417,6 @@ function summarize(entries) {
 }
 
 const NONE_KEY = '(無)';
-// 頁 → 分組鍵：set、genre 各一個鍵（null → NONE_KEY）；tag 一頁可有多個鍵（重複的 tag 只算一次；沒有 tag → NONE_KEY）
 function groupKeys(page, field) {
   if (field === 'tag') {
     const tags = Array.isArray(page.tags) ? page.tags.filter((t) => typeof t === 'string' && t !== '') : [];
@@ -502,12 +426,8 @@ function groupKeys(page, field) {
   return [typeof v === 'string' && v !== '' ? v : NONE_KEY];
 }
 
-// id 排序（數字照數值、字串照自然順序；比較與訊息用，一律轉成字串）
 const sortIds = (a) => [...new Set(a.map(String))].sort((p, q) => p.localeCompare(q, 'en', { numeric: true }));
 
-// 兩個 run 的計分範圍差異：逐頁比「計分的參考塊 id 集合」（summarize 的 scoredRefs）。
-// 不比參考字數：群組的參考文字是先接起來才正規化，交界的刪節號會併成一個，同一批參考塊的字數會隨分組差一兩個字。
-// 回 [{ page, onlyA:[參考塊 id], onlyB:[…] }]（只列有差的頁；一邊整頁不計分＝另一邊計分的塊全列在 only 那邊）。
 function scopeDiff(sumA, sumB) {
   const ra = (sumA && sumA.ocr && sumA.ocr.scoredRefs) || {};
   const rb = (sumB && sumB.ocr && sumB.ocr.scoredRefs) || {};
@@ -522,8 +442,6 @@ function scopeDiff(sumA, sumB) {
 
 const SCOPE_LABEL = '計分的頁／參考塊不一致';
 
-// 算讀字的 run 有兩個以上時，每個 run 都和第一個核對計分範圍（scopeDiff）。
-// 回 null（不到兩個）或 { base, runs:[核對的 run], mismatches:[{ run, pages:[{ page, onlyBase, onlyRun }] }] }。
 function checkOcrScope(names, sums) {
   const list = names.filter((n) => sums[n] && sums[n].ocr);
   if (list.length < 2) return null;
@@ -536,7 +454,6 @@ function checkOcrScope(names, sums) {
   return { base, runs: list, mismatches };
 }
 
-// 計分範圍不一致的說明文字（純文字，一個不一致的 run 一行；cli 直接印、page 跳脫後顯示）
 function scopeLines(scope, maxPages = 20) {
   if (!scope || !scope.mismatches.length) return [];
   const idl = (a) => a.map((x) => `#${x}`).join(' ');
@@ -551,15 +468,12 @@ function scopeLines(scope, maxPages = 20) {
   });
 }
 
-// 兩個 run 的讀字比較：diffPp＝(B 的 CER − A 的 CER)×100；|diffPp| ≤ CLOSE_PP → close（差不多）。
-// 兩邊計分的參考塊（逐頁）不同 → verdict 'mismatch'（不下判定），diffPages 列出差異頁與參考塊 id。
 function compareOcr(nameA, sumA, nameB, sumB) {
   const ca = sumA && sumA.ocr ? sumA.ocr.cer : null;
   const cb = sumB && sumB.ocr ? sumB.ocr.cer : null;
   const base = { a: nameA, b: nameB, cerA: ca, cerB: cb, diffPp: null, diffPages: [] };
   const na = { ...base, verdict: 'n/a', label: '無法比較（有一邊沒有讀字分數）' };
   if (!(sumA && sumA.ocr) || !(sumB && sumB.ocr)) return na;
-  // 先核對計分範圍（一邊整個被跳過、CER 是 null 也算不一致）
   const diffPages = scopeDiff(sumA, sumB);
   if (diffPages.length) return { ...base, diffPages, verdict: 'mismatch', label: `無法比較：${SCOPE_LABEL}` };
   if (!isNum(ca) || !isNum(cb)) return na;
@@ -571,11 +485,6 @@ function compareOcr(nameA, sumA, nameB, sumB) {
   return { ...base, diffPp, verdict, label };
 }
 
-// 整份比較結果（score.json 的內容）。
-// input：{ pages:[pages.json 的頁], refs:{id: ref|null}, runs:{name: {id: {doc, error}|null}}, runNames:[…],
-//          step:'detect'|'ocr'|'auto'（預設 auto）, runInfo:{name: run.json 內容|null}, meta:{…} }
-//   runs[name][id]：null＝沒有結果檔；{ error }＝結果檔壞了；{ doc, imageExists }＝正常。
-//   step：detect＝不算讀字；ocr＝每個 run 都算讀字；auto＝run 裡任何一頁有 text 的 run 算讀字（全部頁照 ocr 規則）。
 function buildScore({ pages, refs, runs, runNames, step = 'auto', runInfo = {}, meta = {} }) {
   const EMPTY = { blocks: [] };
   const ocrOn = {};
@@ -595,7 +504,6 @@ function buildScore({ pages, refs, runs, runNames, step = 'auto', runInfo = {}, 
     for (const name of runNames) {
       const r = (runs[name] || {})[p.id];
       if (!r || r.error) {
-        // 缺頁：有參考答案時當全漏計分（det 的 found 0；讀字全部漏塊），計入分母
         pr.runs[name] = { present: false, error: r ? r.error : null, det: ref ? scoreDetect(ref, EMPTY) : null, ocr: ref && ocrOn[name] ? scoreOcr(ref, EMPTY) : null };
         continue;
       }
@@ -627,7 +535,6 @@ function buildScore({ pages, refs, runs, runNames, step = 'auto', runInfo = {}, 
   }
   const compare = runNames.length === 2 && ocrOn[runNames[0]] && ocrOn[runNames[1]]
     ? compareOcr(runNames[0], summary[runNames[0]], runNames[1], summary[runNames[1]]) : null;
-  // 算讀字的 run 有兩個以上就核對計分範圍（三個以上不下判定，但不一致照樣要報）
   const ocrScope = checkOcrScope(runNames.filter((n) => ocrOn[n]), summary);
   const info = Object.fromEntries(runNames.map((n) => [n, runInfo[n] || null]));
   return {
@@ -637,8 +544,6 @@ function buildScore({ pages, refs, runs, runNames, step = 'auto', runInfo = {}, 
   };
 }
 
-// 一頁在這些 run 裡有沒有問題（並排頁「只看有問題的頁」用）：
-// 有參考答案、而且某個 run 缺頁，或有 partial／missed／extra／split／merged，或 CER > 0
 function pageHasProblem(pp) {
   return Object.values(pp.runs).some((r) => r.det && !r.det.noRef
     && (!r.present || r.det.partial.length || r.det.missed.length || r.det.extra.length || r.det.split.length || r.det.merged.length
@@ -646,11 +551,8 @@ function pageHasProblem(pp) {
 }
 
 // ---------------------------------------------------------------------------
-// 合成候選框（union）
 // ---------------------------------------------------------------------------
 
-// 多個 run 對同一頁的框 → ref 草稿：IoU ≥ UNION_IOU 的框視為同一塊（併查集，取所有成員的聯集外框），其餘各自一塊；
-// 依閱讀順序重編 id。runs：[{ name, blocks }]。每塊 translate／text／kind 都是 null（待 Claude 讀、人確認後填）。
 function unionBlocks(pageId, runs) {
   const all = [];
   for (const r of runs) for (const b of runBlocks(r)) all.push({ run: r.name, box: b.box });
@@ -671,10 +573,8 @@ function unionBlocks(pageId, runs) {
 }
 
 // ---------------------------------------------------------------------------
-// 圖檔頭（PNG／JPEG 寬高，不解碼）
 // ---------------------------------------------------------------------------
 
-// 回 { type:'png'|'jpeg', width, height }；認不得或檔頭不完整回 null
 function parseImageSize(buf) {
   if (!Buffer.isBuffer(buf)) return null;
   if (buf.length >= 24 && buf.readUInt32BE(0) === 0x89504e47 && buf.readUInt32BE(4) === 0x0d0a1a0a && buf.toString('latin1', 12, 16) === 'IHDR') {
@@ -685,10 +585,10 @@ function parseImageSize(buf) {
     while (i + 3 < buf.length) {
       if (buf[i] !== 0xff) return null;
       let m = buf[i + 1];
-      while (m === 0xff && i + 2 < buf.length) { i++; m = buf[i + 1]; }   // 填充用的 FF
+      while (m === 0xff && i + 2 < buf.length) { i++; m = buf[i + 1]; }
       i += 2;
-      if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) continue;   // 沒有長度欄的記號
-      if (m === 0xd9 || m === 0xda) return null;                            // 到了影像資料還沒看到 SOF
+      if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) continue;
+      if (m === 0xd9 || m === 0xda) return null;
       if (i + 1 >= buf.length) return null;
       const len = buf.readUInt16BE(i);
       if (len < 2) return null;

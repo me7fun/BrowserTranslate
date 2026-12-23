@@ -1,13 +1,6 @@
 #!/usr/bin/env node
-// P3-3 讀字模型的最終數字表（一個指令重算）：對固定的一組讀字 run 用 analyze.js 的算法（score.js 的讀字群組）重算，
-// 寫 <樣本根>/out/<--out>/summary.json 與 summary.md。數字一律從結果檔重算，不抄。
-//
-//   node yakuru/tools/manga-ocr-models/summary.js --set <樣本根>\p33-root --out p33-summary [--mix p33-mix-best-vl-cq] [--orig <樣本根>] [--sure <樣本根>\p33-root-sure]
-//
-// 表 1 主要結論（輸入 best）、表 2 讀字本身（輸入 ref）、表 3 各輸入的排版字 CER、表 4 兩兩差、表 5 效果小表、
-// 表 6 找字框套疊去重（mix.py dedupe 寫的 -dd* run；有才算）、表 7 參考原文修正的影響（原始 ref／只套確定的／全套）。
-// 各表下列出計分範圍不一致的 run。
 'use strict';
+// 開發用：漫畫本機讀字模型的比較（docs/knowledge/decisions/manga-local-ocr-model.md），用法與規則見同資料夾 README.md。
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -22,12 +15,10 @@ const MODELS = [
   { key: 'mit48px', label: 'mit48px（GPL，比對組）' },
   { key: 'rapidocr', label: 'RapidOCR' },
 ];
-// 表 3 的輸入；PaddleOCR-VL 沒跑 pad 0 的 t04tight／tight／mergetight，只跑了 pad4（另列註腳，不填進格子）
 const INPUTS = ['ref', 'ref-pad4', 'raw', 't04tight', 'tight', 'best', 'best-pad4', 'mergetight'];
 const ALT = { t04tight: 't04tight-pad4', tight: 'tight-pad4', mergetight: 'mergetight-pad4' };
 const DD = ['ddin', 'ddout', 'ddrule', 'ddin50', 'ddout50', 'ddrule50'];
 const DD_LABEL = { ddin: '拿掉小框', ddout: '拿掉大框', ddrule: '規則', ddin50: '拿掉小框（0.5）', ddout50: '拿掉大框（0.5）', ddrule50: '規則（0.5）' };
-// 表 1／2 的列：[標籤, 取 agg 的函式]
 const ROWS = [
   ['全體', (r) => r.all], ['**排版字**', (r) => r.typeset], ['手寫', (r) => r.by.font.hand],
   ['boxed（框內）', (r) => r.by.where.boxed], ['free（框外）', (r) => r.by.where.free],
@@ -67,7 +58,6 @@ function main(argv) {
   if (!NAME_RE.test(mixBest)) throw new UsageError('--mix 只能用英數字與 . _ -');
   const mixRef = mixBest.replace(/^p33-mix-best-/, 'p33-mix-ref-');
 
-  // 要算的 run：存在的才算（缺的格子留空）
   const want = new Set();
   for (const m of MODELS) {
     for (const i of [...INPUTS, ...Object.values(ALT)]) if (exists(runName(m.key, i))) want.add(runName(m.key, i));
@@ -101,7 +91,6 @@ function main(argv) {
     return { list: sc, text: `**！！計分範圍不一致**（和 \`${tableNames[0]}\` 比，${sc.length} 筆；比較前先看）：\n${lines.join('\n')}` };
   };
 
-  // ---- 表 1／表 2
   const bigTable = (title, input, mixName) => {
     const cols = MODELS.map((m) => ({ name: runName(m.key, input), label: m.label })).filter((c) => has(c.name));
     if (mixName && has(mixName)) cols.push({ name: mixName, label: `混用 \`${mixName}\`` });
@@ -128,7 +117,6 @@ function main(argv) {
   mdParts.push(t1.md + (hasMix ? `\n\n混用 run 的規則見它的 run.json（門檻在全部頁上定，數字偏樂觀；不偏的看 README「混用」）。` : ''), t2.md);
   out.tables.t1 = t1.json; out.tables.t2 = t2.json;
 
-  // ---- 表 3
   {
     const rows = [['模型', ...INPUTS]]; const data = {}; const foot = []; const tnames = [];
     for (const m of MODELS) {
@@ -147,12 +135,10 @@ function main(argv) {
     out.tables.t3 = { inputs: INPUTS, data, scopeMismatch: sc.list };
   }
 
-  // ---- 表 7 的資料先算（表 4 要標出判定會隨參考原文修正改變的格子）
   const t7 = refFixEffect(o, root, reffix, res, has);
   if (t7) for (const w of t7.warnings) R.warnings.push(w);
   const flipped = new Set(t7 ? t7.flipped : []);
 
-  // ---- 表 4：兩兩差
   {
     const parts = []; const json = {};
     for (const [input, mixName] of [['best', hasMix ? mixBest : null], ['ref', hasMixRef ? mixRef : null]]) {
@@ -169,7 +155,6 @@ function main(argv) {
     out.tables.t4 = json;
   }
 
-  // ---- 表 5：效果
   {
     const eff = [
       ['找字造成的損失', 'best − ref', (k) => ['best', 'ref']],
@@ -198,7 +183,6 @@ function main(argv) {
     out.tables.t5 = json;
   }
 
-  // ---- 表 6：套疊去重
   const ddRuns = MODELS.flatMap((m) => DD.map((d) => runName(m.key, `best-${d}`))).filter(has);
   if (ddRuns.length) {
     const rows = [['模型', '框', '排版字', '差 pp', '全體', '差 pp', '漏塊（群組）']]; const json = { runs: {}, pairs: {} };
@@ -228,7 +212,6 @@ function main(argv) {
     out.tables.t6 = json;
   }
 
-  // ---- 表 7：參考原文修正的影響
   if (t7) { mdParts.push(t7.md); out.tables.t7 = t7.json; }
   else mdParts.push('## 表 7　參考原文修正的影響\n\n（沒算：`--set` 不是 reffix.py 建的衍生樣本根，或找不到原始樣本根；可用 `--orig`／`--sure` 指定。）');
 
@@ -243,8 +226,6 @@ function main(argv) {
   return R.warnings.length || anyScope ? 1 : 0;
 }
 
-// 一對套疊框：各自蓋到哪些參考塊（參考塊面積 ≥ 50% 在框裡，另列框自己 ≥ 50% 落在的）、看參考答案判哪個框才對、
-// 規則判得對不對、四個模型在相關群組上的編輯距離（best／拿掉小框／拿掉大框）
 function pairVerdict(root, res, p, variant) {
   const ref = readJson(path.join(root, 'ref', `${p.page}.json`));
   const covers = (box) => ref.blocks.filter((r) => S.cover(r.box, box) >= 0.5 || S.cover(box, r.box) >= 0.5)
@@ -253,8 +234,8 @@ function pairVerdict(root, res, p, variant) {
   const sFull = full(p.small.box); const bFull = full(p.big.box);
   let verdict;
   if (!bFull.length && !sFull.length) verdict = 'none';
-  else if (bFull.length >= 2 && sFull.length < bFull.length) verdict = 'big';      // 大框把幾塊併在一起 → 該拿掉大框
-  else verdict = 'small';                                                            // 同一塊、小框只框到一部分 → 該拿掉小框
+  else if (bFull.length >= 2 && sFull.length < bFull.length) verdict = 'big';
+  else verdict = 'small';
   const anyTranslate = [...covers(p.small.box), ...covers(p.big.box)].some((r) => r.translate === true);
   const models = {};
   for (const m of MODELS) {
@@ -271,11 +252,6 @@ function pairVerdict(root, res, p, variant) {
 }
 const has0 = (res, n) => Object.prototype.hasOwnProperty.call(res, n);
 
-// 表 7：同一批讀字 run 在三種參考答案下的排版字 CER（原始 ref\／只套 sure 不是 false 的修正／全套＝--set），
-// 以及四個模型兩兩差「≤ 2 差不多」的判定在三種之下有沒有不同。讀字 run 不看參考答案，三種只差在參考原文。
-// 原始樣本根＝--orig；預設 <base>\p33-root-orig（修正寫回 ref\ 之後：reffix.py --ref-dir ref-before-p33-fix --no-fixes 建的，寫回前的參考答案），
-// 沒有就用 <base> 本身（寫回之前的做法）；<base>＝--set 的 _reffix.json 的 root。
-// 只套確定的＝--sure，預設 <base>\p33-root-sure（不存在就只比兩欄）。
 function refFixEffect(o, root, reffix, resAll, hasAll) {
   const base = reffix && reffix.root ? path.resolve(reffix.root) : null;
   const orig = o.orig ? path.resolve(o.orig)
@@ -298,7 +274,6 @@ function refFixEffect(o, root, reffix, resAll, hasAll) {
   } else warnings.push(`表 7：找不到只套確定修正的樣本根 ${sureDir}（reffix.py build --only-sure --out p33-root-sure 建），只比兩欄`);
   const allLabel = reffix && (reffix.fixFiles || []).length ? `全套（${reffix.applied.length} 條；\`--set\`）` : '全套（修正已寫回 `ref\\`；`--set`）';
   cols.push({ key: 'all', dir: root, label: allLabel, res: resAll });
-  // 各欄參考答案的框和「全套」不同的塊（寫回時修大的框）：吃參考框的 ref 輸入不只差在原文
   const boxDiff = [];
   for (const c of cols.slice(0, -1)) {
     for (const f of fs.readdirSync(path.join(root, 'ref')).filter((x) => x.endsWith('.json'))) {

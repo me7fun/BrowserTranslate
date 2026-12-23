@@ -1,7 +1,5 @@
 'use strict';
-// 漫畫本機路線（image-local.js，plans/yakuru-manga-local.md）：worker 輸出的驗證、快取鍵、翻譯（Google／PLaMo）、組回應，
-// 以及 image.js 的分流（mangaEngine＝local 才走、走了就不管有沒有對話框都不碰 Claude、失敗也不退回、快取、取消、維護鎖、關機、不需要 Claude）。
-// worker 用注入的替身 host（同 manga-local-host.js 的介面）；行程層級另見 manga-local-host.test.js。
+// 漫畫本機路線（image-local.js，plans/yakuru-manga-local.md）與 image.js 的分流；worker 用注入的替身，行程層級另見 manga-local-host.test.js。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -25,7 +23,7 @@ const {
 } = imageLocal;
 
 const FIXDIR = path.join(__dirname, 'fixtures');
-const SAMPLE = fs.readFileSync(path.join(FIXDIR, 'image-sample.png'));   // 1200×800
+const SAMPLE = fs.readFileSync(path.join(FIXDIR, 'image-sample.png'));
 const W = 1200;
 const H = 800;
 const WH = { width: W, height: H };
@@ -53,10 +51,8 @@ async function until(cond, label, timeoutMs = 5000) {
 }
 
 // ---------------------------------------------------------------------------
-// 替身
 // ---------------------------------------------------------------------------
 
-// analyze 的一塊（合法）；src 用 QZSRC 標記（log 檢查用）
 function blk(id, extra = {}) {
   const x = 10 + (id - 1) * 40;
   return {
@@ -68,11 +64,10 @@ const analyzeOk = (blocks = [blk(1), blk(2), blk(3)], extra = {}) => ({
   ok: true, rid: 1, version: LOCAL_VERSION, why: 'bubble-text', reader: 'manga-ocr', device: 'cuda', blocks, ms: { detect: 5, ocr: 7, total: 15 }, ...extra,
 });
 
-// host 替身：analyze／render 的結果可換；hold 時等 open()；照 signal 中止（CANCELLED）、照 blocked 擋（COMPONENT_MAINTENANCE）
 function fakeHost({ available = true, analyze = () => analyzeOk(), render, missed = [], hold = null, reader = 'manga-ocr' } = {}) {
   const calls = { analyze: [], render: [] };
   const waiting = [];
-  let holding = hold;   // null｜'analyze'｜'render'
+  let holding = hold;
   const run = (cmd, payload, opts, fn) => new Promise((resolve, reject) => {
     calls[cmd].push({ payload, opts });
     if (opts && opts.signal) {
@@ -98,7 +93,6 @@ function fakeHost({ available = true, analyze = () => analyzeOk(), render, misse
   return { h, calls, open: () => { holding = null; for (const f of waiting.splice(0)) f(); } };
 }
 
-// Google 替身：translateBatch 每段回 `QZDST:<原文>`；fail＝回 null 的原文集合；error＝整批丟出
 function fakeGoogle({ fail = new Set(), same = new Set(), error } = {}) {
   const calls = [];
   return {
@@ -116,7 +110,6 @@ function fakeGoogle({ fail = new Set(), same = new Set(), error } = {}) {
   };
 }
 
-// PLaMo 替身：begin → session；translate(src, {targetLang, history}) 回 { dst:`QZPL:<src>` }；errors[src]＝丟這個錯
 function fakePlamo({ errors = {} } = {}) {
   const calls = { begin: [], translate: [], end: 0, cancel: 0 };
   return {
@@ -136,7 +129,6 @@ function fakePlamo({ errors = {} } = {}) {
   };
 }
 
-// claude／偵測（Claude 版漫畫路線與一段式）替身：被叫到就記一筆
 function fakeClaude() {
   const calls = [];
   return {
@@ -166,9 +158,7 @@ const fakeRenderer = () => {
   return { calls, r: { available: () => true, render: async (o) => { calls.push(o); return { mediaType: 'image/png', base64: SAMPLE_B64, stats: {} }; } } };
 };
 
-// 一般圖片（沒有對話框）：全是框外字
 const freeBlk = (id, extra = {}) => blk(id, { kind: 'free', bubble: null, ...extra });
-// Claude 這一側的任何東西一被呼叫就丟錯並記數（錯誤會被 runImageJob 收成結算，所以每個案例最後還要看 calls 是空的）
 function noClaude() {
   const calls = [];
   const trap = (name) => async () => { calls.push(name); throw new Error(`本機模式不該呼叫 ${name}`); };
@@ -181,7 +171,6 @@ function noClaude() {
     },
   };
 }
-// 改版前寫進快取的「這張圖不是漫畫」紀錄（鍵照舊版的算法手寫；現在的程式不讀它）
 const oldRouteKey = () => makeKey({ task: 'image-route', model: 'local', promptVersion: LOCAL_VERSION, input: { imageHash: sha256(SAMPLE) } });
 
 let seq = 0;
@@ -223,7 +212,6 @@ const keyArgs = (extra = {}) => ({ imageHash: sha256(SAMPLE), targetLang: 'zh-TW
 const has = async (cache, key) => Boolean(await cache.get(key));
 
 // ---------------------------------------------------------------------------
-// 驗證
 // ---------------------------------------------------------------------------
 
 test('checkAnalyzeOutput：合法輸出照收（neighbors 去重）；沒有塊也合法；why 不合當 null；ms 不合的欄位當 0', () => {
@@ -307,7 +295,6 @@ test('historyFor：前面已翻好的塊裡相連的對話框優先，其餘由�
   assert.deepEqual(historyFor({ id: 6, neighbors: [] }, done).map((h) => h.src), ['s3', 's4', 's5']);
   assert.deepEqual(historyFor({ id: 6, neighbors: [1] }, done).map((h) => h.src), ['s1', 's4', 's5']);
   assert.deepEqual(historyFor({ id: 6, neighbors: [1, 2, 3, 7] }, done).map((h) => h.src), ['s1', 's2', 's3']);
-  // 已翻好的相連塊超過 3 個：取最近的 3 個（由近到遠找），不是最舊的
   assert.deepEqual(historyFor({ id: 6, neighbors: [1, 2, 3, 4, 7] }, done).map((h) => h.src), ['s2', 's3', 's4']);
   assert.deepEqual(historyFor({ id: 6, neighbors: [2, 4] }, done).map((h) => h.src), ['s2', 's4', 's5']);
   assert.deepEqual(historyFor({ id: 1, neighbors: [] }, []), []);
@@ -318,7 +305,6 @@ test('translateBlocks：有塊沒翻成而且沒有一塊可畫 → 整件失敗
   await rejectsCode(translateBlocks([blk(1), blk(2), blk(3, { skip: 'sfx' })], { translator: 'google', google: g, targetLang: 'zh-TW', timeoutMs: 5000 }), 'GOOGLE_BAD_RESPONSE');
   const s = await translateBlocks([blk(1), blk(2)], { translator: 'google', google: fakeGoogle({ same: new Set(['QZSRC1', 'QZSRC2']) }), targetLang: 'zh-TW', timeoutMs: 5000 });
   assert.deepEqual(s, { items: [], todo: 2, failed: 0, same: 2 }, '全部等於原文：照常回、不算失敗');
-  // 部分等於原文、其餘失敗（沒有一塊可畫）→ 整件失敗
   await rejectsCode(translateBlocks([blk(1), blk(2)], { translator: 'google', google: fakeGoogle({ same: new Set(['QZSRC1']), fail: new Set(['QZSRC2']) }), targetLang: 'zh-TW', timeoutMs: 5000 }), 'GOOGLE_BAD_RESPONSE');
   const settings = deepMerge(defaultConfig(), {});
   const p = fakePlamo({ errors: {
@@ -342,9 +328,7 @@ test('translateBlocks（Google）：只翻 skip 為 null 且有字的塊、一�
   assert.equal(out.failed, 1);
   assert.equal(out.same, 1);
   assert.deepEqual(out.items, [{ id: 1, dst: 'QZDST:QZSRC1' }, { id: 6, dst: 'QZDST:QZSRC6' }]);
-  // 錯誤原樣丟出
   await rejectsCode(translateBlocks([blk(1)], { translator: 'google', google: fakeGoogle({ error: Object.assign(new Error('x'), { code: 'GOOGLE_RATE_LIMITED' }) }), targetLang: 'zh-TW', timeoutMs: 5000 }), 'GOOGLE_RATE_LIMITED');
-  // 沒有要翻的：不呼叫
   const g2 = fakeGoogle();
   assert.deepEqual(await translateBlocks([blk(1, { skip: 'pageno' })], { translator: 'google', google: g2, targetLang: 'zh-TW', timeoutMs: 5000 }), { items: [], todo: 0, failed: 0, same: 0 });
   assert.equal(g2.calls.length, 0);
@@ -369,7 +353,6 @@ test('translateBlocks（PLaMo）：caller image、urgent、帶設定與詞彙表
   await rejectsCode(translateBlocks([blk(1), blk(2)], { translator: 'plamo', plamo: f, targetLang: 'zh-TW', timeoutMs: 5000, settings }), 'PLAMO_NOT_READY');
   assert.equal(f.calls.translate.length, 1, '致命錯誤之後不再翻');
   assert.equal(f.calls.end, 1);
-  // 單次逾時（PLAMO_TIMEOUT，已重試）照 plamo-translate.js 的分類不是致命：那塊算沒翻；整個請求的期限（TIMEOUT）才是
   const pt = fakePlamo({ errors: { QZSRC1: Object.assign(new Error('x'), { code: 'PLAMO_TIMEOUT' }) } });
   assert.equal((await translateBlocks([blk(1), blk(2)], { translator: 'plamo', plamo: pt, targetLang: 'zh-TW', timeoutMs: 5000, settings })).failed, 1);
   const tt = fakePlamo({ errors: { QZSRC1: Object.assign(new Error('x'), { code: 'TIMEOUT' }) } });
@@ -416,7 +399,6 @@ test('localContext：image.manga 開著且 mangaEngine＝local 才有；翻譯�
 });
 
 // ---------------------------------------------------------------------------
-// 經 translateImage
 // ---------------------------------------------------------------------------
 
 test('本機路線走通：analyze → Google 翻譯 → render；回應只放畫上去的塊、有譯圖；寫文字與譯圖快取；紀錄 model=local route=manga；不呼叫 Claude、不自檢', async () => {
@@ -445,7 +427,6 @@ test('本機路線走通：analyze → Google 翻譯 → render；回應只放�
   assert.equal(rows[0].route, 'manga');
   assert.equal(rows[0].ok, true);
   assert.ok(t.logs.some((l) => /圖片翻譯 task=image route=local model=local translator=google .*blocks=3 cached=false .*result=ok/.test(l)), t.logs.join('\n'));
-  // 再來：譯圖快取命中，不叫 worker、不翻譯
   const v2 = await run(req(), t.deps);
   assert.equal(v2.cached, true);
   assert.deepEqual(v2.result.blocks, v.result.blocks);
@@ -507,7 +488,6 @@ test('文字快取命中 → 不 analyze、不翻譯、只畫圖；快取讀回�
   assert.equal(t.google.calls.length, 0);
   assert.equal(t.host.calls.render.length, 1);
   assert.equal(v.cached, true);
-  // 壞掉的文字快取 → 當作沒有
   const b = makeDeps();
   await b.deps.cache.set(localTextCacheKey(keyArgs()), {
     task: 'image', model: 'local', promptVersion: LOCAL_VERSION, data: { route: 'local', width: W, height: H, blocks: [blk(2)], items: [[2, 'x']] },
@@ -569,21 +549,18 @@ test('翻譯：有塊沒翻 → 回應標 partial、兩把快取都不寫；Goog
   assert.equal(e.status, 503);
   assert.equal(g.claude.calls.length, 0);
   assert.equal(g.host.calls.render.length, 0);
-  // 每塊都沒翻成（Google 全回 null）→ 整件失敗、紀錄記失敗、不叫 render、不寫快取
   const n = makeDeps({ google: fakeGoogle({ fail: new Set(['QZSRC1', 'QZSRC2', 'QZSRC3']) }) });
   await rejectsCode(run(req(), n.deps), 'GOOGLE_BAD_RESPONSE');
   assert.equal(n.host.calls.render.length, 0);
   assert.deepEqual(n.deps.history.list().map((r) => [r.model, r.ok]), [['local', false]]);
   assert.equal(await has(n.deps.cache, localTextCacheKey(keyArgs())), false);
   assert.equal(await has(n.deps.cache, localRenderCacheKey(keyArgs())), false);
-  // 一塊譯文等於原文、其餘 Google 都回 null（沒有一塊可畫）→ 同上：整件失敗、不 render、不寫快取、紀錄失敗
   const ns = makeDeps({ google: fakeGoogle({ same: new Set(['QZSRC1']), fail: new Set(['QZSRC2', 'QZSRC3']) }) });
   await rejectsCode(run(req(), ns.deps), 'GOOGLE_BAD_RESPONSE');
   assert.equal(ns.host.calls.render.length, 0);
   assert.deepEqual(ns.deps.history.list().map((r) => [r.model, r.ok]), [['local', false]]);
   assert.equal(await has(ns.deps.cache, localTextCacheKey(keyArgs())), false);
   assert.equal(await has(ns.deps.cache, localRenderCacheKey(keyArgs())), false);
-  // PLaMo 每塊都非致命失敗 → 同上（代碼＝最後一個錯誤的對外代碼）
   const errs = Object.fromEntries([1, 2, 3].map((i) => [`QZSRC${i}`, Object.assign(new Error('x'), { code: 'PLAMO_INVALID' })]));
   const pn = makeDeps({ settings: { image: { mangaTranslator: 'plamo' } }, plamo: fakePlamo({ errors: errs }) });
   await rejectsCode(run(req(), pn.deps), 'PLAMO_INVALID');
@@ -622,7 +599,7 @@ test('退 CPU（degraded）或實際讀字器和要求的不同 → 這次照回
   assert.equal(v.result.blocks.length, 3);
   assert.equal(await has(d.deps.cache, localTextCacheKey(keyArgs())), false);
   assert.equal(await has(d.deps.cache, localRenderCacheKey(keyArgs())), false);
-  const r = makeDeps({ host: fakeHost({ reader: 'paddle' }) });   // 要求 paddle、worker 回 manga-ocr
+  const r = makeDeps({ host: fakeHost({ reader: 'paddle' }) });
   await run(req(), r.deps);
   assert.equal(await has(r.deps.cache, localTextCacheKey(keyArgs({ reader: 'paddle' }))), false);
   assert.equal(await has(r.deps.cache, localRenderCacheKey(keyArgs({ reader: 'paddle' }))), false);
@@ -652,7 +629,6 @@ test('取消：analyze 中取消（最後一位）→ CANCELLED、worker 那件�
   await rejectsCode(job.promise, 'CANCELLED');
   assert.equal(host.calls.analyze[0].opts.signal.aborted, true);
   assert.equal(t.deps.history.list().length, 0, '取消不記紀錄');
-  // 共用：同內容、不同 pageOrigin → 兩份 entry 共用一份本機工作
   const h2 = fakeHost({ hold: 'analyze' });
   const s = makeDeps({ host: h2 });
   const a = translateImage(req(), s.deps);

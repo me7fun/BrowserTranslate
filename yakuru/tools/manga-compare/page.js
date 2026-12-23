@@ -1,8 +1,5 @@
 'use strict';
-// 開發用（不在伺服器執行、不進打包）：漫畫比較工具的並排頁產生器。
-// 輸入是 score.js 的 buildScore() 結果（＝score.json），輸出一份靜態 index.html（內嵌 CSS 與少量 JS，不連網）。
-// 頁面放在樣本集的 out/<名稱>/index.html，圖片用相對路徑引用樣本集裡的原圖與結果圖（../../pages/…、../../runs/<run>/…），
-// 不內嵌、不複製。所有來自樣本的文字都經 esc() 跳脫。
+// 開發用：漫畫翻譯換本機模型時的比較工具，格式、算分規則與用法見同資料夾 README.md（算分為什麼這樣定：docs/knowledge/pitfalls/scoring-tool-denominator-and-self-check.md）。
 
 const S = require('./score');
 
@@ -11,7 +8,6 @@ const pct = (x) => (typeof x === 'number' && Number.isFinite(x) ? `${(x * 100).t
 const num = (x) => (typeof x === 'number' && Number.isFinite(x) ? String(Math.round(x)) : '—');
 const ids = (a) => (a && a.length ? a.map((x) => `#${esc(x)}`).join(' ') : '');
 
-// out/<名稱>/index.html 到樣本根目錄的相對路徑：每段 URL 編碼（樣本檔名可能有空白或非 ASCII）
 const relUrl = (...segs) => ['..', '..', ...segs.flatMap((s) => String(s).split('/'))].map((s) => (s === '..' ? s : encodeURIComponent(s))).join('/');
 
 const CSS = `
@@ -77,12 +73,10 @@ const JS = `
 })();
 `;
 
-// pages.json 來的寬高等數值：輸出到 HTML 前一律轉成數字（不是有限數字就當 0）
 const toNum = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 
 const C = { ok: 'var(--ok)', hit: 'var(--hit)', neu: 'var(--neu)', ext: 'var(--ext)', par: 'var(--par)', bad: 'var(--bad)' };
 
-// SVG 疊框。boxes：[{ id, box, color, dash, width }]；viewBox＝原圖寬高，縮放時框跟著圖走
 function svgBoxes(w0, h0, boxes) {
   const w = toNum(w0); const h = toNum(h0);
   const fs = Math.max(12, Math.round(Math.max(w, h) / 45));
@@ -90,12 +84,11 @@ function svgBoxes(w0, h0, boxes) {
   for (const b of boxes) {
     const [x0, y0, x1, y1] = b.box.map(toNum);
     const dash = b.dash ? ' stroke-dasharray="6 4"' : '';
-    // 顏色用 style（CSS 變數，跟著深淺色走；presentation attribute 裡的 var() 不是每個瀏覽器都認）
     parts.push(`<rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" style="fill:none;stroke:${b.color};stroke-width:${toNum(b.width) || 2}px" vector-effect="non-scaling-stroke"${dash}/>`);
     const label = String(b.id);
     const lw = Math.round(fs * (0.62 * Array.from(label).length + 0.5));
     const lh = Math.round(fs * 1.15);
-    const ly = y0 - lh >= 0 ? y0 - lh : y0;   // 編號放框外左上；框貼著上緣時放框內
+    const ly = y0 - lh >= 0 ? y0 - lh : y0;
     parts.push(`<rect x="${x0}" y="${ly}" width="${lw}" height="${lh}" style="fill:${b.color}"/>`);
     parts.push(`<text x="${x0 + fs * 0.25}" y="${ly + fs * 0.92}" font-size="${fs}" fill="#fff" font-family="system-ui,sans-serif" font-weight="700">${esc(label)}</text>`);
   }
@@ -108,15 +101,12 @@ function figure(src, w, h, boxes, alt) {
 
 const msNoteOf = (score, n) => (score.runInfo && score.runInfo[n] && score.runInfo[n].msNote) || '未說明';
 
-// 有沒有任何 run 算讀字（沒有就不放讀字欄，表比較窄）
 const anyOcrRun = (score) => score.runs.some((n) => score.ocrRuns && score.ocrRuns[n]);
 
-// 欄名的說明（放在頂部彙總表下面；分組表沿用同樣的欄名）
 const SUMMARY_NOTE = '嚴 recall＝找到／應找；寬 recall＝（找到＋部分）／應找。recall 要和多框、merged 一起看：整頁一個大框也會得到高 recall。'
   + '寬 recall 加上「部分」（參考框比字寬鬆時，緊貼著字的框會落在這裡）。';
 const OCR_NOTE = '判定只看 CER；「CER（只算有讀到的）」只算有讀到的群組，缺頁或漏塊多的 run 這欄會偏低（看起來反而好），不能拿來比。';
 
-// 彙總表：每個 run 一列。withInfo：多一欄「ms 的量法」（全體彙總才放）
 function summaryTable(runNames, sums, score, withInfo = false) {
   const ocrCols = anyOcrRun(score);
   const head = '<tr><th>run</th><th>頁</th><th>缺頁</th><th>有參考</th><th>嚴 recall</th><th>寬 recall</th>'
@@ -150,7 +140,6 @@ function groupTables(score) {
   return out.join('');
 }
 
-// 一頁裡一個 run 的數字（卡片頂部）
 function runLine(name, r) {
   const d = r.det;
   const bits = [];
@@ -176,14 +165,12 @@ function markedText(ref, got) {
   return S.diffMarks(ref, got).map((m) => (m.bad ? `<span class="bad">${esc(m.ch)}</span>` : esc(m.ch))).join('');
 }
 
-// 參考塊 id → 它在這個 run 的讀字群組編號（g1、g2…，照 groups 的順序）
 function groupIndex(ocr) {
   const m = new Map();
   if (ocr && !ocr.noRef) ocr.groups.forEach((g, i) => g.refIds.forEach((id) => m.set(String(id), i + 1)));
   return m;
 }
 
-// 逐塊比對表（找字狀態；讀字只標群組編號，字的比對在下面的「讀字逐群比對」）
 function blockTable(pp, runNames) {
   if (!pp.ref) return '';
   const gidx = Object.fromEntries(runNames.map((n) => [n, groupIndex(pp.runs[n].ocr)]));
@@ -212,7 +199,6 @@ function blockTable(pp, runNames) {
   return `<details><summary>逐塊比對（找字）</summary><div class="tw"><table>${head}${rows.join('')}</table></div></details>`;
 }
 
-// 讀字逐群比對：每個算讀字的 run 一張表，一列一個群組（同群的參考塊、框合併在一列）
 function ocrGroupTables(pp, runNames) {
   const out = [];
   for (const n of runNames) {
@@ -235,7 +221,6 @@ function ocrGroupTables(pp, runNames) {
 
 function pageCard(pp, runNames) {
   const src = relUrl(pp.file);
-  // 參考欄的顏色：被任一個有結果檔的 run 漏掉 → 紅；不然只有部分找到 → 琥珀
   const missedAny = new Set(); const partialAny = new Set();
   for (const n of runNames) {
     const r = pp.runs[n];
@@ -245,7 +230,6 @@ function pageCard(pp, runNames) {
     }
   }
   const cols = [];
-  // 參考欄
   if (pp.ref) {
     const boxes = pp.ref.blocks.map((b) => {
       if (b.translate !== true) return { id: b.id, box: b.box, color: C.neu, dash: true };
@@ -283,7 +267,6 @@ function options(values) {
   return `<option value="">全部</option>${values.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join('')}`;
 }
 
-// 頁首的警告：缺頁、算讀字的 run（兩個以上）計分的頁／參考塊不一致
 function warnings(score) {
   const out = [];
   for (const n of score.runs) {
@@ -294,7 +277,6 @@ function warnings(score) {
   return out.map((t) => `<div class="warn">注意：${t}</div>`).join('');
 }
 
-// score：buildScore() 的結果（含 generatedAt、root）。回完整的 HTML 字串。
 function buildPage(score) {
   const runNames = score.runs;
   const keysOf = (field) => Object.keys(score.groups[field] || {});
