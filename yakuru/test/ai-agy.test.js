@@ -221,3 +221,16 @@ test('對話：格式不對的編號不記也不刪；進行中的不補刪；�
   fs.writeFileSync(file, '{壞');
   assert.deepEqual(make().ids(), []);
 });
+
+test('對話：agy/run 還沒建立（自檢中就中斷）也能補刪；沒有待刪編號就不建資料夾', async () => {
+  const s = setup();
+  fs.mkdirSync(path.dirname(s.pendingFile), { recursive: true });
+  fs.writeFileSync(s.pendingFile, JSON.stringify({ ids: [ID] }));
+  await agy.sweepConversations(s.opts);
+  assert.deepEqual(s.cleaned(), [[ID]]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(s.pendingFile, 'utf8')), { ids: [] });
+
+  const empty = setup();
+  await agy.sweepConversations(empty.opts);
+  assert.ok(!fs.existsSync(path.join(empty.dir, 'agy')));
+});
