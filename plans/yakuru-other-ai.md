@@ -12,7 +12,7 @@ Claude 自己寫（這題的隔離與速度剛親手量過，沒有另外請 Ant
 ## 目標（使用者決定）
 - 給沒有 Claude 的人用。使用者用自己電腦上已登入的 codex（ChatGPT）或 agy（Antigravity，Google 帳號）翻譯。
 - 選了哪個 AI，各用途的模型選單與預設就換成那個 AI 的。沒選＝Claude，行為和現在一樣。
-- 影片要快、文章要準由使用者自己選：每個用途各選模型，慢的、較不準的都列出來，旁邊一句白話說明。
+- 影片要快、文章要準由使用者自己選：每個用途各選模型，慢的、較不準的都列出來，旁邊放 10 個字內的短標；README 另有一張比較表。
 - 隔離不放寬；預設不啟用，啟用前告知風險。
 
 ## 實測依據（2026-12-23；codex 0.153.2、agy 1.6.3；自寫短文 6 組，每格 2～4 次中位數，秒）
@@ -29,16 +29,17 @@ codex exec --json 整批完成才給文字；agy stream-json 會逐段給。兩�
 ## 設定
 - 新鍵 `ai: { provider: 'claude'|'gpt'|'gemini', accepted: { gpt: false, gemini: false }, saved: { claude: {}, gpt: {}, gemini: {} } }`，預設 claude。
 - 沿用 `models.<用途>` 當「現在實際用的模型」，讀它的程式不用改。新值：gpt-luna、gpt-astra、gemini-helium、gemini-carbon、gemini-neon（自己的代號，對應到 CLI 的型號名寫在各自模組一處）。
-- 能選的用途：webpage、selection、input、write、subtitles。圖片（要讀圖）與直播字幕（常駐行程，另一條路）這次不提供：image、live 維持原設定；沒有 Claude 的人照現有備援，直播可選 PLaMo／Google。設定頁在這兩格寫明。
+- 能選的用途：webpage、selection、input、write、subtitles。圖片（要讀圖）與直播字幕（常駐行程，另一條路）這次不提供：image、live 維持原設定。圖片只能用 Claude，沒有 Claude 就不能用（現在也沒有替代）；直播可以自己選 PLaMo／Google，Claude 不可用時只會自動改用已裝好的 PLaMo。設定頁在這兩格各寫一句。
 - 換 AI 時由伺服器一次改完（同一個原子寫入）：把五個用途目前的模型存進 saved[舊 AI]，載入 saved[新 AI]，沒存過就用預設；原本選 Google／PLaMo 的用途不動。
 - 預設：GPT 五個用途都是 gpt-astra；Gemini 五個用途都是 gemini-helium。
-- 驗證：models.<用途> 是 GPT／Gemini 的值時，必須等於現在的 provider 而且 accepted 是 true，否則 400。檔案裡讀到不合的組合 → 該用途改用該用途的 Claude 預設，不讓整份設定失效。
+- 驗證：models.<用途> 是 GPT／Gemini 的值時，必須等於現在的 provider 而且 accepted 是 true，否則 400。檔案裡讀到不合的組合：現在的 AI 已同意 → 該用途回到同一個 AI 的預設；沒同意 → 該用途停用並在設定頁提示修正，內容不送給任何 AI。絕不默默換到另一家。
 - 思考開關只對 Claude 有效；GPT／Gemini 固定 low，選了它們時開關停用並說明。
 - 快取鍵本來就含模型代號，換 AI 不會拿到別家的舊譯文。
 
 ## 呼叫層（新檔）
 - `ai-cli.js`：對外 `runAiJson(opts)`，參數與回傳形狀同 runClaudeJson（data、rawEnvelope、retried、durationMs），另支援 onText／onReset。共用：啟動、逾時、取消、輸出上限、只結束自己開的行程樹、格式錯重試一次、固定文字的錯誤碼。能沿用 claude.js 的 stripFence、killTree、JSON 檢查就 require，不複製。
 - 接法：各模組現在是 `deps.runClaude || runClaudeJson…`；改成依 model 選：Claude 型號走原函式，其餘走 runAiJson。測試注入 deps.runClaude 照舊優先。提示、解析檢查、標記修補都不改。
+- 呼叫之前的關卡也要照模型分派，不能只換呼叫：gatedIsolation／ensureIsolation（讀快取前、出佇列後各一次）、engineFor、claudeState、handleTranslateGlossary 的「Claude 不可用就回空表」、狀態回報。做法：每個請求一開始就定下供應商與模型的快照，之後每一關都用同一份；每家各有自己的狀態與自檢結果。
 - 提示一律走 stdin；系統提示寫成固定檔放在 Yakuru 自己的資料夾，裡面沒有使用者內容。
 - 子行程環境：沿用 childEnv，另外拿掉 OPENAI_API_KEY、CODEX_API_KEY、GEMINI_API_KEY、GOOGLE_API_KEY、GOOGLE_APPLICATION_CREDENTIALS，避免走到使用者另外付費的金鑰。
 - 不讀、不碰兩支 CLI 的登入檔。
@@ -51,8 +52,15 @@ codex exec --json 整批完成才給文字；agy stream-json 會逐段給。兩�
 
 ### agy（ai-agy.js）
 - 工作資料夾是 Yakuru 自己的空資料夾，裡面放 `.agents/agents/<名稱>.md`：tools: []、excludeDefaultComponents: true、subagent: false，內文＝系統提示。帶 --agent、--disable-slash-commands，輸入輸出都用 stream-json。
-- init 的工具清單永遠列全部，不能當依據。能做的檢查：①init 的 agent 名稱要等於我們的，不等就丟掉；②執行中出現任何 tool 步驟 → 結束、丟掉結果、ISOLATION_CHECK_FAILED；③每個新版本第一次使用前跑一次試讀：請它讀一個隨機內容的測試檔，內容出現在回覆或有 tool 步驟就不通過（花一次很小的額度）。③通過不等於證明關好，所以啟用前要告知。
-- agy 會自己更新：版本字串沿用 Claude 的做法定期重查，變了先重跑③才放行。
+- 三層一起用，前兩層都在工具執行之前擋（12-23 各自實測：給它完整工具、明講要讀檔，讀檔與執行指令都被擋下）：
+  1. 工作資料夾的 `.agents/hooks.json`：PreToolUse、matcher "*"，固定回 deny，並記下被呼叫的次數。
+  2. `--settings` 的 permissions.deny：read_file、write_file、read_url、execute_url、command、mcp 全部擋。
+  3. 上面的自訂角色，讓模型根本看不到讀檔工具。
+- 官方說 hook 自己出錯時會放行，所以不能只靠第 1 層。
+- 自檢（花兩次很小的額度）：不帶自訂角色，請它讀一個隨機內容的測試檔。一次只開第 1 層，一次只開第 2 層。兩次都必須看到工具呼叫、而且結果是被擋下，內容不能出現在回覆。模型沒有呼叫工具＝沒有驗到，重試一次，仍沒有就當不通過。不通過就不能用 Gemini。
+- 執行中：init 的角色名稱不符，或出現任何工具步驟 → 結束行程、丟掉結果、ISOLATION_CHECK_FAILED。init 的工具清單永遠列全部，不當依據。
+- 沒涵蓋的：清單外的新工具只剩第 1、3 層擋；沒辦法像 Claude 那樣直接確認工具清單是空的，所以仍要告知。
+- agy 會自己更新：版本字串沿用 Claude 的做法定期重查，變了先重跑自檢才放行。
 
 ## 對話紀錄
 - codex 帶 --ephemeral，不留對話檔。
@@ -61,19 +69,20 @@ codex exec --json 整批完成才給文字；agy stream-json 會逐段給。兩�
 
 ## 使用者看到的
 - 「模型」分頁最上面加「使用哪個 AI」：Claude（預設）、GPT（ChatGPT 帳號）、Gemini（Antigravity）。每個用途的選單只列目前 AI 的模型，加上原有的 PLaMo、Google。
-- 模型旁的說明（只寫量過或看過的）：Luna「約 4～8 秒；日文人名偶爾搞混」、Astra「約 4～8 秒；人名較準」、Helium「約 5～6 秒，Gemini 裡最快」、Carbon「約 8～9 秒」、Neon「最慢，約 10～14 秒」、Sonnet「約 2～3 秒；人名較準」、Haiku「短內容快；日文人名偶爾搞混」。註明是短文實測、會隨網路與內容變。Opus 沒量，不寫。
-- 啟用前確認框（每個 AI 第一次，按確認才寫 accepted；取消就維持原本的 AI）：
-  - GPT：用你的 ChatGPT 額度；網頁內容會送到 OpenAI；官方沒有明寫可不可以這樣用；要等整批翻完才出字。
-  - Gemini：用你的 Antigravity 額度；內容會送到 Google，預設可能被拿去改進產品、員工可能看到，可在 Antigravity 設定關掉；條款禁止當成「單純的模型轉接」，翻譯算不算沒有明寫，違反可能被停用 Antigravity；Yakuru 會要求關掉工具，但沒辦法完全確認；每次會留對話紀錄，Yakuru 會刪掉自己產生的。附條款連結。
+- 模型旁的短標（10 個字內，三語同樣短）：Sonnet「快，較準」、Haiku「快，人名偶爾錯」、Opus「沒測過」、Luna「慢，人名偶爾錯」、Astra「慢，較準」、Helium「慢，較準」、Carbon「更慢，較準」、Neon「最慢，較準」、Google／PLaMo 照知識庫查得到的實測寫，查不到寫「沒測過」。選單旁一個「怎麼選」連結到 README 那段。
+- README 加一張表（照現有語言版本一起更新），每格幾個字：AI、模型、大約幾秒、譯文、適合（影片／文章）、要先準備。表下只有一行：測試日期、樣本少、速度會隨電腦和網路不同。沒有數據寫「沒測過」，不估。不寫任何人的帳號、方案、額度、路徑。
+- 啟用前確認框（每個 AI 第一次；按確認才寫 accepted，取消就維持原本的 AI）。三語都是 2～3 個短句，附條款連結：
+  - GPT：「內容會送到 OpenAI，用你的 ChatGPT 額度。官方沒寫明能不能這樣用。」
+  - Gemini：「內容會送到 Google，可能被用來改進產品；會留對話紀錄，Yakuru 會刪自己的。官方沒寫明能不能這樣用，違規可能被停用 Antigravity。工具已設定擋下，但無法自動確認全部關好。」
 - 沒裝／沒登入：選單旁顯示狀態與做法（裝哪支、在終端機執行 codex login 或 agy login），附「重新檢查」。登入只由使用者做。檢查用 `codex login status`、`agy models`，不花翻譯額度。
 - 沒裝／沒登入時翻譯：沿用現有「暫時改用 Google／PLaMo」與一次性提示，文案換成目前 AI 的名字。
-- 等待：GPT 沒有逐段顯示，等待提示寫「GPT 會整批翻完再一起顯示」；Gemini 照現有逐段顯示。
+- 等待：GPT 沒有逐段顯示，等待提示寫「GPT 會整批翻完再一起顯示」；Gemini 逐段顯示，但隔離失敗時要收回：發 onReset 清掉已顯示的部分、回終態錯誤、不寫快取。先顯示後收回的短暫時間接受，因為工具在執行前就被擋，顯示過的只會是譯文，不會有檔案內容。
 - 額度與限流：AI_QUOTA「GPT／Gemini 的額度用完了，等重置或換一個 AI」、AI_RATE_LIMITED「請求太多，請稍後再試」、認不得的錯誤一律 AI_FAILED。都不自動換 AI、不自動重送；同一家 30 秒內再被限流就先不送新的（只擋新請求，不擋已完成的）。畫面不放 CLI 原文。
 - 三語文案；懸浮球小面板的網頁模型選單同步（WEB_MODEL_LIST）。舊腳本不認得新值時只是選單不列，翻譯照走。
 
 ## 作品譯名（P7）
 - 比對與放進提示的部分不綁引擎，GPT／Gemini 直接用。
-- 「誰去查」：GPT 用 codex 查，另一組旗標只多開網路搜尋，自檢只准 request_user_input 與搜尋；和 P7 的 Claude 查詢同樣只送作品名。實測查得到、時間可接受才開；不行就關著並在設定頁說明。
+- 「誰去查」：GPT 用 codex 查，另一組旗標只多開網路搜尋，自檢只准 request_user_input 與搜尋；和 P7 的 Claude 查詢同樣只送作品名。工具清單與 P7 的 Claude 查詢同樣只有搜尋這一項。實測查得到、時間可接受才開；不行就關著並在設定頁說明。
 - Gemini：開了搜尋就更無法確認其他工具有沒有關好，所以不讓它上網查。用 Gemini 又沒有 Claude 的人，這一版沒有自動查譯名，只能用已有的快取與人名對照表。設定頁寫明。
 - 影片人名對照表（glossary.js）只是一般呼叫，跟著字幕的模型走。
 
@@ -86,8 +95,11 @@ codex exec --json 整批完成才給文字；agy stream-json 會逐段給。兩�
 
 ## 測試
 - 沒選 AI：五個模組送出的提示、快取鍵、參數與改動前逐字相同。
-- 隔離：codex 自檢多一個工具、型號表缺型號、版本改變；執行中冒出工具項目；agy agent 名稱不符、出現 tool 步驟、試讀洩漏 → 都不出譯文、行程結束。
-- 換 AI：各用途存回與載入、Google／PLaMo 不動、沒同意 → 400、檔案組合不合時只退那一格。
+- 隔離：codex 自檢多一個工具、型號表缺型號、版本改變；執行中冒出工具項目；agy agent 名稱不符、出現 tool 步驟、試讀洩漏 → 行程結束、不寫快取、已顯示的部分清掉。含「先出文字再出工具步驟」的順序。
+- agy 自檢：hook 沒被呼叫、hook 出錯放行、deny 沒生效、模型沒呼叫工具，都要判不通過。
+- 完全沒有 Claude 的環境：五個用途與人名對照表都能用 GPT、Gemini 成功；圖片回「需要 Claude」。
+- 設定檔組合不合：同一家回預設；沒同意就停用，確認沒有任何行程被啟動。
+- 換 AI：各用途存回與載入、Google／PLaMo 不動、沒同意 → 400。
 - 沒裝、沒登入、額度、限流、逾時、取消、格式錯重試、輸出過大；錯誤與 log 不含原文。
 - 待刪清單：只刪自己的編號、清除失敗留著、重啟補刪、沒拿到編號時不亂刪。
 - 環境：子行程沒有那幾個金鑰變數；提示不在命令列。
@@ -101,3 +113,6 @@ API 金鑰直連（報告 A3 另外決定）；圖片與直播字幕；加速（
 - 型號名稱與可用清單會隨帳號與版本變；對不到就明講，不偷換。
 - codex 的關工具靠未公開保證的設定，更新後可能失效 → 自檢擋下，那段期間不能用。
 - 額度用完的真實錯誤內容沒看過，先歸 AI_FAILED，拿到實例再分類。
+
+## 審查紀錄
+- Codex 審計畫 1 次，5 條全部採納：agy 改成執行前硬擋並讓自檢驗得到、列出呼叫前的 Claude 專用關卡、設定不合時不換到別家、逐段顯示後隔離失敗的收回方式、圖片沒有替代引擎。
