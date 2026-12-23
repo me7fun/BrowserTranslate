@@ -955,13 +955,117 @@ test('外包一層：引號跟著譯文換到兩端時，引號和外側的括�
   }
 });
 
-test('對照：引號元素直接在段落底下 → 照舊各當一個單位', async () => {
-  for (const model of ['plamo', 'google']) {
-    const env = makeEnv({ gmStore: paired(), page: page((h) => h('p', { id: 'p' }, 'It means ', Q(h, 'q1', "'"), L(h, 'l1', 'first page'), Q(h, 'q2', "'"), ' and ', L(h, 'l2', 'second page'), '.')) });
-    await trigger(env, MODEL(model));
-    const [{ text, asIs }] = sentItems(env);
-    assert.deepEqual([text, asIs], [`It means ${M(1, "'")}${M(2, 'first page')}${M(3, "'")} and ${M(4, 'second page')}.`, [1, 3]]);
+const bare = (kids) => (h) => h('p', { id: 'p' }, ...kids(h), h('span', { id: 'w' }));
+const nbspEl = (h) => h('span', { id: 'nb' }, h('span', {}, '\u00a0'));
+const matchaKids = (h) => ['Pressed bricks (', Q(h, 'zh', '龍鳳團茶', { lang: 'zh' }), ', ', h('a', { id: 'lit', href: '/lit' }, h('abbr', {}, 'lit.')), nbspEl(h),
+  Q(h, 'q1', "'"), Q(h, 'gl', 'Dragon and Phoenix Lump Tea'), Q(h, 'q2', "'"), '). The tea was made for ', L(h, 'l1', 'the court'), '.', Q(h, 'n', '[23]')];
+const MATCHA_SRC = `Pressed bricks (${M(1, '龍鳳團茶')}, ${M(2, 'lit.')} '${M(3, 'Dragon and Phoenix Lump Tea')}'). The tea was made for ${M(4, 'the court')}.${M(5, '[23]')}`;
+const MATCHA_OUT = `為${M(4, '宮廷')}做的茶磚（${M(2, '字面')}'${M(3, '龍鳳茶餅')}'，${M(1, '龍鳳團茶')}）。${M(5, '[23]')}`;
+const MATCHA_TEXT = "為宮廷做的茶磚（字面'龍鳳茶餅'，龍鳳團茶）。[23]\u00a0";
+
+for (const model of ['plamo', 'google']) {
+  test(`段落直屬的引號元素（${model}）：成對時當一般文字送、寫回在譯文給的位置、原元素清空留著；還原逐節點相同；再點不重送`, async () => {
+    const o = await flatEnv(bare(matchaKids), { model, out: MATCHA_OUT });
+    const { env, p, kids } = o;
+    const { id, ...item } = sentItems(env)[0];
+    assert.deepEqual(item, { text: MATCHA_SRC, units: 5, asIs: [5] });
+    const check = () => {
+      assert.equal(p.textContent, MATCHA_TEXT);
+      assert.ok(moved([...p.childNodes], kids), '真的搬過');
+      for (const q of ['q1', 'q2']) assert.deepEqual([byId(env, q).parentNode, byId(env, q).textContent, kids.includes(byId(env, q))], [p, '', true]);
+      assert.equal(byId(env, 'lit').textContent, '字面');
+    };
+    check();
+    await flatRestored(o);
+    click(env);
+    await settle(env);
+    check();
+    assert.equal(sentItems(env).length, 1);
+    await flatRestored(o);
+  });
+}
+
+const END = (h) => [' and ', L(h, 'l2', 'second page'), '.'];
+const between = (a, b, attrs) => (h) => ['It means ', Q(h, 'q1', a, attrs), L(h, 'l1', 'first page'), Q(h, 'q2', b, attrs), ...END(h)];
+const asUnits = (a, b) => `It means ${M(1, a)}${M(2, 'first page')}${M(3, b)} and ${M(4, 'second page')}.`;
+const asText = (a, b) => `It means ${a}${M(1, 'first page')}${b} and ${M(2, 'second page')}.`;
+const BARE = {
+  ...Object.fromEntries(["''", '""', '“”', '‘’', '「」', '『』'].map(([a, b]) => [`${a}${b}：當一般文字`, [between(a, b), asText(a, b), ['q1', 'q2']]])),
+  '引號在段落頭尾、中間只有直屬文字：當一般文字': [(h) => [Q(h, 'q1', '“'), 'See ', L(h, 'l1', 'first page'), ' or ', L(h, 'l2', 'second page'), ' now', Q(h, 'q2', '”')], `“See ${M(1, 'first page')} or ${M(2, 'second page')} now”`, ['q1', 'q2']],
+  '兩對、大引號裡夾小引號：當一般文字': [(h) => ['A ', Q(h, 'q1', '"'), 'big ', Q(h, 'q2', "'"), L(h, 'l1', 'first page'), Q(h, 'q3', "'"), Q(h, 'q4', '"'), ' or ', Q(h, 'q5', "'"), 'this', Q(h, 'q6', "'"), ...END(h)],
+    `A "big '${M(1, 'first page')}'" or 'this' and ${M(2, 'second page')}.`, ['q1', 'q2', 'q3', 'q4', 'q5', 'q6']],
+  '只有一個引號（撇號）：仍是單位': [(h) => ['It means ', L(h, 'l1', 'first page'), Q(h, 'q1', '’'), 's', ...END(h)], `It means ${M(1, 'first page')}${M(2, '’')}s and ${M(3, 'second page')}.`, [], [2]],
+  '開合種類不同：仍是單位': [between('“', '」'), asUnits('“', '」'), [], [1, 3]],
+  '開合相反：仍是單位': [between('”', '“'), asUnits('”', '“'), [], [1, 3]],
+  '兩個引號中間沒有字：仍是單位': [(h) => ['It means ', Q(h, 'q1', "'"), ', ', Q(h, 'q2', "'"), L(h, 'l1', 'first page'), ...END(h)], `It means ${M(1, "'")}, ${M(2, "'")}${M(3, 'first page')} and ${M(4, 'second page')}.`, [], [1, 2]],
+  '一個有框就不成對：都仍是單位': [(h) => ['It means ', Q(h, 'q1', "'", { css: { paddingLeft: '4px' } }), L(h, 'l1', 'first page'), Q(h, 'q2', "'"), ...END(h)], asUnits("'", "'"), [], [1, 3]],
+  '有偽元素：仍是單位': [between("'", "'", { pseudo: { '::before': '"x"' } }), asUnits("'", "'"), [], [1, 3]],
+  '分隔線：仍是單位': [between('|', '|'), asUnits('|', '|'), [], [1, 3]],
+  '括號：仍是單位': [between('(', ')'), asUnits('(', ')'), [], [1, 3]],
+  '註腳：仍是單位': [between('[23]', '[24]'), asUnits('[23]', '[24]'), [], [1, 3]],
+  '連結裡的引號：仍是單位': [(h) => ['It means ', L(h, 'q1', "'"), L(h, 'l1', 'first page'), L(h, 'q2', "'"), ...END(h)], asUnits("'", "'"), [], [1, 3]],
+};
+for (const [what, [kids, want, gone, asIs]] of Object.entries(BARE)) {
+  test(`段落直屬的標點元素：${what}`, async () => {
+    for (const model of ['plamo', 'google']) {
+      const o = await flatEnv(bare(kids), { model, out: (it) => zi(it.text) });
+      assert.deepEqual(sentItems(o.env).map((it) => [it.text, it.asIs]), [[want, asIs]], model);
+      for (const id of ['q1', 'q2', 'q3', 'q4', 'q5', 'q6'].filter((q) => byId(o.env, q))) assert.equal(byId(o.env, id).textContent === '', gone.includes(id), id);
+      assert.equal(o.p.textContent.replace(/\s+/g, ''), zi(want).replace(/⟦\/?\d+⟧|\s+/g, ''));
+      await flatRestored(o);
+    }
+  });
+}
+
+test('段落直屬的引號元素：沒有別的單位時照舊當單位；Claude 照舊每個引號一個單位', async () => {
+  const said = (h) => h('p', { id: 'p' }, 'They said ', Q(h, 'q1', "'"), 'hello there', Q(h, 'q2', "'"), ' to us.');
+  for (const [build, model, want] of [
+    [said, 'google', `They said ${M(1, "'")}hello there${M(2, "'")} to us.`],
+    [bare(between("'", "'")), 'haiku', asUnits("'", "'")],
+  ]) {
+    const env = makeEnv({ gmStore: paired(), page: page(build) });
+    await trigger(env, TRANSLATION({ models: { webpage: model }, meta: { inlineMinUnits: 1 } }));
+    assert.deepEqual(sentItems(env).map((it) => it.text), [want]);
   }
+});
+
+test('段落直屬的引號元素：外包層外面的引號不收進外包層；引號元素有焦點時不搬', async () => {
+  const around = (h) => h('p', { id: 'p' }, 'Known as ', L(h, 'l0', 'the brand'), ' ', Q(h, 'q1', '“'), h('span', { id: 'w' }, ...pair(h)), Q(h, 'q2', '”'), ' here.');
+  const o = await flatEnv(around, { out: `“（${M(3, '乙')}和${M(2, '甲')}）”就是${M(1, '牌子')}。` });
+  assert.equal(sentItems(o.env)[0].text, `Known as ${M(1, 'the brand')} “(${M(2, 'first page')} and ${M(3, 'second page')})” here.`);
+  assert.deepEqual([o.w.textContent, o.p.textContent], ['（乙和甲）', '“（乙和甲）”就是牌子。']);
+  await flatRestored(o);
+  const env = makeEnv({ gmStore: paired(), page: page(bare(between("'", "'"))) });
+  env.dom.document.activeElement = byId(env, 'q1');
+  await trigger(env, MODEL('google'));
+  assert.deepEqual(skips(env), [{ focus: 1 }]);
+});
+
+test('段落直屬的引號元素在句段裡：同一句段成對的當一般文字、跨句段的照舊是單位；其他句段照搬；還原相同', async () => {
+  const build = (h) => {
+    const p = piecePara(h);
+    const more = h('i', {}, ' Zeta ', Q(h, 'q1', "'"), L(h, 'z1', 'Zeta first'), Q(h, 'q2', "'"), ' and ', L(h, 'z2', 'Zeta second'), ' here.',
+      ' Eta ', Q(h, 'q3', '“'), L(h, 'e1', 'Eta first'), ' and ', L(h, 'e2', 'Eta second'), ' here.', ' Theta ', L(h, 't1', 'Theta first'), Q(h, 'q4', '”'), ' and ', L(h, 't2', 'Theta second'), ' here.');
+    for (const c of [...more.childNodes]) p.appendChild(c);
+    p.appendChild(h('span', { id: 'w' }));
+    return p;
+  };
+  const env = makeEnv({ gmStore: paired(), page: page(build) });
+  const p = byId(env, 'p');
+  const w = byId(env, 'w');
+  const o = { env, p, w, before: pageSnap(env), kids: [...p.childNodes], inner: [] };
+  await trigger(env, MODEL('plamo'));
+  await rounds(env, (r) => reply(r, 200, { items: r.body.items.map((it) => (/Zeta/.test(it.text) && it.units === 2
+    ? { id: it.id, inline: true, text: `見${M(2, '乙')}和'${M(1, '甲')}'。` } : pieceServer({ body: { items: [it] } }).items[0])) }));
+  assert.equal(env.by('web-piece').length, 1, '前提：切成句段');
+  const texts = sentItems(env).map((it) => it.text.trim());
+  assert.ok(texts.includes(`Zeta '${M(1, 'Zeta first')}' and ${M(2, 'Zeta second')} here.`), JSON.stringify(texts));
+  assert.ok(texts.includes(`Eta ${M(1, '“')}${M(2, 'Eta first')} and ${M(3, 'Eta second')} here.`), JSON.stringify(texts));
+  assert.match(p.textContent, /見乙和'甲'。/);
+  assert.deepEqual(['q1', 'q2', 'q3', 'q4'].map((q) => byId(env, q).textContent), ['', '', '“', '”']);
+  assert.equal(linkIds(p), 'a2 a1 b2 b1 g2 g1 d2 d1');
+  assert.equal(busy(env), 0);
+  await flatRestored(o);
 });
 
 test('對照：同樣的外包層沒有那些條件時會攤平', async () => {

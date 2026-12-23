@@ -14773,6 +14773,8 @@ const WEB_NEST_VISUAL = new Set(['BR', 'RUBY', 'RT', 'RP', 'IMG', 'SVG', 'PICTUR
 const WEB_FLAT_NO_WRAP = new Set(['A', 'BUTTON', 'SUMMARY', 'LABEL', 'SLOT', 'SUP', 'SUB']);
 const WEB_FLAT_OPEN = '[\\p{Ps}\\p{Pi}"\'＂＇]';
 const WEB_FLAT_CLOSE = '[\\p{Pe}\\p{Pf}"\'＂＇]';
+const WEB_QUOTE_ONLY_RE = /^[\s"'＂＇“”‘’「」『』]+$/;
+const WEB_QUOTE_OPENER = { '”': '“', '’': '‘', '」': '「', '』': '『' };
 const WEB_FLAT_ROUND = '(?![()（）［］\\[\\]])';
 
 const WEB_SKIP_MEDIA = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'MATH', 'CANVAS', 'IFRAME', 'OBJECT', 'EMBED', 'AUDIO', 'VIDEO']);
@@ -16030,7 +16032,9 @@ function startWebpage(diag, loaderHost, live) {
     let words = 0;
     let formula = 0;
     const wm = webEngine();
+    const quotes = quotePairs(P, slots);
     for (const [k, list] of unitAt) {
+      if (quotes.has(k)) { tops.push(kids[k]); continue; }
       let real = list.filter((i) => !P.tn[i].code && WEB_LETTER_RE.test(P.tn[i].text));
       if (real.length && list.length !== 1 && webCiteMark(tagOf(kids[k]), list.map((i) => P.tn[i].text))) real = [];
       // 會在伺服器逾時、又整段重送，所以照舊先切句（plans/yakuru-web-sentence-split.md），句段再套這條規則
@@ -16102,7 +16106,7 @@ function startWebpage(diag, loaderHost, live) {
       if (tops.indexOf(n) !== -1) return no('focus');
       break;
     }
-    return { ok: true, box: el, kids, a, b, free, els, kinds, hosts, unitOf, ...gaps, wraps, tn: P.tn.map((t) => t.node), formula };
+    return { ok: true, box: el, kids, a, b, free, els, kinds, hosts, unitOf, fixed: new Set([...gaps.fixed, ...quotes.keys()]), spacers: gaps.spacers, blanks: markNodes(P, quotes), wraps, tn: P.tn.map((t) => t.node), formula };
   }
 
   // 外包一層（plans/yakuru-web-backlog4.md 批 4）：u 的子元素各自當單位送，寫回時留在 u 裡。安全方向：有疑義就回 null（照舊 nested）。不處理：外包兩層以上、兩端有字母數字或符號、單位在譯文裡不相連；外包層的字被譯文搬到兩端之外時，會寫在外包層外面（少了它的樣式）。裡面只有標點的元素不當單位，字當一般文字送、寫回時清空留在原位；會看得出空殼的、讓兩端不再只有標點的，照舊當單位
@@ -16140,7 +16144,7 @@ function startWebpage(diag, loaderHost, live) {
     const b = kids.length - 1;
     const gaps = inlineGaps(slots, 0, b);
     if (!gaps) return null;
-    const marks = new Map([...unitAt].filter(([k, sub]) => sub.length === 1 && markOnly(kids[k])).map(([k, sub]) => [k, sub[0]]));
+    const marks = markUnits(slots);
     const real = [...unitAt.keys()].filter((k) => !marks.has(k));
     if (!real.length) return null;
     const side = (on) => [...free, ...marks].filter(([k]) => on(k)).sort((m, n) => m[0] - n[0]).map(([, i]) => P.tn[i].text).join('');
@@ -16162,19 +16166,50 @@ function startWebpage(diag, loaderHost, live) {
     const count = (s, set) => (s.match(new RegExp(set, 'gu')) || []).length;
     let openQ = 0;
     let closeQ = 0;
-    let odd = false;
+    for (const { k, open } of quoteEnds(P, marks)) {
+      if (open && k > at[0]) openQ++;
+      if (!open && k < at[at.length - 1]) closeQ++;
+    }
+    const blanks = [...gaps.spacers].flatMap((k) => textsIn(kids[k])).concat(markNodes(P, marks));
+    return { units, box: { el: u, kids, a: 0, b, free, fixed: new Set([...gaps.fixed, ...gaps.spacers, ...marks.keys()]), spacers: new Set(), blanks, open: count(head, WEB_FLAT_OPEN), close: count(tail, WEB_FLAT_CLOSE), openQ, closeQ } };
+  }
+
+  function markUnits({ kids, unitAt }) {
+    return new Map([...unitAt].filter(([k, sub]) => sub.length === 1 && markOnly(kids[k])).map(([k, sub]) => [k, sub[0]]));
+  }
+
+  function markNodes(P, marks) { return [...marks.values()].map((i) => P.tn[i].node); }
+
+  function quoteEnds(P, marks) {
+    const out = [];
+    const odd = new Set();
     for (const [k, i] of marks) {
       for (const c of P.tn[i].text) {
         const straight = /["'＂＇]/.test(c);
-        if (straight) odd = !odd;
-        const opens = straight ? odd : /[\p{Pi}「『]/u.test(c);
-        const closes = straight ? !odd : /[\p{Pf}」』]/u.test(c);
-        if (opens && k > at[0]) openQ++;
-        if (closes && k < at[at.length - 1]) closeQ++;
+        const open = straight ? !odd.has(c) : /[\p{Pi}「『]/u.test(c);
+        if (straight) { if (open) odd.add(c); else odd.delete(c); }
+        if (open || straight || /[\p{Pf}」』]/u.test(c)) out.push({ k, c, open });
       }
     }
-    const blanks = [...gaps.spacers].flatMap((k) => textsIn(kids[k])).concat([...marks.values()].map((i) => P.tn[i].node));
-    return { units, box: { el: u, kids, a: 0, b, free, fixed: new Set([...gaps.fixed, ...gaps.spacers, ...marks.keys()]), spacers: new Set(), blanks, open: count(head, WEB_FLAT_OPEN), close: count(tail, WEB_FLAT_CLOSE), openQ, closeQ } };
+    return out;
+  }
+
+  function quotePairs(P, { kids, unitAt, free }) {
+    const none = new Map();
+    const wm = webEngine();
+    if (wm !== 'google' && wm !== 'plamo') return none;
+    const quoted = [...unitAt].filter(([, sub]) => sub.every((i) => !P.tn[i].code && WEB_QUOTE_ONLY_RE.test(P.tn[i].text)));
+    if (quoted.length < 2 || quoted.length === unitAt.size) return none;
+    const marks = markUnits({ kids, unitAt: new Map(quoted) });
+    if (marks.size !== quoted.length) return none;
+    const wordy = [...free, ...[...unitAt].flatMap(([k, sub]) => sub.map((i) => [k, i]))].filter(([, i]) => /[\p{L}\p{N}]/u.test(P.tn[i].text)).map(([k]) => k);
+    const stack = [];
+    for (const { k, c, open } of quoteEnds(P, marks)) {
+      if (open) { stack.push({ k, c }); continue; }
+      const from = stack.pop();
+      if (!from || from.c !== (WEB_QUOTE_OPENER[c] || c) || !wordy.some((x) => x > from.k && x < k)) return none;
+    }
+    return stack.length ? none : marks;
   }
 
   function markOnly(u) {
@@ -16449,8 +16484,8 @@ function startWebpage(diag, loaderHost, live) {
       const run = pullWrap(flow, w);
       if (!run) return null;
       inner.push(layInline(w, run, q.els, writes));
-      for (const t of w.blanks) writes.push([t, '']);
     }
+    for (const t of [q, ...q.wraps].flatMap((x) => x.blanks)) writes.push([t, '']);
     const { kids, a, b } = q;
     const lead = kids[a].nodeType === 3 ? /^\s*/.exec(srcOf(kids[a]))[0] : '';
     const trail = kids[b].nodeType === 3 ? /\s*$/.exec(srcOf(kids[b]))[0] : '';
