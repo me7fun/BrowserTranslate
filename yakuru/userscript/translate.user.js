@@ -6528,7 +6528,6 @@ const pure = {
   readBodyBounded,
   createFetchWrapper,
   parseUserscriptHeader,
-  // 第二階段（乙）
   normalizeLang,
   shouldSkipTranslation,
   parseTtml,
@@ -6547,7 +6546,6 @@ const pure = {
   FIRST_LINES_MAX_CUES,
   FIRST_LINES_TIMEOUT_MS,
   buildFirstLinesChunk,
-  // 人名對照表
   SPEAKER_MAX_CHARS,
   SPEAKERS_MAX_ITEMS,
   GLOSSARY_MAX_ENTRIES,
@@ -6570,7 +6568,6 @@ const pure = {
   webEngineSeenOf,
   backoffDelay,
   createScheduler,
-  // 號碼牌傳輸層
   TICKET_SUBMIT_TIMEOUT_MS,
   TICKET_POLL_EXTRA_MS,
   TICKET_LIST_MAX,
@@ -6614,7 +6611,6 @@ const pure = {
   MESSAGES,
   t,
   pickUiLang,
-  // 第二階段（丁）：瀏覽器段用的判斷
   BASE_FONT_RATIO,
   LINE_GAP_PX,
   CONTROLS_GAP_PX,
@@ -6623,7 +6619,6 @@ const pure = {
   layerRect,
   stackBottomPx,
   controlsLiftPx,
-  // 字幕位置可拖曳
   SUB_POS_STORE_KEY,
   SUB_POS_SCHEMA,
   SUB_POS_MAX,
@@ -6638,7 +6633,6 @@ const pure = {
   subPosClamp,
   subPosRatio,
   subPosPixels,
-  // 語音字幕拖出影片範圍
   LIVE_POS_RATIO_MAX,
   subPosAnchorRatio,
   subPosAnchorPixels,
@@ -6664,7 +6658,6 @@ const pure = {
   toastKeyForStatus,
   settingsOutcome,
   isPlausibleToken,
-  // 載入器
   LOADER_MAX_CODE_BYTES,
   sha256Bytes,
   hmacSha256Bytes,
@@ -6678,7 +6671,6 @@ const pure = {
   decideBoot,
   parseBadList,
   addBadEntry,
-  // 第三階段：網頁文字翻譯（純邏輯）
   WEB_SYNC_PATH,
   WEB_SUBMIT_PATH,
   WEB_POLL_PATH,
@@ -6803,7 +6795,6 @@ const pure = {
   QUICK_SETTINGS_PATH,
   ballPanelPos,
   webAutoSiteState,
-  // 第四階段：反白翻譯（純邏輯）
   SELECTION_PATH,
   SELECTION_MAX_CHARS,
   SELECTION_CONTEXT_MAX_CHARS,
@@ -6829,7 +6820,6 @@ const pure = {
   SEL_POLL_IDLE_MS,
   SEL_POLL_MAX_FAILS,
   selectionStreamStep,
-  // 第五階段：輸入框翻譯（純邏輯）
   INPUT_PATH,
   INPUT_MAX_CHARS,
   INPUT_SHORTCUTS,
@@ -6844,7 +6834,6 @@ const pure = {
   isEligibleInputMeta,
   validateInputResult,
   inputOutcome,
-  // 第六階段：寫作輔助（純邏輯）
   WRITE_PATH,
   WRITE_MAX_CHARS,
   WRITE_REFERENCE_MAX_CHARS,
@@ -6862,7 +6851,6 @@ const pure = {
   trimWriteReference,
   validateWriteResult,
   writeOutcome,
-  // 第七階段：圖片翻譯（純邏輯）
   IMAGE_SUBMIT_PATH,
   IMAGE_POLL_PATH,
   imageBlockOf,
@@ -6878,7 +6866,6 @@ const pure = {
   imageContentBox,
   parseObjectPos,
   imageCanvasLayout,
-  // 翻譯畫面這一頁（純邏輯）
   IMAGE_CONTENT_KEY,
   PAGE_GRID,
   PAGE_MIN_VIEW,
@@ -6913,7 +6900,6 @@ const pure = {
   followBeside,
   bytesToBase64,
   pageKeyMatch,
-  // 讀不到畫面的閱讀器改請瀏覽器分享這個分頁（純邏輯）
   TAB_FULL_TOL,
   TAB_MARK_PX,
   TAB_MARK_TOL,
@@ -6938,7 +6924,6 @@ const pure = {
   tabMarkColors,
   tabColorMatch,
   tabUserAct,
-  // 第八階段：直播字幕（純邏輯）
   twitchChannelOf,
   twitchRouteOf,
   twitchIsLive,
@@ -6962,7 +6947,6 @@ const pure = {
   liveStatusOf,
   liveIssueOf,
   LIVE_ERROR_KEYS,
-  // YouTube 一般影片的語音字幕（純邏輯）
   VOD_CAPTURE_LAG_S,
   VOD_JOIN_GAP_S,
   VOD_CUE_HOLD_S,
@@ -6979,10 +6963,7 @@ const pure = {
   vodStoreAdd,
 };
 
-// ===========================================================================
 // 瀏覽器段
-// ===========================================================================
-// 只在這裡碰 DOM／GM／window。狀態用 diag() 印成 [yakuru:diag] 一行；絕不印內文、譯文、通行碼、設定、完整網址。
 
 const HIDE_STYLE_ID = 'yakuru-hide-native';
 const HIDE_CSS = '#dv-web-player p:has(.atvwebplayersdk-captions-text){display:none !important}\n'
@@ -6996,14 +6977,12 @@ const SEL_NATIVE_TEXT = '.atvwebplayersdk-captions-text';
 const SEL_CONTROLS_TITLE = '.atvwebplayersdk-title-text';
 const SEL_HANDLE = '.atvwebplayersdk-progress-bar-handle';
 const SEL_H1_TITLE = 'h1[data-automation-id="title"]';
-// 廣告倒數（真機 Edge 2026-12 確認：廣告整段都在、結束即移除；其他廣告元素的 class 是雜湊、不穩定）
 const SEL_AD_TIMER = '.atvwebplayersdk-ad-timer-remaining-time';
 const PLAYER_OPEN_CLASS = 'dv-player-fullscreen';
 const DOM_SCAN_MS = 300;
-const POSITION_WAIT_MS = 2000;           // 播放位置一直不知道（影片停著不播）也在這之後開始翻
-const AUTH_RECHECK_MS = 15000;           // 停在 auth 時比對 GM 儲存的間隔
+const POSITION_WAIT_MS = 2000;
+const AUTH_RECHECK_MS = 15000;
 
-// shadow root 裡的樣式：外殼用 all:initial，每行都明確設字體、字級、行高、顏色
 const LAYER_CSS = [
   '.root{position:absolute;inset:0;overflow:visible;pointer-events:none;}',
   `.stack{position:absolute;left:4%;right:4%;bottom:0;display:none;flex-direction:column;align-items:center;gap:${LINE_GAP_PX}px;text-align:center;pointer-events:none;}`,
@@ -7014,7 +6993,6 @@ const LAYER_CSS = [
   '.toasts{position:absolute;top:6%;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;max-width:80%;pointer-events:none;}',
   '.toast{pointer-events:auto;cursor:pointer;font-size:15px;line-height:1.4;color:#fff;background:rgba(20,20,20,.85);padding:6px 14px;border-radius:6px;opacity:1;transition:opacity .4s;text-align:center;white-space:pre-line;}',
   '.toast.out{opacity:0;}',
-  // 常駐狀態標籤（畫面左上角）
   '.status{position:absolute;top:3%;left:2%;display:none;max-width:60%;pointer-events:none;font-size:13px;line-height:1.4;color:#fff;background:rgba(20,20,20,.7);padding:3px 10px;border-radius:4px;white-space:normal;overflow-wrap:anywhere;}',
   '.status.on{display:block;}',
 ].join('\n');
@@ -7045,74 +7023,53 @@ function setImportant(el, props) {
   for (const k of Object.keys(props)) el.style.setProperty(k, props[k], 'important');
 }
 
-// 診斷輸出：全檔唯一寫 console 的地方。只傳狀態、鍵名、長度、雜湊
 function makeDiag() {
   const t0 = performance.now();
   return function diag(event, data) {
     try {
       console.info(DIAG_PREFIX, Math.round(performance.now() - t0), event, JSON.stringify(data || {}));
-    } catch (_) { /* 忽略 */ }
+    } catch (_) { }
   };
 }
 
-// 呼叫載入器給的函式：沒有或丟例外都不影響腳本
 function callHost(host, name, arg) {
   try {
     if (host && typeof host[name] === 'function') host[name](arg);
-  } catch (_) { /* 忽略 */ }
+  } catch (_) { }
 }
 
-// 寫作面板的宿主（closed shadow root）：其他模組看到事件目標或焦點是它就不處理（第六階段修訂 9）
 const WRITE_HOST_ID = 'yakuru-write';
 function isWriteHost(n) {
   return !!n && n.nodeType === 1 && n.id === WRITE_HOST_ID;
 }
-// 圖片翻譯的按鈕與譯文框宿主（closed shadow root）：網頁翻譯、反白翻譯不碰它
 const IMAGE_HOST_ID = 'yakuru-image';
 
-// ---- 框架啟動流程（frameBootMain）----
 // 框架裡（plans/imt-lite-web-embedded.md 第 4 項）：平常只向最上層打一聲招呼、聽它的回覆，其他什麼都不做
-// （不讀設定、不連線、不掛觀察器、不輪詢、不決定跑哪一版）。最上層正在翻譯時才會回一個 sid；
-// 訊息一定要是最上層視窗送的，而且 GM 儲存裡那個 sid 的紀錄確實開著、來源對得上，才啟動（網頁自己發的假訊息拿不出這樣的紀錄）。
-// 啟動之後的事（跟著紀錄開始／還原）都在內層；這裡只繼續回應「再打一次招呼」。
-// 該打招呼的時候（啟動、載入完、最上層來 ping）視窗太小就先欠著（owed），之後變成合格尺寸（resize）補打一次；
-// 沒欠的（已經打過、已啟動）resize 不重送，還是太小的不排計時器。
-// 同源大框架（A126：和最上層同源、佔最上層視窗一半以上，例如 fancybox 詳細頁）不等 sid：啟動、載入完、視窗變大（同一個 resize 防抖）
-// 時量一次，夠大就直接啟動內層（sid 交 FRAME_NULL_SID＝沒有工作階段，舊版內層也收得下，只會待命等真的 sid），讓反白、圖片、輸入框、
-// 寫作、Alt+A 在框架裡也能用。跨網域的框架讀最上層的 location 會丟例外＝不是同源，行為和以前一樣（resize 沒欠就直接返回）。
 //
-// 這個函式和 frameProto 一樣完全自足：只透過 host（外殼給的）與 proto（frameProto() 的回傳值）做事，不引用外面的任何名字。
-// 兩個函式的原始碼合起來就是「框架啟動片段」（frameBootSource），所以改這裡不用重裝腳本；外殼內建的退路也是直接呼叫這一個。
-//   host.boot(frame)＝握手成功後啟動（整個框架只生效一次）；host.safeGet(key, def)＝讀 GM 儲存；host.diag(name, data)＝記診斷；
-//   host.realTop＝外殼取好的真正最上層視窗（沙箱裡看到的可能是包過一層的；拿不到是 null）；
-//   host.on(target, type, fn, opts)＝掛事件；host.timer(fn, ms)／host.clearTimer(id)＝計時器。
-// 事件與計時器一律經 host（外殼才能在片段出錯時解除乾淨；測試會檢查這裡沒有直接掛的寫法）。
-// 這裡丟出去的例外會讓外殼把這一版片段隔離、改跑內建退路，所以只有「環境不給做」的地方才包 try（送訊息、讀頁面狀態）。
 function frameBootMain(host, proto) {
   const { frameMsg, frameMsgOf, frameSizeOk, frameTopOrigin, parseFrameSession, frameSessionLive, frameSessKey, FRAME_RESIZE_MS } = proto;
   const { frameAreaOk, isWebOrigin, FRAME_NULL_SID } = proto;
   const top = window.top;
-  const realTop = host.realTop || null;   // 訊息的來源和兩種最上層都比
-  // 同源的最上層視窗（兩種最上層都試）；跨網域、沙箱框架回 null
+  const realTop = host.realTop || null;
   const sameTop = () => {
     let mine = '';
     try { mine = String(location.origin); } catch (_) { return null; }
     if (!isWebOrigin(mine)) return null;
     for (const t of [top, realTop]) {
       if (!t) continue;
-      try { if (String(t.location.origin) === mine) return { win: t, origin: mine }; } catch (_) { /* 跨網域 */ }
+      try { if (String(t.location.origin) === mine) return { win: t, origin: mine }; } catch (_) { }
     }
     return null;
   };
-  const canLarge = !!sameTop();   // 跨網域的框架一開始就知道不會是大框架：resize 照舊只處理欠著的招呼
+  const canLarge = !!sameTop();
   let booted = false;
-  let owed = false;          // 該打招呼卻因為太小沒打
+  let owed = false;
   let resizeTimer = null;
-  let peerCaps = [];         // 最上層宣告過的選配能力（收過它帶 caps 的訊息才知道；沒收過＝只會基線）
+  let peerCaps = [];
   const hello = () => {
     if (!frameSizeOk(window.innerWidth, window.innerHeight)) { owed = true; return; }
     owed = false;
-    try { top.postMessage(frameMsg('hello'), '*'); } catch (_) { /* 內容沒有祕密：誰收到都無妨；送不出去就等下一次 */ }
+    try { top.postMessage(frameMsg('hello'), '*'); } catch (_) { }
   };
   host.on(window, 'message', (e) => {
     if (!e || !e.source || (e.source !== top && e.source !== realTop)) return;
@@ -7128,7 +7085,6 @@ function frameBootMain(host, proto) {
     booted = true;
     host.boot({ sid: m.sid, n: m.n, origin, caps: peerCaps.slice() });
   });
-  // 同源大框架：還沒啟動、現在夠大就直接啟動（沒有工作階段）
   const tryLarge = () => {
     if (booted || !canLarge) return;
     const t = sameTop();
@@ -7141,12 +7097,9 @@ function frameBootMain(host, proto) {
   };
   hello();
   tryLarge();
-  // 剛建立的框架可能還沒排版（寬高是 0）：載入完再打一次
   let ready = 'complete';
   try { ready = document.readyState; } catch (_) { ready = 'complete'; }
   if (ready !== 'complete') host.on(window, 'load', () => { hello(); tryLarge(); }, { once: true });
-  // 一開始（或最上層來 ping 時）太小、之後才變大的框架（收合的區塊、晚排版的小工具）：補打一次。
-  // 還沒啟動的同源框架（fancybox 先建一個很小的框再放大）：同一個防抖之後再量一次夠不夠大
   host.on(window, 'resize', () => {
     if (!owed && (booted || !canLarge)) return;
     if (resizeTimer !== null) { host.clearTimer(resizeTimer); resizeTimer = null; }
@@ -7159,16 +7112,11 @@ function frameBootMain(host, proto) {
   });
 }
 
-// 框架啟動片段的原始碼：兩個自足函式原樣接起來（正規表示式等常數是字面值，照樣保留）。外殼用 compileLoaderFn(['host'], 這段) 編譯後執行
 function frameBootSource() {
   return `(${frameBootMain.toString()})(host, (${frameProto.toString()})())`;
 }
 
-// ===========================================================================
 // 載入器（外層啟動器）
-// ===========================================================================
-// 外層決定執行內建版或 GM 儲存裡較新的覆蓋版（下次載入才生效）。外層不能自己更新，所以只做決策、執行、隔離、計數、選單、背景下載。
-// 保證兩者恰好啟動一個；覆蓋版啟動失敗的那次不再啟動內建版（避免兩份同時動頁面）。
 // [shell-begin]
 
 const LOADER_KEY_OVERRIDE = 'loader.override';   // { schema, version, code, signature, origin, savedAt }；清除＝寫空字串
@@ -7822,17 +7770,10 @@ function bootLoaderMain(frame) {
 }
 // [shell-end]
 
-// ===========================================================================
 // 載入器（外層啟動器）到此
-// ===========================================================================
 
-// 查新版的間隔與逾時要調整時填這裡（{ checkGapMs, timeoutMs }；外殼會夾在安全範圍內），不用重裝腳本；null＝用外殼的預設
 const LOADER_TUNING = null;
 
-// 最上層啟動成功後：把這一版的框架啟動流程（frameBootSource）連同簽章發佈到 GM 儲存，安裝版的外殼在框架裡驗過就用它
-// （bootFrame）。只有以覆蓋版執行時才發佈——安裝版自己帶的那一份永遠不會比外殼新，發佈了也用不到；
-// 而且覆蓋版啟動前外殼已經為了驗簽讀過通行碼（一般網站閒置時不為了這個多讀一次）。
-// 條件：儲存裡沒有紀錄或紀錄比自己舊、沒停用、伺服器沒把自動更新關掉、這一版的片段沒被隔離過
 function publishFrameBoot(diag) {
   try {
     if (safeGet(LOADER_KEY_DISABLED, false) === true || safeGet(LOADER_KEY_SERVER_OFF, false) === true) return;
@@ -7856,8 +7797,6 @@ function publishFrameBoot(diag) {
 function startBrowser(loaderHost) {
   const host = loaderHost && typeof loaderHost === 'object' ? loaderHost : null;
   if (window.top !== window.self) {
-    // 框架裡：載入器交來工作階段（host.frame）才啟動，平常只有網頁翻譯（沒有懸浮球、快捷鍵、選單、反白、輸入框、寫作、圖片、字幕、設定頁）。
-    // 同源大框架（A126）另外啟動反白、輸入框、寫作、圖片與 Alt+A 轉送（startFrameExtras）；仍然沒有懸浮球、選單、字幕、設定頁
     const f = host && isObj(host.frame) ? host.frame : null;
     if (!f || !isFrameSid(f.sid) || !isFrameSlot(f.n) || !isWebOrigin(f.origin)) return;
     const fdiag = makeDiag();
@@ -7876,12 +7815,10 @@ function startBrowser(loaderHost) {
     return;
   }
   const diag = makeDiag();
-  // 外殼（安裝版那一層）比這一版需要的舊：照樣跑（退到舊外殼做得到的），記一行；沒有 shell 這一欄的舊外殼＝第 1 版
   const shell = host && Number.isInteger(host.shell) && host.shell > 0 ? host.shell : 1;
   if (host && shell < SHELL_NEEDED) diag('loader-shell-old', { shell, needed: SHELL_NEEDED });
   if (LOADER_TUNING) callHost(host, 'configure', LOADER_TUNING);
 
-  // 頁面相關的先做（Prime Video 要最早換 fetch），選單最後註冊；必要啟動都完成才回報 bootOk。附加功能啟動失敗只記一行
   let pv = null;
   let web = null;
   let sel = null;
@@ -7890,8 +7827,6 @@ function startBrowser(loaderHost) {
   let img = null;
   let live = null;
   let started = true;
-  // Prime Video 站內播放器開／關（蓋滿分頁但不是全螢幕）：字幕模組偵測到時轉給其他模組；
-  // 字幕先啟動，所以其他模組啟動後各補一次目前的值
   let sitePlayerOpen = false;
   const onSitePlayerOpen = (open) => {
     sitePlayerOpen = open;
@@ -7914,7 +7849,6 @@ function startBrowser(loaderHost) {
     diag('startup-error', { message: errMsg(e) });
   }
   if (!settingsPage && (location.protocol === 'https:' || location.protocol === 'http:')) {
-    // 語音字幕：YouTube、Twitch 一啟動就有；其他網站有影片開始播放才出現（Prime Video 回 null）；懸浮球小面板與選單照它多一列
     try {
       live = startLive(diag, host);
     } catch (e) {
@@ -7924,7 +7858,7 @@ function startBrowser(loaderHost) {
     try {
       web = startWebpage(diag, host, live);
       if (sitePlayerOpen) web.setSitePlayerOpen(true);
-      web.bindImage(() => img);   // 懸浮球面板的「翻譯畫面上的圖」：圖片模組在後面才啟動，面板打開時才來拿
+      web.bindImage(() => img);
     } catch (e) {
       web = null;
       diag('web-error', { where: 'start', message: errMsg(e) });
@@ -7943,7 +7877,6 @@ function startBrowser(loaderHost) {
       inp = null;
       diag('inp-error', { where: 'start', message: errMsg(e) });
     }
-    // 輸入框翻譯沒啟動成功時寫作輔助照樣啟動，只是沒有「插入」
     try {
       wrt = startWrite(diag, host, inp && inp.field ? inp.field : null);
       if (sitePlayerOpen) wrt.setSitePlayerOpen(true);
@@ -7951,11 +7884,10 @@ function startBrowser(loaderHost) {
       wrt = null;
       diag('wrt-error', { where: 'start', message: errMsg(e) });
     }
-    // 圖片翻譯也是附加功能：啟動失敗只記一行
     try {
       img = startImage(diag, host);
       if (sitePlayerOpen) img.setSitePlayerOpen(true);
-      if (web) img.setTip(web.tip);   // 跟讀開始、結束的提示（懸浮球旁）
+      if (web) img.setTip(web.tip);
     } catch (e) {
       img = null;
       diag('img-error', { where: 'start', message: errMsg(e) });
@@ -7972,30 +7904,26 @@ function startBrowser(loaderHost) {
   if (started && host && host.isOverride === true) publishFrameBoot(diag);
 }
 
-// 框架裡：同源的最上層視窗 { win, origin }；跨網域（讀最上層的 location 會丟 SecurityError）、沙箱框架（origin 是 'null'）回 null。
-// 腳本沙箱裡的 window.top 和 unsafeWindow.top 可能不是同一個物件：兩種都試
 function frameSameTop() {
   let mine = '';
   try { mine = String(location.origin); } catch (_) { return null; }
   if (!isWebOrigin(mine)) return null;
   const cands = [];
-  try { cands.push(window.top); } catch (_) { /* 忽略 */ }
-  try { if (typeof unsafeWindow !== 'undefined' && unsafeWindow) cands.push(unsafeWindow.top); } catch (_) { /* 忽略 */ }
+  try { cands.push(window.top); } catch (_) { }
+  try { if (typeof unsafeWindow !== 'undefined' && unsafeWindow) cands.push(unsafeWindow.top); } catch (_) { }
   for (const w of cands) {
     if (!w || w === window) continue;
-    try { if (String(w.location.origin) === mine) return { win: w, origin: mine }; } catch (_) { /* 跨網域 */ }
+    try { if (String(w.location.origin) === mine) return { win: w, origin: mine }; } catch (_) { }
   }
   return null;
 }
 
-// 框架裡：現在算不算大框架（同源、佔最上層視窗一半以上）
 function frameLargeNow() {
   const t = frameSameTop();
   if (!t) return false;
   try { return frameAreaOk(window.innerWidth, window.innerHeight, t.win.innerWidth, t.win.innerHeight); } catch (_) { return false; }
 }
 
-// 框架裡：最上層 <html> 上的 topId（沒有、格式不對回 ''）
 function frameTopIdOf(t) {
   try {
     const v = t && t.win ? t.win.document.documentElement.getAttribute(FRAME_TOP_ATTR) : '';
@@ -8003,9 +7931,6 @@ function frameTopIdOf(t) {
   } catch (_) { return ''; }
 }
 
-// 同源大框架（A126：和最上層同源、佔最上層視窗一半以上）裡的附加功能：反白、輸入框、寫作、圖片，加上 Alt+A 轉給最上層。
-// 啟動當下就夠大 → 馬上啟動；同源但還小（最上層正在翻、靠 sid 啟動的小框）→ 在框架自己的視窗聽 resize，第一次夠大時啟動、之後不再聽。
-// 由大變小不收回（已啟動的功能只在使用者於框架裡操作時才連線）。跨網域的框架什麼都不做
 function startFrameExtras(diag, host, web) {
   if (!frameSameTop()) return;
   let done = false;
@@ -8022,14 +7947,12 @@ function startFrameExtras(diag, host, web) {
   if (frameLargeNow()) { go(); return; }
   const onResize = () => {
     if (done || !frameLargeNow()) return;
-    try { window.removeEventListener('resize', onResize); } catch (_) { /* 忽略 */ }
+    try { window.removeEventListener('resize', onResize); } catch (_) { }
     go();
   };
   window.addEventListener('resize', onResize);
 }
 
-// ---- 選單（GM_registerMenuCommand）：web 只有一般網頁才傳。選單文字註冊後改不了，
-// 所以「翻譯這一頁／顯示原文」是同一項，照當下狀態切換 ----
 function registerMenu(diag, pv, web, live, img) {
   const lang = pickUiLang(safeGet('uiLang', ''), navigatorLang());
   GM_registerMenuCommand(t('menuOpenSettings', lang), () => {
@@ -8043,7 +7966,6 @@ function registerMenu(diag, pv, web, live, img) {
   if (pv) {
     GM_registerMenuCommand(t('menuToggle', lang), () => {
       try {
-        // 出錯收尾後整頁停用到重新整理為止：選單開關不再動作，只記一行
         if (pv.isDead()) diag('menu-toggle', { enabled: null, ignored: 'after-teardown' });
         else pv.toggle();
       } catch (e) {
@@ -8059,11 +7981,9 @@ function registerMenu(diag, pv, web, live, img) {
   }
   if (live) {
     const addLive = () => GM_registerMenuCommand(t(typeof live.menuKey === 'function' ? live.menuKey() : 'liveTitle', lang), () => live.toggle('menu'));
-    // 語音字幕：YouTube、Twitch 馬上註冊（這個位置）；其他網站等有影片開始播放才註冊，排在選單最後
     if (typeof live.whenReady === 'function') live.whenReady(addLive);
     else addLive();
   }
-  // 翻譯畫面上的圖：游標第一次經過漫畫頁這類新來源的候選（或 Alt+P 找到）才註冊，排在選單最後；沒有候選時用懸浮球的小提示說
   if (img && typeof img.whenReady === 'function') {
     img.whenReady(() => GM_registerMenuCommand(t('menuTranslatePageImage', lang), () => {
       try {
@@ -8108,10 +8028,8 @@ function whenDocumentElement(cb) {
   mo.observe(document, { childList: true });
 }
 
-// ---- 設定頁：自動配對 ----
 function startSettingsPage(diag) {
   diag('script-start', { page: 'settings', version: VERSION, readyState: document.readyState });
-  // 只放版本；不論配對成功與否都寫，代表「腳本有執行」
   whenDocumentElement((el) => {
     try { el.setAttribute('data-imt-userscript', VERSION); } catch (e) { diag('diag-error', { where: 'mark', message: errMsg(e) }); }
   });
@@ -8132,7 +8050,6 @@ function startSettingsPage(diag) {
       if (!isAllowedServerOrigin(origin)) { diag('pair-result', { ok: false, status, reason: 'bad-origin' }); return; }
       GM_setValue('serverOrigin', origin);
       GM_setValue('token', credential);
-      // 介面語言給 Prime Video 的選單用（選單在啟動時就要決定文字，讀不到設定）
       const ui = settingsView(json.settings).uiLang;
       if (ui) GM_setValue('uiLang', ui);
       const cached = storeSettingsCache(json.settings);
@@ -8142,8 +8059,6 @@ function startSettingsPage(diag) {
     }
   })();
 
-  // 設定頁存檔成功會發 yakuru:settings-saved（約定的事件名，不帶資料）：重讀設定、改寫快照，
-  // 一般網頁下次載入就照新值。讀的期間又收到 → 讀完再讀一次
   let refreshing = false;
   let again = false;
   const refreshCache = async () => {
@@ -8172,7 +8087,6 @@ function startSettingsPage(diag) {
   document.addEventListener('yakuru:settings-saved', () => { refreshCache(); });
 }
 
-// 設定快照：一般網頁閒置時只靠它決定掛不掛球；設定頁配對與存檔、觸發翻譯讀到設定時寫入
 const SETTINGS_CACHE_KEY = 'settingsCache';
 
 function storeSettingsCache(settings) {
@@ -8185,44 +8099,35 @@ function storeSettingsCache(settings) {
 }
 
 // ---- 字幕可拖曳（plans/imt-lite-subtitle-drag.md 設計 1–4；修訂 1 的 R1–R4）：直播字幕與 Prime Video 字幕共用 ----
-// 只有字幕框（.cue）收滑鼠，字幕層其他部分照舊穿透給播放器。事件在 window 的捕獲階段處理：模組啟動時（document-start）就註冊，
-// 排在網頁自己的監聽前面；沒有接手的事件第一行就放行。只接受受信任的滑鼠左鍵（R2）；只吞控制器接手的那一次按壓（R4）。
-// 套用位置一律經 apply（R1）：出錯退回預設位置、這次掛載不再套用儲存的位置也不能拖，不往外丟（不會連字幕一起關掉）。
 const SUB_DRAG_CSS = '.cue{pointer-events:auto;cursor:grab;user-select:none;-webkit-user-select:none;}';
 const SUB_DRAG_EVENTS = Object.freeze(['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture', 'mousedown', 'mouseup', 'click', 'dblclick']);
-const SUB_POS_PROPS = Object.freeze(['left', 'right', 'width', 'max-width', 'transform']);   // 只有自訂位置才設的樣式（bottom 另外管）
-const SUB_POS_MAX_WIDTH = `${SUB_STACK_WIDTH_PCT}%`;   // 和預設的 left:4%;right:4% 一樣寬：換行點不受字幕拖到哪裡影響
+const SUB_POS_PROPS = Object.freeze(['left', 'right', 'width', 'max-width', 'transform']);
+const SUB_POS_MAX_WIDTH = `${SUB_STACK_WIDTH_PCT}%`;
 
-// o：win、doc、kind（live｜pv）、hostname、host()、stack()、shown()（字幕區塊有內容在顯示）、isGrip(路徑, 宿主)、
-//    frame()（{ W, H, area } 字幕層座標；量不到回 null）、home(frame)（預設位置畫面上的 { cx, bottom }）、minBottom、
-//    lift()（控制列出現時底邊至少要到的像素；沒出現回 null）、css(元素, 屬性, 值；'' ＝拿掉)、restore(stack)（回預設位置）、
-//    load()／save(raw)（GM subPos）、firstCue()、report(action, data)
 //    （語音字幕另給，plans/imt-lite-live-caption-ux.md 設計 A；Prime Video 不給就和以前一樣）rel: 'frame'＝存的比例相對字幕層（錨點）而不是
-//    可停留範圍；band()＝控制列帶（播放器盒子的 { left, right, bottom }，字幕層座標；量不到回 null），不在拖曳中時避開；
-//    homeFit＝預設位置也要整個在可停留範圍內，放不下才臨時改用像素夾回來（不寫入）
 function createSubDrag(o) {
   const key = subPosKeyOf(o.kind, o.hostname);
   const toRatio = o.rel === 'frame' ? subPosAnchorRatio : subPosRatio;
   const toPixels = o.rel === 'frame' ? subPosAnchorPixels : subPosPixels;
-  let disabled = false;     // 拖曳的事件處理出錯：整頁停用，之後事件一律放行
-  let broken = false;       // 這次掛載套用位置出錯：不再套用儲存的位置、不能拖（下次掛載重來）
-  let custom = null;        // 這次掛載讀到的儲存位置 { x, b }；null＝預設位置
-  let applied = false;      // .stack 上現在有自訂位置的樣式
-  let visual = null;        // 最後一次畫上去的位置（字幕層座標，含控制列抬升）
-  let placed = null;        // 同上，但不含抬升
-  let lastBox = null;       // 最後一次量到的字幕框大小 { w, h }（放開時字幕框已經不在畫面上也用它夾限）
-  let press = null;         // 控制器接手的按壓 { id, x0, y0, from, moved }；放開、取消、失去抓取、視窗失焦時清掉
-  let drag = null;          // 拖曳中的位置（還沒夾限）；有值時套用它而不是儲存值
-  let swallowClick = false; // 接手的按壓放開了：緊接著的那一次 click 不給網頁
-  let lastMoved = false;    // 剛放開的那一次有沒有拖過
-  let ownClicks = 0;        // 連續幾次 click 是接手的按壓（兩次都是才吞 dblclick：播放器沒收到 click，也不能只收到 dblclick）
-  let cleanClicks = 0;      // 其中連續幾次沒拖過（兩次都沒拖才回預設位置）
-  let hitDone = false;      // 這次掛載做過命中檢查了
-  let gripEl = null;        // 掛載時加的 <style>（停用時清空，字幕框回到不收滑鼠）
+  let disabled = false;
+  let broken = false;
+  let custom = null;
+  let applied = false;
+  let visual = null;
+  let placed = null;
+  let lastBox = null;
+  let press = null;
+  let drag = null;
+  let swallowClick = false;
+  let lastMoved = false;
+  let ownClicks = 0;
+  let cleanClicks = 0;
+  let hitDone = false;
+  let gripEl = null;
   const px = (v) => `${Math.round(v * 10) / 10}px`;
 
   function report(action, data) {
-    try { o.report(action, data || {}); } catch (_) { /* 診斷本身出錯不影響 */ }
+    try { o.report(action, data || {}); } catch (_) { }
   }
   function cursor(on) {
     const h = o.host();
@@ -8232,7 +8137,7 @@ function createSubDrag(o) {
   }
   function release(id) {
     const h = o.host();
-    try { if (h && typeof h.releasePointerCapture === 'function') h.releasePointerCapture(id); } catch (_) { /* 已經放掉了 */ }
+    try { if (h && typeof h.releasePointerCapture === 'function') h.releasePointerCapture(id); } catch (_) { }
   }
   function endPress() {
     const p = press;
@@ -8252,12 +8157,11 @@ function createSubDrag(o) {
     o.restore(s);
   }
 
-  // 第一次顯示字幕時看字幕框中心點最上面的是不是我們的宿主（Prime Video 的播放器可能另有透明層蓋著）；只記列舉值
   function checkHit() {
     if (hitDone || !o.shown()) return;
     const h = o.host();
     const cue = o.firstCue();
-    if (!h || !cue) return;   // 顯示中但這一刻沒有字幕框（Prime Video 兩句之間）：等有字幕框再看
+    if (!h || !cue) return;
     hitDone = true;
     if (typeof o.doc.elementFromPoint !== 'function') return;
     const r = cue.getBoundingClientRect();
@@ -8276,18 +8180,13 @@ function createSubDrag(o) {
     if (!f || !(f.W > 0 && f.H > 0)) return;
     let want = null;
     if (home) {
-      // 預設位置整個放得進可停留範圍（上下左右）：維持預設的樣式（像素和以前相同）。有一部分在外面（影片只露出上半、橫向捲動露出半邊）
-      // 才改用像素夾回範圍內。判斷一律用「預設版面的框」：寬＝字幕層的 SUB_STACK_WIDTH_PCT、置中（預設樣式下 .stack 就是這麼寬；
-      // 像素定位時 .stack 寬＝內容寬，不能拿來判斷），高照量到的（兩種定位的換行寬度相同，高度一樣）。這樣判斷結果只看影片與視窗的
-      // 位置，不受目前是哪一種定位影響，不會在兩種之間來回切換
       const r0 = s.getBoundingClientRect();
       const h0 = finiteOr(r0.height, NaN);
-      if (!(h0 > 0)) return;   // 量不到：這次不動
+      if (!(h0 > 0)) return;
       want = o.home(f);
       if (subPosFits({ ...f, boxW: (f.W * SUB_STACK_WIDTH_PCT) / 100, boxH: h0, cx: f.W / 2, bottom: want.bottom })) { if (applied) restore(); return; }
     }
     if (!applied) {
-      // 先換成「寬度＝內容寬」再量框的大小；中心先放在正中（和預設位置一樣），量到之後才移過去
       o.css(s, 'left', px(f.W / 2));
       o.css(s, 'right', 'auto');
       o.css(s, 'width', 'max-content');
@@ -8298,14 +8197,13 @@ function createSubDrag(o) {
     const r = s.getBoundingClientRect();
     const boxW = finiteOr(r.width, NaN);
     const boxH = finiteOr(r.height, NaN);
-    if (!(boxW > 0 && boxH > 0)) return;   // 量不到（還沒排版）：這次不套用，不算錯
+    if (!(boxW > 0 && boxH > 0)) return;
     lastBox = { w: boxW, h: boxH };
     want = want || drag || toPixels(pos, f);
     const box = want && { ...f, boxW, boxH, cx: want.cx, bottom: want.bottom, minBottom: o.minBottom };
-    // 拖曳中不避開控制列帶（跟著滑鼠走）；放開、重算時才避開，最後一律夾在可停留範圍內
     const c = box && (drag || typeof o.band !== 'function' ? subPosClamp(box) : subPosPlace({ ...box, band: o.band() }));
     if (!c) return;
-    const lift = drag ? null : o.lift();   // 拖曳中不套抬升（滑鼠一動控制列就出現，套了字幕會跳）
+    const lift = drag ? null : o.lift();
     const bottom = Number.isFinite(lift) && lift > c.bottom ? lift : c.bottom;
     o.css(s, 'left', px(c.cx));
     o.css(s, 'bottom', px(bottom));
@@ -8313,24 +8211,23 @@ function createSubDrag(o) {
     visual = { cx: c.cx, bottom };
   }
 
-  // 所有呼叫點都經過這裡（R1）：出錯 → 這次退回預設位置、這次掛載停用拖曳與儲存的位置、記一筆，不往外丟
   function apply(where) {
     try {
       checkHit();
-    } catch (_) { /* 命中檢查只是診斷 */ }
+    } catch (_) { }
     try {
       applyNow();
     } catch (_) {
       broken = true;
       endPress();
       gripOff();
-      try { restore(); } catch (_e) { /* 盡力 */ }
+      try { restore(); } catch (_e) { }
       report('error', { where });
     }
   }
 
   function save(pos) {
-    try { o.save(writeSubPos(o.load(), key, pos, Date.now())); } catch (_) { /* 存不了：只影響下次 */ }
+    try { o.save(writeSubPos(o.load(), key, pos, Date.now())); } catch (_) { }
   }
 
   function cancel(why) {
@@ -8348,24 +8245,22 @@ function createSubDrag(o) {
   }
 
   function onDown(e) {
-    if (press && e.pointerType === 'mouse') cancel('stale');   // 沒收到放開（例如在視窗外放開）又按下：上一次作廢
+    if (press && e.pointerType === 'mouse') cancel('stale');
     const take = !press && e.isTrusted === true && e.button === 0 && e.pointerType === 'mouse' && e.isPrimary !== false && canGrip(e);
     if (!take) {
       if (!press) { swallowClick = false; ownClicks = cleanClicks = 0; }
       return;
     }
-    custom = broken ? null : readSubPos(o.load(), key);   // 別的分頁可能改過
+    custom = broken ? null : readSubPos(o.load(), key);
     const f = o.frame();
     const from = applied && visual ? visual : (f && f.W > 0 && f.H > 0 ? o.home(f) : null);
     if (!from || !Number.isFinite(from.cx) || !Number.isFinite(from.bottom)) return;
-    e.preventDefault();   // 不送這次按壓的相容 mousedown／mouseup（click 照送，另外吞）
+    e.preventDefault();
     e.stopImmediatePropagation();
     press = { id: e.pointerId, x0: finiteOr(e.clientX, 0), y0: finiteOr(e.clientY, 0), from, moved: false };
-    try { o.host().setPointerCapture(e.pointerId); } catch (_) { /* 抓不到照樣能拖（window 的監聽不靠它） */ }
+    try { o.host().setPointerCapture(e.pointerId); } catch (_) { }
   }
 
-  // 放開：移動過就存放開時的位置（那是使用者要的位置）。拖曳中字幕行過期、ALIGN／ROLL 切換讓字幕框暫時不在畫面上也一樣：
-  // 用放開時的指標位置＋最後量到的框大小夾限；量不到才退回最後畫上去的位置
   function finish(clickFollows) {
     const want = drag;
     const p = endPress();
@@ -8376,7 +8271,7 @@ function createSubDrag(o) {
       const c = want && lastBox && f
         ? subPosClamp({ ...f, boxW: lastBox.w, boxH: lastBox.h, cx: want.cx, bottom: want.bottom, minBottom: o.minBottom }) || placed
         : placed;
-      const r = c && f ? toRatio(c.cx, c.bottom, f) : null;   // 夾限後的位置照實存（比例超過上限＝壞值才不存）
+      const r = c && f ? toRatio(c.cx, c.bottom, f) : null;
       if (r) {
         custom = r;
         save(r);
@@ -8388,8 +8283,8 @@ function createSubDrag(o) {
 
   function onMove(e) {
     if (!press || e.pointerId !== press.id) return;
-    e.stopImmediatePropagation();   // 拖曳中網頁不必看到移動；沒按在字幕上的移動照舊放行（滑鼠一動就顯示控制列）
-    if (typeof e.buttons === 'number' && (e.buttons & 1) === 0) { finish(false); return; }   // 左鍵已經放開卻沒收到放開
+    e.stopImmediatePropagation();
+    if (typeof e.buttons === 'number' && (e.buttons & 1) === 0) { finish(false); return; }
     const dx = finiteOr(e.clientX, 0) - press.x0;
     const dy = finiteOr(e.clientY, 0) - press.y0;
     if (!press.moved && !isBallDrag(dx, dy)) return;
@@ -8414,7 +8309,7 @@ function createSubDrag(o) {
   }
 
   function onClick(e) {
-    if (swallowClick && e.button === 0 && e.detail !== 0) {   // detail 0＝鍵盤觸發的 click，不是這次按壓的
+    if (swallowClick && e.button === 0 && e.detail !== 0) {
       swallowClick = false;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -8453,10 +8348,10 @@ function createSubDrag(o) {
       fn(e);
     } catch (err) {
       disabled = true;
-      try { endPress(); } catch (_) { /* 盡力 */ }
+      try { endPress(); } catch (_) { }
       gripOff();
-      report('error', { where, message: errMsg(err) });   // 先記事件處理的錯（重新定位若也出錯另記一筆 where:'error'）
-      try { apply('error'); } catch (_) { /* 盡力 */ }
+      report('error', { where, message: errMsg(err) });
+      try { apply('error'); } catch (_) { }
     }
   };
   for (const t of SUB_DRAG_EVENTS) wrapped.push([t, wrap(t, handlers[t]), true]);
@@ -8464,7 +8359,6 @@ function createSubDrag(o) {
   for (const [t, fn, cap] of wrapped) o.win.addEventListener(t, fn, cap);
 
   return {
-    // 新的字幕層掛上：讀一次儲存的位置、加上讓字幕框收滑鼠的樣式
     attach(root) {
       broken = false;
       applied = false;
@@ -8475,16 +8369,14 @@ function createSubDrag(o) {
       gripEl.textContent = disabled ? '' : SUB_DRAG_CSS;
       root.appendChild(gripEl);
     },
-    // 字幕層拿掉：拖曳中就當成取消（不寫入）
     detach(why) {
-      try { cancel(why); } catch (_) { /* 盡力 */ }
+      try { cancel(why); } catch (_) { }
       press = drag = null;
       applied = false;
       visual = placed = lastBox = null;
       gripEl = null;
     },
-    // 拖曳中字幕被狀態藏掉（廣告、關掉、切到不顯示）：取消、不寫入，之後的移動、放開、click 交還網頁
-    abort: (why) => { try { cancel(why); } catch (_) { /* 盡力 */ } },
+    abort: (why) => { try { cancel(why); } catch (_) { } },
     apply,
     dragging: () => !!press,
     dispose() {
@@ -8494,69 +8386,63 @@ function createSubDrag(o) {
   };
 }
 
-// ---- Prime Video：攔字幕 → 分段送翻譯 → 疊字幕。onPlayerOpenChange：播放器開關變化時通知 ----
 function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
   const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
-  // ---- 狀態（全部宣告在最前面，之後才掛 fetch 與觀察器）----
-  let view = null;                 // settingsView() 的結果；null＝設定還沒讀到
-  let renderEpoch = 0;             // 設定換了就加一（畫面鍵的一部分）
-  let settingsIssue = null;        // 讀設定失敗時的提示鍵
-  let settingsRetryMode = null;    // 'poll'｜'credential'
-  let settingsCredHash = '';       // 失敗當下的通行碼雜湊（等它變了才再讀）
+  let view = null;
+  let renderEpoch = 0;
+  let settingsIssue = null;
+  let settingsRetryMode = null;
+  let settingsCredHash = '';
   let settingsInFlight = false;
   let settingsTimer = null;
-  let userEnabled = true;          // 選單「開關翻譯（這個分頁）」
-  let stash = null;                // 設定讀到前攔到的最新一份字幕 { url, text, seq, dl }
-  let mediaSeq = 0;                // 影片來源序號：一次換來源的第一個 emptied（或 <video> 換成別的元素）加一；和字幕軌世代分開
-  let emptiedArmed = true;         // 下一個 emptied 算不算換來源：算過就關，loadstart／換元素才重開（啟動時視為已有 loadstart）
-  let downloadNo = 0;              // 下載編號：fetch 每被呼叫一次加一（只增不減，不隨影片來源歸零）
-  let adoptedDl = 0;               // 目前採用那一份字幕的下載編號
-  const nativeNodeIds = new WeakMap(); // 原生字幕節點 → 流水號（分辨「跳轉前留下的」節點用，只在記憶體）
+  let userEnabled = true;
+  let stash = null;
+  let mediaSeq = 0;
+  let emptiedArmed = true;
+  let downloadNo = 0;
+  let adoptedDl = 0;
+  const nativeNodeIds = new WeakMap();
   let nativeNodeSeq = 0;
-  let posKnown = false;            // 這個影片來源的播放位置已知（計畫 4.5「從哪一段開始」）
-  let posWaitTimer = null;         // 等播放位置的 2 秒保險
-  let authTimer = null;            // 停在 auth 時，每 15 秒比對 GM 儲存的通行碼有沒有換
-  let authKeyHash = '';            // 被拒絕（401／403）的那個翻譯請求送出時的通行碼雜湊（停在 auth 後的比對基準）
+  let posKnown = false;
+  let posWaitTimer = null;
+  let authTimer = null;
+  let authKeyHash = '';
   let player = null;
   let playerOpen = false;
-  let reportedOpen = false;        // 最後一次經 onPlayerOpenChange 說的是「開著」
+  let reportedOpen = false;
   let video = null;
   let lastVideo = null;
-  let host = null;                 // 字幕層外殼（shadow root 的宿主）
+  let host = null;
   let stackEl = null;
   let toastsEl = null;
   let stackShown = false;
-  let areaLogged = false;          // 這次掛上字幕層之後記過 pos-area 診斷了
+  let areaLogged = false;
   let hideStyleEl = null;
   let layout = null;
-  let liftNow = null;              // 控制列出現時字幕底邊至少要到的像素（controlsLiftPx）；沒出現是 null。拖過的位置用
+  let liftNow = null;
   let rafId = null;
   let frameCheckId = null;
   let healthTimer = null;
   let healthInFlight = false;
   let docScanTimer = null;
-  let statusEl = null;             // 常駐狀態標籤（字幕層裡）
-  let statusText = null;           // 目前顯示的文字（null＝還沒畫過）
-  let statusKey = null;            // 目前的狀態鍵（診斷只在變化時記）
-  let offsetEl = null;             // 微調的提示（原地更新）
+  let statusEl = null;
+  let statusText = null;
+  let statusKey = null;
+  let offsetEl = null;
   let offsetTimer = null;
-  let adOn = false;                // 播放器的廣告倒數在不在（SEL_AD_TIMER）
-  let alignAuto = null;            // 自動偏移（毫秒）；跟著影片來源，換字幕軌沿用、換片歸零
-  let alignAutoSeq = -1;           // alignAuto 屬於哪個影片來源序號
-  // 偏移可不可信（跟著 alignAutoSeq；換來源自動回 none，見 alignStateNow）：
-  // none＝這支影片還沒有偏移｜confirmed＝樣本確認過｜provisional＝廣告長度暫定、等樣本｜untrusted＝原本有偏移但這次廣告長度不可信（藏譯文等樣本）
+  let adOn = false;
+  let alignAuto = null;
+  let alignAutoSeq = -1;
   let alignState = 'none';
-  let alignProvisionalBase = null; // 暫定之前的偏移（暫定被跳轉撤銷時還原）
-  let alignProvisionalFrom = 'none'; // 暫定之前的狀態：'confirmed'（撤銷→untrusted）｜'none'（撤銷→回 none、不藏譯文）
-  let adTrack = null;              // 廣告進行中的快照 { startMs, seq, seeked, baseAuto, baseState, anchorMs }
-  // 片中廣告期間跳轉過：廣告結束時建的偏移窗口 { base, lo, hi, prev（廣告開始時的狀態）}（adAnchorWindow）；
-  // 不可信期間某句只對得上窗口內一處 → 先暫定顯示（alignAnchorProv）。用過一次被推翻、跳轉、換來源、下一次廣告就清掉
+  let alignProvisionalBase = null;
+  let alignProvisionalFrom = 'none';
+  let adTrack = null;
   let alignAnchor = null;
-  let alignAnchorProv = false;     // 目前的暫定偏移來自窗口（還沒被樣本證實）
-  let lastNativeMs = null;         // updateNative 上一次看到的播放時間（跳轉診斷的 prevMs）
-  const sessionOffsets = new Map(); // 認不出作品時的手動微調：字幕軌雜湊 → 毫秒（只在這次）
+  let alignAnchorProv = false;
+  let lastNativeMs = null;
+  const sessionOffsets = new Map();
   let resizeObs = null;
   let playerClassObs = null;
   let playerTreeObs = null;
@@ -8579,38 +8465,35 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       scheduler: null,
       schedStatus: null,
       title: '',
-      speakers: [],                // 這一集的說話者（extractSpeakers；診斷只記數量）
-      glossary: null,              // 這次播放固定用的對照表 [{ source, target }]；null＝不帶
-      glossaryState: 'none',       // none｜pending｜ready｜failed
-      glossaryAsked: false,        // 一個工作階段只要一次（失敗、逾時、被取消都不再要）
-      glossaryReq: null,           // 還沒回來的對照表請求 { dead, ctrl }
-      // 首幾句搶先翻譯（號碼牌模式）：一個工作階段最多送一次，小段真的送出才算用掉
+      speakers: [],
+      glossary: null,
+      glossaryState: 'none',
+      glossaryAsked: false,
+      glossaryReq: null,
       firstLinesArmed: true,
-      firstLinesReq: null,         // 還沒回來的小段 { dead, ctrl, chunk, t1 }
-      firstLinesIds: new Set(),    // 由小段填入的句子 id（完整段回來時不覆蓋，畫面不換字）
+      firstLinesReq: null,
+      firstLinesIds: new Set(),
       toasts: new Set(),
       native: 'on',
-      nativeAnchorMs: null,        // 最近一次跳轉／開始播放／工作階段開始時的原始影片時間（毫秒）
-      nativeMiss: null,            // nativeMissingStep 的狀態（累計、上次觀察、在哪個位置看到過節點；null＝重新開始）
-      nativeStaleKey: '',          // 最近一次跳轉當下掛著的原生字幕節點 key（身分＋內容雜湊；''＝沒有）
+      nativeAnchorMs: null,
+      nativeMiss: null,
+      nativeStaleKey: '',
       lastRenderKey: null,
-      // 自動對齊（修訂 2）
-      textLookup: null,            // 字幕檔文字 → 位置（第一次取樣時才建）
-      alignLastKey: null,          // 上次看到的原生字幕 key（null＝還沒觀察過：第一次只當基準）
-      alignSkip: false,            // 跳轉／廣告結束後第一句不取（多半從句子中間開始）
+      textLookup: null,
+      alignLastKey: null,
+      alignSkip: false,
       alignSamples: [],
-      aligning: false,             // 廣告結束後、重新確認前
-      aligningUntil: 0,            // 最多等到這個播放時間（毫秒）
-      // 手動微調（修訂 4、5）
-      offsetKey: '',               // GM 儲存鍵（作品 ID｜字幕軌雜湊）；''＝認不出作品，只存在這次
-      offsetPathKey: '',           // 字幕軌雜湊（只存在這次時用）
-      manualMs: null,              // 這條字幕軌的手動偏移；null＝用設定的 offsetMs（全域預設）
-      seeked: false,               // 開始翻譯後跳轉過（狀態標籤用「這段翻譯中…」）
-      skipNoticeDone: false,       // 「字幕已是…」顯示過了
+      aligning: false,
+      aligningUntil: 0,
+      offsetKey: '',
+      offsetPathKey: '',
+      manualMs: null,
+      seeked: false,
+      skipNoticeDone: false,
       skipNoticeTimer: false,
       // 引擎提示（plans/yakuru-engine-hint.md）：這條字幕軌第一筆成功回應的實際引擎；看過 fallback（暫時改用別的引擎）就作廢
       engineHint: '',
-      engineHintDone: false,       // 顯示過了（或作廢）
+      engineHintDone: false,
       engineHintTimer: false,
     };
   }
@@ -8622,7 +8505,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   });
   const guard = life.guard;
 
-  // 號碼牌傳輸層跟著頁面（不是每一集）；換集時排程器 stop() 會 abort 各筆，teardown 時 reset()
   const transport = createTicketTransport({
     request: ticketRequest,
     setTimer: (fn, ms) => setTimeout(guard(fn, 'ticket-timer'), ms),
@@ -8631,7 +8513,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     onDiag: (event, data) => diag(event, data),
   });
 
-  // ---- 1) 最先做：換掉頁面的 fetch（document-start，要在頁面腳本之前）----
   let fetchHooked = false;
   let hookError = null;
   try {
@@ -8651,7 +8532,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   function feature() {
     return featureDecision({ userEnabled, view, hostname: location.hostname });
   }
-  // 讀不讀字幕副本只看設定、不看選單開關：關掉時照常更新工作階段，再開才用得到最新那份（計畫 4.2）
   function captureFeature() {
     return featureDecision({ userEnabled: true, view, hostname: location.hostname });
   }
@@ -8659,9 +8539,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return pickUiLang((view && view.uiLang) || safeGet('uiLang', ''), navigatorLang());
   }
 
-  // ---- 2) 攔字幕 ----
-  // fetch 被呼叫的當下記下影片來源序號與下載編號（計畫 4.2）；字幕網址才同步確認 video 是不是目前掛著的那個，
-  // 換了就當場重掛。不像字幕的不查 DOM（序號 null），回應端靠最終網址認出時才補
   function onFetchCall(input) {
     const sub = isSubtitleUrl(requestUrlOf(input));
     if (sub) syncVideo();
@@ -8674,12 +8551,10 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (v && v !== video) scanDom();
   }
 
-  // 設定把功能關掉時直接放行，不讀副本
   function onFetchResponse(res, input, tag) {
     if (captureFeature().state === 'off') return;
     const url = (res && typeof res.url === 'string' && res.url) || requestUrlOf(input);
     if (!isSubtitleUrl(url)) return;
-    // 靠重新導向後的網址才認出是字幕：這時才確認序號（判不出上一集晚到，只擋讀取期間的換集）
     if (tag && tag.seq === null) {
       syncVideo();
       tag = { seq: mediaSeq, dl: tag.dl };
@@ -8701,14 +8576,12 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       return;
     }
     let subHost = null;
-    try { subHost = new URL(url).hostname; } catch (_) { /* 忽略 */ }
+    try { subHost = new URL(url).hostname; } catch (_) { }
     diag('subtitle-captured', { host: subHost, pathHash, bytes: r.bytes, gen: S.gen });
-    // 之後影片來源換了（上一集太晚到的回應）→ 丟棄
     if (tag.seq !== mediaSeq) {
       diag('subtitle-stale', { pathHash, reason: 'media-changed', fetchSeq: tag.seq, mediaSeq });
       return;
     }
-    // 同一個來源內比目前採用那份更早開始的下載 → 丟棄（晚到的舊字幕軌不能蓋掉後選的）
     const newestDl = Math.max(adoptedDl, stash ? stash.dl : 0);
     if (!(tag.dl >= newestDl)) {
       diag('subtitle-stale', { pathHash, reason: 'older-download', dl: tag.dl === undefined ? null : tag.dl, newestDl });
@@ -8718,7 +8591,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     const f = captureFeature().state;
     if (f === 'off') return;
     if (f === 'unknown') {
-      // 設定還沒讀到：只暫存最新一份
       stash = { url, text: r.text, seq: tag.seq, dl: tag.dl };
       diag('subtitle-stashed', { pathHash });
       refresh();
@@ -8734,7 +8606,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       diag('subtitle-duplicate', { gen: S.gen, track: shortHash(key) });
       return;
     }
-    // 讀不懂的候選不取代正在用的工作階段
     const parsed = parseTtml(text);
     if ((parsed.cues.length === 0 || !looksLikeTtml(text)) && S.cues.length > 0) {
       diag('subtitle-unusable', { gen: S.gen, track: shortHash(key), cues: parsed.cues.length, ttml: looksLikeTtml(text) });
@@ -8745,7 +8616,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     beginSession(key, parsed, url);
   }
 
-  // ---- 3) 播放工作階段（世代）----
   function newGeneration(reason) {
     const old = S;
     if (abortGlossary(old)) diag('glossary-abort', { gen: old.gen, why: reason });
@@ -8782,7 +8652,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (parsed.cues.length === 0) {
       S.skipped = true;
       diag('session-new', { ...base, chunks: 0, skipped: true, reason: 'unreadable' });
-      // 只關這個分頁的翻譯時照常更新工作階段，但不提示
       if (feature().state === 'on') showToastOnce('unreadable');
       refresh();
       return;
@@ -8797,14 +8666,11 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     }
     const { chunks, skipped } = chunkCues(parsed.cues);
     S.chunks = chunks;
-    // 說話者清單：真的要開始翻譯時才拿去要對照表
     const speakers = extractSpeakers(parsed.cues);
     S.speakers = speakers;
-    // 作品名在快取鍵裡：一個工作階段只決定一次
     const ti = decideTitle();
     S.title = ti.title;
     diag('session-new', { ...base, chunks: chunks.length, longCues: skipped.length, skipped: false, reason: null, titleSource: ti.source, speakers: speakers.length });
-    // 廣告後偏移還沒被樣本確認（換字幕軌、或廣告結束後才抓到字幕）：照樣「對齊中」等確認
     const ast = alignStateNow();
     if (ast === 'provisional' || ast === 'untrusted') {
       S.aligning = true;
@@ -8814,7 +8680,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     refresh();
   }
 
-  // ---- 手動微調（步驟 4、修訂 4、5）：逐作品＋字幕軌存 GM；認不出作品只存在這次。沒有存過 → 用設定的 offsetMs ----
   function loadManualOffset(url) {
     let path = '';
     try { path = new URL(String(url || '')).pathname; } catch (_) { path = stripQuery(String(url || '')); }
@@ -8832,14 +8697,12 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       try {
         GM_setValue(OFFSET_STORE_KEY, writeStoredOffset(safeGet(OFFSET_STORE_KEY, ''), S.offsetKey, ms, Date.now()));
         return 'gm';
-      } catch (_) { /* 存不了就只在這次 */ }
+      } catch (_) { }
     }
     if (S.offsetPathKey) sessionOffsets.set(S.offsetPathKey, ms);
     return 'session';
   }
 
-  // 快捷鍵只在字幕工作階段有效（播放器開著、已抓到字幕、要翻譯）。
-  // 這次按鍵是不是微調鍵、而且現在該由我們處理：是 → 'earlier'｜'later'；不是 → null
   function offsetKeyFor(e) {
     const path = e && typeof e.composedPath === 'function' ? e.composedPath() : [];
     const el = (path && path[0]) || (e && e.target);
@@ -8850,15 +8713,11 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return act;
   }
 
-  // 由我們處理的那次按鍵不讓它往下傳：播放器自己有鍵盤快捷鍵（單按 < > 是調播放速度，所以微調用 Alt＋逗號／句點，單按的留給它）。
-  // 不知道播放器聽的是 keydown、keypress 還是 keyup，所以三種都擋；不歸我們處理時（輸入框、沒有字幕工作階段、沒按 Alt）一律放行
   function swallowKey(e) {
     if (typeof e.preventDefault === 'function') e.preventDefault();
     if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
   }
 
-  // 「同一次按鍵」用實體鍵認，不重看字元與修飾鍵：先放 Alt 再放句點，keyup 已經沒有 Alt；
-  // 按下之後工作階段結束也一樣——按下時被我們吃掉的那顆鍵，後面的 keypress／keyup 一律跟著吃掉
   const swallowedKeys = new Set();
   function keyIdOf(e) {
     return e && typeof e.code === 'string' && e.code ? e.code : `key:${e && e.key}`;
@@ -8871,7 +8730,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     swallowKey(e);
   }
 
-  // 視窗失焦時 keyup 收不到：清掉，免得下次按同一顆鍵被誤擋
   function onKeyBlur() {
     swallowedKeys.clear();
   }
@@ -8880,12 +8738,11 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     const act = offsetKeyFor(e);
     if (!act) {
       const id = keyIdOf(e);
-      // 按住連發途中先放開 Alt：後面重複的 keydown 還是同一次按鍵，照樣擋、不再調整（不然 Alt＋Shift＋句點會漏一個 > 給播放器）
       if (e.repeat === true && swallowedKeys.has(id)) {
         swallowKey(e);
         return;
       }
-      swallowedKeys.delete(id);   // 新的一次按下不歸我們 → 它後面的事件也不歸我們（上次的 keyup 可能沒收到）
+      swallowedKeys.delete(id);
       return;
     }
     swallowedKeys.add(keyIdOf(e));
@@ -8904,13 +8761,10 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     refresh();
   }
 
-  // ---- 4) 翻譯排程 ----
   function canTranslate() {
     return !life.isDead() && feature().state === 'on' && playerOpen && S.chunks.length > 0 && !S.skipped;
   }
 
-  // 時間基準（修訂 3）：校正後位置＝播放時間 − 自動偏移 − 手動偏移（渲染與排程優先段用）；
-  // 原生字幕缺失判定只扣自動偏移（rawTimeMs() − autoMs()）
   function rawTimeMs() {
     if (!video) return 0;
     const t = Number(video.currentTime) * 1000;
@@ -8938,7 +8792,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return i < 0 ? 0 : i;
   }
 
-  // 偏移變了（自動確認或手動微調）：目前所在段跟著變才重排（scheduler.seek 會取消在飛的請求）
   function recheckChunk(before) {
     if (!S.scheduler || S.chunks.length === 0) return;
     const now = currentChunk();
@@ -8948,16 +8801,13 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     }
   }
 
-  // force：使用者重新開啟或重設通行碼時，連因錯誤停止的也重新開始
   function ensureTranslating(force) {
     if (!canTranslate()) return;
-    // 人名對照表：有說話者且還沒要過 → 先要一次，回來（或確定拿不到）再進來
     if (S.glossaryState === 'pending') return;
     if (!S.glossaryAsked && S.speakers.length > 0) {
-      if (requestGlossary()) return;   // 送出時就失敗 → 當作拿不到表，往下照常啟動
+      if (requestGlossary()) return;
     }
     if (!S.scheduler) {
-      // 第一次啟動要等播放位置已知（續看時播放器之後才跳到上次的位置）
       if (!positionReady()) {
         armPosWait();
         return;
@@ -8974,8 +8824,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     S.scheduler.start(S.chunks, currentChunk(), { done: S.doneChunks });
   }
 
-  // ---- 人名對照表：整次播放固定一份（計畫步驟 3）。失敗就不帶表照常翻、不提示（連線或通行碼問題由段落請求處理）。
-  // 回 true＝已送出；false＝送出時同步拋例外，呼叫端照常啟動 ----
   function requestGlossary() {
     const sess = S;
     sess.glossaryAsked = true;
@@ -8985,7 +8833,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     const t1 = performance.now();
     const req = { dead: false, ctrl: null };
     sess.glossaryReq = req;
-    // 記下結果；已取消、工作階段換了或已有結果 → 丟棄回 false
     const finish = (r) => {
       if (req.dead || S !== sess || sess.glossaryState !== 'pending') return false;
       sess.glossaryReq = null;
@@ -8997,40 +8844,35 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       diag('glossary', { gen: sess.gen, ok: !!entries, ms: Math.round(performance.now() - t1), count: entries ? entries.length : 0, xCache: r.xCache || null, status: r.status, failure, hash: entries ? glossaryHash(entries) : null });
       return true;
     };
-    // 期限從送出算起（含伺服器自檢、排隊、執行）
     try {
       req.ctrl = gmRequest('POST', '/translate/glossary', body, GLOSSARY_TIMEOUT_MS, 'glossary', (r) => {
         if (finish(r)) ensureTranslating(false);
       });
     } catch (_) {
-      // 送出時同步拋例外 → 當失敗（不重試）回 false；回呼已在拋出前跑完或已作廢 → 回 true
       return !finish({ status: 0, failure: 'dispatch' });
     }
     return true;
   }
 
-  // 取消對照表請求：先作廢再 abort（abort 可能同步呼叫 onabort）
   function abortGlossary(sess) {
     const req = sess.glossaryReq;
     if (!req) return false;
     sess.glossaryReq = null;
     req.dead = true;
-    try { if (req.ctrl && typeof req.ctrl.abort === 'function') req.ctrl.abort(); } catch (_) { /* 忽略 */ }
+    try { if (req.ctrl && typeof req.ctrl.abort === 'function') req.ctrl.abort(); } catch (_) { }
     return true;
   }
 
-  // 取消還沒回來的首幾句小段：先作廢再 abort（abort 可能同步回呼）。回 true＝有取消
   function abortFirstLines(sess, why) {
     if (!sess || !sess.firstLinesReq) return false;
     const req = sess.firstLinesReq;
     sess.firstLinesReq = null;
     req.dead = true;
-    try { if (req.ctrl && typeof req.ctrl.abort === 'function') req.ctrl.abort(); } catch (_) { /* 忽略 */ }
+    try { if (req.ctrl && typeof req.ctrl.abort === 'function') req.ctrl.abort(); } catch (_) { }
     diag('first-lines-abort', { gen: sess.gen, chunk: req.chunk, why: String(why || ''), ms: Math.round(performance.now() - req.t1) });
     return true;
   }
 
-  // ---- 從哪一段開始（計畫 4.5）：已在播就立刻，否則等 playing／seeked／timeupdate，另加 2 秒保險 ----
   function positionReady() {
     if (posKnown) return true;
     return !!video && video.readyState >= 3 && !video.paused && !video.seeking;
@@ -9074,7 +8916,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     diag('sched-status', { gen: S.gen, ...S.schedStatus, why: reason });
   }
 
-  // 在飛上限：號碼牌模式用伺服器的 concurrency（1–4），已知不支援維持 2
   function makeScheduler(gen) {
     const mine = () => S.gen === gen && !life.isDead();
     return createScheduler({
@@ -9083,7 +8924,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       clearTimer: (h) => clearTimeout(h),
       random: Math.random,
       maxInFlight: transport.supported() !== false && view ? view.concurrency : 2,
-      // 排程器會吞掉回呼的例外，所以先包 guard（出錯就 teardown）
       onChunk: guard((i, r) => { if (mine()) onChunkDone(i, r); }, 'chunk'),
       onStatus: guard((st) => { if (mine()) onSchedStatus(st); }, 'sched-status'),
       onError: (e) => diag('error', { where: 'scheduler', message: errMsg(e) }),
@@ -9120,31 +8960,24 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   function chunkBody(chunk) {
     const body = { cues: chunk.cues, targetLang: view.targetLang };
     if (S.title) body.title = S.title;
-    // 一個工作階段只要一次對照表，每一段都帶同一份
     if (S.glossary && S.glossary.length) body.glossary = S.glossary;
     if (chunk.context && chunk.context.length) body.context = chunk.context;
     return body;
   }
 
-  // 送出當下記下通行碼雜湊、隨結果帶回（收到 401／403 時的比對基準）
   function ticketRequest(path, body, timeoutMs, cb) {
-    const keyHash = keyHashNow();   // gmRequest 在同一個同步段讀同一個值
+    const keyHash = keyHashNow();
     return gmRequest('POST', path, body, timeoutMs, 'ticket', (r) => cb(Object.assign({}, r, { keyHash })));
   }
 
-  // 一段的翻譯請求：走號碼牌傳輸層；回 unsupported（舊伺服器或 ticketMode 關著）→ 同一個控制柄改同步重送，之後整頁同步
   function sendChunk(chunk, gen, opts) {
     if (transport.supported() === false) return sendChunkSync(chunk, gen);
     const body = chunkBody(chunk);
     const t1 = performance.now();
-    // 已作廢（排程器 abort 過）：不改狀態、不發診斷、不退回同步
     let dead = false;
-    let inner = null;   // 目前在用的底層控制柄（傳輸層，或退回後的同步送法）
-    // 首幾句搶先翻譯：這一段是目前播放位置所在的段、還沒用掉機會、不在廣告中、比小段長 → 拿到號碼牌（沒命中快取）時另送小段。
-    // 不看在飛上限：伺服器給 urgent 一個臨時名額，不佔一般段的
+    let inner = null;
     const wantFirstLines = S.gen === gen && S.firstLinesArmed && !S.firstLinesReq && !adOn
       && chunk.cues.length > FIRST_LINES_MAX_CUES && chunk.index === currentChunk();
-    // 收到 202 的當下再確認一次：跳轉後被排程器留下的在途段晚到 202 時，它已經不是目前段
     const onPending = wantFirstLines ? guard(() => {
       if (!dead && S.gen === gen && S.firstLinesArmed && !adOn && chunk.index === currentChunk()) sendFirstLines(chunk, gen);
     }, 'first-lines') : undefined;
@@ -9173,7 +9006,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         const status = Number(e.status) || 0;
         const code = typeof e.code === 'string' && e.code ? e.code : null;
         if (S.gen === gen) S.chunkMeta.set(chunk.index, { ms, xCache: null });
-        // auth 的比對基準＝收到 401／403 那一筆送出時的通行碼；reject 之前記下
         if (S.gen === gen && stopReasonOf(e) === 'auth' && typeof e.keyHash === 'string') authKeyHash = e.keyHash;
         if (e.kind !== 'abort') {
           diag('chunk-reply', { gen, chunk: chunk.index, status, failure: e.kind === 'http' ? null : e.kind, code, ms, xCache: null, via: 'ticket' });
@@ -9184,22 +9016,20 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return {
       promise,
       abort: () => {
-        dead = true;   // 先作廢再 abort：底層 abort 可能同步回呼
-        try { if (inner && typeof inner.abort === 'function') inner.abort(); } catch (_) { /* 忽略 */ }
+        dead = true;
+        try { if (inner && typeof inner.abort === 'function') inner.abort(); } catch (_) { }
       },
       promote: () => {
         if (dead) return;
-        try { if (inner && typeof inner.promote === 'function') inner.promote(); } catch (_) { /* 忽略 */ }
+        try { if (inner && typeof inner.promote === 'function') inner.promote(); } catch (_) { }
       },
     };
   }
 
-  // 首幾句小段：不經排程器（不佔在飛上限、不改排程狀態），帶 urgent 與自己的總期限。
-  // 成功只填還沒有譯文的句子；失敗一律靜默放棄（不動排程狀態、通行碼比對基準、提示、輪詢），完整段照常補上
   function sendFirstLines(chunk, gen) {
     if (S.gen !== gen || life.isDead() || !S.firstLinesArmed || S.firstLinesReq || S.doneChunks.has(chunk.index) || transport.supported() === false) return;
     const small = buildFirstLinesChunk(S.cues, chunk, mediaTimeMs());
-    if (!small) return;   // 不算用掉
+    if (!small) return;
     S.firstLinesArmed = false;
     const sess = S;
     const body = chunkBody(small);
@@ -9219,7 +9049,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       let applied = 0;
       if (cues) {
         for (const c of cues) {
-          if (sess.translations.has(c.id)) continue;   // 完整段已先填好：不覆蓋
+          if (sess.translations.has(c.id)) continue;
           sess.translations.set(c.id, c.text);
           sess.firstLinesIds.add(c.id);
           applied++;
@@ -9244,15 +9074,12 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     }, 'first-lines-fail'));
   }
 
-  // 同步送法（0.3.x 起的 POST /translate/subtitles：一筆請求等到翻完）
-  // Claude Code 無法使用、伺服器暫時改用本機模型翻這一段：提示一次（同一工作階段同一個鍵只一次；舊世代的不提示）
   function noteFallback(gen, res) {
     const key = fallbackNoteKey(fallbackEngineOf(res));
     if (key && S.gen === gen) showToastOnce(key);
   }
 
   // 這條字幕軌用哪個引擎（plans/yakuru-engine-hint.md）：第一筆成功回應帶的 engine 記下來，由左上角狀態標籤顯示一陣子。
-  // 回應帶 fallback（暫時改用別的引擎）→ 只留既有的備援提示，這條字幕軌不再出引擎提示（顯示中的也收起）；舊世代、舊伺服器（沒有 engine）不理
   function noteEngine(gen, res) {
     if (S.gen !== gen || S.engineHintDone) return;
     if (fallbackEngineOf(res)) {
@@ -9271,16 +9098,14 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     const body = chunkBody(chunk);
     const t1 = performance.now();
     let ctrl = null;
-    // 已作廢：被取消的舊請求遲到成功或 401 時，不能先改狀態或發診斷
     let dead = false;
-    const sentKeyHash = keyHashNow();   // 這個請求送出時用的通行碼（gmRequest 在同一個同步段讀同一個值）
+    const sentKeyHash = keyHashNow();
     const promise = new Promise((resolve, reject) => {
       ctrl = gmRequest('POST', '/translate/subtitles', body, TRANSLATE_TIMEOUT_MS, 'translate', (r) => {
         if (dead) { reject({ kind: 'abort' }); return; }
         const ms = Math.round(performance.now() - t1);
         const code = r.json ? errorCodeOf(r.json) : null;
         if (S.gen === gen) S.chunkMeta.set(chunk.index, { ms, xCache: r.xCache || null });
-        // auth 的比對基準＝送出時用的值、不是現在儲存裡的（計畫 4.5）
         if (S.gen === gen && !r.failure && stopReasonOf({ kind: 'http', status: r.status, code: code || '' }) === 'auth') authKeyHash = sentKeyHash;
         if (r.failure !== 'abort') {
           diag('chunk-reply', { gen, chunk: chunk.index, status: r.status, failure: r.failure || null, code, ms, xCache: r.xCache || null, via: 'sync' });
@@ -9301,8 +9126,8 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return {
       promise,
       abort: () => {
-        dead = true;   // 先作廢再 abort：底層 abort 可能同步呼叫 onabort
-        try { if (ctrl && typeof ctrl.abort === 'function') ctrl.abort(); } catch (_) { /* 忽略 */ }
+        dead = true;
+        try { if (ctrl && typeof ctrl.abort === 'function') ctrl.abort(); } catch (_) { }
       },
     };
   }
@@ -9311,10 +9136,8 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     const m = S.chunkMeta.get(i) || {};
     const chunk = S.chunks[i];
     if (r.ok) {
-      // 小段先填好的句子不覆蓋（畫面上正在顯示的譯文不換字）
       for (const c of r.cues) if (!S.firstLinesIds.has(c.id)) S.translations.set(c.id, c.text);
       S.doneChunks.add(i);
-      // 完整段先回：同一段的小段作廢（遲到也不寫）
       if (S.firstLinesReq && S.firstLinesReq.chunk === i) abortFirstLines(S, 'chunk-done');
     }
     diag('chunk-done', {
@@ -9326,7 +9149,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       ok: !!r.ok,
       reason: r.ok ? null : (r.reason || null),
     });
-    // 譯文到了立刻重算（暫停中也會從只有原文變成雙語）
     if (r.ok) refresh();
   }
 
@@ -9336,13 +9158,11 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (!prev || prev.state !== st.state || prev.done !== st.done || prev.failed !== st.failed || prev.stopReason !== st.stopReason) {
       diag('sched-status', { gen: S.gen, ...S.schedStatus });
     }
-    // 停在 auth 時先比一次：請求在飛時就已重新配對 → 直接接著翻
     if (st.state === 'stopped' && st.stopReason === 'auth' && canTranslate() && authKeyChanged()) {
       diag('auth-recheck', { gen: S.gen, changed: true, when: 'stop' });
       ensureTranslating(true);
       return;
     }
-    // 「翻譯中 n/m」改在常駐狀態標籤（步驟 3）；其餘照舊一次性提示
     const key = toastKeyForStatus(st);
     if (key && key !== 'translating') showToastOnce(key);
     if (st.state === 'stopped' && (st.stopReason === 'unreachable' || st.stopReason === 'shutdown')) startHealthPoll();
@@ -9350,7 +9170,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     refresh();
   }
 
-  // ---- 通行碼不對而停止之後（計畫 4.5）：每 15 秒只比對 GM 儲存（不打網路），換了就接著翻 ----
   function keyHashNow() {
     const v = readCredential();
     return v ? shortHash(v) : '';
@@ -9389,7 +9208,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     ensureTranslating(true);
   }
 
-  // ---- /health 輪詢（只在「連不上／中途斷線／伺服器重啟中」停止時）----
   function startHealthPoll() {
     if (healthTimer !== null || healthInFlight) return;
     healthTimer = setTimeout(guard(healthTick, 'health-timer'), HEALTH_POLL_MS);
@@ -9416,18 +9234,15 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       healthInFlight = false;
       const ok = r.status === 200 && isObj(r.json) && r.json.ok === true;
       diag('health-poll', { gen, ok, status: r.status, failure: r.failure || null });
-      // 不比對世代：請求在飛時換了集、新一集也停在連不上時，仍要由這裡接著輪詢
       if (!waitingForServer() || !canTranslate()) return;
       if (!ok) {
         startHealthPoll();
         return;
       }
-      // 從目前播放位置那一段接著翻（不是斷線前的順序）
       S.scheduler.retryFailed(currentChunk());
     });
   }
 
-  // ---- 設定 ----
   function clearSettingsTimer() {
     if (settingsTimer !== null) {
       clearTimeout(settingsTimer);
@@ -9452,7 +9267,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         settingsFailed(out, r.status, r.failure, credHash, why);
         return;
       }
-      // 回應裡的 settings 含通行碼：只抽需要的欄位，原始回應不留
       storeSettingsCache(r.json.settings);
       onSettingsView(settingsView(r.json.settings), r.status, why);
     });
@@ -9484,7 +9298,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     view = v;
     renderEpoch++;
     settingsIssue = null;
-    try { if (v.uiLang) GM_setValue('uiLang', v.uiLang); } catch (_) { /* 忽略 */ }
+    try { if (v.uiLang) GM_setValue('uiLang', v.uiLang); } catch (_) { }
     const f = feature();
     diag('settings-loaded', { ok: true, status, feature: f.state, reason: f.reason, why });
     const st = stash;
@@ -9494,7 +9308,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     refresh();
   }
 
-  // ---- 5) 找播放器與影片 ----
   function scheduleScan() {
     if (docScanTimer !== null) return;
     docScanTimer = setTimeout(guard(() => {
@@ -9518,7 +9331,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (p) {
       playerClassObs = new MutationObserver(guard(onPlayerClass, 'player-class'));
       playerClassObs.observe(p, { attributes: true, attributeFilter: ['class'] });
-      // 控制列出現／消失、原生字幕節點增減：合併到下一個畫格再檢查一次
       playerTreeObs = new MutationObserver(guard(scheduleFrameCheck, 'player-tree'));
       playerTreeObs.observe(p, { childList: true, subtree: true });
     }
@@ -9532,11 +9344,10 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     diag('player-open', { open });
     reportPlayerOpen(open);
     if (open) {
-      callHost(loaderHost, 'notifyPlayerOpen');   // 載入器：開播放器時再查一次新版（外層自己節流）
+      callHost(loaderHost, 'notifyPlayerOpen');
       ensureTranslating(false);
     }
     else {
-      // 關播放器：取消還在等的對照表請求並重設成還沒要過（一段都還沒送，再開時重要一次不違反「一次播放一份」）
       if (abortGlossary(S)) {
         S.glossary = null;
         S.glossaryState = 'none';
@@ -9548,11 +9359,10 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     refresh();
   }
 
-  // 告訴外面播放器開了／關了；記下最後一次說的，收尾時要用
   function reportPlayerOpen(open) {
     if (typeof onPlayerOpenChange !== 'function') return;
     reportedOpen = open;
-    try { onPlayerOpenChange(open); } catch (_) { /* 網頁翻譯那邊的問題不影響字幕 */ }
+    try { onPlayerOpenChange(open); } catch (_) { }
   }
 
   function scheduleFrameCheck() {
@@ -9565,13 +9375,12 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
 
   function detachVideoListeners() {
     for (const [el, type, fn] of videoListeners) {
-      try { el.removeEventListener(type, fn); } catch (_) { /* 忽略 */ }
+      try { el.removeEventListener(type, fn); } catch (_) { }
     }
     videoListeners = [];
     if (resizeObs) { resizeObs.disconnect(); resizeObs = null; }
   }
 
-  // <video> 是沿用的：真的換成另一個元素才重掛監聽
   function attachVideo(v) {
     detachVideoListeners();
     stopRaf();
@@ -9579,7 +9388,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     const replaced = !!v && lastVideo !== null && v !== lastVideo;
     diag('video', { found: !!v, replaced });
     if (!v) { refresh(); return; }
-    if (v !== lastVideo) emptiedArmed = true;   // 換成另一個元素：它的第一個 emptied 要算
+    if (v !== lastVideo) emptiedArmed = true;
     lastVideo = v;
     const on = (type, fn) => {
       const g = guard(fn, `video-${type}`);
@@ -9614,8 +9423,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     refresh();
   }
 
-  // 影片來源換了＝舊字幕作廢（監聽都留著）。換來源時 emptied 連發兩次、新字幕在兩次之間就開始下載：
-  // 只有 loadstart 之後的第一個算（計畫 4.2、4.10）
   function onEmptied() {
     if (!emptiedArmed) {
       diag('emptied-ignored', { gen: S.gen, mediaSeq });
@@ -9641,7 +9448,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     refresh();
   }
 
-  // 跳轉診斷：只有數字、布林與固定的狀態名（分辨 Prime 自發跳轉和使用者拖進度條用）
   function diagSeek(type) {
     const t = rawTimeMs();
     diag('seek', { gen: S.gen, type, tMs: Number.isFinite(t) ? Math.round(t) : null, prevMs: Number.isFinite(lastNativeMs) ? Math.round(lastNativeMs) : null, ad: adOn, state: alignStateNow() });
@@ -9703,7 +9509,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     rafId = null;
   }
 
-  // ---- 6) 字幕層 ----
   function mountHost(container) {
     const h = document.createElement('div');
     h.id = LAYER_ID;
@@ -9731,7 +9536,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     shadow.appendChild(root);
     container.appendChild(h);
     host = h;
-    subDrag.attach(shadow);   // 字幕框（只有它）收滑鼠；讀這個網站存的位置
+    subDrag.attach(shadow);
     stackEl = stack;
     toastsEl = toasts;
     statusEl = status;
@@ -9744,7 +9549,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   }
 
   function unmountHost(reason) {
-    if (host) subDrag.detach(reason);   // 拖曳中字幕層被拿掉：當成取消、不寫入
+    if (host) subDrag.detach(reason);
     setHideStyle(false, reason);
     hideOffsetHint();
     const h = host;
@@ -9756,7 +9561,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     stackShown = false;
     layout = null;
     if (h) {
-      try { h.remove(); } catch (_) { /* 忽略 */ }
+      try { h.remove(); } catch (_) { }
       diag('layer', { action: 'unmount', reason });
     }
   }
@@ -9768,7 +9573,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     }
     const container = document.querySelector(SEL_SURFACE) || player;
     if (host && host.isConnected && host.parentNode === container) return;
-    // 被頁面拔掉、或容器換了：先拿掉隱藏樣式再重掛
     if (host) unmountHost('reattach');
     mountHost(container);
   }
@@ -9802,7 +9606,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       handleTopY,
     };
     const bottom = stackBottomPx(lay);
-    liftNow = controls ? controlsLiftPx(lay) : null;   // 拖過的位置也要避開控制列（不放進 layout 的鍵：沒拖過時行為不變）
+    liftNow = controls ? controlsLiftPx(lay) : null;
     const next = {
       left: round1(r.left),
       top: round1(r.top),
@@ -9828,8 +9632,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     });
   }
 
-  // 播放器的字幕開關：只能看原生字幕節點（被我們藏了仍在 DOM）。跳轉後起點不早於最近一次跳轉；
-  // 跳轉時掛著的節點是舊位置的，不算看到過
   function markNativeAnchor(seek) {
     if (!video) return;
     const rawT = Number(video.currentTime) * 1000;
@@ -9840,7 +9642,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     }
   }
 
-  // 節點身分＋內容雜湊；內文不保留
   function nativeNodeKey(el) {
     if (!el) return '';
     let id = nativeNodeIds.get(el);
@@ -9851,8 +9652,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return `${id}|${shortHash(String(el.textContent || ''))}`;
   }
 
-  // ---- 自動對齊（步驟 1、修訂 2）：只在「新字幕剛出現」那一刻取一筆樣本 ----
-  // 跳轉不結束「對齊中」：點進度條越過廣告標記時，播放器先播廣告、廣告一結束才跳到點的位置（真機）
   function resetAlignSamples() {
     S.alignSamples = [];
     S.alignSkip = true;
@@ -9865,8 +9664,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   }
 
   // 片中廣告跳轉後的錨（plans/yakuru-prime-ad-anchor.md）：不可信期間，這句在整份字幕檔的位置都落在窗口內且一致 → 先暫定顯示；
-  // 窗口暫定期間下一句一處都對不上目前偏移 → 推翻（藏回、還原廣告前的偏移、不再用窗口、丟掉暫定期間的樣本），這句當第一筆進現行的 3 句確認。
-  // 回 true＝這句已處理（暫定），呼叫端不再走 alignStep
   function observeAnchor(cands, rawT, text) {
     const st = alignStateNow();
     if (st === 'provisional' && alignAnchorProv && alignAnchor) {
@@ -9878,7 +9675,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       alignAuto = alignAnchor.base;
       alignState = 'untrusted';
       clearAlignAnchor();
-      // 暫定期間的樣本丟掉：它們和還原的舊偏移可能都「接近」，留著會讓推翻那一拍就被確認。只留推翻的這句（呼叫端接著交給 alignStep）
       S.alignSamples = [];
       S.aligning = S.cues.length > 0 && !S.skipped;
       S.nativeMiss = null;
@@ -9893,7 +9689,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (off === null) return false;
     const before = currentChunk();
     const from = alignAuto;
-    // 回退點：廣告開始時已是暫定（連播廣告、或源自片頭廣告的 none）→ 保留最早那個；否則是廣告前確認過的偏移
     if (alignAnchor.prev !== 'provisional') {
       alignProvisionalBase = alignAnchor.base;
       alignProvisionalFrom = 'confirmed';
@@ -9913,7 +9708,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     const key = nativeNodeKey(node);
     const prev = S.alignLastKey;
     S.alignLastKey = key;
-    if (prev === null || key === prev || key === '') return;   // 第一次只當基準；節點拿掉不算
+    if (prev === null || key === prev || key === '') return;
     const playing = !video.paused && !video.ended && !video.seeking && video.readyState >= 3;
     if (adOn || !playing) return;
     if (S.alignSkip) {
@@ -9924,7 +9719,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     let text = '';
     for (const n of player.querySelectorAll(SEL_NATIVE_TEXT)) text += String(n.textContent || '');
     const cands = alignCandidates(S.textLookup, S.index, text, rawT, autoMs());
-    if (cands.length === 0) return;   // 對不到字幕檔：不取樣（譯文照舊用最後偏移，修訂 1）
+    if (cands.length === 0) return;
     if (observeAnchor(cands, rawT, text)) return;
     const prevAuto = alignAutoSeq === mediaSeq ? alignAuto : null;
     const prevState = alignStateNow();
@@ -9933,7 +9728,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     S.alignSamples = r.samples;
     const before = r.changed ? currentChunk() : 0;
     if (r.confirmed) {
-      // 樣本確認了目前（或新的）偏移。這支影片第一次確認且偏移沒變（0 偏移）：清掉上一支影片留下的值
       if (alignAutoSeq !== mediaSeq) alignAuto = null;
       alignAutoSeq = mediaSeq;
       alignState = 'confirmed';
@@ -9946,14 +9740,12 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       }
     }
     if (!r.changed) {
-      // 廣告後的暫定／不可信偏移被樣本證實（沒有一般正片第一次確認 0 偏移的雜訊）
       if (r.confirmed && (wasAligning || prevState === 'provisional' || prevState === 'untrusted')) {
         diag('align', { gen: S.gen, autoMs: autoMs(), from: prevAuto, why: 'verify', source: 'sample', samples: r.samples.length, tMs: Math.round(rawT) });
       }
       return;
     }
     alignAuto = r.autoMs;
-    // 時間基準變了：缺失判定重新起算
     S.nativeMiss = null;
     S.nativeAnchorMs = rawT;
     diag('align', { gen: S.gen, autoMs: r.autoMs, from: prevAuto, why: r.why, source: 'sample', samples: r.samples.length, tMs: Math.round(rawT) });
@@ -9961,8 +9753,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   }
 
   // 廣告（步驟 2、修訂 1；plans/imt-lite-subtitle-ad-offset.md）：只看真機確認的廣告倒數；消失即退出、清樣本、進「對齊中」。
-  // 播放時間把廣告算進去：廣告前後都在同一個影片來源、中間沒跳轉、長度合理 → 先用「舊偏移（沒有就 0）＋廣告長」當暫定偏移，
-  // 照舊等 3 句樣本確認、微調或推翻。原本有偏移但這次廣告長度不可信 → untrusted（藏譯文、露出原生字幕到樣本確認）
   function updateAd() {
     const on = !!(player && playerOpen && player.querySelector(SEL_AD_TIMER));
     if (on === adOn) return;
@@ -9984,7 +9774,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     S.aligning = S.cues.length > 0 && !S.skipped;
     S.aligningUntil = rawT + ALIGN_PENDING_MS;
     const off = { gen: S.gen, on, tMs: Math.round(rawT) };
-    // 播放器關了、或廣告屬於上一個影片來源：不動偏移
     if (!playerOpen || !track || track.seq !== mediaSeq) {
       diag('ad', { ...off, durMs: null, base: null, provisional: false, reason: playerOpen ? 'media-changed' : 'player-closed' });
       return;
@@ -10000,7 +9789,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       const before = currentChunk();
       const from = alignAutoSeq === mediaSeq ? alignAuto : null;
       if (res.base !== 'provisional') {
-        // 連播廣告（暫定接暫定）沿用最早那次的還原點
         alignProvisionalBase = res.base === 'none' ? null : track.baseAuto;
         alignProvisionalFrom = res.base;
       }
@@ -10011,18 +9799,12 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       recheckChunk(before);
       return;
     }
-    // 沒有基準（含 base none 卻跳轉過／長度不合理）：照舊用目前偏移，不藏譯文
     if (res.base !== 'confirmed' && res.base !== 'provisional') return;
     alignAutoSeq = mediaSeq;
     alignState = 'untrusted';
-    // 廣告期間跳轉過：跳轉包在廣告前後的播放時間差裡 → 用窗口，樣本落在裡面就先暫定（observeAnchor）
     alignAnchor = win ? { ...win, prev: res.base } : null;
   }
 
-  // 跳轉：廣告中 → 這段廣告長度不能用；暫定偏移還沒被樣本確認 → 撤銷（點進度條越過廣告標記時，
-  // 播放器先播廣告、廣告結束後才跳，seeking 可能在廣告結束的下一拍才來）
-  // type：'seeking'｜'seeked'。廣告結束後的新 seeking 清掉還沒用的錨（只有 seeked 不清：可能只是廣告期間那次跳轉的收尾）；
-  // 已經用窗口暫定時任何跳轉都照暫定撤銷處理、錨一起清掉
   function noteSeekForAlign(type) {
     if (adOn) {
       if (adTrack) adTrack.seeked = true;
@@ -10030,10 +9812,9 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     }
     if (type === 'seeking') alignAnchor = null;
     if (alignStateNow() !== 'provisional') return;
-    clearAlignAnchor();   // 暫定（含窗口暫定）被跳轉撤銷：錨也不再用
+    clearAlignAnchor();
     const from = alignAuto;
     if (alignProvisionalFrom === 'none') {
-      // 從 0 起算的暫定（片頭廣告）被撤銷：回到套用前（沒有偏移、照常顯示）
       alignAuto = null;
       alignState = 'none';
     } else {
@@ -10054,15 +9835,11 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     const node = player.querySelector(SEL_NATIVE_TEXT);
     const present = !!node;
     observeAlign(node, rawT);
-    // 「對齊中」最多掛 ALIGN_PENDING_MS（長靜默不一直掛著）；偏移不可信（譯文藏著）時掛到樣本確認
     const ast = alignStateNow();
     if (S.aligning && ast !== 'untrusted' && rawT > S.aligningUntil) {
       S.aligning = false;
       S.nativeAnchorMs = rawT;
     }
-    // 廣告中、廣告結束到重新確認前：位置對不準，不累計「有台詞卻沒有原生字幕」。
-    // 暫定偏移（舊偏移＋廣告長，位置大致正確）在「對齊中」到期後恢復判斷（使用者關了播放器字幕就永遠等不到樣本）；
-    // 不可信偏移不恢復（譯文本來就藏著、位置不可信）。已知限制：這時使用者關掉播放器字幕，標籤會一直是「字幕對齊中…」、不會提示打開字幕
     if (adOn || S.aligning || ast === 'untrusted') {
       S.nativeMiss = null;
       if (present && S.native !== 'on') {
@@ -10074,7 +9851,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (S.nativeAnchorMs === null || rawT < S.nativeAnchorMs) S.nativeAnchorMs = rawT;
     const auto = autoMs();
     const t = rawT - auto;
-    // 跳轉當下沒有節點（''）就不用比；有的話才算 key（每幀的路徑不多做事）
     const staleNode = present && S.nativeStaleKey !== '' && nativeNodeKey(node) === S.nativeStaleKey;
     const playing = !video.paused && !video.ended && video.readyState >= 3;
     const active = activeCues(S.index, t);
@@ -10098,7 +9874,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       stackEl.classList.add('on');
       logArea();
     } else {
-      subDrag.abort('hidden');   // 字幕區塊被藏起來（廣告、原生字幕關了、關翻譯…）：拖曳中就取消、不寫入
+      subDrag.abort('hidden');
       stackEl.classList.remove('on');
       stackEl.replaceChildren();
       S.lastRenderKey = null;
@@ -10114,8 +9890,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   }
 
   // 拖曳可停留範圍的診斷（plans/imt-lite-live-caption-ux.md 包 6，D2 a）：每次掛上字幕層、字幕第一次顯示時記一筆容器、畫面、視窗的寬高與
-  // 畫面在容器裡的左上（整數），用來確認容器比畫面大多少（有沒有黑邊可以放）。只有數字；範圍、夾限、抬升都不改。
-  // 事件名用 pos-area（不放進 layer 事件：layer 的 pos-* 是拖曳控制器的動作紀錄）
   function logArea() {
     if (areaLogged || !layout || !host || !host.parentNode) return;
     areaLogged = true;
@@ -10128,7 +9902,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       lx: Math.round(finiteOr(layout.left, 0)), ly: Math.round(finiteOr(layout.top, 0)) });
   }
 
-  // 隱藏原生字幕的樣式：只在我們的字幕區塊實際顯示時存在
   function setHideStyle(on, reason) {
     if (hideStyleEl && !hideStyleEl.isConnected) hideStyleEl = null;
     const want = !!on && !!host && host.isConnected && stackShown;
@@ -10197,7 +9970,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       blocks.push(box);
     }
     stackEl.replaceChildren(...blocks);
-    subDrag.apply('render');   // 內容換了框的大小就變：重新量、重新夾限（沒拖過時不動）
+    subDrag.apply('render');
     diag('render', {
       gen: S.gen,
       ids: active.map((c) => c.id),
@@ -10206,7 +9979,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     });
   }
 
-  // ---- 7) 提示 ----
   function toastLang() {
     const lang = uiLang();
     return { lang, tag: langTagFor(lang) };
@@ -10239,7 +10011,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return true;
   }
 
-  // 同一原因一個工作階段最多一次；字幕層還沒掛上（播放器沒開）就先不提示
   function showToastOnce(key, params) {
     if (S.toasts.has(key)) return false;
     if (!showToast(key, params)) return false;
@@ -10247,7 +10018,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     return true;
   }
 
-  // 微調的提示：原地更新、最後一次按下後 2 秒淡出
   function showOffsetHint(key, cur) {
     if (!toastsEl || !host || !host.isConnected) return;
     const text = t(key, toastLang().lang, { cur });
@@ -10273,12 +10043,11 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       offsetTimer = null;
     }
     if (offsetEl) {
-      try { offsetEl.remove(); } catch (_) { /* 忽略 */ }
+      try { offsetEl.remove(); } catch (_) { }
       offsetEl = null;
     }
   }
 
-  // 連線類問題的提示：字幕層掛上後補顯示（每個工作階段一次）
   function flushIssueToast() {
     if (!host || feature().state === 'off') return;
     let key = settingsIssue;
@@ -10286,7 +10055,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (key) showToastOnce(key);
   }
 
-  // ---- 常駐狀態標籤（步驟 3、修訂 7、8）：字幕區塊藏著時也顯示（讀設定、等字幕、廣告中）----
   function statusInput() {
     const st = S.schedStatus;
     const chunks = S.chunks.length;
@@ -10308,9 +10076,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       total: st ? st.total : chunks,
       seeked: S.seeked,
       engineHint: S.engineHintDone ? '' : S.engineHint,
-      // 「字幕對齊中…」是在解釋譯文為什麼藏著：只有偏移不可信（藏譯文、露出原生字幕）時才掛。
-      // 暫定偏移（舊偏移＋廣告長、錨定窗口、片頭廣告從 0 起算）譯文照常顯示，再掛標籤只是擋畫面；
-      // S.aligning 本身照舊設、照舊清（缺失判定暫停、ALIGN_PENDING_MS 到期都還靠它）
       aligning: S.aligning && alignStateNow() === 'untrusted',
     };
   }
@@ -10319,7 +10084,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (!statusEl) return;
     const d = statusLabel(statusInput());
     const key = d ? d.key : null;
-    // 「字幕已是…」顯示一段時間就收起（整部片都掛著會擋畫面）
     if (key === 'alreadyTarget' && !S.skipNoticeTimer) {
       S.skipNoticeTimer = true;
       const sess = S;
@@ -10329,7 +10093,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         refresh();
       }, 'skip-notice'), SKIP_NOTICE_MS);
     }
-    // 引擎提示：真的顯示出來那一刻才開始計時（被別的狀態擋住時不白白過期），到期收起、這條字幕軌不再出現
     if (key === 'engHintSubs' && !S.engineHintTimer) {
       S.engineHintTimer = true;
       const sess = S;
@@ -10362,7 +10125,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     }
   }
 
-  // ---- 狀態 → 畫面（唯一的對帳函式；只在有變化時動 DOM）----
   function refresh() {
     if (life.isDead()) return;
     ensureHost();
@@ -10373,10 +10135,9 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     renderNow();
     updateStatus();
     flushIssueToast();
-    subDrag.apply('refresh');   // 拖過的位置照版面重算（字幕層大小、控制列）；沒拖過時不動
+    subDrag.apply('refresh');
   }
 
-  // ---- 8) 選單動作（由 registerMenu 呼叫）----
   const toggle = guard(() => {
     userEnabled = !userEnabled;
     diag('menu-toggle', { enabled: userEnabled });
@@ -10402,8 +10163,6 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     refresh();
   }, 'menu-passcode');
 
-  // ---- 9) 收尾 ----
-  // teardown('error') 時先顯示錯誤提示（自己的計時器用 try/catch：此時 guard 已停用）
   function showErrorNotice() {
     try {
       if (!player || !player.isConnected || !playerOpen) return;
@@ -10423,16 +10182,15 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       parent.appendChild(el);
       diag('toast', { key: 'scriptError', gen: S.gen });
       setTimeout(() => {
-        try { el.remove(); } catch (_) { /* 忽略 */ }
+        try { el.remove(); } catch (_) { }
       }, ERROR_NOTICE_MS);
-    } catch (_) { /* 提示本身出錯也不能再丟例外 */ }
+    } catch (_) { }
   }
 
   function onTeardown(reason) {
     diag('teardown', { reason, gen: S.gen });
     if (reason === 'error') showErrorNotice();
     const steps = [
-      // 先讓原生字幕恢復
       () => {
         const el = hideStyleEl;
         hideStyleEl = null;
@@ -10475,19 +10233,16 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
           diag('layer', { action: 'unmount', reason: 'teardown' });
         }
       },
-      // 收掉後沒人觀察播放器：最後說的是開著就補一次關了，讓懸浮球恢復（寧可蓋在影片上，也不要失去翻譯按鈕）
       () => { if (reportedOpen) reportPlayerOpen(false); },
     ];
     for (const step of steps) {
       try { step(); } catch (e) { diag('error', { where: 'teardown', message: errMsg(e) }); }
     }
     stash = null;
-    callHost(loaderHost, 'onRuntimeTeardown', reason);   // 載入器：覆蓋版執行中崩潰的計數（內建版時不做事）
+    callHost(loaderHost, 'onRuntimeTeardown', reason);
   }
 
-  // ---- 10) 啟動 ----
   // 字幕可拖曳（plans/imt-lite-subtitle-drag.md 包 3）：open shadow 從外面看得到裡面，路徑要有宿主＋.cue（提示可以點，按在提示上不算）。
-  // 可停留範圍＝容器（含黑邊，D2 a），比例相對它（R3）；控制列出現時抬到控制列上方（拖曳中不抬）。不包在 guard 裡：出錯只停用拖曳，不收尾
   const subDrag = createSubDrag({
     win: window, doc: document, kind: 'pv', hostname: location.hostname,
     host: () => host,
@@ -10523,8 +10278,8 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     listen(window, 'resize', refresh);
     listen(document, 'fullscreenchange', refresh);
     listen(document, 'DOMContentLoaded', scanDom);
-    listen(document, 'keydown', onKeyDown, true);   // Alt＋逗號／句點微調（播放器可能攔下事件，用捕獲階段）
-    listen(document, 'keypress', onOffsetKeyTail, true);   // 同一次按鍵的後兩個事件也不給播放器
+    listen(document, 'keydown', onKeyDown, true);
+    listen(document, 'keypress', onOffsetKeyTail, true);
     listen(document, 'keyup', onOffsetKeyTail, true);
     listen(window, 'blur', onKeyBlur);
     docObs = new MutationObserver(guard(scheduleScan, 'dom-observer'));
@@ -10534,44 +10289,33 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     loadSettings('start');
   }, 'init')();
 
-  // 啟動成功＝fetch 換成了（頁面本來沒有 fetch 也算）且生命週期還活著；都是同步完成，可以同步回報
   const started = (fetchHooked || hookError === 'fetch-missing') && !life.isDead();
   return { toggle, notify, credentialChanged, isDead: () => life.isDead(), started };
 }
 
-// ===========================================================================
 // 直播字幕（Twitch／YouTube 直播頁手動開啟 → 播放器音訊送本機辨識翻譯 → 字幕疊在播放器上；plans/imt-lite-m8-twitch.md 第 4 批、
 // 修訂 10–14；plans/imt-lite-m8-youtube.md）
-// ===========================================================================
-// 只在 twitch.tv 與 www.youtube.com 啟動，閒置只聽快捷鍵與 pagehide（YouTube 另聽換頁事件）。請求一次一筆：/stop 插隊、上傳後必接一次取件、
-// 閒時每 400 ms 取件。停止／換台／離開／暫停／廣告一律清乾淨（作廢、斷開節點、關 AudioContext、停音軌、拿掉字幕層、送 /stop）。
-// 診斷不印文字、音訊、通行碼。跟網站有關的部分在 site（Twitch／YouTube 兩組介面）；一般影片模式與網站無關（Twitch 錄影與精華片段也走它）。
 
 const LIVE_HOST_ID = 'yakuru-live';
-// 預設位置：字幕區塊底邊在字幕層高度的 12%，但至少離底 LIVE_SAFE_BOTTOM_PX（字幕框會收滑鼠，壓在進度條上就會擋住它；
 // plans/imt-lite-subtitle-drag.md D1 a）。字幕層高約 467px 以上時 12% 已高於下限，位置和以前一樣。
 // 字幕層掛在哪（plans/imt-lite-live-caption-ux.md 設計 A）：note＝沒有影片、只顯示提示（body、fixed 蓋滿）；page＝有影片、不是全螢幕
-// （documentElement、fixed、跟著影片可見矩形，字幕框可以拖到整個視窗）；player＝全螢幕（播放器盒子裡，字幕框可以拖到整個播放器含黑邊）
 const LIVE_STACK_BOTTOM_PCT = 12;
 const LIVE_STACK_BOTTOM = `max(${LIVE_STACK_BOTTOM_PCT}%, ${LIVE_SAFE_BOTTOM_PX}px)`;
-const LIVE_PLAYER_SEL = '[data-a-target="video-player"]';   // 主播放器（以真機為準）
-const LIVE_BADGE_SEL = '.tw-channel-status-text-indicator,[data-a-target="player-overlay-live-indicator"]';   // 直播標記（以真機為準）
-const LIVE_TAG_SEL = '#live-channel-stream-information a[href^="/directory/all/tags/"]';   // 目前頻道的標籤（修訂 3；以真機為準）
-// YouTube（以真機為準；改版只改這裡）
+const LIVE_PLAYER_SEL = '[data-a-target="video-player"]';
+const LIVE_BADGE_SEL = '.tw-channel-status-text-indicator,[data-a-target="player-overlay-live-indicator"]';
+const LIVE_TAG_SEL = '#live-channel-stream-information a[href^="/directory/all/tags/"]';
 const YT_PLAYER_SEL = '#movie_player';
 const YT_VIDEO_SEL = 'video.html5-main-video';
 const YT_BADGE_SEL = '.ytp-live-badge';
 const YT_AD_CLASS = 'ad-showing';
 const YT_PAGE_SEL = 'ytd-watch-flexy[video-id]';
 const YT_NAV_EVENT = 'yt-navigate-finish';
-// 一般影片要聽的 video 事件（真機：拖曳只發 seeking → waiting → seeked → canplay → playing，沒有 pause／emptied；跳轉以連續性檢查為主、事件為輔）
 const VOD_EVENTS = Object.freeze(['pause', 'ended', 'emptied', 'seeking', 'seeked', 'playing', 'ratechange', 'timeupdate']);
 
 function startLive(diag, loaderHost) {
   const yt = location.hostname === 'www.youtube.com';
   const tw = !yt && /(?:^|\.)twitch\.tv$/.test(location.hostname);
   // 其他網站（plans/yakuru-asr-any-site.md）：通用介面、晚啟動。Prime Video 有自己的字幕翻譯、而且影片有版權保護讀不到聲音；
-  // 設定頁與框架裡本來就不啟動（startBrowser 已擋，這裡再守一次：框架裡的影片要另做跨框架開關）
   const gen = !yt && !tw;
   if (gen && (isPrimeVideoPage(location.href) || isSettingsPage(location.href) || window.top !== window.self)) return null;
   const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
@@ -10582,44 +10326,42 @@ function startLive(diag, loaderHost) {
   const mk = (tag, cls, parent) => { const e = doc.createElement(tag); if (cls) e.className = cls; return parent ? parent.appendChild(e) : e; };
   let view = liveCacheView(stored(SETTINGS_CACHE_KEY, ''));
   let dead = false;
-  let on = false;          // 使用者的開關（暫停、播放器重綁時保留）
-  let run = null;          // 進行中的一次（作廢＝換掉這個物件）
-  let autos = 0;           // 重綁的自動重開次數
+  let on = false;
+  let run = null;
+  let autos = 0;
   let note = '';
   let hostEl = null;
   let stackEl = null;
   let toastEl = null;
   let noteTimer = null;
   // 引擎提示（plans/yakuru-engine-hint.md）：左上角另一個標籤，和上方正中每輪被重寫的提示格分開。
-  // engArmed＝使用者親手開了、還沒提示過（自動重開不重新武裝）；engTok＝每次顯示／收起加一，計時器回呼比對它（舊會話的計時器不動新提示）
   let statusEl = null;
   let engArmed = false;
   let engTimer = null;
   let engTok = 0;
   let resume = null;
   let fitObs = null;
-  let hostMode = '';       // 字幕層掛在哪：''（沒有字幕層）｜note｜page｜player
-  let loggedMode = '';     // 診斷記過的掛法（變了才記）
-  let frameLogged = false; // 這次掛上（或換掛法）之後記過 frame 診斷了
-  let clipArea = null;     // page 模式字幕層的裁切區（捲動容器可見區∩視窗，視窗座標）；沒有捲動容器、player 模式為 null
-  let hostVideo = null;    // 字幕層跟著的 <video>（捲動、縮放視窗、進出全螢幕時重新定位用）
-  let trackOn = false;     // page 模式的捲動／縮放視窗監聽掛著
-  let placeQueued = false; // 已排了下一個畫面重新定位（多次捲動合併成一次）
+  let hostMode = '';
+  let loggedMode = '';
+  let frameLogged = false;
+  let clipArea = null;
+  let hostVideo = null;
+  let trackOn = false;
+  let placeQueued = false;
   let adTimer = null;
-  let subDrag = null;      // 字幕拖曳控制器（arm() 才建：它一建就在視窗上掛滑鼠監聽，其他網站要等有影片播放）
-  let held = '';           // 暫停／廣告暫停中綁定的身分（換頁離開就取消待恢復，Codex#2）
-  const tagLangs = noProto();   // 頻道 → 讀到過的語言清單（劇院模式讀不到標籤時沿用；換台不沿用別台的）
+  let subDrag = null;
+  let held = '';
+  const tagLangs = noProto();
   // 一般影片（YouTube、Twitch 錄影／精華片段；plans/imt-lite-vod-speech.md、plans/yakuru-twitch-vod.md）：字幕庫在控制器層（不跟 run 一起丟；關掉再開、會話重開都沿用），換片、換目標語言才丟
-  let vodStore = null;     // { id, lang, cues, done（已定案範圍）, n }
-  let segNo = 0;           // 段號：整個頁面存活期間單調遞增（每次開始擷取一段加一）
-  let fastNoted = '';      // 已提示過「倍速較快」的影片 ID（每部影片一次）
+  let vodStore = null;
+  let segNo = 0;
+  let fastNoted = '';
 
-  // 頻道標籤（文字與網址末段）→ 語言代碼；讀不到就沿用這個頻道讀到過的（只有 Twitch）
   function readLangs(x) {
     const tags = [];
     for (const a of doc.querySelectorAll(LIVE_TAG_SEL)) {
       tags.push(a.textContent);
-      try { tags.push(decodeURIComponent(a.getAttribute('href').split('/').pop())); } catch (_) { /* 忽略 */ }
+      try { tags.push(decodeURIComponent(a.getAttribute('href').split('/').pop())); } catch (_) { }
     }
     const l = liveLangsOf(tags);
     if (l.length) tagLangs[x.id] = l;
@@ -10627,36 +10369,22 @@ function startLive(diag, loaderHost) {
     if (x.langs.length) diag('live-langs', { langs: x.langs });
   }
 
-  // 網站介面：id＝身分（Twitch 頻道、錄影 twitch:v:<數字>、精華片段 twitch:clip:<slug>／YouTube 影片 ID；'' ＝不是可用的頁）、sel＝主播放器、
-  // probe＝主 video 與直播／一般影片特徵、still＝進行中還算直播、ad＝廣告中、can＝懸浮球面板與選單要不要顯示「直播字幕」、
-  // vodPage＝網址就是影片頁（Twitch 錄影／精華片段；模式看網址、不看直播標記）、noKey＝這裡開不起來時的提示
   const shown = (el) => !!el && (typeof el.checkVisibility !== 'function' || el.checkVisibility());
   const ytPlayer = () => doc.querySelector(YT_PLAYER_SEL);
-  // getVideoData 是頁面加在播放器上的方法：腳本跑在隔離環境時拿不到（回 ''），改看網址與頁面標記
   const ytVid = () => {
     const p = ytPlayer();
     try { const v = p && typeof p.getVideoData === 'function' ? (p.getVideoData() || {}).video_id : ''; return /^[\w-]{11}$/.test(v) ? v : ''; } catch (_) { return ''; }
   };
-  // 通用介面挑影片：只找最上層文件本身的 <video>（不進 shadow root、不進框架）。合格＝畫面上的大小至少 LIVE_GEN_MIN_AREA
-  // （Kick 頁上另有一支 0×0 的跨來源小影片、縮圖預覽也小）；大小用元素本身的框、不扣掉捲出視窗的部分——
-  // 自動播放的影片在下面、使用者捲過去時不會再有 playing 事件，要算進去。排序：正在播放的優先 → 視窗裡看得到的面積 → 整個面積。
-  // genPin＝這次（含暫停等恢復中）綁定的影片：還在頁面上就一直用它，不因為頁上別支影片開始播放、或它被縮成小視窗就換掉；
-  // 使用者親手關掉（開關變回關）時放開，下次開啟重新挑
-  let armed = false;       // 選單與面板那一列可以出現了（YouTube、Twitch 一啟動就是；其他網站等第一支合格的影片播放）
+  let armed = false;
   let genPin = null;
   const genPlaying = (v) => !!v && !v.paused && !v.ended;
-  // 看得到：連 visibility:hidden 與 opacity:0 一起看（藏起來、在播、框很大的影片不能贏過使用者在看的那支）。
-  // 不認得這兩個選項的舊瀏覽器會忽略它們，等於以前的 checkVisibility()；沒有 checkVisibility 照舊算看得到
   const genShown = (v) => {
     if (typeof v.checkVisibility !== 'function') return true;
     try { return v.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }); } catch (_) { return v.checkVisibility(); }
   };
-  // 一般影片的字幕庫要對到「這個元素這一次載入的內容」：元素編號＋載入次數（arm() 後在 document 捕獲階段數，字幕關著時網站原地換內容也算得到）。
-  // 載入次數：emptied／loadedmetadata 各加一；長度從記下的值變了至少 LIVE_GEN_DUR_JUMP_S、或從有限值變成無限大／NaN 也加一
-  // （同一個 MediaSource 裡換內容不發前兩個事件，只看得到長度改變；長度完全一樣又沒有事件的換內容分不出來）
   const genTags = new WeakMap();
   const genLoads = new WeakMap();
-  const genDurs = new WeakMap();   // 元素 → 記下的長度（比對 durationchange 用）
+  const genDurs = new WeakMap();
   let genTagN = 0;
   const genDurJump = (from, to) => Number.isFinite(from) && (!Number.isFinite(to) || Math.abs(to - from) >= LIVE_GEN_DUR_JUMP_S);
   const genLoaded = (e) => {
@@ -10665,7 +10393,7 @@ function startLive(diag, loaderHost) {
     const d = v.duration;
     if (e.type === 'durationchange') {
       const from = genDurs.get(v);
-      if (Number.isFinite(from) && !genDurJump(from, d)) return;   // 小修正不算；還沒記過（載入中 NaN → 長度）只記下
+      if (Number.isFinite(from) && !genDurJump(from, d)) return;
       if (!Number.isFinite(from)) { genDurs.set(v, d); return; }
     }
     genDurs.set(v, d);
@@ -10690,29 +10418,23 @@ function startLive(diag, loaderHost) {
     }
     return best;
   }
-  // 診斷用：影片來源的協定（blob／https／http／data／none），不記來源本身
   const genProto = (v) => { const m = /^([a-z][a-z0-9+.-]*):/i.exec(v ? String(v.currentSrc || v.src || '') : ''); return m ? m[1].toLowerCase() : 'none'; };
-  // 通用介面的 captureStream 丟錯 → 提示哪一句：版權保護（NotSupportedError）、影片來自別的網域（SecurityError）、其他照舊
   const genNoAudioKey = (e) => {
     const n = e && e.name;
     return n === 'NotSupportedError' ? 'liveDrm' : n === 'SecurityError' ? 'liveCrossOrigin' : 'liveNoAudio';
   };
   const site = yt ? {
     sel: YT_PLAYER_SEL,
-    // bound＝已綁定的會話在比對
     id(bound) {
       const pg = doc.querySelector(YT_PAGE_SEL);
       return youtubeIdOf(youtubeRouteOf(location.href), ytVid(), pg && pg.getAttribute('video-id'), site.ad(), bound);
     },
     ad: () => { const p = ytPlayer(); return !!p && p.classList.contains(YT_AD_CLASS); },
-    // 暫停擷取：廣告中，或網址有 ID 的會話、播放器（拿得到時）回報別支＝廣告前後的轉場（Codex#1）
     hold(id) {
       const r = youtubeRouteOf(location.href);
       const v = ytVid();
       return site.ad() || (!!r && !!r.id && !!v && v !== id);
     },
-    // 直播（修訂 4）＝直播標記看得到（不看 disabled：直播邊緣與往回看都算）；媒體就緒（readyState ≥ 2）另外等；不看 duration（DVR 是有限值）
-    // 一般影片（vod）＝有主 video、已就緒、直播標記看不到、不在廣告中、duration 是有限正數（含直播結束後的回放）
     probe() {
       const p = ytPlayer();
       const video = p ? p.querySelector(YT_VIDEO_SEL) : null;
@@ -10721,11 +10443,10 @@ function startLive(diag, loaderHost) {
       f.vod = !!video && f.ready && !f.badge && !f.ad && Number.isFinite(f.duration) && f.duration > 0;
       return { video, f, live: !!video && f.badge && !f.ended, vod: f.vod };
     },
-    // 直播結束：影片 ended，或直播標記消失持續 3 秒（廣告中不算）
     still(p, x) {
       if (p.f.badge || p.f.ad) { clearTimeout(x.gone); x.gone = null; }
       else if (!x.gone) {
-        x.gone = setTimeout(g(() => {   // 到期時重新看（Codex#3）：廣告或轉場 → 走暫停恢復；標記回來了就不關
+        x.gone = setTimeout(g(() => {
           x.gone = null;
           if (run !== x) return;
           if (site.hold(x.id)) adWait(x);
@@ -10740,11 +10461,9 @@ function startLive(diag, loaderHost) {
   } : tw ? {
     sel: LIVE_PLAYER_SEL,
     id: () => { const r = twitchRouteOf(location.href); return r ? r.id : ''; },
-    // 廣告（包 5，未驗證）：錄影的廣告是不是同一個 <video> 不知道，不猜 DOM 標記（猜錯字幕會永遠不出）；靠一般影片模式的時間連續性與事件處理
     ad: () => false,
     hold: () => false,
     // 頻道頁：直播＝twitchIsLive（媒體 readyState ≥ 1）。錄影／精華片段頁（plans/yakuru-twitch-vod.md 包 2）：一般影片＝有主 video、
-    // 已就緒（readyState ≥ 2）、duration 是有限正數；頻道正在直播時錄影頁上也找得到直播標記（實測）→ 錄影／片段頁一律不算直播、頻道頁一律不算一般影片
     probe() {
       const p = doc.querySelector(LIVE_PLAYER_SEL);
       const video = p ? p.querySelector('video') : null;
@@ -10754,21 +10473,16 @@ function startLive(diag, loaderHost) {
       f.vod = vodPage && !!video && f.ready && Number.isFinite(f.duration) && f.duration > 0;
       return { video, f, live: !vodPage && !!video && twitchIsLive(f), vod: f.vod };
     },
-    still: (p) => twitchIsLive({ ...p.f, badge: true }),   // 進行中只看影片本身（直播標記可能被藏起來）
+    still: (p) => twitchIsLive({ ...p.f, badge: true }),
     can: () => !!twitchRouteOf(location.href),
     vodPage: () => { const r = twitchRouteOf(location.href); return !!r && r.kind !== 'channel'; },
     noKey: () => (site.vodPage() ? 'vodNoPlayer' : 'liveNotLive'),
     tags: true,
   } : {
-    // 通用介面（其他網站）：沒有播放器選擇器、廣告、直播標記、頻道語言；只看 <video> 本身。
-    // id＝整個網址（沒有合格的影片＝''）；只放記憶體比對，診斷只記短雜湊。同一個網址裡換內容不靠 id，看綁定的影片自己的事件：
-    // 一般影片＝emptied／loadedmetadata 一律當成換片（停止、字幕庫不沿用；字幕庫另外對到元素與載入次數，見 genStoreKey）；
-    // 直播＝當成播放器重新接上媒體源（hls.js 之類會換 blob 網址），走重綁、字幕接回來
     sel: '',
     id() { return site.probe().video ? location.href : ''; },
     ad: () => false,
     hold: () => false,
-    // 直播＝duration 無限大；一般影片＝有限正數；還讀不到（NaN）或還沒有畫面＝沒就緒（capture 照「影片還沒就緒」等）
     probe() {
       const video = genPin && genPin.isConnected ? genPin : genPick();
       const d = video ? video.duration : NaN;
@@ -10789,7 +10503,7 @@ function startLive(diag, loaderHost) {
         return fn.apply(this, args);
       } catch (e) {
         diag('live-error', { where: label, message: errMsg(e) });
-        try { off('error'); } catch (_) { /* 忽略 */ }
+        try { off('error'); } catch (_) { }
         dead = true;
         return undefined;
       }
@@ -10816,10 +10530,6 @@ function startLive(diag, loaderHost) {
     try { return sendXhr(o); } catch (_) { return done({ status: 0, failure: 'network' }); }
   }
 
-  // 字幕層：一個 closed shadow root，掛法見 LIVE_HOST_ID 旁的說明。video 是 null＝沒有播放器（YouTube 首頁等），只顯示提示。
-  // note 和其他兩種互換時重建；page 和 player 互換（進出全螢幕）只搬位置（shadow 內容、存的位置都不變）
-  // 通用介面：全螢幕元素包著影片才算 player（掛進全螢幕元素）；全螢幕的是 <video> 本身（網站用瀏覽器內建控制列）時字幕進不去，
-  // 照 page 掛（已知限制）；全螢幕元素不包影片也照 page
   const genFull = (video) => {
     const fs = doc.fullscreenElement;
     if (!fs || fs === video) return null;
@@ -10828,7 +10538,7 @@ function startLive(diag, loaderHost) {
   };
   const modeOf = (video) => (!video ? 'note' : ((gen ? genFull(video) : doc.fullscreenElement) ? 'player' : 'page'));
   const playerOf = (video) => (gen ? genFull(video) || video.parentNode : video.closest(site.sel) || video.parentNode);
-  const viewW = () => finiteOr(doc.documentElement.clientWidth, 0) || finiteOr(win.innerWidth, 0);   // 不含捲軸
+  const viewW = () => finiteOr(doc.documentElement.clientWidth, 0) || finiteOr(win.innerWidth, 0);
   const viewH = () => finiteOr(doc.documentElement.clientHeight, 0) || finiteOr(win.innerHeight, 0);
   function mount(video) {
     clearTimeout(noteTimer);
@@ -10839,20 +10549,19 @@ function startLive(diag, loaderHost) {
       const h = doc.createElement('div');
       h.id = LIVE_HOST_ID;
       setImportant(h, { all: 'initial' });
-      // overflow 不裁切：字幕框可以放到影片外（可停留範圍由拖曳的夾限管，不靠裁切）
       setImportant(h, { position: 'absolute', inset: '0', display: 'block', overflow: 'visible', 'pointer-events': 'none', 'z-index': '2147483640' });
       const root = h.attachShadow({ mode: 'closed' });
       mk('style', '', root).textContent = `${LAYER_CSS}\n.off{display:none !important;}.toast{pointer-events:none;cursor:auto;}\n${LIVE_INTERIM_CSS}`;
       const wrap = mk('div', 'root', root);
-      statusEl = mk('div', 'status', wrap);   // 引擎提示（左上角）
+      statusEl = mk('div', 'status', wrap);
       toastEl = mk('div', 'toast off', mk('div', 'toasts', wrap));
       stackEl = mk('div', 'stack', wrap);
       stackEl.style.setProperty('bottom', LIVE_STACK_BOTTOM);
       hostEl = h;
       frameLogged = false;
-      subDrag.attach(root);   // 字幕框（只有它）收滑鼠；讀這個網站存的位置
+      subDrag.attach(root);
     }
-    if (hostMode && hostMode !== want) { subDrag.abort('mode'); frameLogged = false; }   // 拖曳中搬宿主會失去指標抓取：當成取消
+    if (hostMode && hostMode !== want) { subDrag.abort('mode'); frameLogged = false; }
     hostMode = want;
     if (want !== loggedMode) { loggedMode = want; diag('live-subpos', { action: 'mode', to: want }); }
     if (box && hostEl.parentNode !== box) box.appendChild(hostEl);
@@ -10869,8 +10578,6 @@ function startLive(diag, loaderHost) {
     place(video);
   }
 
-  // page 模式才需要：影片在頁面上捲動、視窗縮放時字幕層（fixed）要跟著重新定位。捲動用 doc 的捕獲階段（Twitch 在內層容器捲動，
-  // scroll 不冒泡但捕獲收得到）；多次合併成下一個畫面一次。每次 render 照舊先 place，站方移動播放器但沒發這些事件時最晚下一次取件修正
   const onTrack = g(() => {
     if (placeQueued) return;
     placeQueued = true;
@@ -10884,7 +10591,6 @@ function startLive(diag, loaderHost) {
     doc[fn]('scroll', onTrack, { capture: true, passive: true });
   }
 
-  // 會裁切 el 的祖先（overflow 非 visible，分軸；全螢幕元素以上不算），由內往外；scroll＝捲動容器（任一軸 overflow auto／scroll）
   function clipsOf(el) {
     const out = [];
     const I = Infinity;
@@ -10900,11 +10606,8 @@ function startLive(diag, loaderHost) {
     }
     return out;
   }
-  // 錨點用的裁切：只到最近的捲動容器為止（不含它與更外層）。捲動容器裁掉影片是「影片被捲走」（Twitch 的主內容在內層捲動容器裡），
-  // 不是影片變小——算進去的話往下捲錨點會變矮，存的比例換算出的字幕位置跟著縮到影片上。可見性（藏不藏）另外用全部裁切
   const anchorClips = (clips) => { const i = clips.findIndex((c) => c.scroll); return i < 0 ? clips : clips.slice(0, i); };
 
-  // 播放器盒子畫面上的範圍（視窗座標；和裁切它的祖先取交集，到最近的捲動容器為止，同錨點）：控制列帶的位置、全螢幕時的可停留範圍；量不到回 null
   function playerRect() {
     const v = hostVideo;
     if (!v || !v.isConnected) return null;
@@ -10912,16 +10615,11 @@ function startLive(diag, loaderHost) {
     return p && p.nodeType === 1 ? liveClipRect(p.getBoundingClientRect(), anchorClips(clipsOf(p))) : null;
   }
 
-  // 字幕層＝影片與裁切祖先的交集（字幕的錨點；預設的 bottom 12% 照它的高度）。page：fixed、視窗座標，影片看得到的部分
-  // （∩全部裁切∩視窗）不到錨點的 LIVE_MIN_VISIBLE_RATIO 就藏起來（捲回來超過就再顯示，存的位置不動）；player：absolute、
-  // 相對播放器盒子，算不出就整個播放器。影片元素被站方拿掉（page 模式的宿主不會跟著被拔掉）→ 藏起來，等新影片接上
   function place(video) {
     const h = hostEl;
     if (!h || hostMode === 'note') return;
     const hide = () => setImportant(h, { visibility: 'hidden' });
     if (!video.isConnected) { hide(); return; }
-    // 錨點只取到最近的捲動容器為止的裁切（影片被捲走一半時錨點不變矮）；藏不藏用全部裁切＋視窗（看得到的不到錨點的 1/4 就藏，
-    // 在捲動容器裡大半捲出去也算）。藏起來只設 visibility：不換算、不重新夾限，存的位置不動
     const vr = video.getBoundingClientRect();
     const all = clipsOf(video);
     const c = liveClipRect(vr, anchorClips(all));
@@ -10930,11 +10628,9 @@ function startLive(diag, loaderHost) {
       const seen = c && liveClipRect(vr, all);
       if (!c || !seen || liveVisibleRatio(seen, c, viewW(), viewH()) < LIVE_MIN_VISIBLE_RATIO) { hide(); return; }
       setImportant(h, { visibility: 'visible', inset: 'auto', top: px(c.top), left: px(c.left), width: px(c.right - c.left), height: px(c.bottom - c.top) });
-      // 宿主是 fixed、掛在最外層，不會被影片所在的捲動容器裁：字幕超出「捲動容器（與更外層裁切）的可見區∩視窗」的部分自己裁掉
-      // （Twitch 往下捲時經過頂部導覽列那段不畫）。字幕可能在錨點框外，所以用 polygon（座標相對宿主左上角，可以是負的、超出框）
       const outer = all.slice(anchorClips(all).length);
       const r = outer.length ? liveClipRect({ left: 0, top: 0, right: viewW(), bottom: viewH() }, outer) : null;
-      clipArea = r;   // 可停留範圍也用它（拖到裁切區外放開會存下看不見、點不到的位置）
+      clipArea = r;
       if (r) {
         const x = (v) => px(v - Math.round(c.left));
         const y = (v) => px(v - Math.round(c.top));
@@ -10942,7 +10638,7 @@ function startLive(diag, loaderHost) {
       } else h.style.removeProperty('clip-path');
     } else {
       clipArea = null;
-      h.style.removeProperty('clip-path');   // player 模式（全螢幕）不裁
+      h.style.removeProperty('clip-path');
       const op = h.offsetParent || h.parentNode;
       if (!op) return;
       const b = op.getBoundingClientRect();
@@ -10952,13 +10648,12 @@ function startLive(diag, loaderHost) {
         : { visibility: 'visible', inset: '0', width: 'auto', height: 'auto' });
     }
     if (!frameLogged && c) {
-      // 真機確認用（YouTube 的黑邊在不在影片元素裡、播放器盒子多大）：只有寬高的整數
       frameLogged = true;
       const p = playerRect();
       diag('live-subpos', { action: 'frame', fw: Math.round(c.right - c.left), fh: Math.round(c.bottom - c.top),
         pw: p ? Math.round(p.right - p.left) : null, ph: p ? Math.round(p.bottom - p.top) : null });
     }
-    subDrag.apply('place');   // 字幕層大小、位置變了：存的位置照比例換算、重新夾限
+    subDrag.apply('place');
   }
 
   function unmount() {
@@ -10975,7 +10670,6 @@ function startLive(diag, loaderHost) {
     hostEl = stackEl = toastEl = statusEl = null;
   }
 
-  // 收起引擎提示並取消它的計時器（停止的每一條路、新會話開始、字幕層拆掉都走這裡）
   function hideEngineHint() {
     engTok += 1;
     clearTimeout(engTimer);
@@ -10983,7 +10677,6 @@ function startLive(diag, loaderHost) {
     if (statusEl) { statusEl.classList.remove('on'); statusEl.textContent = ''; }
   }
 
-  // 顯示「直播字幕：Google 翻譯」這類提示 ENGINE_HINT_MS 後收起；字型與 lang 照 toast() 的寫法
   function showEngineHint(x, engine) {
     if (!statusEl) return;
     hideEngineHint();
@@ -10999,12 +10692,10 @@ function startLive(diag, loaderHost) {
     engTimer = setTimeout(g(() => { if (tok === engTok) hideEngineHint(); }, 'live-engine-hint'), ENGINE_HINT_MS);
   }
 
-  // 進出全螢幕：重新判斷掛法、搬宿主、重綁觀察對象、重新定位（沒有字幕層或只是提示時不理）；監聽在 arm() 掛
   const onFullscreen = g(() => { if (hostEl && hostMode !== 'note' && hostVideo) mount(hostVideo); }, 'live-fullscreen');
 
   function toast(key) {
     if (!toastEl) return;
-    // 宿主是 all:initial：不設字型會用瀏覽器預設（襯線字）。和字幕行同一套：介面語言的 lang 與字型
     const lang = pickUiLang(view.uiLang || stored('uiLang', ''), navigatorLang());
     const tag = langTagFor(lang);
     toastEl.setAttribute('lang', tag);
@@ -11014,11 +10705,9 @@ function startLive(diag, loaderHost) {
   }
 
   function render(x) {
-    // 掛法或影片變了（進出全螢幕沒收到事件、影片被換掉）就重新掛；否則只重新定位
     if (!hostEl || !hostEl.isConnected || hostVideo !== x.video || hostMode !== modeOf(x.video)) mount(x.video);
     else place(x.video);
     const w = finiteOr(hostEl.getBoundingClientRect().width, 0);
-    // 外觀照影片字幕分頁（subtitles.translation／source）：字級、字色、底色透明度
     const tr = isObj(view.translation) ? view.translation : DEFAULT_TRANSLATION_STYLE;
     const so = isObj(view.source) ? view.source : DEFAULT_SOURCE_STYLE;
     const line = (cue, text, tag, pct, st) => {
@@ -11029,20 +10718,14 @@ function startLive(diag, loaderHost) {
       for (const [k, v] of [['font-size', `${Math.max(14, subtitleFontPx(w, pct))}px`], ['font-family', fontFamilyFor(tag)], ['color', st.color], ['background', bgColorOf(st.bgOpacity)]]) s.style.setProperty(k, v);
     };
     stackEl.textContent = '';
-    // 一般影片照影片時間顯示（ALIGN）：字幕庫裡 start ≤ 現在 < end＋2 秒的句子；其他（直播、一般影片第一次聽的跟播）照到達顯示
-    // 一般影片在廣告中（同一個 <video> 播廣告、時間從 0 起算）：只顯示「廣告中」提示，跟播與照時間都不畫
     const adOn = vodKeeps(x) && site.hold(x.id);
-    if (adOn) subDrag.abort('ad');   // 字幕被廣告藏掉：拖曳到這裡就算取消、不存（字幕行只是過期或照時間沒有句子則照常拖）
+    if (adOn) subDrag.abort('ad');
     const lines = adOn ? [] : x.view === 'align' ? vodAlignLines(x) : x.lines;
     for (const l of lines) {
       const cue = mk('div', 'cue', stackEl);
-      // 原文小字照「閱讀方式」：僅顯示譯文不畫；譯文還沒回來的句子本來就不在 lines 裡（liveLinesAfter 只收有譯文的）
       if (view.displayMode !== 'translation' && l.src) line(cue, l.src, langTagFor(l.lang), so.fontPercent, so);
       line(cue, l.dst, langTagFor(view.targetLang), tr.fontPercent, tr);
     }
-    // 暫定字幕：定稿下方另一列（不算進顯示行數、不擠掉定稿；沒有暫定時不佔高度）。固定一列：有暫定譯文用譯文、沒有用原文
-    // （Claude 引擎、翻譯中、已是目標語言；「僅顯示譯文」也照樣顯示原文），太長只留結尾
-    // 一般影片：只在跟播而且正在擷取時畫，而且要是目前這一段的語段（修訂 1 的 R3）
     const it = !adOn && vodInterimOk(x) ? x.ist && x.ist.it : null;
     if (it) {
       const cue = mk('div', 'cue interim', stackEl);
@@ -11051,37 +10734,30 @@ function startLive(diag, loaderHost) {
       line(cue, liveTailFit(it.dst || it.src, (w * 0.92) / px - 1), langTagFor(it.dst ? view.targetLang : it.lang), ipct, it.dst ? tr : so);
     }
     stackEl.className = lines.length || it ? 'stack on' : 'stack';
-    subDrag.apply('render');   // 內容換了框的大小就變：重新量、重新夾限（拖曳中用拖曳的位置）
-    // 引擎提示（H2）：照時間顯示畫出字幕庫的句子（關掉再開、拖回已翻過的範圍）也算「有譯文的字幕上畫面」，標那一句當時用的引擎
+    subDrag.apply('render');
     if (engArmed && run === x && !x.fb && !adOn && vodKeeps(x) && x.view === 'align') {
       const shown = lines.find((l) => l.eng);
       if (shown) showEngineHint(x, shown.eng);
     }
   }
 
-  // 開始：讀設定（每次）→ 確認在直播 → 抓音訊 → /start。sc＝快捷鍵觸發時按的鍵（伺服器設定已改就不啟動）
   function start(trigger, sc, bound) {
     const id = site.id(bound);
     diag('live-toggle', { to: 'on', trigger });
-    // 不是可用的直播頁：快捷鍵觸發要符合快取的設定才提示（設成關閉、按了不符的組合不提示）；選單、面板一定提示
     if (!id) return off('note', trigger === 'key' && sc !== liveCacheView(stored(SETTINGS_CACHE_KEY, '')).shortcut ? '' : site.noKey());
     if (!pairedOrigin() || readCredential() === '') return off('note', 'notPaired');
     on = true;
-    hideEngineHint();                // 新的一次：舊的提示與計時器先清掉
-    if (!bound) engArmed = true;     // 使用者親手開的才提示；自動重開（廣告結束、恢復播放、重綁）沿用原本的狀態
+    hideEngineHint();
+    if (!bound) engArmed = true;
     const x = { id, sid: '', seq: 0, cursor: 0, queue: [], lines: [], next: 'poll', busy: null, timer: null, state: '', cfails: 0, pfails: 0, restarts: 0, drops: 0, ls: [], langs: [], waits: 0, gone: null,
-      wantInterim: false, ist: null, uttSeen: noProto(),   // 暫定字幕：設定要不要、暫定的狀態（liveInterimNext）、語段 → 首字上畫面的時間
-      tok: null, lp: false,   // 進行中的請求的代號（被取消的請求晚到的回應不理）、它是不是一般影片的長輪詢
-      // 一般影片（capture 決定 mode；vodOk＝伺服器回了 mode:'vod'，null＝還沒回）：capturing＝正在擷取一段、seg＝目前（最後）擷取的段號、
-      // rollSeg＝跟播畫面收哪一段的句子、view＝roll（跟播）｜align（照影片時間）、jumped＝拖曳過還沒決定畫面、lastT＝上一個回呼結尾的影片時間、
-      // segT1／segRate＝這一段擷取到哪裡、用的倍速、pend＝伺服器收下但還沒定案的塊、log＝seq → 塊的影片時間、cutSeg＝要叫伺服器切斷的段號、
-      // needStart＝會話不見了、等條件成立才重開、notice＝一次性提示、behindSeg＝已提示過辨識跟不上的段、inAd＝在廣告中
+      wantInterim: false, ist: null, uttSeen: noProto(),
+      tok: null, lp: false,
       mode: 'live', vodOk: null, capturing: false, seg: 0, rollSeg: -1, view: 'roll', jumped: false, lastT: null, segT1: 0, segRate: 1,
-      pend: [], log: noProto(), cutSeg: null, needStart: false, notice: null, behindSeg: -1, inAd: false, resetSeq: 0 };   // resetSeq：伺服器說辨識程式重啟過，之後才有效的最小 seq
+      pend: [], log: noProto(), cutSeg: null, needStart: false, notice: null, behindSeg: -1, inAd: false, resetSeq: 0 };
     run = x;
     return req('/api/settings', null, (r) => {
       if (run !== x) return undefined;
-      if (site.id(true) !== id) return off('nav');   // 讀設定期間換台／換片：不擷取新的
+      if (site.id(true) !== id) return off('nav');
       const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
       if (!out.ok) return off('settings', out.issue);
       view = liveSettingsView(r.json.settings);
@@ -11099,17 +10775,14 @@ function startLive(diag, loaderHost) {
     const d = p.f.duration;
     if (!x.waits) {
       const pr = { badge: p.f.badge, ready: p.f.ready, dur: d !== d ? 'nan' : (d === Infinity ? 'inf' : (d > 1e6 ? 'big' : 'finite')), videos: doc.querySelectorAll('video').length, ad: p.f.ad, gvd: p.f.gvd };
-      // 通用介面另記身分的短雜湊與影片來源的協定（不記網址與來源本身）
       if (gen) Object.assign(pr, { idh: shortHash(x.id), proto: genProto(p.video) });
       diag('live-probe', pr);
     }
     if (site.hold(x.id)) return adWait(x);
-    // 上一次會話關掉時精華片段的來源剛換成 blob、還在載入：接手那一次切換（等它載入或失敗），不另外下載或切換
     const pend = p.video && corsPend.get(p.video);
     if (pend && pend(x)) return undefined;
     if ((yt || gen || p.f.vodPage) && p.video && !p.f.ready && !p.f.ended) return later(x);
     if (!p.live) {
-      // 不是直播：符合一般影片條件（YouTube 一般影片、Twitch 錄影／精華片段）→ 一般影片模式（整個 run 不變）；其他照舊提示
       if (!p.vod) return off('not-live', site.noKey());
       x.mode = 'vod';
     }
@@ -11117,10 +10790,8 @@ function startLive(diag, loaderHost) {
     const v = x.video = p.video;
     if (gen) {
       genPin = v;
-      // 有版權保護（EME）：擷取到的是靜音或直接丟錯，先說原因
       if (v.mediaKeys) return off('no-audio', 'liveDrm');
     }
-    // 精華片段的跨來源 MP4：第一次 SecurityError → 下載整個片段、來源換成 blob: 再試（包 4）；重試仍丟錯 → 先把播放器還原再提示
     let stream = null;
     try { stream = v.captureStream ? v.captureStream() : v.mozCaptureStream(); } catch (e) {
       if (corsCan(p, v, e)) return corsSwitch(x, v);
@@ -11130,14 +10801,14 @@ function startLive(diag, loaderHost) {
     try {
       const audio = stream.getAudioTracks();
       x.tracks = stream.getTracks ? stream.getTracks() : audio;
-      if ((yt || gen || x.mode === 'vod') && !audio.length && x.waits < 20) { for (const tr of x.tracks) tr.stop(); x.tracks = null; return later(x); }   // 還沒有音軌：再等
-      for (const tr of x.tracks) if (tr.kind === 'video') tr.stop();   // 只要聲音
+      if ((yt || gen || x.mode === 'vod') && !audio.length && x.waits < 20) { for (const tr of x.tracks) tr.stop(); x.tracks = null; return later(x); }
+      for (const tr of x.tracks) if (tr.kind === 'video') tr.stop();
       audio[0].addEventListener('ended', g(() => { if (run === x) rebind(x); }, 'live-track'));
       const ctx = x.ctx = new AC();
       x.src = ctx.createMediaStreamSource(stream);
       x.proc = ctx.createScriptProcessor(4096, 1, 1);
       x.mute = ctx.createGain();
-      x.mute.gain.value = 0;   // 只取樣、不重複播放
+      x.mute.gain.value = 0;
       x.src.connect(x.proc).connect(x.mute).connect(ctx.destination);
       if (ctx.state === 'suspended') wake(x, ctx);
       x.chunker = createLiveChunker(ctx.sampleRate);
@@ -11145,26 +10816,21 @@ function startLive(diag, loaderHost) {
       corsUndo(x, 'restore');
       return off('no-audio', 'liveNoAudio');
     }
-    x.corsBack = null;   // 擷取成功：保留 blob 來源（關掉再開也不換回）
+    x.corsBack = null;
     x.proc.onaudioprocess = g((e) => onAudio(x, e), 'live-audio');
     if (x.mode === 'vod') {
-      // 一般影片：播放操作只收尾／換段、不關會話（見 vodEvent）；回到前景時重畫一次
       for (const type of VOD_EVENTS) { const fn = g(() => vodEvent(x, type), 'vod-event'); v.addEventListener(type, fn); x.ls.push([v, type, fn]); }
       const vis = g(() => { if (run === x && !doc.hidden) render(x); }, 'vod-visible');
       doc.addEventListener('visibilitychange', vis);
       x.ls.push([doc, 'visibilitychange', vis]);
     } else {
       const onPause = g(() => { if (run === x) pause(x); }, 'live-pause');
-      // 通用介面的 emptied 不是暫停：播放器重新接上媒體源（下面的 media 走重綁）
       for (const type of gen ? ['pause', 'ended'] : ['pause', 'emptied', 'ended']) { v.addEventListener(type, onPause); x.ls.push([v, type, onPause]); }
     }
     if (!gen && (yt || x.mode === 'vod')) { const fn = g(() => checkId(x), 'live-meta'); v.addEventListener('loadedmetadata', fn); x.ls.push([v, 'loadedmetadata', fn]); }
-    // 通用介面：這裡已經就緒，之後的 emptied／loadedmetadata＝這個元素換了內容（網址、來源可能都沒變）。
-    // 一般影片 → 換片（emptied 先由 vodEvent 收尾）；直播 → 重綁（有次數上限）
     if (gen) {
       const media = g(() => { if (run !== x) return; if (x.mode === 'vod') off('nav'); else rebind(x); }, 'live-media');
       for (const type of ['emptied', 'loadedmetadata']) { v.addEventListener(type, media); x.ls.push([v, type, media]); }
-      // 一般影片：同一個 MediaSource 裡換內容不發上面兩個事件，只看得到長度改變——和這次記下的長度差至少一塊、或變成無限大／NaN＝換片
       if (x.mode === 'vod') {
         const dur0 = v.duration;
         const dch = g(() => { if (run === x && genDurJump(dur0, v.duration)) off('nav'); }, 'live-media');
@@ -11178,26 +10844,17 @@ function startLive(diag, loaderHost) {
   }
 
   // ---- Twitch 精華片段的跨來源音訊（plans/yakuru-twitch-vod.md 包 4；Codex 審計畫兩條）----
-  // 片段是 CDN 上的 MP4（跨來源）：直接 captureStream 丟 SecurityError。使用者按下開啟時才做一次「下載成同源的 blob」：
-  // fetch(來源, cors、不帶 cookie、不加標頭；最多 20 秒、200 MB；下載中播放器完全不碰) → createObjectURL → 記下時間、暫停與否、倍速
-  // → src 換成 blob: → loadedmetadata 後還原、原本在播就 play() → 再擷取一次（blob: 是同源，擷取得到聲音）。
-  // 不用 crossOrigin='anonymous' 重設同一個 src（實測 2026-12-12，使用者的 Edge）：片段 CDN 對媒體元素的匿名請求一律失敗
-  // （video error code 4；換片段、首次載入、加快取破壞參數都一樣），而 Twitch 播放器在 error 時會自己把 src 清空、顯示「無法觀看（#4000）」，
-  // 我們的還原救不回來；同一個網址用 fetch（cors、不加 Range——加了會觸發預檢而失敗）回 200，12 MB 的片段不到 1 秒下載完。
-  // 每個元素的同一個來源只試一次（下載中被關掉、下載遇到網路錯或逾時不算，使用者再開會重新下載）；直播頁與 MSE（blob:）不走這條。第一次開字幕時影片會短暫停頓一次（換來源）
-  const corsTried = new WeakMap();   // video → 試過的來源
-  const CORS_FETCH_MS = 20000;   // 下載逾時
-  const CORS_MAX_BYTES = 200 * 1024 * 1024;   // 下載上限（看 content-length；沒有就邊讀邊算）
-  const CORS_LOAD_MS = 10000;   // 換成 blob 後等載入
+  const corsTried = new WeakMap();
+  const CORS_FETCH_MS = 20000;
+  const CORS_MAX_BYTES = 200 * 1024 * 1024;
+  const CORS_LOAD_MS = 10000;
   const srcOf = (v) => String(v.currentSrc || v.src || '');
   function corsCan(p, v, e) {
     const s = srcOf(v);
-    // 只試 https: 的來源（blob:／MSE、已換成的 blob、data: 都不是）
     return !yt && p.f.vodPage === true && !!e && e.name === 'SecurityError' && /^https:/i.test(s) && corsTried.get(v) !== s;
   }
-  const playOn = (v) => { try { const r = v.play(); if (r && typeof r.catch === 'function') r.catch(() => {}); } catch (_) { /* 忽略 */ } };
+  const playOn = (v) => { try { const r = v.play(); if (r && typeof r.catch === 'function') r.catch(() => {}); } catch (_) { } };
 
-  // 下載整個片段（不碰播放器）：成功 → ok(blob)；失敗 → bad(why)（network／status／timeout／size／none）。回傳中止函式（中止後兩個都不呼叫）
   function corsFetch(url, ok, bad) {
     let live = true;
     let timer = null;
@@ -11206,7 +10863,7 @@ function startLive(diag, loaderHost) {
     const stop = () => {
       if (!live) return;
       end();
-      try { ac.abort(); } catch (_) { /* 忽略 */ }
+      try { ac.abort(); } catch (_) { }
     };
     const fail = (why) => {
       if (!live) return;
@@ -11250,10 +10907,6 @@ function startLive(diag, loaderHost) {
     return stop;
   }
 
-  // blob 來源的回收：video → 收回函式（同一元素最多一個）。播放器之後換成別的來源（Twitch 換片段沿用同一個元素、自己改畫質）→
-  // emptied／loadstart 時 src 與 currentSrc 都不是這個 blob 了才收回（剛換上時 currentSrc 可能還沒跟上）；成功擷取後關字幕也不換回、不收回。
-  // 網站把整個 <video> 移除或換掉而沒換來源時不會有那兩個事件：用 Map 記住目前的持有者（每個元素最多一個、不在頁面上的會被收掉，所以只有少數幾個），
-  // 在下一次開始切換、會話關掉（含播放器重綁）時 corsSweep 收掉已不在頁面上的（不用計時器輪詢）
   const corsBlobs = new Map();
   function corsSweep() {
     for (const [v, drop] of [...corsBlobs]) if (!v.isConnected) drop();
@@ -11269,7 +10922,7 @@ function startLive(diag, loaderHost) {
       for (const [type, fn] of ls) v.removeEventListener(type, fn);
       ls.length = 0;
       if (corsBlobs.get(v) === drop) corsBlobs.delete(v);
-      try { URL.revokeObjectURL(u); } catch (_) { /* 已收回 */ }
+      try { URL.revokeObjectURL(u); } catch (_) { }
     };
     const chk = g(() => { if (String(v.currentSrc || '') !== u && String(v.src || '') !== u) drop(); }, 'live-cors');
     for (const type of ['emptied', 'loadstart']) { v.addEventListener(type, chk); ls.push([type, chk]); }
@@ -11277,27 +10930,24 @@ function startLive(diag, loaderHost) {
     return drop;
   }
 
-  // 進行中的切換：video → join(x)（新會話接手；身分不符時自己收掉、回 false）。播放器的還原跟著切換走、不跟著會話走（Codex 審 diff 1）
   const corsPend = new WeakMap();
   function corsSwitch(x, v) {
     const from = srcOf(v);
     const id = x.id;
-    corsSweep();   // 網站換掉的舊 <video> 還持有 blob：收回
+    corsSweep();
     corsTried.set(v, from);
     const ls = [];
-    let phase = 'fetch';   // fetch＝下載中（播放器沒碰）→ load＝src 已換成 blob、等載入 → end
-    let want = from;   // 播放器現在應該是的來源（換成 blob 後就是 blob 網址）
+    let phase = 'fetch';
+    let want = from;
     let timer = null;
-    let cancel = null;   // 中止下載
-    let drop = null;   // 收回 blob
-    let st = null;   // 換來源前一刻的播放狀態
-    // 等著這次切換的會話；null＝會話已關（off 呼叫 x.cors＝release）：只做完播放器的還原，不重試、不開會話、不呼叫 off
+    let cancel = null;
+    let drop = null;
+    let st = null;
     let owner = x;
     const detach = () => {
       if (owner && owner.cors === release) owner.cors = null;
       owner = null;
     };
-    // 只清掉自己的監聽與計時器
     const done = () => {
       phase = 'end';
       clearTimeout(timer);
@@ -11306,7 +10956,6 @@ function startLive(diag, loaderHost) {
       ls.length = 0;
       if (corsPend.get(v) === join) corsPend.delete(v);
     };
-    // 會話關掉：下載中 → 中止下載、播放器什麼都不碰（這次不算試過，再開會重新下載）；換了來源之後 → 只放開會話，播放器的還原照樣做完
     function release() {
       if (phase === 'fetch') {
         done();
@@ -11316,9 +10965,7 @@ function startLive(diag, loaderHost) {
       }
       detach();
     }
-    // 播放器的身分：網址還是這個片段、來源還是該有的那個。不符 → 不碰播放器（那時已是別的片段）、不還原、不重試
     const same = () => site.id(true) === id && srcOf(v) === want;
-    // 結束這次切換：清監聽與計時器、放開會話；回傳還在等的會話（會話換了就是 null：不能把新的會話關掉）
     const finish = () => {
       done();
       const w = owner && run === owner ? owner : null;
@@ -11329,10 +10976,9 @@ function startLive(diag, loaderHost) {
       diag('live-cors', { step: 'stale' });
       if (w) off('nav');
     };
-    // 還原播放器：src 設回原本的網址、時間（metadata 還沒載入時設 currentTime＝開始位置）、倍速、原本在播就播；收回 blob
     const back = () => {
       if (!same()) return false;
-      const safe = (f) => { try { f(); } catch (_) { /* 忽略 */ } };
+      const safe = (f) => { try { f(); } catch (_) { } };
       safe(() => { v.src = from; });
       safe(() => { v.currentTime = st.t; });
       safe(() => { v.playbackRate = st.rate; });
@@ -11340,8 +10986,6 @@ function startLive(diag, loaderHost) {
       if (drop) drop();
       return true;
     };
-    // 下載失敗：播放器沒碰過，不用還原。網路錯、逾時是暫時的 → 不算試過，使用者下一次手動開啟會重新下載（不自己重試）；
-    // 非 2xx、超過上限、建不出 blob 照舊只試一次
     const lost = g((why) => {
       if (phase !== 'fetch') return undefined;
       cancel = null;
@@ -11363,15 +11007,14 @@ function startLive(diag, loaderHost) {
       if (phase !== 'load') return undefined;
       const w = finish();
       if (!same()) return stale(w);
-      try { v.currentTime = st.t; } catch (_) { /* 忽略 */ }
-      try { v.playbackRate = st.rate; } catch (_) { /* 忽略 */ }
+      try { v.currentTime = st.t; } catch (_) { }
+      try { v.playbackRate = st.rate; } catch (_) { }
       if (!st.paused) playOn(v);
       diag('live-cors', { step: 'reloaded' });
-      if (!w) return undefined;   // 會話已關：載入成功就保留 blob，只還原時間與播放
-      w.corsBack = back;   // 重試仍失敗時還原
+      if (!w) return undefined;
+      w.corsBack = back;
       return capture(w);
     }, 'live-cors');
-    // 下載完：身分不符（換了片段）→ 不碰播放器、不建 blob；否則記下播放狀態、src 換成 blob、等載入
     const got = g((blob) => {
       if (phase !== 'fetch') return undefined;
       cancel = null;
@@ -11389,7 +11032,6 @@ function startLive(diag, loaderHost) {
       v.src = u;
       return undefined;
     }, 'live-cors');
-    // 關掉後又開了新會話（同一個播放器、切換還在等）：新會話接手這一次切換，不另外下載、不另外切換、不重複 seek
     function join(y) {
       if (!same()) {
         const f = phase === 'fetch' && cancel;
@@ -11410,34 +11052,27 @@ function startLive(diag, loaderHost) {
     cancel = corsFetch(from, got, lost);
     return undefined;
   }
-  // 切換後重試失敗（擷取仍丟錯、等不到就緒）：播放器還原（身分不符就不碰），診斷記一次
   function corsUndo(x, why) {
     const b = x.corsBack;
     x.corsBack = null;
     if (b && b()) diag('live-cors', { step: why });
   }
 
-  // 媒體還沒就緒（YouTube、Twitch 錄影／精華片段，修訂 4）：每 0.5 秒再看一次，最多 10 秒
   function later(x) {
     if (++x.waits > 20) { corsUndo(x, 'restore'); return off('not-ready', 'liveNoAudio'); }
     x.timer = setTimeout(g(() => { x.timer = null; if (run !== x) return; if (site.id(true) !== x.id) off('nav'); else capture(x); }, 'live-wait'), 500);
     return undefined;
   }
 
-  // AudioContext 開起來是 suspended（瀏覽器還沒允許這一頁出聲；三種網站都一樣）：叫 resume()，LIVE_WAKE_MS 後還是 suspended
-  // 就說原因、關掉這次（以前會一直沒有字幕、也沒有提示）。不准出聲時 resume() 的 Promise 可能一直不回，所以用計時器看結果
   function wake(x, ctx) {
-    try { const r = ctx.resume(); if (r && typeof r.catch === 'function') r.catch(() => {}); } catch (_) { /* 照樣等計時器 */ }
+    try { const r = ctx.resume(); if (r && typeof r.catch === 'function') r.catch(() => {}); } catch (_) { }
     x.wake = setTimeout(g(() => { x.wake = null; if (run === x && ctx.state === 'suspended') off('no-audio', 'liveNeedClick'); }, 'live-wake'), LIVE_WAKE_MS);
   }
 
-  // 換頁、換片（YouTube 的換頁事件、loadedmetadata）：身分變了就停止
   function checkId(x) {
     if (x && run === x && site.id(true) !== x.id) off('nav');
   }
 
-  // 廣告與轉場（YouTube，修訂 3、Codex#1）：整個停掉（丟掉排隊與累積到一半的音訊、送 /stop、晚到的回應不理），開關留著；
-  // 每 0.5 秒重新找播放器看一次：廣告結束、播放器回到同一支、沒暫停、開關還開著才開新會話（音軌就緒由 capture 等）
   function adWait(x) {
     const id = x.id;
     const ad = site.ad();
@@ -11456,12 +11091,11 @@ function startLive(diag, loaderHost) {
     return undefined;
   }
 
-  // /start 回來時已經關掉（或換成新的一次）→ 那個會話照樣 /stop
   function begin(x) {
     const body = noProto();
     body.targetLang = view.targetLang;
-    if (x.wantInterim) body.interim = true;   // 宣告支援暫定字幕（伺服器的開關也開著才會啟用）
-    if (x.mode === 'vod') body.mode = 'vod';   // 一般影片（舊伺服器忽略這個鍵、回應沒有 mode → 照直播的做法，修訂 1 的 R5）
+    if (x.wantInterim) body.interim = true;
+    if (x.mode === 'vod') body.mode = 'vod';
     req(LIVE_START_PATH, body, (r) => {
       const j = isObj(r.json) ? r.json : {};
       const sid = /^[0-9a-f]{32}$/.test(j.sessionId) ? j.sessionId : '';
@@ -11470,11 +11104,10 @@ function startLive(diag, loaderHost) {
       if (iss) return issue(x, iss);
       if (!sid) return off('start', 'liveFailed');
       Object.assign(x, { sid, seq: 0, cursor: 0, next: 'poll', cfails: 0, pfails: 0, queue: [], ist: null, uttSeen: noProto() });
-      // Claude Code 無法使用、這次會話暫時改用本機模型：就緒後提示一陣子（fbUntil；見 setState）
       x.fb = fallbackNoteKey(fallbackEngineOf(j));
       x.fbUntil = 0;
       if (x.fb) diag('live-fallback', { engine: fallbackEngineOf(j) });
-      if (x.fb) engArmed = false;   // 暫時改用別的引擎：只留既有的備援提示
+      if (x.fb) engArmed = false;
       if (x.mode === 'vod') vodBegin(x, j);
       setState(x, j.state, j.errorCode, j.noInstance === true);
       return pump();
@@ -11482,31 +11115,27 @@ function startLive(diag, loaderHost) {
   }
 
   // ---- 一般影片（YouTube、Twitch 錄影／精華片段；plans/imt-lite-vod-speech.md、plans/yakuru-twitch-vod.md）----
-  // 新會話：伺服器支不支援（回應的 mode）；這個會話的塊紀錄、等結果的塊、切斷指令從頭來（seq 從 0 起算）；字幕庫換片或換目標語言才換新的
   function vodBegin(x, j) {
     x.vodOk = j.mode === 'vod';
     Object.assign(x, { pend: [], log: noProto(), cutSeg: null, needStart: false, resetSeq: 0 });
-    const sk = gen ? genStoreKey(x) : x.id;   // 通用介面：同一個網址也要是同一個元素、同一次載入
+    const sk = gen ? genStoreKey(x) : x.id;
     if (x.vodOk && !(vodStore && vodStore.id === sk && vodStore.lang === view.targetLang)) vodStore = { id: sk, lang: view.targetLang, cues: [], done: [], n: 0 };
     diag('live-mode', { mode: 'vod', server: x.vodOk ? 'vod' : 'legacy' });
   }
 
-  const vodKeeps = (x) => x.mode === 'vod' && x.vodOk === true;   // 一般影片＋新伺服器：播放操作不關會話
-  const vodIdle = (x) => vodKeeps(x) && !x.capturing && !x.queue.length;   // 沒在擷取、也沒有要送的塊 → 長輪詢
+  const vodKeeps = (x) => x.mode === 'vod' && x.vodOk === true;
+  const vodIdle = (x) => vodKeeps(x) && !x.capturing && !x.queue.length;
 
-  // 「已送過」：已定案（字幕庫）＋這個會話等結果的塊（擷取中不算自己這一段的）
   function vodSentRanges(x) {
     let r = vodStore ? vodStore.done : [];
     for (const c of x.pend) if (!(x.capturing && c.seg === x.seg)) r = vodRangesAdd(r, c.t0, c.t1);
     return r;
   }
-  // t 落在已送過的範圍、而且離那段的結尾還有「一個回呼＋VOD_EDGE_S」以上 → 不必送（照時間顯示）
   function vodAhead(x, t, dur) {
     const r = vodRangeAt(vodSentRanges(x), t);
     return !!r && r[1] - t > dur + VOD_EDGE_S;
   }
 
-  // 一般影片的「能不能送音」（canSend 的反面）：回不能送的原因（列舉值），'' ＝可以送
   function vodBlock(x, t0, t1, dur) {
     const v = x.video;
     if (site.hold(x.id)) return 'ad';
@@ -11520,9 +11149,7 @@ function startLive(diag, loaderHost) {
     return '';
   }
 
-  // 一般影片的音訊回呼：連續性檢查（擷取中這次的開頭和上次的結尾差超過一個回呼＝跳轉）→ 能送就送（開新段）、不能就收尾並決定畫面
   function onAudioVod(x, e) {
-    // Twitch 換片（實測：網址先變、<video> 沿用）沒有換頁事件：第一個音訊回呼就收掉，不把新片的聲音當舊片送
     if (!yt && site.id(true) !== x.id) { off('nav'); return; }
     const v = x.video;
     const data = e.inputBuffer.getChannelData(0);
@@ -11532,7 +11159,7 @@ function startLive(diag, loaderHost) {
     const t0 = t1 - dur;
     if (x.capturing && x.lastT !== null && Math.abs(t0 - x.lastT) > dur + VOD_SELF_MARGIN_S) { x.jumped = true; halt(x, 'jump'); }
     x.lastT = t1;
-    if (x.vodOk !== true) return;   // /start 還沒回：不送（同直播：會話就緒前的音訊丟掉）
+    if (x.vodOk !== true) return;
     if (x.capturing && rate !== x.segRate) halt(x, 'rate');
     const why = vodBlock(x, t0, t1, dur);
     vodAdToast(x, why === 'ad');
@@ -11549,13 +11176,12 @@ function startLive(diag, loaderHost) {
     if (out.length) pump();
   }
 
-  // 開新段：重置分塊器（丟掉前一段殘留）、段號加一；畫面切回跟播（照時間顯示中或拖曳過 → 清掉舊的行）；在等的長輪詢取消（音訊不用等它）
   function vodSegStart(x, t0, rate) {
     segNo += 1;
     Object.assign(x, { seg: segNo, capturing: true, segT1: t0, segRate: rate });
     x.chunker.reset();
     if (x.view !== 'roll' || x.jumped) x.lines = [];
-    else { const now = performance.now(); x.lines = x.lines.map((l) => ({ ...l, at: now })); }   // 原地恢復：凍住的行從現在起算 15 秒
+    else { const now = performance.now(); x.lines = x.lines.map((l) => ({ ...l, at: now })); }
     x.jumped = false;
     x.rollSeg = x.seg;
     vodSetView(x, 'roll', 'capture');
@@ -11563,7 +11189,7 @@ function startLive(diag, loaderHost) {
     if (x.lp && x.busy) {
       const h = x.busy;
       Object.assign(x, { busy: null, tok: null, lp: false, next: 'chunk' });
-      try { h.abort(); } catch (_) { /* 忽略 */ }
+      try { h.abort(); } catch (_) { }
     }
   }
 
@@ -11572,7 +11198,6 @@ function startLive(diag, loaderHost) {
     if (x.queue.push(c) > 2) { x.queue.shift(); x.drops++; }
   }
 
-  // 收尾：交出累積到一半的那塊、記下要叫伺服器切斷的段號（送完這一段的塊之後的下一次取件帶 flushSeg）；會話、字幕庫、取件都保留
   function halt(x, why, andPump = true) {
     if (!x.capturing) return;
     x.capturing = false;
@@ -11583,12 +11208,10 @@ function startLive(diag, loaderHost) {
     if (andPump) pump();
   }
 
-  // 畫面狀態（狀態條件決定，不靠延遲）：擷取中＝跟播；沒在擷取時，播放頭在已送過的範圍（播放中、剛拖曳過、或跟播畫面還沒有任何一段）
-  // → 照時間顯示；拖到沒聽過的地方 → 清空跟播的行（之後播放時開新段）。暫停中沒拖曳 → 不換（跟播畫面凍住，晚到的句子照樣加上）
   function vodView(x, why) {
     if (!vodKeeps(x) || x.capturing) return;
     const v = x.video;
-    if (v.seeking || site.hold(x.id)) return;   // 廣告中的時間是廣告自己的：不據此換畫面（結束後依正片位置重新決定）
+    if (v.seeking || site.hold(x.id)) return;
     if (vodAhead(x, finiteOr(v.currentTime, 0), 0)) {
       if (x.view !== 'align' && (x.jumped || !v.paused || x.rollSeg === -1)) vodSetView(x, 'align', why);
       x.jumped = false;
@@ -11597,7 +11220,7 @@ function startLive(diag, loaderHost) {
     if (!x.jumped) return;
     x.jumped = false;
     x.lines = [];
-    x.rollSeg = -1;   // 跳轉前那一段晚到的句子不進新的畫面（修訂 1 的 R3）
+    x.rollSeg = -1;
     vodSetView(x, 'roll', why);
     render(x);
   }
@@ -11609,13 +11232,11 @@ function startLive(diag, loaderHost) {
     if (x.video && x.video.isConnected) render(x);
   }
 
-  // 照影片時間顯示的行（字幕庫）
   function vodAlignLines(x) {
     if (!vodStore || !x.video) return [];
     return vodCuesAt(vodStore.cues, finiteOr(x.video.currentTime, 0), view.displayLines).map((c) => ({ src: c.src, dst: c.dst, lang: c.lang, eng: c.eng || '' }));
   }
 
-  // 暫定列：直播照舊；一般影片只在跟播＋擷取中、而且是目前這一段的語段（伺服器帶了 startSeq 才比）
   function vodInterimOk(x) {
     if (!vodKeeps(x)) return true;
     if (x.view !== 'roll' || !x.capturing) return false;
@@ -11625,7 +11246,6 @@ function startLive(diag, loaderHost) {
     return !!lg && lg.seg === x.rollSeg;
   }
 
-  // 一次性提示（倍速、辨識跟不上）：顯示 VOD_NOTICE_MS；廣告中一直顯示廣告中
   function vodNotice(x, key) {
     x.notice = { key, until: performance.now() + VOD_NOTICE_MS };
     diag('vod-notice', { key });
@@ -11636,8 +11256,6 @@ function startLive(diag, loaderHost) {
     if (x.inAd) return 'liveAd';
     return x.notice && performance.now() < x.notice.until ? x.notice.key : null;
   }
-  // 進出廣告：提示切換；進廣告時當成一次跳轉（結束後依正片當下的位置重新決定：已定案 → 照時間顯示，否則清掉舊行、開新段跟播），
-  // 並馬上重畫（廣告中不畫字幕行）
   function vodAdToast(x, ad) {
     if (ad === x.inAd) return;
     x.inAd = ad;
@@ -11651,7 +11269,6 @@ function startLive(diag, loaderHost) {
     vodNotice(x, 'vodFast');
   }
 
-  // 一般影片的播放事件。新伺服器：只收尾／換段、決定畫面；舊伺服器（R5）：照直播流程結束會話、條件恢復時開新會話；/start 還沒回：不理
   function vodEvent(x, type) {
     if (run !== x) return undefined;
     if (x.vodOk === false) {
@@ -11668,29 +11285,23 @@ function startLive(diag, loaderHost) {
     return undefined;
   }
 
-  // 舊伺服器的一般影片（R5）：拖曳、倍速改變 → 結束會話；正在播放就馬上開新會話，否則等 playing（同暫停）
   function vodLegacyCut(x, why) {
     const v = x.video;
     if (v && !v.paused && !v.seeking && !v.ended) { off(why, '', true); return start('resume', '', true); }
     return pause(x, '', why);
   }
 
-  // /chunk 回來：伺服器收下（沒拒收）的塊進「等結果」；拒收 → 每段提示一次辨識跟不上
   function vodChunkDone(x, c, seq, j) {
     if (j.dropped === true && x.behindSeg !== c.seg) { x.behindSeg = c.seg; vodNotice(x, 'vodBehind'); }
     if (j.accepted === true && j.dropped !== true && Number.isFinite(c.t0) && seq >= x.resetSeq) x.pend.push({ seq, t0: c.t0, t1: c.t1, rate: c.rate, seg: c.seg });
   }
 
-  // 撤回一段（翻譯或辨識出錯的句子）：已定案與等結果的都拿掉，之後播到會重新辨識
   function vodUnsend(x, a, b) {
     if (vodStore) vodStore = { ...vodStore, done: vodRangesRemove(vodStore.done, a, b) };
     x.pend = x.pend.filter((c) => c.t1 <= a || c.t0 >= b);
   }
 
-  // /poll 回來（新伺服器）：settled 之前的「等結果」搬到已定案；flushed 清掉切斷指令；帶 span 的句子進字幕庫（出錯的撤回那段），
-  // 只有目前跟播那一段的句子進跟播畫面（R3）。回要交給跟播畫面的項目
   function vodOnPoll(x, v) {
-    // 辨識程式重啟（伺服器的 resetSeq 變大）：這之前送出、還沒定案的塊撤回（已定案與字幕庫保留），之後的 settled 不能定案它們
     if (v.resetSeq !== undefined && v.resetSeq > x.resetSeq) {
       x.resetSeq = v.resetSeq;
       x.pend = x.pend.filter((c) => c.seq >= v.resetSeq);
@@ -11708,7 +11319,6 @@ function startLive(diag, loaderHost) {
       const m = vodSpanToMedia(it.span, x.log);
       if (it.error) { if (m) vodUnsend(x, m.start, m.end); continue; }
       const l = liveLineOf(it, view.targetLang);
-      // eng＝這一句實際用的引擎（引擎提示用：關掉再開、照時間畫出這一句時標它當時的引擎；略過的句子不算）
       if (m && l) vodStore = { id: vodStore.id, lang: vodStore.lang, ...vodStoreAdd(vodStore, { start: m.start, end: m.end, ...l, eng: it.skipped ? '' : engineNameOf(it) }) };
       const lg = x.log[it.span.startSeq];
       if (lg && lg.seg === x.rollSeg) roll.push(it);
@@ -11716,12 +11326,11 @@ function startLive(diag, loaderHost) {
     return roll;
   }
 
-  // 隔離自檢與模型載入中不送（伺服器也不收）；standby、可重試的錯誤照送（伺服器靠 /chunk 重新載入）；最多排 2 塊
   function onAudio(x, e) {
     if (run !== x) return;
-    if (x.mode === 'vod' && x.vodOk !== false) { onAudioVod(x, e); return; }   // 一般影片（新伺服器或還不知道）
+    if (x.mode === 'vod' && x.vodOk !== false) { onAudioVod(x, e); return; }
     if (site.hold(x.id)) { adWait(x); return; }
-    if (x.mode === 'vod' && vodLegacyJump(x, e)) return;   // 舊伺服器的一般影片（R5）：不發事件的跳轉也照直播流程重開
+    if (x.mode === 'vod' && vodLegacyJump(x, e)) return;
     const out = x.chunker.push(e.inputBuffer.getChannelData(0));
     if (!x.sid || x.state === 'isolation-check' || x.state === 'loading') return;
     for (const c of out) if (x.queue.push(c) > 2) { x.queue.shift(); x.drops++; }
@@ -11743,11 +11352,11 @@ function startLive(diag, loaderHost) {
     if (!x || x.busy || !x.sid) return undefined;
     if (site.hold(x.id)) {
       if (!vodKeeps(x)) return adWait(x);
-      halt(x, 'ad', false);   // 一般影片：廣告中收尾、不關會話，照常取件
+      halt(x, 'ad', false);
     }
     if (site.id(true) !== x.id) return off('nav');
     if (x.next !== 'poll' && x.queue.length) return send(x, x.queue.shift());
-    if (x.next === 'poll' || vodIdle(x)) return send(x, null);   // 一般影片沒在擷取：長輪詢一個接一個（不經計時器，背景分頁也不被節流）
+    if (x.next === 'poll' || vodIdle(x)) return send(x, null);
     if (!x.timer) x.timer = setTimeout(g(() => { x.timer = null; x.next = 'poll'; if (run === x) pump(); }, 'live-timer'), 400);
     return undefined;
   }
@@ -11757,13 +11366,13 @@ function startLive(diag, loaderHost) {
     body.sessionId = x.sid;
     const vk = vodKeeps(x);
     if (c) {
-      if (site.tags && !x.langs.length && x.seq % 4 === 0) readLangs(x);   // 第一塊時讀；讀不到每 4 塊（約 2 秒）再讀；YouTube 不帶
+      if (site.tags && !x.langs.length && x.seq % 4 === 0) readLangs(x);
       if (x.langs.length) body.languages = x.langs;
       body.seq = x.seq++;
       body.sampleRate = LIVE_RATE;
       body.pcmBase64 = c.pcmBase64;
       if (vk && Number.isInteger(c.seg)) {
-        body.seg = c.seg;   // 一般影片：段號（伺服器換段先切斷）；記下這塊的影片時間，結果回來時換算
+        body.seg = c.seg;
         if (Number.isFinite(c.t0)) {
           x.log[body.seq] = { t0: c.t0, rate: c.rate, seg: c.seg };
           delete x.log[body.seq - VOD_CHUNK_LOG_MAX];
@@ -11772,8 +11381,7 @@ function startLive(diag, loaderHost) {
     } else {
       body.after = x.cursor;
       body.waitMs = vodIdle(x) ? VOD_IDLE_WAIT_MS : 0;
-      if (x.ist) body.interimRev = x.ist.rev;   // 伺服器回過 interimRev 才帶（原樣帶回）
-      // 一般影片的切斷（R1）：要切的那段的塊都送完了才帶；伺服器回 flushed 才不再帶
+      if (x.ist) body.interimRev = x.ist.rev;
       if (vk && x.cutSeg !== null && !x.queue.some((q) => q.seg === x.cutSeg)) body.flushSeg = x.cutSeg;
       clearTimeout(x.timer);
       x.timer = null;
@@ -11784,10 +11392,10 @@ function startLive(diag, loaderHost) {
     x.tok = tok;
     x.lp = !c && body.waitMs > 0;
     const h = req(c ? LIVE_CHUNK_PATH : LIVE_POLL_PATH, body, (r) => {
-      if (run !== x || x.tok !== tok) return undefined;   // 換了一次、或這個請求已被取消（一般影片開始擷取時取消長輪詢）
+      if (run !== x || x.tok !== tok) return undefined;
       x.busy = null;
       x.lp = false;
-      const k = c ? 'cfails' : 'pfails';   // 上傳與取件各自計數，各自成功才歸零
+      const k = c ? 'cfails' : 'pfails';
       const iss = liveIssueOf(r);
       if (iss) return issue(x, iss, k);
       x[k] = 0;
@@ -11805,33 +11413,27 @@ function startLive(diag, loaderHost) {
     if (!v) return;
     if (v.cursor > x.cursor) x.cursor = v.cursor;
     const now = performance.now();
-    // 一般影片沒在擷取（暫停、廣告、結束、照時間顯示）＝跟播畫面凍住：現有的行不做 15 秒淘汰（年齡改成現在），新到的照樣加上
     const frozen = vodKeeps(x) && !x.capturing;
     const kept = frozen ? x.lines.map((l) => ({ ...l, at: now })) : x.lines;
     const shownItems = vodKeeps(x) ? vodOnPoll(x, v) : v.items;
     x.lines = liveLinesAfter(kept, shownItems, view.displayLines, now, view.targetLang);
-    // 引擎提示（H2）：第一句真的有譯文的字幕上畫面時才出現（一般影片照時間顯示或廣告中時，跟播的行不上畫面 → 等下一次）
     const eng = engArmed && !x.fb && !(vodKeeps(x) && (x.view === 'align' || site.hold(x.id))) ? liveEngineHintOf(shownItems) : '';
     noteFinals(x, v.items);
     x.ist = liveInterimNext(x.ist, v, now);
     noteInterim(x);
-    // 終止錯誤和最後一句（例如退回原文的那句）同一次回來：先畫出來，停止時保留字幕、旁邊顯示錯誤提示
     if (v.items.length && x.lines.length && x.video && x.video.isConnected && liveStatusOf(v.state, v.errorCode, v.noInstance === true).fatal) { x.keep = true; render(x); }
     setState(x, v.state, v.errorCode, v.noInstance === true);
     if (run !== x) return;
     const p = site.probe();
-    if ((yt || gen || x.mode === 'vod') && site.id(true) !== x.id) off('nav');   // YouTube、其他網站、一般影片渲染前再比一次影片身分（修訂 2）
+    if ((yt || gen || x.mode === 'vod') && site.id(true) !== x.id) off('nav');
     else if (p.video !== x.video || !x.video.isConnected) rebind(x);
-    else if (x.mode !== 'vod' && !site.still(p, x)) off('ended', 'liveNotLive');   // 一般影片沒有「直播結束」：結束由事件處理
+    else if (x.mode !== 'vod' && !site.still(p, x)) off('ended', 'liveNotLive');
     else {
       render(x);
       if (eng && engArmed) showEngineHint(x, eng);
     }
   }
 
-  // 暫定字幕的診斷（不含文字；只有帶語段編號的回應——伺服器啟用了暫定——才記）。時間用 Date.now()：伺服器的 firstSentAt／lastSentAt
-  // 是同一台電腦的 Date.now()（伺服器把那一塊音訊交給辨識程式的時間）。
-  // live-interim：一句的暫定第一次上畫面（first，firstCharMs＝語段第一塊音訊送出 → 第一次有字）、暫定譯文第一次出現（dstFirst）
   function noteInterim(x) {
     const it = x.ist && x.ist.it;
     if (!it) return;
@@ -11851,8 +11453,6 @@ function startLive(diag, loaderHost) {
     diag('live-interim', d);
   }
 
-  // live-final：帶語段編號的定稿上畫面——hadInterim、savedMs（暫定首字 → 定稿）、firstCharMs（沒有暫定的句子：音訊 → 定稿）、
-  // endToFinalMs（語段最後一塊音訊送出 → 定稿上畫面）
   function noteFinals(x, items) {
     const wall = Date.now();
     for (const it of items) {
@@ -11876,16 +11476,13 @@ function startLive(diag, loaderHost) {
     if (state === 'ready' && x.fb && !x.fbUntil) x.fbUntil = performance.now() + LIVE_FALLBACK_NOTICE_MS;
     const st = liveStatusOf(state, code, noInstance);
     if (st.fatal) off(code, st.key);
-    else toast(st.key || vodToastKey(x) || liveFallbackKey(x));   // 一般影片：正常出字時維持廣告中／一次性提示
+    else toast(st.key || vodToastKey(x) || liveFallbackKey(x));
   }
 
-  // 暫時改用本機模型的提示：就緒後 LIVE_FALLBACK_NOTICE_MS 內顯示（之後的狀態更新收掉）
   function liveFallbackKey(x) {
     return x.fb && x.fbUntil && performance.now() < x.fbUntil ? x.fb : null;
   }
 
-  // 停止類（別的分頁開了、停用、致命錯誤）不自動重開；SESSION_NOT_FOUND（過期或伺服器重啟）重開一次；連線失敗重試兩次
-  // 一般影片（新伺服器）的 SESSION_NOT_FOUND：這個會話等結果的範圍改回沒送過（R2）；沒在擷取 → 等下次能送音時才 /start（不算重開次數）
   function issue(x, iss, k) {
     diag('live-issue', { code: iss.code, act: iss.act });
     if (iss.act === 'retry' && x.sid && k && ++x[k] < 3) return pump();
@@ -11899,16 +11496,13 @@ function startLive(diag, loaderHost) {
     return off(iss.code, iss.key);
   }
 
-  // 暫停／播放器重置（pause、ended、emptied）：整個清掉；同一頻道的主播放器 <video>（換過的新元素也算）再播放、
-  // 開關還開著 → 開新會話（唯一不是親手操作的開始）。playing 不冒泡，在 document 的捕獲階段聽
-  // key／why：舊伺服器的一般影片（R5）也走這裡，不顯示「已暫停」（YouTube 自己有暫停畫面）
   function pause(x, key = 'livePaused', why = 'pause') {
     off(why, key, true);
     held = x.id;
     const fn = g((e) => {
       if (e.target !== site.probe().video) return;
       unwatch();
-      if (on && !run && site.id(true) === x.id) start('resume', '', true);   // 廣告的 playing：start → capture 會轉去等廣告結束
+      if (on && !run && site.id(true) === x.id) start('resume', '', true);
       else if (!run) on = false;
     }, 'live-resume');
     doc.addEventListener('playing', fn, true);
@@ -11921,9 +11515,7 @@ function startLive(diag, loaderHost) {
     resume = adTimer = null;
   }
 
-  // 播放器換了 <video> 或音軌結束：同頻道（同一支影片）才重抓（沒就緒過連續最多 5 次）；已換台 → 停止、清掉開關
   function rebind(x) {
-    // 通用介面的一般影片：影片元素被換掉、音軌結束＝內容換了，當成換片（字幕庫不沿用）；直播照常重綁
     if (gen && x.mode === 'vod') return off('nav');
     off('rebind', '', true);
     if (site.id(true) !== x.id) off('nav');
@@ -11937,14 +11529,13 @@ function startLive(diag, loaderHost) {
     req(LIVE_STOP_PATH, b, () => {});
   }
 
-  // 停止並清理；key＝要顯示的原因（字幕層留 6 秒）；keep＝保留使用者的開關
   function off(reason, key, keep) {
     const x = run;
     run = null;
-    if (subDrag) subDrag.abort('off');   // 拖曳中被關掉：當成取消、不寫入（其他網站還沒 arm() 時沒有拖曳控制器）
-    hideEngineHint();       // 引擎提示跟著會話：每一條停止的路都立刻收起（含留著字幕層顯示原因的那條）
-    if (!keep) { on = false; held = ''; unwatch(); engArmed = false; genPin = null; }   // 開關變回關：通用介面下次開啟重新挑影片
-    if (reason === 'nav') vodStore = null;   // 換片：一般影片的字幕庫不留（關掉再開、重綁、會話重開都沿用）
+    if (subDrag) subDrag.abort('off');
+    hideEngineHint();
+    if (!keep) { on = false; held = ''; unwatch(); engArmed = false; genPin = null; }
+    if (reason === 'nav') vodStore = null;
     if (x) {
       clearTimeout(x.timer);
       clearTimeout(x.gone);
@@ -11952,11 +11543,10 @@ function startLive(diag, loaderHost) {
       const b = x.busy;
       x.busy = null;
       for (const [tg, type, fn] of x.ls) tg.removeEventListener(type, fn);
-      if (x.cors) x.cors();   // 精華片段切換中：下載中就中止下載（播放器不碰）；換了來源之後放開這次切換（不重試、不開會話），播放器的還原照樣做完
-      corsSweep();   // 持有 blob 的 <video> 已被網站移除：收回（播放器重綁 rebind 也是先走這裡）
+      if (x.cors) x.cors();
+      corsSweep();
       if (x.proc) x.proc.onaudioprocess = null;
-      // 每一步各自收例外：一步失敗不影響其他步
-      const safe = (f) => { try { f(); } catch (_) { /* 忽略 */ } };
+      const safe = (f) => { try { f(); } catch (_) { } };
       safe(() => b.abort());
       for (const n of [x.src, x.proc, x.mute]) safe(() => n.disconnect());
       for (const tr of x.tracks || []) safe(() => tr.stop());
@@ -11966,7 +11556,6 @@ function startLive(diag, loaderHost) {
     }
     note = key || '';
     const v = key && ((x && x.video) || site.probe().video);
-    // YouTube、其他網站、Twitch 錄影／精華片段頁：按了卻沒開一定留紀錄、一定有提示（沒有播放器也顯示；其他網站的影片可能已經被拿掉）
     const loud = yt || gen || site.vodPage();
     if (loud && key && !x) diag('live-note', { key, player: !!v });
     if (!v && !(loud && key)) return unmount();
@@ -11977,11 +11566,9 @@ function startLive(diag, loaderHost) {
     return undefined;
   }
 
-  // 使用者親手開關（快捷鍵、選單、懸浮球面板）都走這裡；自動恢復、廣告結束、重抓 <video> 直接呼叫 start、不經過這裡
   function toggle(trigger, sc) {
     autos = 0;
     if (!run && !on) {
-      // 載入器：使用者打開字幕了，順便查新版（外層自己節流；框架裡不查）。只開字幕的人（YouTube、Twitch）以前一直不會查
       callHost(loaderHost, 'notifyPlayerOpen');
       return start(trigger, sc);
     }
@@ -11989,9 +11576,6 @@ function startLive(diag, loaderHost) {
     return off('user');
   }
 
-  // 快捷鍵：按的是任一支援的直播快捷鍵就算（共用快取可能過時：設定頁存了檔、刷新快取的請求卻失敗）。
-  // 關著時一律先讀伺服器設定，鍵和伺服器上的不符或關閉就不啟動（start 裡比對，讀到的設定順便寫回快取）；
-  // 開著時按的是快取或剛讀到的鍵才關。只有和快取相符時才攔下按鍵（設成不使用時網頁照常收到）
   function onKey(e) {
     const sc = e && e.shiftKey === true ? 'Alt+Shift+L' : 'Alt+L';
     const tg = e && e.target;
@@ -12004,9 +11588,7 @@ function startLive(diag, loaderHost) {
   }
 
   // 字幕可拖曳（plans/imt-lite-subtitle-drag.md）：直播層 shadow 裡只有 .cue 收滑鼠，所以路徑裡有宿主＝按在字幕框上（closed shadow 從外面只看得到宿主）。
-  // 不包在 g() 裡：拖曳出錯只停用拖曳，不關字幕。
   // 拖出影片範圍（plans/imt-lite-live-caption-ux.md 設計 A）：比例相對字幕層（影片可見矩形；和 v1 的錨點相同），可停留範圍＝page 模式整個視窗、
-  // player 模式整個播放器盒子（含黑邊）；控制列帶（播放器底往上 LIVE_SAFE_BOTTOM_PX）取代以前的底邊下限；預設位置也夾在範圍內
   const inHost = (r, h) => ({ left: r.left - h.left, top: r.top - h.top, right: r.right - h.left, bottom: r.bottom - h.top });
   const subDragOpts = {
     win, doc, kind: 'live', hostname: location.hostname,
@@ -12018,7 +11600,6 @@ function startLive(diag, loaderHost) {
       const r = hostEl.getBoundingClientRect();
       const f = { W: finiteOr(r.width, NaN), H: finiteOr(r.height, NaN) };
       const p = hostMode === 'player' ? playerRect() : null;
-      // page：有裁切區（影片在捲動容器裡）就停在裁切區內，沒有就整個視窗
       if (hostMode === 'page') f.area = inHost(clipArea || { left: 0, top: 0, right: viewW(), bottom: viewH() }, r);
       else if (p) f.area = inHost(p, r);
       return f;
@@ -12035,8 +11616,6 @@ function startLive(diag, loaderHost) {
     firstCue: () => (stackEl ? stackEl.querySelector('.cue') : null),
     report: (action, d) => diag('live-subpos', { action, ...d }),
   };
-  // 掛上全部常駐的監聽、建拖曳控制器、記 live-init，然後註冊選單（armCbs）。YouTube、Twitch 一啟動就做（和以前同一個時間點）；
-  // 其他網站（晚啟動）閒置時只有 document 上一個捕獲階段的 playing 監聽，等第一支合格的影片正在播放才做——沒有影片的網頁不搶 Alt+L、不掛滑鼠監聽
   const armCbs = [];
   function arm() {
     if (armed) return;
@@ -12045,17 +11624,13 @@ function startLive(diag, loaderHost) {
     win.addEventListener('keydown', g(onKey, 'live-key'), true);
     win.addEventListener('pagehide', g(() => { if (run || on) off('pagehide'); }, 'live-pagehide'));
     subDrag = createSubDrag(subDragOpts);
-    if (gen) for (const type of ['emptied', 'loadedmetadata', 'durationchange']) doc.addEventListener(type, genLoaded, true);   // 數每個元素的載入次數（genStoreKey）
-    // 單頁應用換頁（控制器在整個網域都在，從首頁點進直播也能開）；暫停／廣告暫停中離開那支影片 → 取消待恢復、關掉開關
+    if (gen) for (const type of ['emptied', 'loadedmetadata', 'durationchange']) doc.addEventListener(type, genLoaded, true);
     if (yt) doc.addEventListener(YT_NAV_EVENT, g(() => { if (run) checkId(run); else if (on && held && site.id(true) !== held) off('nav'); }, 'live-nav'));
     diag('live-init', gen ? { shortcut: view.shortcut, known: view.known, site: 'gen' } : { shortcut: view.shortcut, known: view.known });
-    // 晚註冊的選單：註冊出錯只記一行，不關掉字幕功能
     for (const cb of armCbs.splice(0)) { try { cb(); } catch (e) { diag('live-error', { where: 'menu', message: errMsg(e) }); } }
   }
   if (!gen) arm();
   else {
-    // playing 不冒泡、捕獲階段收得到（穿不過 shadow root 的邊界：shadow root 裡的影片不在範圍內）；只有正在播放的合格影片才算，
-    // 只有暫停中的影片（例如播一下就停）繼續等。頁面載入時已經在播（事件已經過了）→ 啟動當下先看一次
     const look = g(() => {
       const p = site.probe();
       if (!p.video || !p.f.playing) return;
@@ -12066,7 +11641,6 @@ function startLive(diag, loaderHost) {
     look();
   }
   // 名稱（D3 a；plans/yakuru-twitch-vod.md D1 a）：選單在 YouTube、Twitch 與其他網站都是「直播／影片語音字幕」；面板那一列照模式
-  // （開著照目前的 run，還沒開照播放器判斷；其他網站和 YouTube 同一套）。Twitch 的列：一般影片會話或錄影／精華片段頁＝「影片語音字幕」，其他「直播字幕」
   const rowKey = () => {
     if (tw) return (run && run.mode === 'vod') || site.vodPage() ? 'vodTitle' : 'liveTitle';
     if (run) return run.mode === 'vod' ? 'vodTitle' : 'liveTitle';
@@ -12074,35 +11648,20 @@ function startLive(diag, loaderHost) {
   };
   return { available: () => { try { return site.can(); } catch (_) { return false; } }, isOn: () => on || !!run, note: () => note, toggle: g(toggle, 'live-toggle'),
     menuKey: () => 'liveMenuYt', rowKey,
-    // 選單項目什麼時候註冊：YouTube、Twitch 馬上（armed 已是 true）；其他網站等第一支合格的影片播放
     whenReady: (cb) => { if (armed) cb(); else armCbs.push(cb); } };
 }
 
-// ===========================================================================
 // 圖片翻譯（游標移到圖上 → 角落「譯」→ 交件／取件 → 伺服器產生的譯圖換掉原圖；plans/imt-lite-m7-image.md、
 // plans/imt-lite-image-render.md 步驟 C 與審查後修訂 1、2）
-// ===========================================================================
-// 閒置只聽事件；有按鈕、狀態框或換過的圖才逐格檢查（修訂 6）。按了才讀設定、交件，不記結果（修訂 5）。診斷不記網址與文字。
-// 換圖：先用獨立的 <img> 驗證候選網址（blob 優先、不行再 data，decode 成功才算），再逐項記下原值換掉
-// （<img> 的 src／srcset／sizes、<picture> 裡每個 <source> 的 srcset；X 是背景兄弟的 background-image）。
-// 還原、取消、換頁、圖被移除、網站自己換圖時，只把「目前值仍是腳本寫入的值」的項目寫回原值，網站改過的保留；blob 一律收回。
-// 兩種網址都被網站的安全政策擋掉（一般 <img>；X 的背景兄弟不做）→ 譯圖解碼成 bitmap、畫在宿主裡 pointer-events:none 的 canvas，
 // 每格疊在原圖可見的範圍上（plans/yakuru-image-canvas-fallback.md）；網頁 DOM 不動，還原時拿掉 canvas、收回 bitmap。
 // 翻譯畫面這一頁（plans/yakuru-page-capture.md）：漫畫閱讀器的頁面是 canvas、blob: 的 <img> 或 blob: 背景圖，伺服器抓不到。
-// 這三種由腳本讀像素（來源畫到自己新建的 canvas；絕不對網頁的 canvas 呼叫 getContext），一次擷取同時算出來源簽章與要上傳的 JPEG，
-// 交件直接帶內容（伺服器 meta.imageContent）。blob 圖照一般 <img> 換 src；canvas 與背景圖一律走疊層、不改網頁元素。
-// 入口：blob 圖也出「譯」按鈕；Alt+P／選單／懸浮球面板把畫面上看得到的大圖各按一次（已有在翻或翻好的就全部還原）。
-// 選單與面板列晚註冊：游標第一次經過新來源的候選（或 Alt+P 找到）才出現。canvas 沒有事件可聽：有疊層或請求進行中時每格檢查，
-// 每 PAGE_SIG_MS 取樣一次和送出當時的簽章比，換頁就拿掉；閒置不取樣。
 
-const IMG_PROBE_MS = 5000;        // 候選譯圖網址的驗證期限
-const IMG_FAIL_MIN_MS = 1500;     // 失敗訊息至少顯示多久（長訊息照字數延長，最多 4 秒）
-const IMG_SLOW_MS = 15000;        // 等了這麼久還沒好 → 等待文案改成「圖片字多，翻譯中…（已等 N 秒）」
-const IMG_SLOW_STEP_MS = 5000;    // 之後每隔這麼久更新一次秒數
-const IMG_PARTIAL_MS = 3500;      // 部分結果（字太多、有些沒翻）的提示顯示多久（譯圖照常換上）
-const IMG_OCC_STEP_PX = 32;       // canvas 疊層的遮擋取樣：網格間距從這裡起（圖太大時逐 px 放大間距，讓點數不超過下一行）
-// 遮擋取樣最多幾個點。依據：1200×800 的畫布在間距 50px 時要 25×17＝425 點（兩端內縮 2px），430 讓它停在 50px、
-// 50px 高的選單放在哪個高度都碰得到一列（400 會放大到約 53px，夾在兩列之間就漏）；更大的視窗間距跟著變大
+const IMG_PROBE_MS = 5000;
+const IMG_FAIL_MIN_MS = 1500;
+const IMG_SLOW_MS = 15000;
+const IMG_SLOW_STEP_MS = 5000;
+const IMG_PARTIAL_MS = 3500;
+const IMG_OCC_STEP_PX = 32;
 const IMG_OCC_MAX_POINTS = 430;
 
 const IMG_CSS = [
@@ -12135,43 +11694,38 @@ function startImage(diag, loaderHost) {
   const win = window;
   const doc = document;
   const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null;
-  const makeBitmap = typeof createImageBitmap === 'function' ? createImageBitmap : null;   // 換圖被擋時的備援（canvas 疊層）
-  const Observer = typeof MutationObserver === 'function' ? MutationObserver : null;          // canvas 疊層的遮擋：看 DOM 變動
+  const makeBitmap = typeof createImageBitmap === 'function' ? createImageBitmap : null;
+  const Observer = typeof MutationObserver === 'function' ? MutationObserver : null;
   const computed = (el) => {
     try { return el && typeof getComputedStyle === 'function' ? getComputedStyle(el) : null; } catch (_) { return null; }
   };
   const SELF = {};
-  let view = imageCacheView(readStored(SETTINGS_CACHE_KEY, ''));   // 閒置只看快照；按下去換成伺服器的設定
+  let view = imageCacheView(readStored(SETTINGS_CACHE_KEY, ''));
   let dead = false;
   let seq = 0;
   let host = null;
   let rootEl = null;
   let readds = 0;
   let transport = null;
-  let hovered = null;          // 游標底下、出了按鈕的那張圖
+  let hovered = null;
   let hideTimer = null;
-  let onBtn = null;            // 游標在哪一張的按鈕上
+  let onBtn = null;
   let moveRaf = 0;
   let loopRaf = 0;
-  let mv = null;               // 最後一次 pointermove { x, y, target, drag }
+  let mv = null;
   let page = pageKey();
   let playerOpen = false;
-  let occGen = 0;              // canvas 疊層的遮擋世代：DOM 變動、捲動、縮放視窗、滑到的元素換了、動畫結束時 +1，下一格重新取樣
-  let occOn = false;           // 有畫布、正在看上面那些事件
+  let occGen = 0;
+  let occOn = false;
   let occMo = null;
-  const anim = new Map();      // 正在跑 CSS 動畫／transition 的元素 → 幾個在跑（同一個元素可能好幾個屬性同時 transition）
-  // 元素 → { img（元素本身：<img>、<canvas> 或背景圖的元素）, kind: img｜blob｜canvas｜bg,
-  //           src（img／blob：按鈕出現時的 currentSrc；bg：計算樣式的 background-image；canvas：''）, sib（X 的背景兄弟）,
-  //           phase: idle｜loading｜done, btn, st（狀態框）, stTimer, req, handle, my（世代號）, swap（換圖紀錄）, blob（要收回的 blob 網址）,
-  //           ov（疊層 { canvas, ctx, bitmap, key（上次畫的參數）, snap（<img> 來源的快照；canvas／bg 是 null）, occ（遮擋取樣的快取）}）,
-  //           canvas：cw／ch（加入時的寬高）、sig（擷取時的來源簽章）、sigAt（上次取樣的時間）；bg：nw／nh（背景圖的自然尺寸）}
+  const anim = new Map();
   const ents = new Map();
-  const PAGE_KINDS = Object.freeze(['blob', 'canvas', 'bg']);   // 要讀像素、交內容的來源
-  let content = readStored(IMAGE_CONTENT_KEY, '');   // 伺服器收不收圖片內容：'1'｜'0'｜''（還沒讀過設定：先當收，按下去讀到的為準）
-  let anyContent = false;      // 記著 '0' 時，使用者動手（Alt+P、選單、面板、游標經過）那一下先照「收」挑候選，再由讀到的設定決定
-  let rechecked = false;       // 這一頁讀過設定了（游標經過新來源時的重查只做一次）
-  let lastHit = null;          // 游標底下由上往下第一個「圖或擋住的元素」（晚註冊的觸發條件用）
-  let armed = false;           // 選單與面板列出現了沒（游標第一次經過新來源的候選、或 Alt+P 找到時）
+  const PAGE_KINDS = Object.freeze(['blob', 'canvas', 'bg']);
+  let content = readStored(IMAGE_CONTENT_KEY, '');
+  let anyContent = false;
+  let rechecked = false;
+  let lastHit = null;
+  let armed = false;
   const armCbs = [];
   const listeners = [];
   // 分享這個分頁（plans/yakuru-tab-capture.md）：document-start 先留住 getDisplayMedia；框架裡不做
@@ -12179,31 +11733,22 @@ function startImage(diag, loaderHost) {
   const askScreen = media && typeof media.getDisplayMedia === 'function' ? media.getDisplayMedia : null;
   // 只拍閱讀器容器（plans/yakuru-tab-element-capture.md）：同樣先留住腳本環境裡的 RestrictionTarget.fromElement（不另外去網頁那一側拿）
   const limFrom = (() => { try { return typeof RestrictionTarget !== 'undefined' && RestrictionTarget && typeof RestrictionTarget.fromElement === 'function' ? RestrictionTarget.fromElement.bind(RestrictionTarget) : null; } catch (_) { return null; } })();
-  // 分享中的分頁畫面 { stream, tracks, track, video, onEnd,
-  //   lim（生效中的限制，見 limOpen）, limPend（建立中的）, unlim（解除中：Promise）, limK0（建立當下的整頁倍率）, limFails, limNo, limBan,
-  //   ping（製造重畫的元素與狀態）, vf（最近一格 { cap, w, h, n }）, vfOn, vfcSeen（<video> 通知過新的一格）}
   let tab = null;
-  let tabGone = '';            // 上一次停掉串流的原因（'wrong'＝分享的不是這個分頁）
-  let tabAsk = null;           // 等使用者按允許的要求 { id, ents }；作廢＝設成 null，之後才回來的串流立刻停掉
+  let tabGone = '';
+  let tabAsk = null;
   let tabSeq = 0;
-  let tabBusy = Promise.resolve();   // 擷取一次只做一個（藏宿主、放標記不能重疊）
-  let tabWatching = false;     // 「使用者動了」的監聽掛著沒（只在有分頁畫面的紀錄時掛）
-  let grabEnd = null;          // 擷取進行中：模組出錯停用時用它恢復宿主
+  let tabBusy = Promise.resolve();
+  let tabWatching = false;
+  let grabEnd = null;
   // 跟讀（plans/yakuru-page-follow.md）：null＝沒在跟讀。{ anchors（這一輪翻過或試過的元素）, region（閱讀區：翻好的頁靜止時所在的
-  // 視窗位置的聯集）, size（region 記下時的視窗寬高 { vw, vh }）, root（閱讀器容器：開始時的 anchors 往上找的祖先，null＝沒有；只給 followGone 用）,
-  // navLeft（換網址後還要複查閱讀器在不在的取樣輪數）,
-  // pos（anchor → 上一輪取樣時的可見方框 { box, round }）,
-  // seen（元素 → 處理過的畫面鍵）, last（元素 → 最近一次有效取樣 { key, round }）, round, at（上次取樣時間）, misses, tipped, tab（有 tab 類的 anchor）,
-  // pair（WeakSet：靠「跨頁的另一半」進來的元素；不再拿來當配對的依據，見 followPairs）}
   let follow = null;
-  let followPend = null;       // 這次 Alt+P 因為快取說關而沒進跟讀：{ ents, picks, vw, vh }，等讀回的設定（followSettings）
-  let blindAsk = null;         // 跟讀剛因為讀不到而結束、已提示按 Alt+P：那幾張讀不到的元素（下一次 togglePage 用掉；換網址、出錯清掉）
-  let tipFn = null;            // 懸浮球旁的小提示（web.tip；沒有懸浮球就不顯示）
+  let followPend = null;
+  let blindAsk = null;
+  let tipFn = null;
 
   function pageKey() { return location.pathname + location.search; }
   function uiLang() { return pickUiLang(view.uiLang || readStored('uiLang', ''), navigatorLang()); }
 
-  // 例外一律收在這裡：記一行、換回原圖、拿掉自己的東西、圖片翻譯停到重新整理
   function g(fn, label) {
     return function guarded(...args) {
       if (dead) return undefined;
@@ -12212,9 +11757,9 @@ function startImage(diag, loaderHost) {
       } catch (e) {
         if (!dead) {
           diag('img-error', { where: label, message: errMsg(e) });
-          try { clearAll(); } catch (_) { /* 忽略 */ }
+          try { clearAll(); } catch (_) { }
           dead = true;
-          try { tabCleanup(); } catch (_) { /* 忽略 */ }
+          try { tabCleanup(); } catch (_) { }
           for (const [target, type, h, opts] of listeners) target.removeEventListener(type, h, opts);
           if (host) host.remove();
         }
