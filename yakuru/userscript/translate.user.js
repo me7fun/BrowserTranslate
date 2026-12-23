@@ -6525,8 +6525,10 @@ function elementOf(node) {
 
 // 網站小視窗裡的宿主：搬進使用者剛操作的元素、放最上層，關掉就搬回 <html>（plans/yakuru-sel-dialog.md A–E、plans/yakuru-hosts-in-dialogs.md）
 const HOME_CHECK_MS = 250;
-function createDialogHome({ doc, computed, host: hostOf, diag, name, onLost }) {
+const HOME_NO_CHILD_TAGS = new Set(['IMG', 'PICTURE', 'CANVAS', 'VIDEO']);
+function createDialogHome({ doc, computed, host: hostOf, diag, name, onLost, topLayerOnly }) {
   let hostHome = null;
+  let homeBox = null;
   let homeFresh = false;
   const homeBan = new WeakSet();
   let lostTimer = null;
@@ -6535,16 +6537,26 @@ function createDialogHome({ doc, computed, host: hostOf, diag, name, onLost }) {
   function dialogKind(n) {
     const tag = tagOf(n);
     if (tag === 'HTML' || tag === 'BODY') return '';
-    if (tag === 'DIALOG' && attrOfEl(n, 'open') !== null) return 'dialog';
+    if (tag === 'DIALOG' && attrOfEl(n, 'open') !== null && (!topLayerOnly || isModal(n))) return 'dialog';
     if (attrOfEl(n, 'popover') !== null) {
       let open = false;
       try { open = typeof n.matches === 'function' && n.matches(':popover-open') === true; } catch (_) { open = false; }
       if (open) return 'popover';
     }
+    if (topLayerOnly) return '';
     const role = String(attrOfEl(n, 'role') || '').toLowerCase();
     if (role === 'dialog' || role === 'alertdialog') return 'role';
     if (attrOfEl(n, 'aria-modal') === 'true') return 'modal';
     return '';
+  }
+
+  function isModal(n) {
+    try { return n.matches(':modal') === true; } catch (_) { return false; }
+  }
+
+  function boxOf(node) {
+    for (let n = node, d = 0; n && d < 256; d++, n = n.parentNode || n.host || null) if (n.nodeType === 1 && dialogKind(n)) return n;
+    return null;
   }
 
   function actsOnClick(n) {
@@ -6572,8 +6584,8 @@ function createDialogHome({ doc, computed, host: hostOf, diag, name, onLost }) {
       if (n.nodeType !== 1) break;
       if (!found) {
         const kind = dialogKind(n);
-        if (kind) found = { parent: act ? act.parentNode : start, kind };
-        else if (actsOnClick(n)) act = n;
+        if (kind) found = { parent: act ? act.parentNode : start, kind, box: n };
+        else if (HOME_NO_CHILD_TAGS.has(tagOf(n)) || actsOnClick(n)) act = n;
       }
       n = n.parentNode;
     }
@@ -6591,6 +6603,7 @@ function createDialogHome({ doc, computed, host: hostOf, diag, name, onLost }) {
     host.removeAttribute('popover');
     if (host.parentNode !== doc.documentElement && doc.documentElement) doc.documentElement.appendChild(host);
     hostHome = null;
+    homeBox = null;
     homeFresh = false;
     clearTimeout(lostTimer);
     lostTimer = null;
@@ -6620,6 +6633,7 @@ function createDialogHome({ doc, computed, host: hostOf, diag, name, onLost }) {
     if (!p || homeBan.has(p) || typeof host.showPopover !== 'function') { homeBack(); return; }
     if (hostHome === p && host.isConnected !== false && host.parentNode === p && popoverOpen()) return;
     hostHome = p;
+    homeBox = home.box;
     let ok = false;
     try {
       p.appendChild(host);
@@ -6693,7 +6707,14 @@ function createDialogHome({ doc, computed, host: hostOf, diag, name, onLost }) {
     return r.activeElement === host;
   }
 
-  return { homeFor, back: homeBack, evicted: homeEvicted, inside: () => hostHome !== null, focused, keepClickInside };
+  function isLive() {
+    const host = hostOf();
+    return !!host && hostHome !== null && host.isConnected !== false && dialogKind(homeBox) !== '' && popoverOpen() && drawn(host);
+  }
+
+  function holds(node) { return hostHome !== null && boxOf(node) === homeBox; }
+
+  return { boxOf, holds, isLive, homeFor, back: homeBack, evicted: homeEvicted, inside: () => hostHome !== null, focused, keepClickInside };
 }
 
 // 框架裡（plans/imt-lite-web-embedded.md 第 4 項）：平常只向最上層打一聲招呼、聽它的回覆，其他什麼都不做
@@ -11877,6 +11898,7 @@ function startImage(diag, loaderHost) {
   let followPend = null;
   let blindAsk = null;
   let tipFn = null;
+  const home = createDialogHome({ doc, computed, host: () => host, diag, name: 'img', topLayerOnly: true });
 
   function pageKey() { return location.pathname + location.search; }
   function uiLang() { return pickUiLang(view.uiLang || readStored('uiLang', ''), navigatorLang()); }
@@ -11934,6 +11956,7 @@ function startImage(diag, loaderHost) {
 
   function ensureHost() {
     if (host) {
+      if (home.evicted()) return true;
       if (host.isConnected === false && doc.documentElement && readds < SEL_HOST_READD_MAX) {
         readds++;
         doc.documentElement.appendChild(host);
@@ -11947,10 +11970,20 @@ function startImage(diag, loaderHost) {
     setImportant(h, { position: 'fixed', top: '0', left: '0', width: '0', height: '0', display: 'block', overflow: 'visible', 'pointer-events': 'none', 'z-index': '2147483645' });
     rootEl = h.attachShadow({ mode: 'closed' });
     rootEl.appendChild(mk('style', '')).textContent = IMG_CSS;
+    for (const type of SEL_HOST_STOP_EVENTS) listen(h, type, home.keepClickInside);
     host = h;
     doc.documentElement.appendChild(h);
     diag('img-host', { action: 'mount' });
     return true;
+  }
+
+  function homeSync() {
+    if (!host) return;
+    if (tab || tabAsk) { home.back(); return; }
+    const cur = hovered ? ents.get(hovered) : null;
+    const needs = (e) => e === cur || e === onBtn || e.phase === 'loading' || !!e.st || !!e.ov;
+    if (!home.isLive() || ![...ents.values()].some((e) => needs(e) && home.holds(e.img))) home.back();
+    if (cur && !home.holds(cur.img) && home.boxOf(cur.img)) home.homeFor(cur.img);
   }
 
   function mk(tag, cls) {
@@ -12054,10 +12087,11 @@ function startImage(diag, loaderHost) {
       if (prev) unhovered(prev);
       if (!ent) addEnt(found);
       else place(ent);
+      homeSync();
       return wake();
     }
     if (hovered && hideTimer === null) {
-      hideTimer = setTimeout(g(() => { hideTimer = null; const p = hovered; hovered = null; unhovered(p); }, 'img-hide'), 150);
+      hideTimer = setTimeout(g(() => { hideTimer = null; const p = hovered; hovered = null; unhovered(p); homeSync(); }, 'img-hide'), 150);
     }
   }
 
@@ -12161,6 +12195,7 @@ function startImage(diag, loaderHost) {
     hovered = null;
     for (const ent of [...ents.values()]) drop(ent, why);
     if (transport) transport.reset();
+    homeSync();
   }
 
   function check(ent) {
@@ -12177,7 +12212,9 @@ function startImage(diag, loaderHost) {
   function tick(ts) {
     loopRaf = 0;
     if (navCheck()) return;
+    homeSync();
     for (const ent of [...ents.values()]) check(ent);
+    if (!ents.size) homeSync();
     watchTab();
     if (tab && tab.lim) limRound(tab, frameNow(ts));
     else followTick();
@@ -12221,15 +12258,16 @@ function startImage(diag, loaderHost) {
     const vis = rr > l && bb > t && rr > 0 && bb > 0 && l < vw && t < vh;
     const bl = Math.min(rr, vw) - 32;
     const bt = Math.max(t, 0) + 6;
-    show(ent.btn, vis && (ent.phase === 'loading' || hovered === img || !!ent.st));
+    const under = home.inside() && !home.holds(img);
+    show(ent.btn, vis && (!under || hovered === img) && (ent.phase === 'loading' || hovered === img || !!ent.st));
     px(ent.btn, 'left', bl);
     px(ent.btn, 'top', bt);
     if (ent.st) {
-      show(ent.st, vis);
+      show(ent.st, vis && !under);
       px(ent.st, 'left', (Math.max(l, 0) + Math.min(rr, vw)) / 2);
       px(ent.st, 'top', (Math.max(t, 0) + Math.min(bb, vh)) / 2);
     }
-    if (ent.ov) placeOverlay(ent, cs, sib ? null : box, { left: l, top: t, right: rr, bottom: bb }, vis, vw, vh);
+    if (ent.ov) placeOverlay(ent, cs, sib ? null : box, { left: l, top: t, right: rr, bottom: bb }, vis && !under, vw, vh);
   }
 
   function clipBoxOf(el, box, cs) {
@@ -13427,6 +13465,7 @@ function startImage(diag, loaderHost) {
   function tabRequest(list, trigger) {
     const id = ++tabSeq;
     let pending = null;
+    home.back();
     try {
       pending = askScreen.call(media, TAB_ASK_OPTIONS);
     } catch (e) {
