@@ -12229,7 +12229,6 @@ function startImage(diag, loaderHost) {
     listeners.push([target, type, h, opts]);
   }
 
-  // ---- 請求：選項物件與標頭用無原型物件；通行碼送出當下才讀、不留（同反白翻譯）----
   function imgRequest(method, path, body, timeoutMs, cb) {
     let finished = false;
     const done = g((r) => { if (!finished) { finished = true; cb(r); } }, 'img-request');
@@ -12256,7 +12255,6 @@ function startImage(diag, loaderHost) {
     }
   }
 
-  // ---- 宿主：按鈕與狀態框共用一個 closed shadow root（第一次要出按鈕才掛）----
   function ensureHost() {
     if (host) {
       if (host.isConnected === false && doc.documentElement && readds < SEL_HOST_READD_MAX) {
@@ -12287,14 +12285,12 @@ function startImage(diag, loaderHost) {
   function show(el, on) { el.classList[on ? 'remove' : 'add']('off'); }
   function urlOf(img) { return String(img.currentSrc || img.src || ''); }
 
-  // X：<img> 透明、前一個兄弟的背景是同一張圖 → 回那個兄弟（譯圖換在它的背景上；修訂 12）
   function bgSibling(img, cs) {
     const sib = cs && String(cs.opacity) === '0' ? img.previousElementSibling : null;
     const s = sib ? computed(sib) : null;
     return s && sameImageFile(s.backgroundImage, urlOf(img)) ? sib : null;
   }
 
-  // 能不能出按鈕：載入完成、http(s) 非 SVG（伺服器收內容時 blob: 也算）、看得到（透明的只收 X 結構）、不在 Prime Video 播放器裡、寬高都夠
   function eligible(img) {
     if (!img.complete || !(img.naturalWidth > 0 && img.naturalHeight > 0) || !(isEligibleImageUrl(urlOf(img)) || isBlobImg(img))) return false;
     if (inPlayer(img)) return false;
@@ -12308,22 +12304,19 @@ function startImage(diag, loaderHost) {
     for (let n = el, d = 0; n && d < 64; d++, n = n.parentNode) if (n.id === 'dv-web-player') return true;
     return false;
   }
-  // 伺服器確定不收內容（舊伺服器）＝新來源整個不出現（anyContent：使用者動手的那一下例外，交給重讀的設定決定）
   function contentOk() { return anyContent || content !== '0'; }
   function withAnyContent(fn) {
     anyContent = true;
     try { return fn(); } finally { anyContent = false; }
   }
 
-  // 伺服器收不收內容：照設定回應的 meta 記下來（GM 儲存，別的分頁也看得到）；回 '1'｜'0'
   function noteContent(meta) {
     rechecked = true;
     const can = isObj(meta) && meta.imageContent === true ? '1' : '0';
-    if (can !== content) { content = can; try { putStored(IMAGE_CONTENT_KEY, can); } catch (_) { /* 存不了不影響 */ } }
+    if (can !== content) { content = can; try { putStored(IMAGE_CONTENT_KEY, can); } catch (_) { } }
     return can;
   }
 
-  // 記著舊伺服器、游標第一次經過新來源的候選：重讀一次設定（伺服器可能已經更新）；收了就重跑這一格，出按鈕或選單
   function recheckContent() {
     rechecked = true;
     if (!pairedOrigin() || readCredential() === '') return;
@@ -12336,7 +12329,6 @@ function startImage(diag, loaderHost) {
   }
   function isBlobImg(img) { return contentOk() && tagOf(img) === 'IMG' && isBlobImageUrl(urlOf(img)); }
 
-  // 游標底下的圖：最多往下看 12 層、穿過透明的覆蓋層（X 的連結）；遇到別的模組的宿主或不透明的元素 → 沒有
   function findAt() {
     if (tagOf(mv.target) === 'IMG') return (lastHit = mv.target);
     const el = scan(mv.x, mv.y);
@@ -12344,7 +12336,6 @@ function startImage(diag, loaderHost) {
     return el && el.id === IMAGE_HOST_ID ? SELF : (tagOf(el) === 'IMG' ? el : null);
   }
 
-  // 由上往下的第一個「圖、自己的宿主或擋住的元素」；全是透明的回 null
   function scan(x, y) {
     let list = [];
     try { list = doc.elementsFromPoint(x, y) || []; } catch (_) { list = []; }
@@ -12357,17 +12348,15 @@ function startImage(diag, loaderHost) {
     return null;
   }
 
-  // 會擋住下面東西的元素：影片／畫布／框架／對話框，或有底色（半透明也算）、背景圖（找圖與 canvas 疊層的遮擋共用）
   function opaque(el, cs) {
     const bg = cs ? String(cs.backgroundColor || '') : '';
     return /^(VIDEO|CANVAS|IFRAME|EMBED|OBJECT|DIALOG)$/.test(tagOf(el))
       || !!(bg && bg !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(bg)) || !!(cs && cs.backgroundImage && cs.backgroundImage !== 'none');
   }
 
-  // ---- 游標 ----
   function onMove(e) {
     if (!e || e.isTrusted !== true) return;
-    mv = { x: e.clientX, y: e.clientY, target: e.target, drag: !!e.buttons };   // 拖曳中不出新按鈕
+    mv = { x: e.clientX, y: e.clientY, target: e.target, drag: !!e.buttons };
     if (!moveRaf && raf) moveRaf = raf(g(onMoveFrame, 'img-move'));
   }
 
@@ -12380,9 +12369,7 @@ function startImage(diag, loaderHost) {
     if (!armed && lastHit && lastHit !== SELF) maybeArm(lastHit);
     if (content === '0' && !rechecked && lastHit && lastHit !== SELF && PAGE_KINDS.includes(withAnyContent(() => pageKindOf(lastHit)))) recheckContent();
     const ent = found && found !== SELF ? ents.get(found) : null;
-    // 游標在自己的按鈕上：以按鈕的 pointerenter／leave 為準（宿主是 pointer-events:none）
     if (onBtn || found === SELF || (found && found === hovered && ent)) return cancelHide();
-    // 換過圖、在翻的那張（網址已是譯圖或背景已換）照樣出按鈕，才按得到「原」
     if (found && !mv.drag && ((ent && ent.phase !== 'idle') || eligible(found)) && ensureHost()) {
       cancelHide();
       const prev = hovered;
@@ -12402,7 +12389,6 @@ function startImage(diag, loaderHost) {
     hideTimer = null;
   }
 
-  // 游標離開（150ms 後）：只有按鈕的收掉；在翻、換過圖、有狀態框的留著（按鈕藏不藏由 place 決定）
   function unhovered(img) {
     const ent = ents.get(img);
     if (ent && ent.phase === 'idle' && !ent.st) drop(ent);
@@ -12410,14 +12396,12 @@ function startImage(diag, loaderHost) {
     wake();
   }
 
-  // ---- 一張圖的按鈕、狀態框 ----
-  // kind：沒給＝游標按鈕（一般網址或 blob: 的 <img>）；翻譯畫面這一頁另外給 canvas／bg、讀不到像素改用分頁畫面的 tab
   function addEnt(img, kind) {
     const k = kind || (isEligibleImageUrl(urlOf(img)) ? 'img' : 'blob');
     const ent = { img, kind: k, src: srcKeyOf(img, k), sib: null, phase: 'idle', btn: mk('div', 'btn'), st: null, stTimer: null, req: null, handle: null, my: 0, swap: null, blob: null, ov: null };
     if (k === 'canvas') Object.assign(ent, { cw: img.width, ch: img.height, sig: null, sigAt: 0 });
     if (k === 'tab') Object.assign(ent, { sig: null, crop: null, tabAsk: false, sent: false });
-    ent.btn.setAttribute('role', 'button');   // 不給 tabindex：焦點不會落到宿主上
+    ent.btn.setAttribute('role', 'button');
     ent.btn.addEventListener('pointerdown', g(stop, 'img-press'));
     ent.btn.addEventListener('mousedown', g(stop, 'img-press'));
     ent.btn.addEventListener('click', g((e) => {
@@ -12433,22 +12417,16 @@ function startImage(diag, loaderHost) {
     rootEl.appendChild(ent.btn);
     ents.set(img, ent);
     label(ent);
-    place(ent);   // 同一格就放好位置（不先閃在左上角）
+    place(ent);
     return ent;
   }
 
-  // 來源的比對值：img／blob 是網址、bg 是計算樣式的 background-image、canvas 與 tab 沒有（看寬高與簽章）
   function srcKeyOf(el, kind) {
     if (kind === 'canvas' || kind === 'tab') return '';
     if (kind === 'bg') { const cs = computed(el); return cs ? String(cs.backgroundImage || '') : ''; }
     return urlOf(el);
   }
 
-  // 原圖換了沒：img／blob 比網址、bg 比 background-image、canvas 比寬高，再看簽章——只在請求進行中或有疊層時、
-  // 每 PAGE_SIG_MS 取樣一次（force：裝上譯圖之前，當場取樣）；還沒擷取（沒有簽章）時只看寬高。
-  // tab（讀不到像素、從分頁畫面擷取）：只能看 canvas 的寬高與方框大小有沒有變，基準是裁切那一格記下的——在那之前（等允許、等版面穩定）
-  // 響應式閱讀器會照分享列出現後的視窗重設尺寸，不算換圖；內容換了沒在裝上之前由 tabRecheck 再驗、之後靠「使用者動了」。
-  // 只拍閱讀器容器生效中，每一輪取樣逐張比過底下（limJudgeAll）：判成換了（limChanged）就算換了；位置動了不算（照現在的方框裁）
   function srcChanged(ent, force) {
     const el = ent.img;
     if (ent.kind === 'tab') {
@@ -12465,11 +12443,10 @@ function startImage(diag, loaderHost) {
     if (!force && now - ent.sigAt < PAGE_SIG_MS) return false;
     ent.sigAt = now;
     let s = null;
-    try { s = sigOf(el); } catch (_) { s = null; }   // 讀不到了（例如換成跨來源的頁）＝換了
+    try { s = sigOf(el); } catch (_) { s = null; }
     return pageSigChanged(s, ent.sig);
   }
 
-  // 按下與點擊都不讓網頁收到（X 不開燈箱、連結不觸發）；只認使用者親手按的（click 裡看 isTrusted）
   function stop(e) {
     e.preventDefault();
     e.stopPropagation();
@@ -12483,7 +12460,6 @@ function startImage(diag, loaderHost) {
     ent.btn.setAttribute('title', t(done ? 'imgOriginal' : 'imgTranslate', lang));
   }
 
-  // 收掉一張：作廢請求、換回原圖、拿掉按鈕／狀態框、拆 load 監聽
   function drop(ent, why) {
     if (ents.get(ent.img) !== ent) return;
     followForget(ent, why);
@@ -12510,9 +12486,6 @@ function startImage(diag, loaderHost) {
     if (transport) transport.reset();
   }
 
-  // 圖被移除 → 收掉；換過圖的：網站動了我們寫的任何一項（或節點被換掉）→ 收掉、不再干預；
-  // 還沒換的：網址變了（換圖）→ 收掉。換過圖、游標不在上面、沒有狀態框的不必重新定位（canvas 疊層例外：每格跟著原圖）
-  // canvas／bg／tab：疊層還在、原圖換了（翻頁）一律算 swapped
   function check(ent) {
     if (ent.img.isConnected === false) return drop(ent, 'removed');
     const page = ent.kind === 'canvas' || ent.kind === 'bg' || ent.kind === 'tab';
@@ -12520,12 +12493,10 @@ function startImage(diag, loaderHost) {
     if (ent.phase !== 'done' || ent.ov || hovered === ent.img || ent.st || onBtn === ent) place(ent);
   }
 
-  // 有按鈕、狀態框或換過的圖、或在跟讀時才逐格檢查；都沒了就停
   function wake() {
     if (!loopRaf && (ents.size || follow) && raf) loopRaf = raf(g(tick, 'img-tick'));
   }
 
-  // 只拍閱讀器容器生效中：跟讀的取樣改由 limRound 每格帶動（見 limRound）
   function tick(ts) {
     loopRaf = 0;
     if (navCheck()) return;
@@ -12536,13 +12507,6 @@ function startImage(diag, loaderHost) {
     wake();
   }
 
-  // 站內換頁（pathname＋search 變了；不包裝 history）：全部作廢、換回原圖。
-  // 跟讀中：閱讀器還在（followHere）→ 繼續，處理過的紀錄清掉（換頁前送出、被這次清掉的那一頁要能再翻），並排下一格（tick 在這裡
-  // 就返回、不會走到 wake）；接下來兩輪取樣再各判一次（網站常在 popstate 之後才把閱讀器拿掉、淡出：見 followTick）。不在 → 靜靜結束。
-  // 安全方向：判斷有疑義一律結束跟讀——結束只是使用者要再按一次 Alt+P，誤判成還在則新頁面落在舊閱讀區的圖（輪播、橫幅）
-  // 會被當成下一頁一直自動翻、默默用掉圖片翻譯。
-  // 已知不處理（往安全那邊錯＝結束）：⑬ 每翻一頁改一次網址的閱讀器，換網址時與之後兩輪裡翻過的元素沒有一個看得到
-  //（元素回收、一頁一個元素、淡出換頁、連容器一起重建）——和「離開閱讀器、舊頁面藏著留在文件裡」分不出來
   function navCheck() {
     const k = pageKey();
     if (k === page) return false;
@@ -12556,22 +12520,19 @@ function startImage(diag, loaderHost) {
         follow.seen = new WeakMap();
         follow.last = new WeakMap();
         follow.navLeft = 2;
-        follow.misses = 0;   // 放慢取樣時也要在一秒內複查
+        follow.misses = 0;
         wake();
       }
     }
     return true;
   }
 
-  // 閱讀器還在（換網址時與之後兩輪用）：至少一個 anchor 連著、沒被藏起來（含透明度與 visibility）、經祖先裁切與視窗後還有面積
   function followHere() {
     const vw = finiteOr(win.innerWidth, 0);
     const vh = finiteOr(win.innerHeight, 0);
     return [...follow.anchors].some((el) => el.isConnected !== false && followShown(el) && !!followClip(el, vw, vh));
   }
 
-  // 按鈕在圖片可見框的右上角、狀態框在可見框中央。可見框＝方框（X 是背景兄弟）∩ 包含塊鏈上 overflow 不是 visible 的祖先
-  //（各軸分開）。absolute 的包含塊是最近的定位祖先、fixed 是視窗，遇到 transform、filter、contain、will-change 等的祖先也以它為包含塊（pageContainingBlock）
   function place(ent) {
     const img = ent.img;
     const cs = computed(img);
@@ -12594,8 +12555,6 @@ function startImage(diag, loaderHost) {
     if (ent.ov) placeOverlay(ent, cs, sib ? null : box, { left: l, top: t, right: rr, bottom: bb }, vis, vw, vh);
   }
 
-  // 元素的可見框（還沒和視窗相交）：方框 ∩ 包含塊鏈上 overflow 不是 visible 的祖先（各軸分開）。box 是元素的方框、cs 是它的計算樣式。
-  // absolute 的包含塊是最近的定位祖先、fixed 是視窗，遇到 pageContainingBlock 認的祖先也以它為包含塊（按鈕位置與「翻譯畫面這一頁」的面積共用）
   function clipBoxOf(el, box, cs) {
     let [l, t, rr, bb] = [box.left, box.top, box.right, box.bottom];
     let pos = (cs || {}).position;
@@ -12615,9 +12574,6 @@ function startImage(diag, loaderHost) {
     return { left: l, top: t, right: rr, bottom: bb };
   }
 
-  // canvas 疊層每格跟著原圖：content-box、裁切、視窗、object-fit／object-position、transform 的縮放（旋轉、skew 不處理）；
-  // 原圖或祖先透明度連乘到 0 就藏，其餘畫布一律不透明（見 opacityChain）。
-  // 被網站元素擋住的地方挖空、整個擋住就藏；遮擋只在版面變了、有觸發（occGen）或有動畫元素壓在畫布上時重取。畫的參數沒變就不重畫
   function placeOverlay(ent, cs, box, clip, vis, vw, vh) {
     const ov = ent.ov;
     const img = ent.img;
@@ -12656,26 +12612,21 @@ function startImage(diag, loaderHost) {
         ov.ctx.drawImage(ov.bitmap, lay.dx * sx, lay.dy * sy, lay.dw * sx, lay.dh * sy);
         for (const h of cut) ov.ctx.clearRect(h[0], h[1], h[2] - h[0], h[3] - h[1]);
       } catch (_) {
-        // 畫不出來（例如 GPU 的 context 掉了）：只收掉這張、提示不允許，不讓整個圖片翻譯停用
         diag('img-canvas', { ok: false, where: 'draw' });
         return idle(ent, 'imgBlocked');
       }
       ov.key = key;
     }
-    show(c, !ent.held);   // 跟讀中藏起來的 tab 疊層（等看有沒有換頁）每格都維持藏著，只有 followShow 放行
+    show(c, !ent.held);
     return undefined;
   }
 
-  // 縮放倍率：畫面上的大小 ÷ 版面上的大小（offsetWidth 量不到當 1）
   function boxScale(el, box) {
     const ow = finiteOr(el.offsetWidth, 0);
     const oh = finiteOr(el.offsetHeight, 0);
     return { kx: ow > 0 && box.width > 0 ? box.width / ow : 1, ky: oh > 0 && box.height > 0 ? box.height / oh : 1 };
   }
 
-  // 疊層要的原始大小與擺法：<img> 是 naturalWidth／Height＋object-fit／object-position；canvas 是 width／height（canvas 也吃
-  // object-fit）；背景圖是載入後的自然尺寸＋background-size／position 對應過來的值（條件不再成立＝null，不猜位置）；
-  // tab 是從分頁畫面裁下的內容區，原樣蓋回同一個內容區（fill）
   function fitOf(ent, cs) {
     const el = ent.img;
     if (ent.kind === 'tab') return { nw: ent.nw, nh: ent.nh, fit: 'fill', pos: '50% 50%' };
@@ -12687,9 +12638,6 @@ function startImage(diag, loaderHost) {
     return { nw: el.naturalWidth, nh: el.naturalHeight, fit: cs.objectFit, pos: cs.objectPosition };
   }
 
-  // 原圖與祖先（到 body）的 opacity 連乘：canvas 不在原圖的祖先底下，連乘到 0（網站把圖淡出藏起來）時畫布也要藏。
-  // 連乘大於 0 時畫布刻意維持不透明、不跟著原圖淡：原圖還在畫布底下，畫布若照 0.5 畫，看到的是 0.5 譯圖疊 0.25 原圖，
-  // 原文會透出來——「不透出原文」和「跟原圖一樣透明」數學上無法同時做到，取前者
   function opacityChain(img) {
     let a = 1;
     for (let n = img, d = 0; n && n.nodeType === 1 && d < 64; d++, n = n.parentNode) {
@@ -12701,16 +12649,9 @@ function startImage(diag, loaderHost) {
     return a;
   }
 
-  // 疊層上要挖空的方框（與 canvas 範圍相交的部分）；某一個蓋滿整個 canvas → null（整張藏）。在 canvas 範圍取網格點
-  //（間距從 32px 起，點數超過 400 就逐 px 放大間距），每點由上往下最多看 12 層，順序固定：跳過自己的宿主 → 跳過原圖的祖先
-  //（在原圖後面）→ 碰到原圖＝這點沒擋 → 碰到擋住的元素（完全透明的不算）＝記下它的方框。
-  // 都沒碰到（原圖 pointer-events:none 時清單裡沒有原圖）＝這點不算擋
-  // unhit：來源本身命中不到（翻譯畫面這一頁挑到的 pointer-events:none 來源）——清單裡沒有原圖的點分不出哪些在它上面、
-  // 哪些在後面，一律不算擋（整張畫；網站蓋在上面的介面會被譯圖蓋住）
   function occluders(img, lay, unhit) {
     const [L, T] = [lay.left, lay.top];
     const [R, B] = [L + lay.width, T + lay.height];
-    // 一軸的點：兩端內縮 2px、等距；太窄就只取中間
     const count = (len, step) => { const span = len - 2 * Math.min(2, len / 2); return span > 0 ? Math.max(2, Math.ceil(span / step) + 1) : 1; };
     const axis = (a, len, n) => {
       const inset = Math.min(2, len / 2);
@@ -12750,7 +12691,6 @@ function startImage(diag, loaderHost) {
     return holes;
   }
 
-  // 狀態框：key＝提示鍵（null 收起）；loading＝前面加轉圈；params＝提示裡的 {名稱} 代入值
   function setStatus(ent, key, loading, params) {
     clearTimeout(ent.stTimer);
     ent.stTimer = null;
@@ -12764,7 +12704,6 @@ function startImage(diag, loaderHost) {
     ent.st.textContent = t(key, uiLang(), params);
   }
 
-  // 回到原圖的狀態；有提示鍵就在圖中央顯示（1.5 秒起、長訊息照字數延長，期間按鈕留著）
   function idle(ent, key) {
     ent.phase = 'idle';
     ent.auto = false;
@@ -12787,7 +12726,6 @@ function startImage(diag, loaderHost) {
     idle(ent);
   }
 
-  // ---- 按「譯」：讀設定（每次）→ 用新設定重判 → 交件 ----
   function activate(ent) {
     const my = ++seq;
     ent.my = my;
@@ -12802,7 +12740,7 @@ function startImage(diag, loaderHost) {
     watchTab();
     const box = ent.img.getBoundingClientRect();
     diag('img-trigger', { w: Math.round(box.width), h: Math.round(box.height) });
-    callHost(loaderHost, 'notifyPlayerOpen');   // 載入器：使用者有動作了，順便查新版（外層自己節流）
+    callHost(loaderHost, 'notifyPlayerOpen');
     if (!pairedOrigin() || readCredential() === '') return idle(ent, 'notPaired');
     ent.req = imgRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, (r) => {
       if (ent.my !== my) return;
@@ -12810,19 +12748,16 @@ function startImage(diag, loaderHost) {
       const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
       diag('img-settings', { ok: out.ok, status: Number(r.status) || 0, issue: out.ok ? null : out.issue });
       if (!out.ok) { idle(ent, out.issue); followUnsure('settings'); return undefined; }
-      // 回應裡的 settings 含通行碼：只抽需要的欄位（白名單），原始回應不留
       const settings = r.json.settings;
       view = imageSettingsView(settings);
-      try { putStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings))); } catch (_) { /* 存不了不影響 */ }
-      try { const ui = uiLangToStore(settings, readStored('uiLang', '')); if (ui) putStored('uiLang', ui); } catch (_) { /* 存不了不影響 */ }
-      // 伺服器收不收圖片內容（記下來：舊伺服器之後連 blob 圖的按鈕與選單都不出，直到使用者動手時重讀到收）
+      try { putStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings))); } catch (_) { }
+      try { const ui = uiLangToStore(settings, readStored('uiLang', '')); if (ui) putStored('uiLang', ui); } catch (_) { }
       const can = noteContent(r.json.meta);
       followSettings(ent);
       if (!view.known) return idle(ent, 'serverOutdated');
       if (view.enabled === false) return idle(ent, 'imgOff');
       if (siteDisabled(location.hostname, view.disabledSites)) return idle(ent);
       if (ent.kind !== 'img' && can !== '1') return idle(ent, 'serverOutdated');
-      // 讀設定期間換頁、換圖、圖被移除，或新設定下不合格（例如最小尺寸變大）→ 不交件
       if (navCheck()) return;
       check(ent);
       if (ents.get(ent.img) !== ent) return;
@@ -12847,33 +12782,27 @@ function startImage(diag, loaderHost) {
         flushDrops: true,
       });
     }
-    // 回應回來時：已經收掉、重按過、換頁了 → 丟棄
     const live = () => ent.my === my && ents.get(ent.img) === ent && !navCheck();
     const body = noProto();
     body.targetLang = view.targetLang;
     body.pageOrigin = location.origin;
-    body.maxBlocks = IMAGE_MAX_BLOCKS;   // 宣告收得下 200 塊（沒宣告的舊腳本伺服器只給 80 塊）
+    body.maxBlocks = IMAGE_MAX_BLOCKS;
     if (ent.kind === 'img') {
-      ent.sib = bgSibling(ent.img, computed(ent.img));   // X：譯圖換在背景兄弟上（換了之後就認不出來，先記住）
+      ent.sib = bgSibling(ent.img, computed(ent.img));
       body.url = imageRequestUrl(ent.src);
       followSaw(ent, ent.src);
       return post(ent, body, live);
     }
-    // 新來源：擷取（讀像素、簽章、編碼；tab 從分頁畫面裁切）→ 交內容。擷取期間收掉、重按、換頁 → 丟棄
     const t0 = performance.now();
     (ent.kind === 'tab' ? tabCapture(ent, live) : capture(ent)).then(g((cap) => {
       if (!live()) { if (cap && cap.ref) release(cap.ref); return; }
       if (cap.issue) {
         diag('img-capture', { ok: false, kind: ent.kind, issue: cap.issue });
-        // 跟讀自動開始的那一張在擷取時不是整張看得到（讀設定的空檔版面動了）：看不到就等——不提示、不記成處理過，
-        // 回到整張看得到、穩定之後下一輪再試（followOne 要整張看得到才取得到鍵）。手動按的照舊提示
         if (cap.issue === 'imgTabPartly' && ent.auto && follow) { follow.seen.delete(ent.img); return idle(ent); }
         return idle(ent, cap.issue);
       }
       if (ent.kind === 'canvas') { ent.sig = cap.sig; ent.sigAt = performance.now(); }
       if (ent.kind === 'bg') { ent.nw = cap.nw; ent.nh = cap.nh; }
-      // sigVia：簽章是哪一路拍的（'lim'＝只拍閱讀器容器、'full'＝整個分頁；跨路比對用）。限制路拍的：留下送出去的那張當基準圖（ref，
-      // 只露出一部分時比同一截用），這一刻起算有效判定（limOkAt；見 limValid），驗過的動作算到擷取那次等待的 ping（limOkSince；見 limUnchecked）
       if (ent.kind === 'tab') {
         const lim = cap.via === 'lim';
         Object.assign(ent, { sig: cap.sig, crop: cap.crop, at: cap.at, nw: cap.w, nh: cap.h, bw: cap.at.width, bh: cap.at.height, cw: cap.cw, ch: cap.ch,
@@ -12893,14 +12822,10 @@ function startImage(diag, loaderHost) {
     return undefined;
   }
 
-  // 交件 → 等結果 → 換圖或疊層
   function post(ent, body, live) {
     const t0 = performance.now();
     if (ent.kind === 'tab') ent.sent = true;
     ent.handle = transport.send(body, { urgent: true, deadlineMs: view.timeoutMs });
-    // 等待文案依已等時間更新（修訂 8）：15 秒起改成「圖片字多，翻譯中…（已等 N 秒）」，之後每 5 秒更新。
-    // 秒數取「計時器排的」與「實際經過的」較大者（背景分頁的計時器會被延後）。計時器掛在 ent.stTimer：
-    // 狀態框換掉或收起（setStatus）、收掉這張（drop）時一起清掉
     const slow = (delay, sec) => {
       ent.stTimer = setTimeout(g(() => {
         if (!live() || ent.phase !== 'loading') return;
@@ -12919,8 +12844,8 @@ function startImage(diag, loaderHost) {
       const partial = !!res && res.partial === true;
       diag('img-result', { ok: !!res, ms: Math.round(performance.now() - t0), blocks: res ? res.blocks.length : null, cached: v.cached === true, partial });
       if (!res) return idle(ent, 'selFailed');
-      if (!res.blocks.length) return idle(ent, partial ? 'imgPartial' : 'imgNoText');   // 部分結果卻一塊譯文都沒有：不說「沒有要翻的字」
-      if (!res.rendered) return idle(ent, 'serverOutdated');   // 舊伺服器：只有文字框、沒有譯圖
+      if (!res.blocks.length) return idle(ent, partial ? 'imgPartial' : 'imgNoText');
+      if (!res.rendered) return idle(ent, 'serverOutdated');
       ent.handle = null;
       swapIn(ent, res, live);
     }, 'img-result'), g((err) => {
@@ -12931,8 +12856,6 @@ function startImage(diag, loaderHost) {
     }, 'img-result'));
   }
 
-  // ---- 換圖 ----
-  // 譯圖的 Blob（blob 網址與 canvas 備援共用；建不出來回 null）
   function blobOf(rendered) {
     try {
       if (typeof Blob !== 'function' || typeof atob !== 'function') return null;
@@ -12943,21 +12866,19 @@ function startImage(diag, loaderHost) {
     } catch (_) { return null; }
   }
 
-  // 候選網址：blob（建得出來才有）→ data。blob 用完要收回
   function candidates(rendered, blob) {
     const out = [];
     try {
       if (blob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') out.push({ url: URL.createObjectURL(blob), blob: true });
-    } catch (_) { /* 建不了 blob 就只試 data */ }
+    } catch (_) { }
     out.push({ url: `data:${rendered.mediaType};base64,${rendered.base64}`, blob: false });
     return out;
   }
 
   function revoke(u) {
-    try { URL.revokeObjectURL(u); } catch (_) { /* 已收回 */ }
+    try { URL.revokeObjectURL(u); } catch (_) { }
   }
 
-  // 用獨立的 <img>（不放進網頁）載入候選網址，decode 成功才算（網站的安全政策擋掉 blob:／data: 時會失敗）；逾時 5 秒
   function probe(u, cb) {
     const im = doc.createElement('img');
     let settled = false;
@@ -12977,9 +12898,6 @@ function startImage(diag, loaderHost) {
     }
   }
 
-  // 依序驗證候選網址，第一個成功的拿來換；都不行 → 一般 <img> 改畫在 canvas 疊層上（X 的背景兄弟不做），
-  // 再不行 → 保留原圖、提示這個網站不允許
-  // canvas、背景圖與 tab：不改網頁元素，一律走疊層
   function swapIn(ent, res, live) {
     const blob = blobOf(res.rendered);
     const t0 = performance.now();
@@ -13010,16 +12928,9 @@ function startImage(diag, loaderHost) {
   }
 
   function closeBitmap(bmp) {
-    try { if (bmp && typeof bmp.close === 'function') bmp.close(); } catch (_) { /* 已收回 */ }
+    try { if (bmp && typeof bmp.close === 'function') bmp.close(); } catch (_) { }
   }
 
-  // canvas 備援：譯圖解碼成 bitmap（網站的安全政策管不到）→ 畫在宿主裡的 canvas。解碼完成的回呼不包 g()
-  //（模組已停用時 g() 直接返回，bitmap 會漏收）：交給 ent.ov 之前任何一步不成或出錯，都先收回 bitmap 再走失敗路徑；
-  // 交給 ent.ov 之後由 undoSwap 收回。解碼期間收掉、重按、換頁、圖被移除、網站換圖 → 收回 bitmap、不掛、不記成功
-  // 裝上之前再驗一次來源（canvas 當場重新取樣比簽章、bg 比樣式、<img> 比網址）：送出之後原圖換了（翻頁）→ 不裝、照「原圖換了」收掉；
-  // 開始解碼前驗一次、解碼完成後真正放上去之前再驗一次。
-  // tab：讀不到網頁的像素，解碼好了之後再取一格分頁畫面（tabRecheck）：方框動了或簽章變了＝原圖換了、收掉；
-  // 取不到畫面就不裝。結果回來之前 bitmap 一律由這裡收回
   function swapCanvas(ent, res, blob, live, t0, tried) {
     const valid = () => !dead && live() && ent.phase === 'loading' && ent.img.isConnected !== false;
     const moved = g(() => { if (srcChanged(ent, true)) { drop(ent, 'swapped'); return true; } return false; }, 'img-canvas-check');
@@ -13036,12 +12947,11 @@ function startImage(diag, loaderHost) {
           const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
           if (ctx) {
             applyCanvas(ent, canvas, ctx, bmp, res.partial === true);
-            // 第一次畫就失敗（place 裡已收掉、提示過）→ 不記成功
             if (ent.ov && ent.ov.bitmap === bmp) diag('img-swap', { ok: true, kind: 'canvas', ms: Math.round(performance.now() - t0) });
             return undefined;
           }
         }
-      } catch (_) { /* 走下面的失敗路徑 */ }
+      } catch (_) { }
       if (!(ent.ov && ent.ov.bitmap === bmp)) closeBitmap(bmp);
       return fail();
     };
@@ -13066,10 +12976,6 @@ function startImage(diag, loaderHost) {
     return undefined;
   }
 
-  // 逐項記下原值（有沒有這個屬性、原本的值）與寫入後讀回的值，再換：
-  // X → 背景兄弟的 background-image；一般 <img> → <picture> 裡每個 <source> 的 srcset 拿掉、img 的 sizes 拿掉、
-  // srcset 換成帶密度的譯圖（密度≈1 就拿掉）、src 換成譯圖
-  // partial：字太多、有些塊沒翻——換上之後在圖中央提示幾秒（譯圖留著）
   function applySwap(ent, c, fileW, partial) {
     const items = [];
     const setAttr = (el, name, value) => {
@@ -13101,10 +13007,6 @@ function startImage(diag, loaderHost) {
     finishDone(ent, partial);
   }
 
-  // 有畫布才看：DOM 變動（document 的 childList／attributes／subtree）、捲動（捕獲，含捲動容器）、縮放視窗、
-  // 滑到的元素換了（mouseover／mouseout；:hover 選單不改 DOM、只在這時變）→ occGen +1、下一格重取遮擋；
-  // CSS 動畫／transition 開始 → 元素在 anim 的計數 +1，結束或取消 −1、到 0 才拿掉並再重取一次（transitionstart 不聽：
-  // 同一個屬性 transitionrun 已經來過一次）。畫布全收掉就 disconnect、拿掉監聽、清空 anim（不用計時器）
   const OCC_DOC = Object.freeze(['mouseover', 'mouseout']);
   const ANIM_START = Object.freeze(['transitionrun', 'animationstart']);
   const ANIM_END = Object.freeze(['transitionend', 'transitioncancel', 'animationend', 'animationcancel']);
@@ -13112,25 +13014,23 @@ function startImage(diag, loaderHost) {
   const onOcc = g(() => { occGen++; }, 'img-occ');
   const onAnimStart = g((e) => {
     const el = e && e.target;
-    if (el && el.nodeType === 1 && !/^yakuru-/.test(el.id)) anim.set(el, (anim.get(el) || 0) + 1);   // 自己的宿主（按鈕轉圈）不算
+    if (el && el.nodeType === 1 && !/^yakuru-/.test(el.id)) anim.set(el, (anim.get(el) || 0) + 1);
   }, 'img-anim');
   const onAnimEnd = g((e) => {
     const el = e && e.target;
     const n = anim.get(el);
-    if (!n) return;   // 沒看到開始（畫布出現前就在跑）的不管
+    if (!n) return;
     if (n > 1) anim.set(el, n - 1);
     else { anim.delete(el); occGen++; }
   }, 'img-anim');
 
-  // 這張畫布這格要不要因為動畫重取：有動畫元素的框壓在畫布上 → 要；上一格壓著、這格離開（或被網站移除）→ 再取一次補回挖空。
-  // 只有畫布外的動畫（載入圈、輪播）時只量它們的框、不呼叫 elementsFromPoint。每張畫布記下上一格壓著的元素
   function animMoved(ov, lay) {
     const prev = ov.animOver || null;
     if (!anim.size && !prev) return false;
     const now = new Set();
     let need = false;
     for (const el of [...anim.keys()]) {
-      if (el.isConnected === false) {   // 被網站移除、收不到結束事件的
+      if (el.isConnected === false) {
         anim.delete(el);
         if (prev && prev.has(el)) need = true;
         continue;
@@ -13141,7 +13041,7 @@ function startImage(diag, loaderHost) {
         need = true;
       } else if (prev && prev.has(el)) need = true;
     }
-    if (prev) for (const el of prev) if (!now.has(el) && !anim.has(el)) need = true;   // 壓著的時候結束了（結束時本來也會重取一次）
+    if (prev) for (const el of prev) if (!now.has(el) && !anim.has(el)) need = true;
     ov.animOver = now.size ? now : null;
     return need;
   }
@@ -13155,9 +13055,9 @@ function startImage(diag, loaderHost) {
       try {
         if (!occMo && Observer) occMo = new Observer(onOcc);
         if (occMo) occMo.observe(doc, { childList: true, attributes: true, subtree: true });
-      } catch (_) { /* 看不了 DOM：仍有捲動、游標、動畫與版面變化觸發 */ }
+      } catch (_) { }
     } else {
-      try { if (occMo) occMo.disconnect(); } catch (_) { /* 已停 */ }
+      try { if (occMo) occMo.disconnect(); } catch (_) { }
       anim.clear();
     }
     win[op]('scroll', onOcc, OCC_OPTS);
@@ -13167,8 +13067,6 @@ function startImage(diag, loaderHost) {
     for (const type of ANIM_END) doc[op](type, onAnimEnd, OCC_OPTS);
   }
 
-  // canvas 備援換上：記下原圖來源的快照（網站換圖就收掉）、canvas 掛進宿主（.ov 的層級低於按鈕與狀態框），第一次定位前先藏。
-  // 網頁的 canvas 與背景圖沒有屬性快照（snap: null）：換頁看來源簽章／background-image（srcChanged）
   function applyCanvas(ent, canvas, ctx, bitmap, partial) {
     const img = ent.img;
     let snap = null;
@@ -13185,7 +13083,6 @@ function startImage(diag, loaderHost) {
     finishDone(ent, partial);
   }
 
-  // 換好之後（網址或 canvas）：按鈕變「原」；partial：字太多、有些塊沒翻——在圖中央提示幾秒（譯圖留著）
   function finishDone(ent, partial) {
     ent.phase = 'done';
     setStatus(ent, null);
@@ -13199,22 +13096,17 @@ function startImage(diag, loaderHost) {
 
   const currentOf = (it) => (it.prop ? it.el.style.getPropertyValue(it.prop) : it.el.getAttribute(it.name));
 
-  // 網站動了我們寫的任何一項（或那個節點已不在網頁上）；X 另外看透明 <img> 的來源是不是當初請求的那張、
-  // 背景兄弟是不是同一個節點（X 重用節點換圖時可能只換 img、不動背景的 inline 樣式）
-  // canvas 疊層：圖的網址變了，或 <img> 的 src／srcset、<picture> 裡 <source> 的 srcset 被網站改了（或節點不在了）；
-  // 網頁的 canvas／背景圖：來源簽章或 background-image 變了（srcChanged）
   function swapChanged(ent) {
     if (ent.ov) return srcChanged(ent) || (!!ent.ov.snap && ent.ov.snap.some((it) => it.el.isConnected === false || it.el.getAttribute(it.name) !== it.val));
     if (ent.sib && (urlOf(ent.img) !== ent.src || ent.img.previousElementSibling !== ent.sib)) return true;
     return (ent.swap || []).some((it) => it.el.isConnected === false || currentOf(it) !== it.wrote);
   }
 
-  // 只寫回「目前值仍是我們寫的」項目（網站改過的保留）；blob 收回；canvas 疊層拿掉、bitmap 收回
   function undoSwap(ent) {
     if (ent.ov) {
       const ov = ent.ov;
       ent.ov = null;
-      try { ov.canvas.remove(); } catch (_) { /* 已不在 */ }
+      try { ov.canvas.remove(); } catch (_) { }
       closeBitmap(ov.bitmap);
       watchOcc();
     }
@@ -13238,7 +13130,6 @@ function startImage(diag, loaderHost) {
     if (playerOpen) { clearAll('player'); followEnd('off'); }
   }
 
-  // ---- 讀像素（翻譯畫面這一頁）：一律畫到自己新建的 canvas 再讀；絕不對網頁的 canvas 呼叫 getContext（會搶走它的繪圖環境）----
   function scratch(w, h) {
     const c = doc.createElement('canvas');
     c.width = w;
@@ -13246,14 +13137,12 @@ function startImage(diag, loaderHost) {
     const x = c.getContext('2d', { willReadFrequently: true });
     if (!x) throw new Error('no 2d context');
     x.imageSmoothingQuality = 'high';
-    x.fillStyle = '#fff';   // 透明的地方當白底（JPEG 沒有透明；簽章與上傳的圖一致）
+    x.fillStyle = '#fff';
     x.fillRect(0, 0, w, h);
     return { c, x };
   }
   function release(c) { c.width = 0; c.height = 0; }
 
-  // 來源簽章：src（網頁的 canvas、<img> 或自己的擷取 canvas）整張縮成 PAGE_SIG_SIDE 見方 → 灰階。
-  // 被跨來源圖污染的來源在 getImageData 丟 SecurityError（由呼叫端分辨）。part＝[x, y, w, h]：只縮來源的這一塊（來源的像素）
   function sigOf(src, part) {
     const { c, x } = scratch(PAGE_SIG_SIDE, PAGE_SIG_SIDE);
     try {
@@ -13266,8 +13155,6 @@ function startImage(diag, loaderHost) {
   }
   const isSecurityError = (e) => !!e && e.name === 'SecurityError';
 
-  // 要畫的來源與原始大小：canvas 是 width／height、blob 圖是 naturalWidth／Height；背景圖用獨立的 <img> 載入同一個 blob: 網址
-  //（不放進網頁），decode 成功才照它的自然尺寸畫，載不進來回 null
   function sourceOf(ent) {
     const el = ent.img;
     if (ent.kind === 'canvas') return Promise.resolve({ src: el, nw: el.width, nh: el.height });
@@ -13280,9 +13167,6 @@ function startImage(diag, loaderHost) {
     return im.decode().then(() => (im.naturalWidth > 0 && im.naturalHeight > 0 ? { src: im, nw: im.naturalWidth, nh: im.naturalHeight } : null), () => null);
   }
 
-  // 一次擷取、同一份畫面：來源整張畫到自己的 canvas（縮到伺服器 render 收得下），簽章與上傳的 JPEG 都從這一份算，不再回頭讀網頁的元素。
-  // 回 { sig, b64, bytes, q, w, h, nw, nh }，讀不到回 { issue: 提示鍵 }：被跨來源保護或一片同色（canvas）＝imgPageUnreadable、
-  // 背景圖載不進來＝imgFetch、降了畫質還是太大＝imgTooLarge
   function capture(ent) {
     return sourceOf(ent).then((s) => {
       if (!s) return { issue: 'imgFetch' };
@@ -13306,7 +13190,6 @@ function startImage(diag, loaderHost) {
     });
   }
 
-  // JPEG：PAGE_JPEG_QUALITY 依序試，第一個不超過 PAGE_MAX_BYTES 的就用；都超過＝圖片太大
   function encode(c, i) {
     return new Promise((resolve) => {
       try { c.toBlob((b) => resolve(b || null), 'image/jpeg', PAGE_JPEG_QUALITY[i]); } catch (_) { resolve(null); }
@@ -13317,8 +13200,6 @@ function startImage(diag, loaderHost) {
     });
   }
 
-  // ---- 翻譯畫面這一頁：挑元素 ----
-  // 新來源能不能當候選：伺服器收內容、不在 Prime Video 播放器裡、看得到、canvas 有大小／背景圖符合 pageBgSource、寬高都到最小尺寸
   function pageEligible(el, kind) {
     if (!contentOk() || inPlayer(el)) return false;
     const cs = computed(el);
@@ -13328,7 +13209,6 @@ function startImage(diag, loaderHost) {
     return r.width >= view.minSize && r.height >= view.minSize;
   }
 
-  // 元素是哪一種候選：合格的 <img>（一般網址 img、blob: 的 blob）、canvas、blob: 背景圖的 bg；都不是回 null
   function pageKindOf(el) {
     const tag = tagOf(el);
     if (tag === 'IMG') return eligible(el) ? (isEligibleImageUrl(urlOf(el)) ? 'img' : 'blob') : null;
@@ -13336,8 +13216,6 @@ function startImage(diag, loaderHost) {
     return pageEligible(el, 'bg') ? 'bg' : null;
   }
 
-  // 一個格點上由上往下第一個候選：沿用 scan 的穿透規則（透明的覆蓋層穿過去、不透明的東西或不合格的圖擋住）；
-  // 自己的宿主（按鈕、疊層）與別的模組的宿主（懸浮球）不擋
   function pageAt(x, y) {
     let list = [];
     try { list = doc.elementsFromPoint(x, y) || []; } catch (_) { list = []; }
@@ -13351,10 +13229,6 @@ function startImage(diag, loaderHost) {
     return null;
   }
 
-  // 命中測試找不到的 canvas／<img>（閱讀器把 canvas 與祖先設成 pointer-events:none：elementsFromPoint 的清單裡沒有它）：
-  // 列舉文件裡的（不進 shadow root），照同樣的尺寸、看得到的面積、看得到（checkVisibility 連 visibility、opacity）與資格篩；
-  // 在自己可見中心點的命中清單裡 → 照格點的穿透／遮擋規則；不在清單裡而且 pointer-events 是 none → 判斷不了遮擋，直接當候選。
-  // 不為了命中測試改網頁元素的樣式或屬性
   function pageUnhit(vw, vh, found) {
     let list = [];
     try { list = doc.querySelectorAll('canvas, img') || []; } catch (_) { return; }
@@ -13362,7 +13236,7 @@ function startImage(diag, loaderHost) {
       if (found.has(el)) continue;
       const r = el.getBoundingClientRect();
       if (!(r.width >= view.minSize && r.height >= view.minSize)) continue;
-      const v = clipBoxOf(el, r, computed(el));   // 看得到的面積與中心點照可見框（祖先 overflow 裁掉的不算；checkVisibility 不管裁切）
+      const v = clipBoxOf(el, r, computed(el));
       const area = pageVisibleArea(v, vw, vh);
       if (!(area > 0) || area < PAGE_MIN_VIEW * vw * vh) continue;
       if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
@@ -13385,7 +13259,6 @@ function startImage(diag, loaderHost) {
     }
   }
 
-  // 挑元素（不讀像素）：格點命中的＋命中測試找不到的，照看得到的面積由大到小
   function pageFind(vw, vh) {
     const found = new Map();
     for (const p of pageGridPoints(vw, vh)) {
@@ -13399,8 +13272,6 @@ function startImage(diag, loaderHost) {
     return pagePick([...found.values()], vw, vh, view.minSize, Infinity);
   }
 
-  // 挑到的候選 → 最多 PAGE_MAX_ITEMS 個。canvas 先取簽章：被跨來源保護＝留著、標成讀不到；
-  // 一片同色（還沒畫、空白頁）＝不算候選（不佔名額）。讀得到的簽章帶在候選上（sig；跟讀直接拿來比，不再讀第二次像素）
   function pageCandidates(vw, vh) {
     const out = [];
     for (const c of pageFind(vw, vh)) {
@@ -13416,26 +13287,19 @@ function startImage(diag, loaderHost) {
     return out;
   }
 
-  // 在翻的取消、翻好的還原（和按鈕的「原」相同）
   function stopEnt(ent) {
     if (ent.phase === 'done') return restore(ent);
-    ent.my = ++seq;   // 進行中的回呼一律作廢
+    ent.my = ++seq;
     for (const h of [ent.req, ent.handle]) if (h && typeof h.abort === 'function') h.abort();
     diag('img-toggle', { to: 'original' });
     return idle(ent);
   }
 
-  // 畫面上（視窗裡看得到）在翻或翻好的。翻好的疊層藏著（來源被網站藏起來、被別張 canvas 蓋住——一張翻頁時換到另一張的閱讀器）
-  // 不算：使用者看不到譯圖，按 Alt+P 要翻看得到的那張，不是還原看不到的
   function pageActive(vw, vh) {
     return [...ents.values()].filter((e) => e.phase !== 'idle' && pageVisibleArea(e.img.getBoundingClientRect(), vw, vh) > 0
       && !(e.phase === 'done' && e.ov && e.ov.canvas.classList.contains('off')));
   }
 
-  // 翻譯畫面這一頁：畫面上已有在翻或翻好的（任何一種來源）、或正在等使用者允許分享分頁 → 全部還原（等待中的要求作廢、
-  // 分享中的分頁畫面停掉）；否則把格點挑到的候選各按一次「譯」——讀不到像素的走分頁畫面（pageTab），並開始跟讀（設定沒關時）。
-  // 跟讀中一律走還原、結束跟讀（不看 pageActive：沒有字的那一頁之後、兩頁之間、疊層藏著時它是空的）。
-  // 回 'off'（停用、全螢幕、站內播放器）｜'restored'｜'started'｜'none'（沒有候選）
   function togglePage(trigger) {
     navCheck();
     if (playerOpen || doc.fullscreenElement || view.enabled === false || siteDisabled(location.hostname, view.disabledSites)) { followEnd('off'); return 'off'; }
@@ -13453,10 +13317,7 @@ function startImage(diag, loaderHost) {
       diag('img-page', { action: 'restore', n: all.length, trigger });
       return 'restored';
     }
-    // 記著舊伺服器：照「收」挑；挑到新來源的各按一次「譯」，按下去重讀設定——收了照常送、仍不收在圖上提示伺服器太舊
     const pick = () => (content === '0' ? withAnyContent(() => pageCandidates(vw, vh)) : pageCandidates(vw, vh));
-    // 跟讀剛因為讀不到而結束、提示了請按 Alt+P（followBlind），而且那幾張還是讀不到的候選：這一下照開始處理（讀不到的請分享），
-    // 不因為跨頁另一頁的譯圖還在而變成還原；已經在翻或翻好的維持原樣、不重送。只用一次
     const ask = blindAsk;
     blindAsk = null;
     let picks = null;
@@ -13484,18 +13345,16 @@ function startImage(diag, loaderHost) {
     if (!ensureHost()) return 'off';
     if (picks.some((p) => p.kind !== 'img')) arm(picks.find((p) => p.kind !== 'img').kind);
     diag('img-page', { action: 'start', n: picks.length, kinds: picks.map((p) => p.kind).join(','), unreadable: picks.filter((p) => p.unreadable).length, trigger });
-    // 讀不到像素的（被跨來源圖污染的 canvas）：最上層而且瀏覽器能分享分頁 → 走分頁畫面；不然照舊提示讀不到
     const viaTab = askScreen && win.top === win.self ? picks.filter((p) => p.unreadable) : [];
     for (const p of picks) {
       if (viaTab.includes(p)) continue;
       if (keep && ents.get(p.el) && ents.get(p.el).phase !== 'idle') continue;
       const ent = ents.get(p.el) || addEnt(p.el, p.kind);
-      ent.unhit = p.unhit === true;   // 來源本身命中不到：疊層的遮擋取樣用（見 occluders）
+      ent.unhit = p.unhit === true;
       if (p.unreadable) idle(ent, 'imgPageUnreadable');
       else activate(ent);
     }
     if (viaTab.length) pageTab(viaTab, trigger, vw, vh);
-    // 快取說關：記下這次是手動開始的，讀回的設定說開就在那時進跟讀（followSettings）
     followPend = null;
     if (view.follow !== false) followStart(picks, vw, vh);
     else followPend = { ents: new Set(picks.map((p) => ents.get(p.el)).filter(Boolean)), picks, vw, vh };
@@ -13504,7 +13363,6 @@ function startImage(diag, loaderHost) {
   }
 
   // ---- 跟讀（plans/yakuru-page-follow.md）：Alt+P 翻了畫面上的圖之後，畫面上的圖一換、新的一頁穩定了就自動翻；再按 Alt+P 結束 ----
-  // 至少一張真的開始翻（或在等分享分頁的允許）才開始。這批候選＝anchors、看得到的方框聯集＝閱讀區（region）；讀得到的這一頁先記成處理過
   function followStart(picks, vw, vh) {
     const started = picks.filter((p) => { const e = ents.get(p.el); return !!e && e.phase === 'loading'; });
     if (!started.length) return;
@@ -13519,10 +13377,6 @@ function startImage(diag, loaderHost) {
     diag('img-follow', { on: true });
   }
 
-  // 結束跟讀。toggle（再按 Alt+P）由 togglePage 自己收；其他：藏著的 tab 疊層——補看中的顯示回來、使用者動過的照沒在跟讀時的規則收掉；
-  // 已經沒有在等或在用的 tab 紀錄 → 停掉串流。串流結束造成的在懸浮球旁提示一次
-  // 只拍閱讀器容器的限制只在跟讀開著時存在：toggle（接著整個收掉、停串流）只還原 isolation、拿掉 ping；其他解除限制，
-  // 而且解除了的話剩下翻好的 tab 紀錄照沒在跟讀時「使用者動了」的規則收掉（限制期間的使用者動作舊路沒看到，留著可能是舊譯圖蓋新頁）
   function followEnd(why) {
     followPend = null;
     if (!follow) return;
@@ -13541,8 +13395,6 @@ function startImage(diag, loaderHost) {
     watchTab();
   }
 
-  // 讀回設定時（每次「譯」）：設定關了、功能停用、這個網站停用、舊伺服器 → 結束；第一次確認開著 → 懸浮球旁提示一次。
-  // 這次 Alt+P 因為快取說關而沒進跟讀（followPend）：是那次開始的其中一張、讀回來說開 → 這時才進跟讀；說關 → 意圖丟掉
   function followSettings(ent) {
     const pend = followPend;
     if (!follow && pend && pend.ents.has(ent) && ents.get(ent.img) === ent) {
@@ -13558,17 +13410,13 @@ function startImage(diag, loaderHost) {
   }
 
   function tipBall(key) {
-    if (tipFn) { try { tipFn(key); } catch (_) { /* 提示不了不影響 */ } }
+    if (tipFn) { try { tipFn(key); } catch (_) { } }
   }
 
-  // 擷取完成（或交網址）時記下這一頁的畫面鍵：同一頁之後不再自動翻
   function followSaw(ent, key) {
     if (follow && key) follow.seen.set(ent.img, key);
   }
 
-  // 「處理過」只算還留著結果的：譯圖因為換頁、元素被移除而收掉（swapped／site／removed），或請求沒做完就被使用者的動作收掉（user）
-  // → 這一頁不再算處理過，翻回來（或畫面其實沒換）照穩定規則再翻。翻失敗／沒有字（idle）的不動：同一頁不重試。
-  // site＝網站動了我們換上的圖：網址和處理過的相同＝網站把原圖改回來（在跟我們搶），不清，不然會一直重翻
   function followForget(ent, why) {
     if (!follow || ent.phase === 'idle') return;
     if (why === 'user' ? ent.phase === 'done' : !['swapped', 'site', 'removed'].includes(why)) return;
@@ -13577,13 +13425,11 @@ function startImage(diag, loaderHost) {
     follow.seen.delete(ent.img);
   }
 
-  // 候選看得到的方框（可見框 ∩ 視窗）
   function followBox(p, vw, vh) {
     const v = p.view || p.rect;
     return { left: Math.max(v.left, 0), top: Math.max(v.top, 0), right: Math.min(v.right, vw), bottom: Math.min(v.bottom, vh) };
   }
 
-  // 元素在組合樹上的祖先（由近到遠；shadow root 走到它的 host），到 html 為止
   function followUp(el) {
     const out = [];
     for (let n = el, d = 0; n && d < 256; d++) {
@@ -13596,15 +13442,11 @@ function startImage(diag, loaderHost) {
     return out;
   }
 
-  // 子元素數（元素是 shadow host 時算 shadow root 裡的：頁面放在 shadow 裡的閱讀器）
   function followKids(n) {
     const box = n.shadowRoot || n;
     return box.children ? box.children.length : 0;
   }
 
-  // 閱讀器容器（開始跟讀時定一次，之後自動開始的頁不改；只給 followGone 判斷閱讀器還在不在，不參與閱讀區的幾何）：
-  // 多個 anchor＝組合樹上最近的共同祖先；一個＝往上走、跳過只有一個子元素的外包層，取第一個有兩個以上子元素的祖先。
-  // 走到 body／html（anchors 直接放在頁面主體裡）＝沒有容器（null）
   function followRootOf(els) {
     if (!els.length) return null;
     const chains = els.map(followUp);
@@ -13616,8 +13458,6 @@ function startImage(diag, loaderHost) {
     return !pick || pick === body || pick === html ? null : pick;
   }
 
-  // 沒被藏起來（display:none、visibility:hidden、透明度 0，含祖先）。沒有 checkVisibility 的舊瀏覽器只看元素自己的計算樣式
-  //（祖先藏起來的分不出來＝⑮；display:none 的方框沒有面積，呼叫端另外看方框，仍會當成不在）
   function followShown(el) {
     try {
       if (typeof el.checkVisibility === 'function') return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) !== false;
@@ -13626,11 +13466,6 @@ function startImage(diag, loaderHost) {
     } catch (_) { return true; }
   }
 
-  // 閱讀器不見了（每輪取樣看，和網址無關）：有容器 → 容器斷開或被藏起來；沒有容器 → 不判（anchors 直接在 body 底下時，
-  // 舊的一頁被移除、新的一頁換上來是正常翻頁，和閱讀器關掉分不出來，交給閱讀區的規則）。不看容器的幾何：軌道整條平移出畫面、
-  // 子元素全是絕對定位而高度 0 的容器都不算不見。
-  // 容器是 display:contents（沒有自己的方框，checkVisibility 對它一律回 false、裡面的頁照樣看得到）→ 改看它往上第一個有方框的祖先
-  //（容器本身仍是 root：它被移除照樣算不見）
   function followGone() {
     const root = follow.root;
     if (!root) return false;
@@ -13639,8 +13474,6 @@ function startImage(diag, loaderHost) {
     return !!box && !followShown(box);
   }
 
-  // 元素看得到的方框（和候選同一套：方框 ∩ 祖先 overflow 裁切 ∩ 視窗）；沒有面積（方框歸零、被裁掉、整個在視窗外）＝null。
-  // part＝看得到的面積 ÷ 方框在視窗裡的面積（只量被祖先裁掉多少；在視窗外的部分不扣——直向捲動的長頁本來就只露出一段）
   function followClip(el, vw, vh) {
     const r = el.getBoundingClientRect();
     const c = clipBoxOf(el, r, computed(el));
@@ -13650,37 +13483,6 @@ function startImage(diag, loaderHost) {
     return { box, area, part: area / Math.max(pageVisibleArea(r, vw, vh), area) };
   }
 
-  // 這一輪的範圍＝閱讀區（region）∪ 還連著、看得到的 anchors 現在看得到的方框；回 { range, taken（看得到的 anchors 蓋住閱讀區的比例）}。
-  // 閱讀區一定算進去：閱讀器會把元素搬位置、回收再用，畫面上看得到的 anchors 可能只是這一跨頁的其中一張（另一張是沒翻過的元素），
-  // 只看 anchors 會把另一張擋在範圍外、永遠不翻。
-  // 閱讀區跟著頁面走。可以算位置的 anchor：沒被藏起來、在視窗裡的部分至少一半沒被祖先裁掉（滑出閱讀器容器、停在容器外的不算）、
-  // 看得到的面積到視窗的 PAGE_MIN_VIEW；它和緊鄰上一輪取樣的可見方框相同＝靜止。移動中的位置（滑動動畫經過的地方）不會兩輪相同，不會留下來。
-  // - 視窗寬高和記下閱讀區時不同 → 舊座標作廢，閱讀區改成這一輪靜止的那幾張（不看有沒有譯圖：跨頁裡沒有字、失敗、還在翻的那一張
-  //   也是閱讀器的一個位置，只算翻好的它會掉）；可以算位置的全都靜止了才記下新的寬高，還有在動的下一輪再重算一次；
-  //   這一輪一張都沒有靜止 → 留著舊的，等它們停下來。
-  // - 視窗沒變 → 只把翻好（done）的靜止位置併進去：沒有字、失敗的頁被閱讀器搬到別處停著（⑤ 的同類）不擴大閱讀區。
-  // 安全方向：判斷有疑義一律往「不翻」——範圍與閱讀區併入用嚴的量法（被裁掉、藏著的不算），閱讀區被佔著（taken）用寬的量法
-  //（方框還在閱讀區上就算佔著，藏在原位、被祖先裁掉也算），寧可少翻一張也不把閱讀區外的圖當成下一頁。
-  // 已知不處理（往安全那邊錯＝不翻）：
-  //  ① 視窗改大小時閱讀器把所有頁面元素重建在新位置（沒有一個 anchor 留下）→ 之後的頁不翻；
-  //  ② 單頁變跨頁、先穩定的那張已經翻好，另一張晚 1 秒以上才出現 → 晚的那張不翻；
-  //  ③ 翻好的頁一直有 1 px 以上的動畫 → 視窗改大小後閱讀區不更新；
-  //  ⑧ 封面藏在原位（visibility:hidden／透明度 0、不移除）、下一頁變跨頁 → 兩張新元素各只有一半在閱讀區，不翻（藏在原位的仍算佔著閱讀區；
-  //     改成不算，關閉時只藏起來的閱讀器底下和閱讀區重疊 25% 的大圖會開始翻）；
-  //  ⑪ 視窗沒變時，沒有字、失敗的頁被搬到新位置停著 → 新位置不併進閱讀區（下一頁那一側不翻）；
-  //  ⑬ 每翻一頁改一次網址的閱讀器，換網址時與之後兩輪裡翻過的元素沒有一個看得到（元素回收、一頁一個元素、淡出換頁、
-  //     連容器一起重建）→ 跟讀結束（見 navCheck）；
-  //  ⑭ 翻頁時把閱讀器容器整個換掉（不改網址；含容器只找到那一頁的外包層、外包層隨翻頁被移除）→ 結束（見 followGone）；
-  //  ⑮ 沒有 checkVisibility 的舊瀏覽器分不出祖先藏起來的元素（當成看得到；見 followShown）。
-  // 已知不處理（往危險那邊錯＝多翻）：
-  //  ⑤ 翻好的頁整個停在別處 2 次取樣以上再回來 → 那個位置留在閱讀區；
-  //  ⑥ 滑動動畫進行中，翻過的元素經過的位置暫時算在範圍裡（原本就有）；
-  //  ⑦ 閱讀器容器裡不是漫畫頁的大圖（章末廣告頁之類）會當成一頁翻；
-  //  ⑯ 不改網址就把閱讀器藏起來（收合祖先、搬到視窗外；不是移除、不是 display:none／透明）而新內容出現在舊閱讀區 → 會被翻，
-  //     直到換網址或再按 Alt+P；
-  //  ⑰ 沒有容器（頁面元素直接在 body 底下）、換網址一秒以後網站才移除頁面元素 → 閱讀區算空出來，落在閱讀區的大圖會翻；
-  //  ⑱ 閱讀區還是單頁寬時，和屬於這一輪的頁左右緊鄰、同大小、上緣對齊的同一種元素其實不是漫畫頁（並排的廣告、單頁輪播露出的
-  //     下一頁）→ 當成跨頁的另一半翻（見 followPairs；只多一張，不連鎖）
   function followRange(vw, vh, round) {
     const vis = [];
     const rest = [];
@@ -13692,7 +13494,6 @@ function startImage(diag, loaderHost) {
       const r = el.getBoundingClientRect();
       const o = { left: Math.max(r.left, 0), top: Math.max(r.top, 0), right: Math.min(r.right, vw), bottom: Math.min(r.bottom, vh) };
       occ.push(o);
-      // 方框完全不在視窗裡（回收在視窗外、翻過去的頁）：不必再查藏不藏、裁切（省每輪的計算樣式）
       const v = o.right > o.left && o.bottom > o.top && followShown(el) ? followClip(el, vw, vh) : null;
       const prev = follow.pos.get(el);
       follow.pos.set(el, { box: v ? v.box : null, round });
@@ -13716,13 +13517,10 @@ function startImage(diag, loaderHost) {
     return { range: followUnion([follow.region, ...vis]), taken };
   }
 
-  // 兩個方框一樣（每邊差不到 1 px）
   function followSame(a, b) {
     return ['left', 'top', 'right', 'bottom'].every((k) => Math.abs(a[k] - b[k]) < 1);
   }
 
-  // 這張候選屬不屬於這一輪：anchors 本身；或看得到的方框有一半以上在範圍裡；或閱讀區空出來了（看得到的 anchors 蓋不到閱讀區的一半：
-  // 翻好的頁被拿走、換成新元素）而且它至少 FOLLOW_FILL 落在閱讀區裡、也至少蓋住閱讀區的 FOLLOW_FILL（單頁封面 → 跨頁的兩張新元素）
   function followMine(p, vw, vh, range, free) {
     if (follow.anchors.has(p.el)) return true;
     const box = followBox(p, vw, vh);
@@ -13730,16 +13528,6 @@ function startImage(diag, loaderHost) {
     return free && followShare(box, follow.region) >= FOLLOW_FILL && followShare(follow.region, box) >= FOLLOW_FILL;
   }
 
-  // 跨頁的另一半：rest（followMine 不收的候選）裡，和這一輪屬於閱讀區的頁 M 左右並排的同款（同一種元素＋followBeside）→ 也算這一輪的。
-  // M＝判成這一輪的候選（mine），或顯示著譯圖的 anchor（翻好、疊層沒藏、看得到）；幾何一律用看得到的方框（方框 ∩ 祖先裁切 ∩ 視窗）。
-  // 為什麼要：單頁開始時閱讀區只有那一頁的範圍，之後翻到跨頁，另一半和閱讀區重疊 0，範圍與「閱讀區空出來」的規則都收不到它
-  //（comic-walker：單頁在閱讀器左半，跨頁的右頁永遠不翻）。進來之後照常要連兩輪穩定才啟動、啟動後成為 anchor，
-  // 翻好停下來由 followRange 把閱讀區擴大到整個跨頁。不要求它在 follow.root 裡（單一 anchor 算出來的容器可能只是那一頁的外包層）。
-  // 防連鎖（安全方向）：靠這條規則進來的元素（follow.pair）不當 M；閱讀區已經有 M 的 FOLLOW_PAIR_SPAN 倍寬（已經是跨頁）不配對；
-  // 沒有閱讀區不配對。不遞移：同一輪剛配對到的不當 M。
-  // 一個 M 最多收一張另一半：同一個 M 符合的候選不只一張（左右兩側都有緊鄰的同款）＝有疑義，這個 M 一張都不收（不挑一邊）。
-  // 一張候選同時緊鄰兩個 M（夾在兩頁中間）：每個 M 各自照上一條判，任一個 M 只有它這一張就收（同一張只收一次）
-  // 已知不處理（往危險那邊錯＝多翻）：⑱ 閱讀區還是單頁寬時，和閱讀區那一頁緊鄰、同大小、上緣對齊的同一種元素其實不是漫畫頁（見 followRange）
   function followPairs(rest, mine, vw, vh) {
     const region = follow.region;
     if (!rest.length || !region) return [];
@@ -13764,13 +13552,10 @@ function startImage(diag, loaderHost) {
     return rest.filter((p) => out.has(p));
   }
 
-  // 兩個畫面鍵不同：簽章照 pageSigChanged、字串照 !==
   function followDiff(a, b) {
     return typeof a === 'string' || typeof b === 'string' ? a !== b : pageSigChanged(a, b);
   }
 
-  // 候選的畫面鍵：讀得到的 canvas＝pageCandidates 算好的簽章；讀不到的＝從分享中的串流看（沒有串流、沒有整張看得到＝null）；
-  // img／blob／bg＝來源字串（<img> 沒載完不是候選）。null＝這一輪拿不到
   function followKey(p) {
     if (p.kind === 'canvas') {
       if (!p.unreadable) return p.sig || null;
@@ -13779,16 +13564,12 @@ function startImage(diag, loaderHost) {
     return srcKeyOf(p.el, p.kind) || null;
   }
 
-  // 取樣（掛在 tick 裡、用 performance.now() 比；沒有計時器）：平常每 PAGE_SIG_MS 一次，連續 FOLLOW_MISS_MAX 次沒有候選改成 FOLLOW_IDLE_MS。
-  // 和 Alt+P 同一套挑候選，只留屬於這一輪的（followMine，加上跨頁的另一半 followPairs）；新的一頁穩定了就照 Alt+P 的做法啟動
-  // forced：只拍閱讀器容器生效中由 limRound 指定的時刻跑（不照自己的節流；tab 類的鍵只在取樣時刻拿得到，見 tabPeek）
   function followTick(forced) {
     if (!follow) return;
     const now = performance.now();
     if (!forced && now - follow.at < (follow.misses >= FOLLOW_MISS_MAX ? FOLLOW_IDLE_MS : PAGE_SIG_MS)) return;
     follow.at = now;
     if (playerOpen || doc.fullscreenElement || view.enabled === false || siteDisabled(location.hostname, view.disabledSites)) { followEnd('off'); return; }
-    // 閱讀器還在不在是狀態、不只是換網址那一刻的事：每輪看容器（followGone）；換網址之後的兩輪再各判一次 followHere
     if (followGone()) { followEnd('gone'); return; }
     if (follow.navLeft > 0) {
       follow.navLeft--;
@@ -13802,15 +13583,13 @@ function startImage(diag, loaderHost) {
     const all = pageCandidates(vw, vh);
     const mine = all.filter((p) => followMine(p, vw, vh, range, free));
     const pairs = new Set(followPairs(all.filter((p) => !mine.includes(p)), mine, vw, vh));
-    const cands = all.filter((p) => mine.includes(p) || pairs.has(p));   // 照候選原本的順序
+    const cands = all.filter((p) => mine.includes(p) || pairs.has(p));
     follow.misses = cands.length ? 0 : follow.misses + 1;
     const go = [];
     for (const p of cands) {
       followOne(p, round, now, go);
       if (!follow) return;
     }
-    // 閱讀區不在這裡改：啟動時可能還在滑動（位置不算數）；翻好、停下來之後由 followRange 併進去。
-    // 同一次換頁裡先穩定的那一張單獨啟動，也不會把閱讀區縮成只有它（另一張下一輪才穩定，要還在範圍裡）
     if (!go.length || !ensureHost()) return;
     for (const { p, key } of go) {
       follow.seen.set(p.el, key);
@@ -13823,20 +13602,16 @@ function startImage(diag, loaderHost) {
       if (!ent) ent = addEnt(p.el, kind);
       ent.unhit = p.unhit === true;
       if (kind === 'tab') follow.tab = true;
-      ent.auto = true;   // 跟讀自動開始的（擷取時不是整張看得到 → 不提示、等下一輪；idle 時清掉）
+      ent.auto = true;
       activate(ent);
     }
     diag('img-follow', { auto: true, n: go.length });
   }
 
-  // 一張候選這一輪：有作用中的紀錄就不動（換頁由 check 收掉；分享分頁的疊層照補看的時間表藏起來）——藏著的 tab 紀錄例外。
-  // 「穩定」＝這一輪和緊鄰的上一輪取到同一個鍵；和處理過的不同而且穩定＝新的一頁 → 放進 go
   function followOne(p, round, now, go) {
     const el = p.el;
     const ent = ents.get(el);
     const held = !!ent && ent.kind === 'tab' && ent.phase === 'done' && ent.held === true;
-    // 只拍閱讀器容器生效中，已送出的 tab 紀錄顯示或藏起來看這一輪的逐張判定（limJudgeAll；沒換的當場顯示回來），這裡不看鍵、不補看。
-    // 判成換了的等 check 收掉：先記下這一輪的鍵，收掉之後緊鄰的下一輪就算穩定、照常翻新的一頁
     if (ent && ent.kind === 'tab' && ent.phase !== 'idle' && p.unreadable && tab && tab.lim) {
       const s = tab.lim.sampling;
       if (s && s.verdict.get(ent) === 'changed') {
@@ -13849,10 +13624,6 @@ function startImage(diag, loaderHost) {
       if (ent.kind === 'tab' && ent.phase === 'done') followPeek(ent, now);
       return;
     }
-    // 讀不到像素的（鍵從分享的分頁畫面看）、我們的提示框正蓋在這張上（翻完沒有字、失敗），而且有處理過的鍵要比：
-    // 分頁畫面裡有提示框，和擷取時（tabGrab 先藏宿主）記下的不能比——這一輪不看，等提示收起（idle 的計時器收掉紀錄）再照常比。
-    // 沒有處理過的鍵（送出前被作廢，followForget／tabAbandon 已清掉）不用比，照常看、穩定就重試
-    // 只拍閱讀器容器生效中不用跳過：提示框在容器外、不在影格裡
     if (ent && ent.st && p.unreadable && follow.seen.has(el) && !(tab && tab.lim)) return;
     if (p.unreadable && !followCanPeek()) { followBlind(el, round); return; }
     const key = followKey(p);
@@ -13862,8 +13633,6 @@ function startImage(diag, loaderHost) {
     const stable = !!prev && prev.round === round - 1 && !followDiff(prev.key, key);
     if (held) {
       const changed = followDiff(key, ent.sig);
-      // 跨路（鍵和擷取時的基準一個是限制後拍的、一個是整個分頁拍的；兩路裁切可能差一列）：判成沒換要緊鄰兩輪都這樣才換基準，
-      // 換基準之前不算數（繼續藏著）。判成換了照換了處理
       const via = p.unreadable && tab && tab.lim ? 'lim' : 'full';
       if (!changed && p.unreadable && ent.sigVia && ent.sigVia !== via) {
         const n = via === 'lim' ? tab.lim.n : round;
@@ -13871,7 +13640,7 @@ function startImage(diag, loaderHost) {
         ent.xSame = { via, n };
         if (!(x && x.via === via && x.n === n - 1)) return;
         Object.assign(ent, { sig: key, sigVia: via, xSame: null });
-        if (via !== 'lim') refDrop(ent);   // 基準換成整頁路的：限制路的基準圖用不到了
+        if (via !== 'lim') refDrop(ent);
       }
       if (!changed && !tabMovedFrom(ent)) {
         if (ent.peeking || now - ent.heldAt >= FOLLOW_HOLD_MS) followShow(ent, now);
@@ -13879,39 +13648,33 @@ function startImage(diag, loaderHost) {
       }
       ent.peeking = false;
       if (!stable) return;
-      drop(ent, 'swapped');   // 內容沒換、只是方框動了也照「原圖換了」收掉；處理過的紀錄由 followForget 清掉，同一頁再翻一次
+      drop(ent, 'swapped');
     }
     const seen = follow.seen.get(el);
     if (seen !== undefined && !followDiff(seen, key)) return;
     if (stable) go.push({ p, key });
   }
 
-  // 讀不到像素的候選現在看得到內容嗎：分享中的分頁畫面還開著（或正在等使用者允許）
   function followCanPeek() {
     return !!askScreen && win.top === win.self && (!!tabAsk || (!!tab && tab.track.readyState !== 'ended'));
   }
 
-  // 屬於這一輪的候選讀不到、又沒有分享中的分頁畫面（開始時的頁讀得到，之後換上被跨來源圖污染的 canvas）：
-  // 同一張連續兩輪 → 結束跟讀、懸浮球旁提示一次——能分享（最上層、瀏覽器支援）說請按 Alt+P（之後按一次就照一般開始的流程請分享），
-  // 不能說讀不到。安全方向：不自動請分享（會跳出瀏覽器的視窗），也不讓跟讀開著卻永遠不翻
   function followBlind(el, round) {
     const prev = follow.blind.get(el);
     follow.blind.set(el, round);
     if (prev !== round - 1) return;
     const share = !!askScreen && win.top === win.self;
     followEnd('unreadable');
-    if (share) blindAsk = [el];   // 照提示按的那一下要請分享，不能被跨頁另一頁還在的譯圖變成還原（見 togglePage）
+    if (share) blindAsk = [el];
     tipBall(share ? 'imgTabUseKey' : 'imgPageUnreadable');
   }
 
-  // 分享分頁：使用者動了 → 疊層藏起來等看有沒有換頁（不收掉）；重新計時、補看重來
   function followHold(ent, now) {
     Object.assign(ent, { held: true, heldAt: now, peeking: false, shownAt: 0, peekN: 0 });
     if (follow) follow.last.delete(ent.img);
     if (ent.ov) show(ent.ov.canvas, false);
   }
 
-  // 藏著的疊層顯示回來。不是補看造成的＝從這一刻起算補看的時間表
   function followShow(ent, now) {
     const peek = ent.peeking === true;
     Object.assign(ent, { held: false, peeking: false });
@@ -13919,8 +13682,6 @@ function startImage(diag, loaderHost) {
     place(ent);
   }
 
-  // 顯示回來之後第 2／5／10 秒各補看一次：藏起來，下一輪看一格（和原頁相同 → 立刻顯示回來）。
-  // 只拍閱讀器容器生效中不補看：每一輪都比過底下，拿不到判定的那一輪已經藏起來
   function followPeek(ent, now) {
     if (tab && tab.lim) return;
     if (!ent.shownAt || !(ent.peekN < FOLLOW_PEEKS.length) || now - ent.shownAt < FOLLOW_PEEKS[ent.peekN]) return;
@@ -13930,7 +13691,6 @@ function startImage(diag, loaderHost) {
     if (ent.ov) show(ent.ov.canvas, false);
   }
 
-  // 元素現在的方框和擷取那一格的差超過 TAB_FULL_TOL（同 tabRecheck 的規則）
   function tabMovedFrom(ent) {
     const a = ent.at;
     if (!a) return true;
@@ -13939,8 +13699,6 @@ function startImage(diag, loaderHost) {
   }
 
   // ---- 讀不到畫面的閱讀器：請瀏覽器分享這個分頁（plans/yakuru-tab-capture.md）----
-  // 每一張都要整張看得到（不然提示 imgTabPartly、不擷取）。已有分享中的分頁畫面 → 直接照「譯」的流程（讀設定 → 擷取 → 交件）；
-  // 沒有：Alt+P 與面板列（使用者手勢）在這個事件處理函式裡同步向瀏覽器要；選單沒有可靠的手勢 → 提示請按 Alt+P、不要
   function pageTab(list, trigger, vw, vh) {
     const full = [];
     for (const p of list) {
@@ -13969,14 +13727,12 @@ function startImage(diag, loaderHost) {
 
   function errName(e) { return isObj(e) && typeof e.name === 'string' ? e.name.slice(0, 40) : 'error'; }
   function stopTracks(list) {
-    for (const tr of list || []) { try { if (tr && typeof tr.stop === 'function') tr.stop(); } catch (_) { /* 已停 */ } }
+    for (const tr of list || []) { try { if (tr && typeof tr.stop === 'function') tr.stop(); } catch (_) { } }
   }
   function tracksOf(stream) {
     try { return stream && typeof stream.getTracks === 'function' ? [...stream.getTracks()] : []; } catch (_) { return []; }
   }
 
-  // 向瀏覽器要這個分頁的畫面：同步呼叫（要在使用者手勢的事件處理函式裡；回來的是 Promise，失敗要等它拒絕才知道，
-  // 那時手勢可能已經過期，所以不換參數重試）。等待期間候選上顯示 imgTabAsk；要求帶遞增的編號，作廢的晚回來就停掉
   function tabRequest(list, trigger) {
     const id = ++tabSeq;
     let pending = null;
@@ -14000,8 +13756,6 @@ function startImage(diag, loaderHost) {
     Promise.resolve(pending).then((stream) => tabGranted(id, stream), (e) => tabRefused(id, e));
   }
 
-  // 使用者按了允許。編號已作廢（還原、再按一次、全螢幕、站內換頁）或候選都不在了 → 每一條 track 立刻停掉、不保留。
-  // 模組停用、出錯也一樣：串流沒交給 tab 之前出任何事都停掉
   function tabGranted(id, stream) {
     const tracks = tracksOf(stream);
     let owned = false;
@@ -14013,8 +13767,6 @@ function startImage(diag, loaderHost) {
     }
   }
 
-  // 收下串流：先粗檢分享的是瀏覽器分頁（displaySurface），不是就停掉、提示選錯；是＝建自己的 <video>（不放進網頁）、
-  // 聽 track 的 ended（使用者按「停止分享」）與網頁卸載，候選各照「譯」的流程開始。是不是「這個分頁」由每次擷取的校準標記確認
   function tabStart(stream, tracks) {
     const ask = tabAsk;
     tabAsk = null;
@@ -14034,7 +13786,7 @@ function startImage(diag, loaderHost) {
     video.muted = true;
     video.playsInline = true;
     video.srcObject = stream;
-    try { const p = video.play(); if (p && typeof p.then === 'function') p.then(null, () => {}); } catch (_) { /* 播不了：擷取時等不到畫面，照讀不到處理 */ }
+    try { const p = video.play(); if (p && typeof p.then === 'function') p.then(null, () => {}); } catch (_) { }
     tab = { stream, tracks, track, video, onEnd: g(() => tabStop('ended'), 'img-tab-ended'),
       lim: null, limPend: null, unlim: null, limK0: 0, limFails: 0, limNo: false, limBan: [], ping: null, vf: null, vfOn: false, vfcSeen: false };
     tabGone = '';
@@ -14045,7 +13797,6 @@ function startImage(diag, loaderHost) {
     return true;
   }
 
-  // 使用者按取消、拒絕，或瀏覽器不給（任何錯誤）：提示沒有取得許可、不重試；編號已作廢的不管
   const tabRefused = g((id, e) => {
     if (!tabAsk || tabAsk.id !== id) return;
     const ask = tabAsk;
@@ -14060,16 +13811,13 @@ function startImage(diag, loaderHost) {
     followUnsure('denied');
   }, 'img-tab-denied');
 
-  // 跟讀還沒由讀回的設定確認過（tipped）就整批沒成（分享被取消、拒絕、選的不是瀏覽器分頁、讀不到設定）而且已經沒有在翻的：
-  // 結束跟讀——不然下一次 Alt+P 會變成「結束跟讀」，而不是重新要求、重試
   function followUnsure(why) {
     if (![...ents.values()].some((e) => e.phase !== 'idle')) {
       if (follow && !follow.tipped) followEnd(why);
-      else if (!follow) followPend = null;   // 等設定確認的意圖也一起丟掉
+      else if (!follow) followPend = null;
     }
   }
 
-  // 等待中的要求作廢：還原、再按一次、全螢幕、站內換頁、模組出錯。候選回到原狀；之後才回來的串流由 tabGranted 停掉
   function tabVoid(why) {
     if (!tabAsk) return;
     const ask = tabAsk;
@@ -14082,29 +13830,24 @@ function startImage(diag, loaderHost) {
     }
   }
 
-  // 停掉分享中的分頁畫面（瀏覽器的「正在分享」提示跟著消失）：還原、track 結束、全螢幕、網頁卸載、分享的不是這個分頁、模組出錯
-  // 當下限制生效：有還沒驗過的被略過動作（limUnchecked；翻好或等結果中）的照舊路「使用者動了」收掉——之後沒有串流能驗了
   function tabStop(why) {
     if (!tab) return;
     const t = tab;
-    const limited = !!t.lim;   // 在 limEnd 清掉之前記下
+    const limited = !!t.lim;
     tab = null;
     tabGone = why;
-    limEnd(t);   // 串流要停了：不解除限制，只還原 isolation、拿掉 ping
-    try { t.track.removeEventListener('ended', t.onEnd); } catch (_) { /* 已拆 */ }
+    limEnd(t);
+    try { t.track.removeEventListener('ended', t.onEnd); } catch (_) { }
     stopTracks(t.tracks);
-    try { t.video.srcObject = null; } catch (_) { /* 已清 */ }
+    try { t.video.srcObject = null; } catch (_) { }
     win.removeEventListener('pagehide', onTabUnload);
     diag('img-page', { action: 'tab-stop', why });
     if (limited) for (const ent of [...ents.values()]) if (ent.phase !== 'idle' && limUnchecked(ent)) drop(ent, 'user');
-    // 跟讀中分享沒了（使用者停止分享、選錯分頁、網頁卸載、解除限制沒成而停掉）而且這一輪有 tab 類的 anchor：跟讀結束、提示一次
     if (follow && follow.tab && ['ended', 'wrong', 'unload', 'error', 'limit'].includes(why)) followEnd('stream');
   }
   const onTabUnload = g(() => tabStop('unload'), 'img-tab-unload');
-  // 擷取時發現串流已經沒了：因為分享的不是這個分頁被停掉的照樣說選錯，其他說讀不到
   function tabLostKey() { return tabGone === 'wrong' ? 'imgTabWrong' : 'imgPageUnreadable'; }
 
-  // 模組出錯停用：擷取中的先恢復宿主、等待中的作廢、串流停掉、拆「使用者動了」的監聽
   function tabCleanup() {
     follow = null;
     followPend = null;
@@ -14115,15 +13858,9 @@ function startImage(diag, loaderHost) {
     watchTab();
   }
 
-  // ---- 「使用者動了」＝分頁畫面擷取的譯圖收掉（讀不到底下有沒有換頁，用使用者的操作代替；會多收、保證不了不留舊譯圖）。
-  // 只在有 tab 紀錄（擷取、交件中或疊層在）時掛 keydown／pointerdown／wheel；都沒了就拆
   const TAB_ACT_EVENTS = Object.freeze(['keydown', 'pointerdown', 'wheel']);
   const TAB_ACT_OPTS = { capture: true, passive: true };
   function tabLive() { return [...ents.values()].filter((e) => e.kind === 'tab' && e.phase !== 'idle' && !e.tabAsk); }
-  // 還沒送出的（等版面穩定、讀設定、擷取中）不默默收掉：作廢、在圖上提示再按一次；已送出或疊層在的收掉。
-  // 跟讀中疊層在的不收：藏起來，由跟讀從串流畫面看有沒有換頁（followOne）。
-  // 只拍閱讀器容器生效中、這張有有效判定（最近一輪確實比過底下、沒換，見 limValid）的不藏也不收（kept）：底下換了由下一輪取樣收掉；
-  // 略過的時刻記在 keptAt（下一輪比過沒換之前退回或停分享，照舊路「使用者動了」補處理，見 limUnchecked）
   const onTabAct = g((e) => {
     if (!tabUserAct(e)) return;
     const hit = tabLive();
@@ -14139,39 +13876,32 @@ function startImage(diag, loaderHost) {
     watchTab();
   }, 'img-tab-act');
 
-  // 還沒送出的 tab 紀錄（等允許之後、交件之前）
   function tabUnsent(ent) { return ent.kind === 'tab' && ent.phase === 'loading' && !ent.sent; }
-  // 送出之前作廢一張：進行中的回呼丟棄、在圖上提示；沒有其他在等或在用的 tab 紀錄就停掉串流
   function tabAbandon(ent, key) {
-    if (follow) follow.seen.delete(ent.img);   // 跟讀中：這一頁沒做完，畫面穩定後照常再翻
+    if (follow) follow.seen.delete(ent.img);
     ent.my = ++seq;
     for (const h of [ent.req, ent.handle]) if (h && typeof h.abort === 'function') h.abort();
     idle(ent, key);
     tabMaybeStop();
   }
-  // 送出之前被收掉或作廢之後：已經沒有在等或在用（擷取、交件、疊層）的 tab 紀錄 → 串流停掉，不讓分享開著卻沒在用。
-  // 跟讀中留著（看下一頁要用；跟讀結束時再判斷一次）
   function tabMaybeStop() {
     if (!tab || tabAsk || follow || [...ents.values()].some((e) => e.kind === 'tab' && e.phase !== 'idle')) return;
     tabStop('unsent');
   }
   function watchTab() {
-    if (!dead && tab && tab.lim && !follow) limRelease(tab);   // 防線：跟讀已經不在、限制還在
+    if (!dead && tab && tab.lim && !follow) limRelease(tab);
     const want = !dead && tabLive().length > 0;
     if (want === tabWatching) return;
     tabWatching = want;
     for (const type of TAB_ACT_EVENTS) win[want ? 'addEventListener' : 'removeEventListener'](type, onTabAct, TAB_ACT_OPTS);
   }
 
-  // 擷取一次只做一個：前一個做完（成功或失敗）才開始下一個
   function tabQueue(fn) {
     const run = tabBusy.then(fn);
     tabBusy = run.then(() => undefined, () => undefined);
     return run;
   }
 
-  // 等版面穩定：連續兩格動畫幀視窗大小與這張的方框都不變（開始分享後多一條分享列，版面會位移）；最多 TAB_SETTLE_FRAMES 格，
-  // 到了還在動就照當下的做
   function tabSettle(ent, live) {
     return new Promise((resolve) => {
       if (!raf) return resolve();
@@ -14191,7 +13921,6 @@ function startImage(diag, loaderHost) {
     });
   }
 
-  // 元素現在的方框（複製下來，不留網頁給的物件）與內容區（裁切用的 CSS 方框）
   function tabBoxOf(el) {
     const r = el.getBoundingClientRect();
     const rect = { left: r.left, top: r.top, width: r.width, height: r.height, right: r.right, bottom: r.bottom };
@@ -14200,9 +13929,6 @@ function startImage(diag, loaderHost) {
     return { rect, cs, box: imageContentBox(rect, cs, kx, ky) };
   }
 
-  // 擷取一張：等版面穩定 → 重新挑一次候選（同步、不讀像素），還是要整張看得到 → 取一格分頁畫面：在真正裁切的那一格（標記已消失）
-  // 同步重讀這張的方框、仍要整張看得到，照它裁出內容區 → 簽章（一片同色＝讀不到）→ JPEG。
-  // 回 { sig, crop（裁切的 CSS 方框）, at（那一格的元素方框）, cw, ch（那一格的 canvas 寬高）, w, h, b64, bytes, q }，不成回 { issue }
   function tabCapture(ent, live) {
     return tabQueue(() => tabSettle(ent, live).then(() => {
       if (!live()) return { issue: 'imgPageUnreadable' };
@@ -14217,7 +13943,6 @@ function startImage(diag, loaderHost) {
         if (!tabFullyVisible(b.rect, clipBoxOf(el, b.rect, b.cs), finiteOr(win.innerWidth, 0), finiteOr(win.innerHeight, 0))) return 'imgTabPartly';
         return { box: b.box, rect: b.rect, cw: el.width, ch: el.height };
       };
-      // 跟讀開著時這一次可以試著建立「只拍閱讀器容器」的限制（tryLim；見 tabGrab 的限制段）；via：這一格是哪一路拍的
       return tabGrab(read, live, { el: ent.img, tryLim: true }).then((out) => {
         if (out.issue) return out;
         const f = out.frame;
@@ -14226,7 +13951,6 @@ function startImage(diag, loaderHost) {
         try { sig = sigOf(f.c); } catch (e) { release(f.c); throw e; }
         if (pageSigFlat(sig)) { release(f.c); return { issue: 'imgPageUnreadable' }; }
         return encode(f.c, 0).then((enc) => {
-          // 限制路拍的：送出去的那張留著當基準圖（ref；send 記到紀錄上，收掉時放掉）
           const keep = out.via === 'lim' && !enc.issue;
           if (!keep) release(f.c);
           return enc.issue ? enc : Object.assign(enc, { sig, crop: at.box, at: at.rect, cw: at.cw, ch: at.ch, w: f.w, h: f.h, via: out.via || 'full', since: out.since, ref: keep ? f.c : null });
@@ -14235,10 +13959,6 @@ function startImage(diag, loaderHost) {
     }));
   }
 
-  // 裝上譯圖之前再驗一次：再取一格分頁畫面（這時還沒有疊層）；裁切那一格同步重讀元素的方框，和擷取時的差超過 TAB_FULL_TOL
-  //（位置或大小變了）＝原圖換了；相同就照現在的方框裁、算簽章和擷取時比。
-  // 回 'same'｜'changed'｜提示鍵（取不到畫面、分享的不是這個分頁）。
-  // 只拍閱讀器容器生效中走限制後的軌道（不藏、不放標記）；這一路和擷取時不同（跨路）也照樣比簽章，不換基準
   function tabRecheck(ent, valid) {
     return tabQueue(() => {
       if (!valid() || !ent.crop || !ent.at) return 'imgPageUnreadable';
@@ -14253,8 +13973,6 @@ function startImage(diag, loaderHost) {
           diag('img-page', { action: 'tab-recheck', ok: true, same: false, moved: true });
           return 'changed';
         }
-        // 限制後的軌道上版面一直在動、等不到靜止的一格（read 在這裡不會回 imgTabPartly）：驗不了＝當成換了（收掉、跟讀清掉處理過的紀錄，
-        // 停下後再翻）。不往外當提示：整張其實看得到，提示「不是整張看得到」又留著處理過的鍵，這一頁就不會再翻
         if (out.issue === 'imgTabPartly') {
           diag('img-page', { action: 'tab-recheck', ok: true, same: false, moving: true });
           return 'changed';
@@ -14273,11 +13991,9 @@ function startImage(diag, loaderHost) {
     });
   }
 
-  // 藏起自己的東西：圖片模組的按鈕、狀態框、疊層（宿主本身留著放校準標記，層級暫時提到最高、不被網頁的浮層蓋住），
-  // 懸浮球的宿主整個不顯示。回恢復用的函式（逐項寫回原值；任何一項失敗也繼續做完其他項）
   function tabHide() {
     const undo = [];
-    const run = () => { for (const f of undo.splice(0).reverse()) { try { f(); } catch (_) { /* 繼續恢復其他項 */ } } };
+    const run = () => { for (const f of undo.splice(0).reverse()) { try { f(); } catch (_) { } } };
     try {
       const st = mk('style', '');
       st.textContent = '.btn,.st,.ov{display:none !important;}';
@@ -14293,8 +14009,6 @@ function startImage(diag, loaderHost) {
     return run;
   }
 
-  // 暫時改一項行內樣式（important），回恢復用的函式。擷取（tabHide）與解除限制（limOff）可能重疊（舊串流的解除還沒做完、新串流已經
-  // 在擷取）：同一項共用一份「改之前的值」並計數，最後一個放手的才寫回原值——誰先放手都不會把另一個還在用的改回去
   const styleHolds = new Map();
   function holdStyle(key, el, k, v) {
     let h = styleHolds.get(key);
@@ -14314,7 +14028,6 @@ function startImage(diag, loaderHost) {
     };
   }
 
-  // 校準標記：視窗一角、這一次的顏色（tabMarkSpots 的錨點；CSS 的 right／bottom 錨住視窗邊，版面變了也跟著）
   function tabMark(spot, color) {
     const m = mk('div', 'mk');
     for (const [k, v] of [['position', 'fixed'], ['display', 'block'], ['margin', '0'], ['padding', '0'], ['border', '0'], ['pointer-events', 'none'], ['z-index', '4']]) m.style.setProperty(k, v);
@@ -14327,22 +14040,11 @@ function startImage(diag, loaderHost) {
     return m;
   }
 
-  // 視窗內容區的寬高（不含捲軸；校準標記用 fixed 錨在它的四角）
   function viewSize() {
     const de = doc.documentElement;
     return { w: finiteOr(de && de.clientWidth, 0) || finiteOr(win.innerWidth, 0), h: finiteOr(de && de.clientHeight, 0) || finiteOr(win.innerHeight, 0) };
   }
 
-  // 取一格分頁畫面、裁出 read 給的 CSS 方框：藏起自己的東西、四角放這一次顏色的標記 → 等標記出現在分頁畫面上（四個都對上＝分享的是
-  // 這個分頁、座標換算也對）→ 拿掉標記 → 等標記消失的那一格（之後的畫面一定是藏好、沒有標記的）→ 裁切。
-  // 新的一格：requestVideoFrameCallback 通知，或每兩格動畫幀看一次（沒有這個 API，或分離的 <video> 不通知時）；新不新由標記判斷。
-  // 每一段最多等 TAB_FRAME_MS（動畫幀比時間）：標記段有看到新畫面卻對不上＝分享的不是這個分頁（停掉串流、imgTabWrong），
-  // 其他（等不到新畫面、track 結束、候選作廢）＝讀不到。不論成功、失敗、丟例外，宿主都在 finally 恢復顯示、標記拿掉。
-  // read：在要裁切的那一格同步呼叫，回 { box（裁切的 CSS 方框）, … } 或提示鍵（不裁、照提示收尾）。
-  // 回 { frame: { c, w, h }, at（read 回的）, via }（呼叫端負責 release frame.c）或 { issue }。
-  // 只拍閱讀器容器（opts：el＝要裁的元素、tryLim＝這次可以試著建立限制）：解除中先等解除完；生效中走 tabGrabLim（不藏、不放標記）；
-  // 都沒有時照上面的舊路，四個標記都對上之後、跟讀開著而且這條串流還能試（limCan）→ 進限制段（limOpen；標記與藏著的宿主都留著），
-  // 成功就直接用限制後的那一格（via 'lim'），失敗（解除了）拿掉標記照舊路裁；解除不成串流已經停了，照讀不到收尾
   function tabGrab(read, live, opts) {
     const o = opts || {};
     const tt = tab;
@@ -14360,12 +14062,12 @@ function startImage(diag, loaderHost) {
       let stage = 'mark';
       let fresh = false;
       let rafs = 0;
-      let wrong = '';         // 標記段看到新的一格卻對不上：'ratio'（影片畫面比例和視窗不同）｜'mark'（四角讀不回這一次的顏色）
+      let wrong = '';
       let finished = false;
       let unhide = null;
       let dot = null;
-      let est = null;         // 這次的限制段（limOpen）
-      let note = '';          // 沒進限制段的原因（不支援、沒有合格的容器）
+      let est = null;
+      let note = '';
       const finish = (out) => {
         if (finished) return;
         finished = true;
@@ -14395,13 +14097,13 @@ function startImage(diag, loaderHost) {
       }
       const hasVfc = typeof v.requestVideoFrameCallback === 'function';
       const onFrame = () => { fresh = true; t.vfcSeen = true; if (!finished) want(); };
-      const want = () => { try { if (hasVfc) v.requestVideoFrameCallback(onFrame); } catch (_) { /* 不通知就靠動畫幀 */ } };
+      const want = () => { try { if (hasVfc) v.requestVideoFrameCallback(onFrame); } catch (_) { } };
       want();
       const step = () => {
         if (tab !== t || t.track.readyState === 'ended') return { issue: tabLostKey() };
         if (!live()) return FAIL;
         const now = performance.now();
-        if (stage === 'lim') {   // 限制段：limOpen 自己數動畫幀、有上限；這裡只等它的結果
+        if (stage === 'lim') {
           if (!est.out) return null;
           if (est.out.frame || est.out.issue) return est.out.frame ? { frame: est.out.frame, at: est.out.at, via: 'lim', since: est.out.since } : { issue: est.out.issue };
           for (const m of marks.splice(0)) m.remove();
@@ -14418,7 +14120,7 @@ function startImage(diag, loaderHost) {
           rafs = 0;
           const sc = tabScale(v.videoWidth, v.videoHeight, win.innerWidth, win.innerHeight);
           let n = 0;
-          try { n = sc ? markHits(v, sc, colors, dot) : 0; } catch (e) { if (isSecurityError(e)) return FAIL; throw e; }   // 瀏覽器不給讀分頁畫面＝讀不到，不停用模組
+          try { n = sc ? markHits(v, sc, colors, dot) : 0; } catch (e) { if (isSecurityError(e)) return FAIL; throw e; }
           if (stage === 'mark') {
             if (n === marks.length) {
               const target = o.tryLim && limCan(t) ? limTargetFor(t, o.el) : null;
@@ -14459,9 +14161,6 @@ function startImage(diag, loaderHost) {
     });
   }
 
-  // 分頁畫面的這一格 → 裁出 CSS 方框 box（視窗座標；sc＝tabScale 的倍率）畫到自己的 canvas（縮到伺服器 render 收得下）。
-  // 擷取（tabGrab）與跟讀的看一眼（tabPeek）共用同一份換算。回 { c, w, h }（呼叫端 release）；裁切區是空的回 null。
-  // lim：限制後的影格 { origin（影格左上角在視窗裡的位置）, k0（建立當下的整頁倍率：輸出縮回這個倍率，見 tabLimDims）}
   function tabCut(v, sc, box, lim) {
     const r = tabCropRect(box, sc, v.videoWidth, v.videoHeight, lim ? lim.origin : undefined);
     if (!r) return null;
@@ -14472,10 +14171,6 @@ function startImage(diag, loaderHost) {
     return { c: out.c, w: d.w, h: d.h };
   }
 
-  // 跟讀：從還開著的串流看一眼元素目前的內容 → 32×32 簽章（判斷有沒有換頁，不送出：不放校準標記、不藏宿主）。
-  // 串流不在、擷取進行中（宿主藏著、標記在）、元素沒有整張看得到、畫面比例不對、讀不到、一片同色 → null。
-  // 解除限制中 → null；限制生效中：不看 grabEnd（不藏也不放標記），只在 limRound 的取樣時刻（那一格是這一輪開始等之後拍的）照那一格的
-  // 倍率與原點裁，元素不在容器裡或不在影格裡 → null
   function tabPeek(el) {
     const t = tab;
     if (!t || t.unlim || t.track.readyState === 'ended') return null;
@@ -14483,8 +14178,8 @@ function startImage(diag, loaderHost) {
     if (t.lim ? !s : grabEnd) return null;
     const b = tabBoxOf(el);
     if (!tabFullyVisible(b.rect, clipBoxOf(el, b.rect, b.cs), finiteOr(win.innerWidth, 0), finiteOr(win.innerHeight, 0))) return null;
-    if (s && !limInside(t.lim, el, b.box, s.V)) { s.outside = true; return null; }   // 跟讀要看的頁不在容器裡：這一輪做完就退回（limRound）
-    if (s && s.keys.has(el)) return s.keys.get(el);   // 這一格剛在逐張判定裁過（同一格、同一份換算）
+    if (s && !limInside(t.lim, el, b.box, s.V)) { s.outside = true; return null; }
+    if (s && s.keys.has(el)) return s.keys.get(el);
     const v = t.video;
     const sc = s ? s.k : tabScale(v.videoWidth, v.videoHeight, win.innerWidth, win.innerHeight);
     const f = sc ? tabCut(v, sc, b.box, s ? { origin: s.V, k0: t.limK0 } : undefined) : null;
@@ -14494,7 +14189,6 @@ function startImage(diag, loaderHost) {
     return sig && !pageSigFlat(sig) ? sig : null;
   }
 
-  // 讀回視窗四角的顏色：幾個對上這一組標記（colors；dot＝1×1 的讀色 canvas）
   function markHits(v, sc, colors, dot) {
     const vs = viewSize();
     let n = 0;
@@ -14508,19 +14202,12 @@ function startImage(diag, loaderHost) {
   }
 
   // ---- 只拍閱讀器容器（Element Capture；plans/yakuru-tab-element-capture.md 包 1）----
-  // 跟讀開著時，把分享中的串流限制成只拍閱讀器容器（RestrictionTarget＋track.restrictTo）：Yakuru 的疊層、按鈕、懸浮球都在容器外、
-  // 拍不進去，擷取、裝上前再驗、跟讀取樣都不藏東西、不放標記。容器是用規則挑的，挑完一律用狀態驗證（限制後的影格要合格、元素要在容器裡、
-  // 堆疊環境要成立）；不合格就退回舊路（行為和沒有這個功能時相同），不靠多補規則。
-  // 時間一律用動畫幀的時間戳累計比（沒有計時器）；我們呼叫的 API 都有上限（limWait），佇列不會被不回的 Promise 卡住。
-  // 拍不拍得到新的一格靠自己製造重畫（ping：宿主裡 1×1 的元素換色；在容器外、拍不進去），新不新只看影格的 captureTime。
-  // 安全方向：有疑義一律退回舊路（多藏一次、多翻一次），不讓舊譯圖蓋在新頁上、不停掉分享、不卡住佇列
-  const PING_COLORS = Object.freeze(['rgb(1, 2, 3)', 'rgb(3, 1, 2)', 'rgb(2, 3, 1)']);   // 三個相近的顏色輪替（同一格切兩次也不會回到原值）
+  const PING_COLORS = Object.freeze(['rgb(1, 2, 3)', 'rgb(3, 1, 2)', 'rgb(2, 3, 1)']);
   const LIM_COUNTED = Object.freeze(['reject', 'timeout', 'silent', 'ratio', 'iso', 'gone', 'host', 'outside', 'moving', 'error']);
-  const LIM_NEVER = Object.freeze(['unsupported', 'noeffect', 'nocapt']);   // 這條串流不再試
+  const LIM_NEVER = Object.freeze(['unsupported', 'noeffect', 'nocapt']);
 
   function frameNow(ts) { return typeof ts === 'number' && Number.isFinite(ts) ? ts : performance.now(); }
 
-  // 每格動畫幀同步呼叫 fn(時間戳)；回 undefined 以外的值就結束（Promise 的值）。等待一律在動畫幀裡同步看，不在之後的微任務裡
   function limLoop(fn) {
     return new Promise((resolve, reject) => {
       const tick = (ts) => {
@@ -14532,7 +14219,6 @@ function startImage(diag, loaderHost) {
     });
   }
 
-  // 有上限的等待：fn() 的 Promise 和動畫幀數的計時賽跑，累計超過 TAB_FRAME_MS → { timeout: true }；否則 { value } 或 { error }
   function limWait(fn) {
     return new Promise((resolve) => {
       let over = false;
@@ -14550,35 +14236,25 @@ function startImage(diag, loaderHost) {
     });
   }
 
-  // 等待的起點（c＝{ start, prev }，每格動畫幀呼叫一次）：第一格、或和上一格隔超過 TAB_STALL_MS（頁面這段時間沒在畫）→ 從這一格重新起算。回 now
   function limSince(c, now) {
     if (c.start === null || now - c.prev > TAB_STALL_MS) c.start = now;
     c.prev = now;
     return now;
   }
 
-  // 這條串流這次能不能試：跟讀開著、沒有生效中／建立中／解除中的限制、沒被判定不再試、失敗次數還沒滿
   function limCan(t) {
     return !!follow && !t.lim && !t.limPend && !t.unlim && !t.limNo && t.limFails < TAB_LIM_TRIES;
   }
 
-  // 要試的容器：不支援（缺 RestrictionTarget、restrictTo 或 requestVideoFrameCallback）＝'unsupported'（這條串流不再試）；
-  // 沒有合格的容器＝'notarget'（不計次，下一次擷取再試）
   function limTargetFor(t, el) {
     if (!limFrom || typeof t.track.restrictTo !== 'function' || typeof t.video.requestVideoFrameCallback !== 'function') {
       t.limNo = true;
       return 'unsupported';
     }
-    // 建立與解除都只能靠新的一格的通知確認：這條串流的 <video> 還沒通知過任何一格（有這個函式卻不通知）就不試——
-    // 試了會等不到影格而退回，解除也確認不了而停掉分享。不計次、不設不再試：之後的擷取再看一次
     if (!t.vfcSeen) return 'novfc';
     return (el && tabTargetOf(t, el)) || 'notarget';
   }
 
-  // 限制的容器：els＝這張加上現在整張看得到的 tab 紀錄（翻過去停在畫面外的舊頁不算）。組合樹上（穿過 shadow host）所有人共同的祖先、
-  // 不含 body／html，留下：方框整個在視窗內、每張的方框都在它的方框內（各邊容許 TAB_FULL_TOL）、看得到而且不是 contents／inline／
-  // preserve-3d、不是被 ban 的容器（outside 退回的）或它的內層、圖片宿主與懸浮球都不在它裡面——在留下的裡面一律挑最外層的
-  //（每頁的外包層、整條軌道會隨翻頁移動；比它們外層、整個在視窗內的容器方框固定）。選錯由 limCheck／建立時的影格檢查接住
   function tabTargetOf(t, el) {
     const vw = finiteOr(win.innerWidth, 0);
     const vh = finiteOr(win.innerHeight, 0);
@@ -14603,12 +14279,11 @@ function startImage(diag, loaderHost) {
       const s = computed(n) || {};
       if (['contents', 'inline', 'none'].includes(s.display) || s.transformStyle === 'preserve-3d' || !followShown(n)) continue;
       if (t.limBan.some((b) => b === n || followUp(n).includes(b)) || mine.includes(n)) continue;
-      pick = n;   // 由近到遠：最後一個合格的就是最外層
+      pick = n;
     }
     return pick;
   }
 
-  // 容器自己已經是堆疊環境（Element Capture 的要求）：是就不寫 isolation
   function limStackCtx(n) {
     const s = computed(n) || {};
     const set = (k) => !!s[k] && s[k] !== 'none';
@@ -14619,7 +14294,6 @@ function startImage(diag, loaderHost) {
     return /(?:^|[\s,])(?:transform|opacity|filter)(?:$|[\s,])/.test(String(s.willChange || '')) || /paint|layout|strict|content/.test(String(s.contain || ''));
   }
 
-  // 在容器上寫 isolation: isolate !important（先記下原值與優先順序；已經是我們寫的就不重記）。寫完讀計算樣式，不是 isolate 回 false
   function limIsoOn(L) {
     const s = L.target.style;
     const ours = !!L.iso && s.getPropertyValue('isolation') === 'isolate' && s.getPropertyPriority('isolation') === 'important';
@@ -14628,7 +14302,6 @@ function startImage(diag, loaderHost) {
     return (computed(L.target) || {}).isolation === 'isolate';
   }
 
-  // 還原 isolation：只在目前的值仍是我們寫的時候寫回原值與原優先順序（網站改過的保留）；沒寫過什麼都不做。不包 g()：模組停用後也要還原
   function limIsoOff(L) {
     if (!L || !L.iso) return;
     const w = L.iso;
@@ -14637,24 +14310,21 @@ function startImage(diag, loaderHost) {
       const s = L.target.style;
       if (s.getPropertyValue('isolation') !== 'isolate' || s.getPropertyPriority('isolation') !== 'important') return;
       if (w.old) s.setProperty('isolation', w.old, w.pri); else s.removeProperty('isolation');
-    } catch (_) { /* 還原不了不影響 */ }
+    } catch (_) { }
   }
 
-  // 容器看得到的那塊（方框 ∩ 視窗）；空的回 null
   function limView(L) {
     const r = L.target.getBoundingClientRect();
     const V = { left: Math.max(r.left, 0), top: Math.max(r.top, 0), right: Math.min(r.right, finiteOr(win.innerWidth, 0)), bottom: Math.min(r.bottom, finiteOr(win.innerHeight, 0)) };
     return V.right > V.left && V.bottom > V.top ? V : null;
   }
 
-  // 元素在容器的子樹裡（組合樹）、方框在容器看得到的那塊裡（容許 TAB_FULL_TOL）
   function limInside(L, el, box, V) {
     const T = TAB_FULL_TOL;
     return !!el && !!box && !!V && followUp(el).includes(L.target)
       && box.left >= V.left - T && box.top >= V.top - T && box.right <= V.right + T && box.bottom <= V.bottom + T;
   }
 
-  // ping 元素：宿主裡 1×1、fixed、視窗左緣垂直置中（四角是校準標記的位置）、層級高於宿主裡自己的所有東西（被不透明的疊層蓋住就拍不出格）
   function limPingOn(t) {
     if (t.ping && t.ping.el.isConnected !== false) return;
     if (t.ping) t.ping.el.remove();
@@ -14672,8 +14342,6 @@ function startImage(diag, loaderHost) {
     t.vfOn = false;
   }
 
-  // 製造一次重畫（唯一的入口；在動畫幀裡呼叫、帶那一格的時間戳）。回這次可以當「開始等」的 ping 時刻，沒有回 null：
-  // 同一格已經 ping 過 → 回同一個時刻（不切換：同一格切兩次回到原值不出格）；上一次還沒回應而未滿 TAB_PING_MS → null；否則換下一色
   function limPing(t, now) {
     const p = t.ping;
     if (!p) return null;
@@ -14686,8 +14354,6 @@ function startImage(diag, loaderHost) {
     return p.at;
   }
 
-  // 一個等影格的人（w.since＝自己開始等之後的第一個 ping）這一格要做的：還沒有 since 就去 ping；有了而最近一次 ping 已超過
-  // TAB_PING_MS（沒回應、或回應的那一格不合用）就再 ping。since 不跟著重發往後推（新鮮度對 since 比）
   function limNudge(t, w, now) {
     if (w.since === null) {
       w.since = limPing(t, now);
@@ -14697,7 +14363,6 @@ function startImage(diag, loaderHost) {
     if (t.ping && now - t.ping.rafAt >= TAB_PING_MS) limPing(t, now);
   }
 
-  // 一直聽新的一格（requestVideoFrameCallback）：記下最近一格 { cap（captureTime）, w, h, n }；晚於最近一次 ping 的一格＝那次 ping 有回應了
   function limVfc(t) {
     if (t.vfOn) return;
     t.vfOn = true;
@@ -14713,9 +14378,6 @@ function startImage(diag, loaderHost) {
     try { t.video.requestVideoFrameCallback(cb); } catch (_) { t.vfOn = false; }
   }
 
-  // 影格 vf 這一格可以用：是這次等待開始之後拍的（captureTime 晚於 since）、<video> 上的就是它。
-  // loose（只給解除用）：影格不帶 captureTime（建立時就因 nocapt 失敗、要解除的那條串流）→ 改看 since 之後又來了新的一格；
-  // 解除還另外要求四角標記都讀得到，限制中的影格讀不到標記
   function limFresh(t, w, loose) {
     const vf = t.vf;
     const v = t.video;
@@ -14729,14 +14391,7 @@ function startImage(diag, loaderHost) {
     else if (LIM_COUNTED.includes(why)) t.limFails++;
   }
 
-  // 建立限制（tabGrab 的限制段：四個標記剛對上，宿主藏著、標記還在；x＝{ read, live, el, colors, marks, sc（對上那一格的整頁倍率）}）。
-  // 必要時寫 isolation → fromElement → restrictTo(rt)（都有上限）→ 放 ping、聽影格，等一格「這次等待開始之後拍的、不是整頁（四角讀不到
-  // 任何一個標記）、大小和容器看得到的那塊同比例」的影格，在那一格同步 read() 並裁切，建立 t.lim。結果寫在 est.out：
-  // 成功 { frame, at } 或 { issue }（限制成立、這張這次不成）；失敗 { why }（已解除限制，照舊路）；{ why, stop }（解除不成、串流已停）
   async function limOpen(t, est, target, x) {
-    // roundAt＝最近一輪完成的時刻（建立時＝建立完成）；idle＝那之後累計的靜止時間；stuckAt＝退回 moving 的計時起點（一輪完成、停頓格、
-    // 暫停中重新起算；連續的停頓格只算第一格）；stalled＝上一格是停頓格；lapse＝有效判定已逾期、譯圖已照「沒有判定」藏過（下一輪完成
-    // 才清掉）；sum＝上一輪逐張判定的摘要（診斷）
     const L = { target, rt: null, iso: null, isoReadds: 0, round: null, roundAt: 0, stuckAt: 0, n: 0, checkAt: 0, geo: null, prevAt: null, stalled: false, paused: false,
       sampling: null, idle: 0, lapse: false, sum: '' };
     const gone = () => est.dead || tab !== t || t.track.readyState === 'ended' || t.limPend !== L || !x.live();
@@ -14757,7 +14412,7 @@ function startImage(diag, loaderHost) {
       L.rt = rt.value;
       limPingOn(t);
       limVfc(t);
-      if (t.ping) t.ping.wait = false;   // 軌道狀態變了：之前的 ping 等的是舊狀態的影格
+      if (t.ping) t.ping.wait = false;
       dot = scratch(1, 1);
       const n0 = t.vf ? t.vf.n : 0;
       const w = { since: null };
@@ -14784,7 +14439,6 @@ function startImage(diag, loaderHost) {
             const V = limView(L);
             const k = V ? tabScale(vf.w, vf.h, V.right - V.left, V.bottom - V.top) : null;
             if (k) {
-              // 合格：限制成立。這一格同步裁（read 不成＝這張這次不成，限制照樣留著）
               t.limPend = null;
               t.lim = L;
               est.settled = true;
@@ -14812,7 +14466,6 @@ function startImage(diag, loaderHost) {
     }
   }
 
-  // 建立失敗：還原 isolation、計次；呼叫過 restrictTo(rt) 就解除（沿用擷取中的標記），解除不成回 stop（串流已由 limOff 停掉）
   async function limFail(t, est, why, x) {
     const L = est.L;
     est.why = why;
@@ -14826,8 +14479,6 @@ function startImage(diag, loaderHost) {
     return ok === true ? { why } : { why, stop: true };
   }
 
-  // tabGrab 收尾時（成功、失敗、中斷）：還沒交出去的限制後裁切放掉；限制段還沒有結論（中斷：還原、track 結束、全螢幕、候選作廢、模組出錯）
-  // → 還原 isolation，呼叫過 restrictTo(rt) 而串流還是這一條、還活著 → 解除（t.unlim）。不包 g()：模組停用後也要還原
   function limGrabDone(t, est, out) {
     est.dead = true;
     const r = est.out;
@@ -14840,16 +14491,11 @@ function startImage(diag, loaderHost) {
     if (est.called && !dead && tab === t && t.track.readyState !== 'ended') limOff(t);
   }
 
-  // tab-grab 診斷的限制欄位：lim（ok／理由）、k、limMs、tag（容器的標籤名）、limFails
   function limNote(t, est, note) {
     if (est) return est.why ? { lim: est.why, limFails: t.limFails } : { lim: 'ok', k: est.k, limMs: est.ms, tag: est.tag, limFails: t.limFails };
     return note ? { lim: note, limFails: t.limFails } : {};
   }
 
-  // 解除限制：restrictTo(null) → 宿主提到最高、懸浮球藏起來、四角放標記（reuse＝擷取中已經在的那一組，還連著就沿用）→ ping、沒回應就重發，
-  // 等一格「這次等待開始之後拍的、比例和當下視窗相同、四角標記都讀得到」的整頁影格 → 拿掉 ping、停聽影格。每一步先確認串流還是這一條
-  //（不是就安靜結束、不停串流：ping 由停串流時的 limEnd 收）。被拒、逾時、TAB_FRAME_MS 內等不到 → 軌道狀態不明 → tabStop('limit')。
-  // 標記、宿主層級、懸浮球在 finally 只還原自己改的。同一條串流同時只有一個（t.unlim），完成後清掉。回 true｜false（停掉了）｜'gone'
   function limOff(t, reuse) {
     if (t.unlim) return t.unlim;
     const p = limOffRun(t, reuse).catch(() => { if (tab === t) tabStop('limit'); return false; }).then((ok) => {
@@ -14888,7 +14534,7 @@ function startImage(diag, loaderHost) {
       const c = { start: null, prev: null };
       const out = await limLoop((now) => {
         if (!alive()) return 'gone';
-        if (!own.length && !reuseOk()) {   // 沿用的標記被擷取收尾拿掉了：自己放一組、從頭等
+        if (!own.length && !reuseOk()) {
           cols = tabMarkColors(Math.random);
           const vs = viewSize();
           own = tabMarkSpots(vs.w, vs.h).map((spot, i) => tabMark(spot, cols[i]));
@@ -14910,15 +14556,11 @@ function startImage(diag, loaderHost) {
       return true;
     } finally {
       for (const m of own) m.remove();
-      for (const f of undo.reverse()) { try { f(); } catch (_) { /* 繼續恢復其他項 */ } }
+      for (const f of undo.reverse()) { try { f(); } catch (_) { } }
       if (dot) release(dot.c);
     }
   }
 
-  // 生效中退回（取樣端或擷取端）：之後一律走舊路；還原 isolation；只有 outside 會 ban 容器；計次；解除（t.unlim）。
-  // 已貼的譯圖：翻好的 tab 紀錄一律藏起來、已經藏著的也從這一刻重新算（等於使用者剛動過，舊路從這一刻起照 3 秒＋補看確認底下有沒有換）；
-  // 送出還沒回來的：有還沒驗過的被略過動作（limUnchecked）→ 照舊路「使用者動了」收掉，其他的裝上前由 tabRecheck 再驗；
-  // 還沒送出的擷取會先等解除再走舊路
   function limDrop(t, why) {
     const L = t.lim;
     if (!L) return;
@@ -14937,13 +14579,10 @@ function startImage(diag, loaderHost) {
     }
   }
 
-  // 使用者動作因為有效判定被略過（kept）之後，還沒有一輪比過沒換：最近判沒換的那一輪（或限制路擷取）的 ping（limOkSince）在動作之前
-  //——那一輪用的影格只保證晚於 ping，可能早於動作，不算驗過這個動作
   function limUnchecked(ent) {
     return ent.kind === 'tab' && ent.keptAt > ent.limOkSince;
   }
 
-  // 跟讀結束（不是再按 Alt+P）：解除限制，不 ban、不計次。回這次有沒有解除
   function limRelease(t) {
     if (!t || !t.lim) return false;
     const L = t.lim;
@@ -14954,7 +14593,6 @@ function startImage(diag, loaderHost) {
     return true;
   }
 
-  // 串流要停了（tabStop、模組出錯）或再按 Alt+P：不呼叫 restrictTo(null)，只還原 isolation、拿掉 ping、停聽影格。可以重複呼叫。不包 g()
   function limEnd(t) {
     if (!t) return;
     limIsoOff(t.lim);
@@ -14964,18 +14602,6 @@ function startImage(diag, loaderHost) {
     limPingOff(t);
   }
 
-  // 生效中每格動畫幀（tick）：量幾何（視窗、容器看得到的那塊、每張 tab 紀錄的方框；任一邊差 1 px 以上＝在動）。
-  // 在動：不開新的一輪、進行中的作廢、看門狗不計時。
-  // 每 PAGE_SIG_MS 跑一次 limCheck（只看結構與方框，在動時也跑）；退回理由 → 退回；'pause' 或在動 → 不開新的一輪，改跑一次不取鍵的跟讀取樣。
-  // 靜止、距上一輪完成 ≥ PAGE_SIG_MS → 開一輪：自己 ping、等一格這一輪開始之後拍的、大小和容器看得到的那塊同比例、<video> 上就是它的影格
-  //（取樣時刻）→ 在那一格先逐張比過已送出的 tab 紀錄（limJudgeAll），再跑取鍵的跟讀取樣（tabPeek 只在這時回鍵）。
-  // 看門狗：這一輪累計的靜止時間超過 TAB_FRAME_MS 還沒有取樣時刻 → silent。
-  // 出口：最近一輪完成後超過 TAB_MOVE_MAX 沒有再完成一輪（容器不在畫面裡的暫停、停頓格重新起算；例如一直在動、或動動停停每段靜止都短到
-  // 一輪做不完）→ 退回 moving。
-  // 譯圖：最近一輪完成後超過 FOLLOW_HOLD_MS（牆上時間，在動也算）、或那之後累計的靜止時間超過 PAGE_SIG_MS＋TAB_FRAME_MS、或停頓格
-  //（有效判定逾期）→ 翻好的照「沒有判定」藏起來一次（limHoldAll），之後一輪內補判、沒換就顯示回來。
-  // 停頓格（和上一格隔超過 TAB_STALL_MS）：進行中的一輪作廢重開（停頓前 ping 的影格不用），看門狗與出口從這一格重新起算
-  //（連續的停頓格只算第一格）
   function limRound(t, now) {
     const L = t.lim;
     const V = limView(L);
@@ -14990,18 +14616,15 @@ function startImage(diag, loaderHost) {
     L.geo = geo;
     const gap = L.prevAt === null ? 0 : Math.max(0, now - L.prevAt);
     L.prevAt = now;
-    // 頁面這段時間沒在畫（分頁切到背景、最小化、鎖定螢幕）：這一格不算進看門狗與出口，從這一格重新起算；進行中的一輪作廢
-    //（since 重新取：停頓前 ping、之後才送到的影格不拿來判）；有效判定當場逾期，直到下一輪完成
     const stall = gap > TAB_STALL_MS;
     const dt = stall ? 0 : gap;
     if (stall) {
       L.round = null;
-      // 出口只在一段連續停頓格的第一格重新起算：看得見的頁面一直每格都停頓（每秒不到 2 格）時一輪都做不完，照樣在 TAB_MOVE_MAX 後退回
       if (!L.stalled) L.stuckAt = now;
       limLapse(L, now, 'stall');
     }
     L.stalled = stall;
-    if (L.paused) L.stuckAt = now;   // 容器不在畫面裡的暫停不算進出口
+    if (L.paused) L.stuckAt = now;
     if (moving) L.round = null;
     else L.idle += dt;
     if (now - L.stuckAt > TAB_MOVE_MAX) return limDrop(t, 'moving');
@@ -15025,7 +14648,6 @@ function startImage(diag, loaderHost) {
     limNudge(t, R, now);
     const k = V && limFresh(t, R) ? tabScale(t.vf.w, t.vf.h, V.right - V.left, V.bottom - V.top) : null;
     if (k) {
-      // keys：這一格逐張判定裁過的鍵（tabPeek 直接用）；verdict：每張的判定（followOne 看）
       const s = { k, V, since: R.since, outside: false, keys: new Map(), verdict: new Map() };
       L.sampling = s;
       try {
@@ -15033,7 +14655,6 @@ function startImage(diag, loaderHost) {
         followTick(true);
       } finally { L.sampling = null; }
       if (t.lim !== L) return undefined;
-      // 跟讀這一輪要看的頁（屬於閱讀區、整張看得到）不在容器裡：限制後的影格永遠看不到它，退回舊路（安全方向；limCheck 只看閱讀區裡的）
       if (s.outside) return limDrop(t, 'outside');
       Object.assign(L, { roundAt: now, stuckAt: now, round: null, idle: 0, lapse: false });
       L.n++;
@@ -15043,10 +14664,6 @@ function startImage(diag, loaderHost) {
     return undefined;
   }
 
-  // 取樣時刻逐張判定（包 2）：每一張已送出的 tab 紀錄（等結果中或翻好的）都在這一格比過底下。
-  // 沒換 → 記下有效判定的時刻（limOkAt）與這一輪的 ping（limOkSince，見 limUnchecked），藏著的當場顯示回來；換了 → limChanged（下一格的 check 收掉，同讀得到的 canvas）；
-  // 沒有判定 → 翻好而且顯示著的藏起來（已經藏著的不再藏、不刪跟讀記下的鍵）——顯示著的譯圖每一輪都驗過。等結果中的沒有判定不動（裝上前再驗）。
-  // 判定的摘要（每種幾張、幾張是只露出一部分比的）有變才記一行診斷
   function limJudgeAll(t, L, s, now) {
     const n = { same: 0, changed: 0, none: 0, part: 0 };
     for (const ent of [...ents.values()]) {
@@ -15072,11 +14689,6 @@ function startImage(diag, loaderHost) {
     }
   }
 
-  // 一張的判定：{ v: 'same'｜'changed'｜''（沒有判定）, part（只露出一部分比的）}。
-  // 元素不在容器的子樹裡 → 沒有判定。整張看得到（同 tabPeek）→ 照這一格的倍率與原點整張裁、算簽章和擷取時的比：一片同色或 pageSigChanged → 換了。
-  // 基準是整頁路拍的（跨路）：換了照換了；沒換要緊鄰兩輪（lim.n）都這樣才換基準（改成這一路的鍵、這一格的裁切留成基準圖），換之前不算數。
-  // 只露出一部分（看得到的部分佔內容區 ≥ TAB_PART_MIN）而且有這一路的基準圖 → 影格看得到的那一截先裁到自己的 canvas（同整張的 tabCut）、
-  // 基準圖照內容區裡的比例裁同一截，各自縮成 32×32 比：一邊一片同色另一邊不是 → 換了；兩邊都一片同色 → 沒有判定。其他 → 沒有判定
   function limJudge(t, L, s, ent) {
     const el = ent.img;
     const none = { v: '', part: false };
@@ -15113,15 +14725,12 @@ function startImage(diag, loaderHost) {
     if (!ref || ent.sigVia !== 'lim' || !(ref.width > 0 && ref.height > 0)) return none;
     const r = tabCropRect(P, s.k, v.videoWidth, v.videoHeight, V);
     if (!r) return none;
-    // 影格實際裁到的那一截（整數影片像素）換回 CSS 方框，基準圖照它在內容區裡的比例裁同一截
     const Q = { left: V.left + r.x / s.k.sx, top: V.top + r.y / s.k.sy, right: V.left + (r.x + r.w) / s.k.sx, bottom: V.top + (r.y + r.h) / s.k.sy };
     const rp = [(Q.left - bx.left) / bw * ref.width, (Q.top - bx.top) / bh * ref.height, (Q.right - Q.left) / bw * ref.width, (Q.bottom - Q.top) / bh * ref.height];
     let f = null;
     let a = null;
     let c = null;
     try {
-      // 和整張看得到、擷取（基準圖）同一條取樣管線：影格先裁到自己的 canvas（tabCut，縮回 k0）再縮成簽章——
-      // 直接把 <video> 縮成 32×32 實測不穩定（同一格沒換的頁被判成換了）
       f = tabCut(v, s.k, P, { origin: V, k0: t.limK0 });
       if (!f) return none;
       a = sigOf(f.c);
@@ -15133,9 +14742,6 @@ function startImage(diag, loaderHost) {
     return { v: fa !== fc || pageSigChanged(a, c) ? 'changed' : 'same', part: true };
   }
 
-  // 這張有有效判定：限制生效中、最近完成的那一輪判定沒換（或在那之後用限制路擷取），而且沒逾期——那一輪完成到現在沒超過
-  // FOLLOW_HOLD_MS（牆上時間，在動也算）、那之後累計的靜止時間沒超過 PAGE_SIG_MS＋TAB_FRAME_MS、沒有停頓格（現在離上一格動畫幀
-  // 超過 TAB_STALL_MS 也算：停頓回來第一格之前的動作）。有的話使用者的按鍵、點擊、滾輪不藏也不收
   function limValid(ent) {
     const L = tab && tab.lim;
     if (!L || ent.kind !== 'tab') return false;
@@ -15144,14 +14750,12 @@ function startImage(diag, loaderHost) {
       && !(L.prevAt !== null && now - L.prevAt > TAB_STALL_MS);
   }
 
-  // 有效判定逾期（why：'lapse'｜'stall'）：照「沒有判定」把翻好、顯示著的藏起來一次；已經逾期的不重複，下一輪完成才清掉
   function limLapse(L, now, why) {
     if (L.lapse) return;
     L.lapse = true;
     limHoldAll(now, why);
   }
 
-  // 翻好、顯示著的 tab 紀錄照「沒有判定」藏起來（有效判定逾期）；已經藏著的不再藏
   function limHoldAll(now, why) {
     let n = 0;
     for (const ent of [...ents.values()]) {
@@ -15162,8 +14766,6 @@ function startImage(diag, loaderHost) {
     if (n) diag('img-page', { action: 'tab-lim-hold', why, n });
   }
 
-  // 基準圖（限制路擷取時送出去的那張；只露出一部分時比同一截用）：只留最近 TAB_REF_KEEP 張紀錄的，多的放掉最舊的；收掉、重翻、
-  // 基準換成整頁路的時候放掉
   const refs = [];
   function refKeep(ent, c) {
     refDrop(ent);
@@ -15178,10 +14780,6 @@ function startImage(diag, loaderHost) {
     if (ent.ref) { release(ent.ref); ent.ref = null; }
   }
 
-  // 生效中的狀態檢查（不需要影格）：回 ''（可以開新的一輪）｜'pause'｜退回理由。
-  // track 結束交給 tabStop；容器斷開或藏起來 → gone；圖片宿主或懸浮球進了容器 → host；堆疊環境不成立 → 補寫 isolation、這一段暫停，
-  // 一段限制裡超過 TAB_ISO_READD 次 → iso；看得到夠多（≥ TAB_PART_MIN）的 tab 紀錄或閱讀區裡讀不到的候選不在容器裡、或看得到的部分
-  // 不在容器看得到的那塊裡 → outside（排在 V 空的暫停之前：容器整個移出畫面、新頁出現在別的容器時不會靜靜停住）；V 是空的 → 'pause'
   function limCheck(t, L) {
     if (t.track.readyState === 'ended') { if (tab === t) tabStop('ended'); return 'pause'; }
     const n = L.target;
@@ -15215,10 +14813,6 @@ function startImage(diag, loaderHost) {
     return V ? '' : 'pause';
   }
 
-  // 生效中的擷取與裝上前再驗（不藏、不放標記、不設 grabEnd）：自己 ping、等一格「這次開始等之後拍的、從那之後元素方框與容器都沒再動、
-  // 大小和容器看得到的那塊同比例、<video> 上就是它」的影格，在那一格同步 read() 並照那一格的倍率與原點裁（輸出縮回 limK0）。
-  // read 的元素不在容器裡或不在影格裡 → 退回 outside；靜止累計超過 TAB_FRAME_MS → 退回 silent；限制被別處收掉 → 不再退回。
-  // 這三種都等解除（t.unlim）之後，在同一個佇列工作裡改走舊路（這次不再試建立）。一直在動、總共等超過 FOLLOW_HOLD_MS → imgTabPartly（不退回）
   function tabGrabLim(t, read, live, o) {
     const L = t.lim;
     const t0 = performance.now();
@@ -15233,7 +14827,7 @@ function startImage(diag, loaderHost) {
       if (t.lim !== L) return { again: true };
       const gap = prev === null ? 0 : Math.max(0, now - prev);
       prev = now;
-      if (gap > TAB_STALL_MS) { still = 0; total = 0; }   // 頁面這段時間沒在畫：從這一格重新起算
+      if (gap > TAB_STALL_MS) { still = 0; total = 0; }
       const dt = gap > TAB_STALL_MS ? 0 : gap;
       total += dt;
       const V = limView(L);
@@ -15244,8 +14838,6 @@ function startImage(diag, loaderHost) {
       if (moved) { w.since = null; still = 0; } else still += dt;
       if (total > FOLLOW_HOLD_MS) return { issue: 'imgTabPartly' };
       if (moved) return undefined;
-      // 容器整個不在畫面裡（V 空）：限制後的軌道不出格，等不到；不算失敗——當場照 read 判（再驗：動過＝changed；擷取：不是整張看得到
-      // ＝imgTabPartly）。read 說可以裁＝元素看得到卻不在容器看得到的那塊裡＝選錯容器（outside）
       if (!V) {
         const at = read();
         if (typeof at === 'string') return { issue: at };
@@ -15269,7 +14861,6 @@ function startImage(diag, loaderHost) {
     });
   }
 
-  // Alt+P：只認使用者親手按的、不是按住連發、焦點不在輸入框／寫作面板；有候選（或有要還原的）才攔下，沒有就放行
   function onPageKey(e) {
     if (!e || e.isTrusted !== true || e.repeat === true || !pageKeyMatch(e)) return;
     if (isWriteHost(e.target) || isWriteHost(doc.activeElement) || editable(e.target) || editable(doc.activeElement)) return;
@@ -15287,7 +14878,6 @@ function startImage(diag, loaderHost) {
     return false;
   }
 
-  // 晚註冊：游標第一次經過新來源的候選（尺寸與看得到的面積同 Alt+P 的條件）→ 選單與面板列出現
   function maybeArm(el) {
     const kind = pageKindOf(el);
     if (!kind || kind === 'img') return;
@@ -15296,7 +14886,6 @@ function startImage(diag, loaderHost) {
     if (pageVisibleArea(el.getBoundingClientRect(), vw, vh) >= PAGE_MIN_VIEW * vw * vh) arm(kind);
   }
 
-  // 面板打開時（游標經過不到候選的網站：canvas 是 pointer-events:none）：挑一次元素，有新來源的候選就晚註冊。只挑、不讀像素
   function pageProbe() {
     if (armed || dead || playerOpen || doc.fullscreenElement || view.enabled === false || siteDisabled(location.hostname, view.disabledSites)) return;
     const vw = finiteOr(win.innerWidth, 0);
@@ -15310,7 +14899,6 @@ function startImage(diag, loaderHost) {
     if (armed) return;
     armed = true;
     diag('img-page', { action: 'arm', kind });
-    // 晚註冊的選單：註冊出錯只記一行，不停用圖片翻譯
     for (const cb of armCbs.splice(0)) { try { cb(); } catch (e) { diag('img-page', { action: 'menu-error', message: errMsg(e) }); } }
   }
 
@@ -15324,29 +14912,21 @@ function startImage(diag, loaderHost) {
   return {
     isDead: () => dead,
     setSitePlayerOpen: g(setSitePlayerOpen, 'img-site-player'),
-    // 翻譯畫面這一頁（選單與懸浮球面板用；面板開啟時才來拿）
     pageAvailable: () => { g(pageProbe, 'img-page')(); return armed && !dead && view.enabled !== false && !siteDisabled(location.hostname, view.disabledSites); },
     pageOn: () => !dead && (!!follow || pageActive(finiteOr(win.innerWidth, 0), finiteOr(win.innerHeight, 0)).length > 0),
     togglePage: g(togglePage, 'img-page'),
-    // 跟讀開始、結束的提示（startBrowser 接到懸浮球的 web.tip）
     setTip: (fn) => { tipFn = typeof fn === 'function' ? fn : null; },
-    // 選單項目什麼時候註冊：游標第一次經過新來源的候選（或 Alt+P 找到）時
     whenReady: (cb) => { if (armed) cb(); else armCbs.push(cb); },
   };
 }
 
-// ===========================================================================
 // 寫作輔助面板（快速鍵叫出；plans/imt-lite-m6-write.md 第 2 批、Claude 修訂與審查後修訂）
-// ===========================================================================
-// 閒置只聽按鍵（window 捕獲階段一層攔截，修訂 8、20）；叫出當下抄上下文（修訂 4、5）；拿到最新設定前不送（修訂 15）；
-// 回應先對編號（修訂 18）。插入一律經輸入框翻譯的 replaceValue 再驗（修訂 6、7、16）。草稿與結果不印、不存。
 
-const WRT_TOAST_MS = 4000;                 // 面板關閉後的提示（設定剛改成停用）
-const WRT_HOST_READD_MAX = 3;              // 宿主被網頁移除時最多補回幾次
+const WRT_TOAST_MS = 4000;
+const WRT_HOST_READD_MAX = 3;
 const WRT_LANG_KEYS = Object.freeze({ auto: 'wrtLangAuto', 'zh-TW': 'wrtLangZhTW', 'zh-CN': 'wrtLangZhCN', en: 'wrtLangEn', ja: 'wrtLangJa', ko: 'wrtLangKo' });
 const WRT_TONE_KEYS = Object.freeze({ neutral: 'wrtToneNeutral', formal: 'wrtToneFormal', casual: 'wrtToneCasual' });
 const WRT_ACTION_KEYS = Object.freeze({ polish: 'wrtActPolish', compose: 'wrtActCompose', translate: 'wrtActTranslate' });
-// 面板裡穿出 shadow root、帶使用者文字的事件（InputEvent.data、剪貼簿）：和按鍵同一層攔下
 const WRT_SHIELD_EVENTS = Object.freeze(['input', 'beforeinput', 'textInput', 'paste', 'copy', 'cut',
   'compositionstart', 'compositionupdate', 'compositionend', 'drop', 'dragstart']);
 
@@ -15374,7 +14954,6 @@ const WRT_CSS = [
   'button:hover{background:#ececec;}',
   'button[hidden]{display:none;}',
   'button.act[aria-pressed="true"]{background:#e8f0fe;border-color:#1a73e8;color:#0b57d0;}',
-  // 寫作輔助選了 Google 翻譯：潤飾、照要點寫與語氣停用（變淡、不能點）
   'button:disabled,select:disabled{opacity:.5;cursor:default;}',
   'button:disabled:hover{background:#f6f6f6;}',
   'button.primary{background:#1a73e8;border-color:#1a73e8;color:#fff;}',
@@ -15400,9 +14979,7 @@ const WRT_CSS = [
     + '}',
 ].join('\n');
 
-// field：startInput 回傳的欄位小工具 { eligible, deepActive, replaceValue }；沒有（輸入框翻譯沒啟動成功）＝不能插入
 function startWrite(diag, loaderHost, field) {
-  // ---- document-start 先留住會用到的內建函式（網頁的程式之後才執行，改不到這些參照）----
   const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
   const getStored = GM_getValue;
   const putStored = GM_setValue;
@@ -15421,7 +14998,7 @@ function startWrite(diag, loaderHost, field) {
   try {
     clip = typeof navigator !== 'undefined' && navigator.clipboard ? navigator.clipboard : null;
     clipWrite = clip && typeof clip.writeText === 'function' ? clip.writeText : null;
-  } catch (_) { /* 沒有剪貼簿 API：複製時退回 execCommand */ }
+  } catch (_) { }
   const execCmd = typeof doc.execCommand === 'function' ? doc.execCommand : null;
   let areaDesc = null;
   try {
@@ -15434,7 +15011,6 @@ function startWrite(diag, loaderHost, field) {
   };
   const tools = field && typeof field.eligible === 'function' && typeof field.replaceValue === 'function' ? field : null;
   const nowMs = () => performance.now();
-  // 用 document-start 時留住的 stopImmediatePropagation（網頁之後換掉原型上的也擋得住）
   let nativeStop = null;
   try {
     const f = typeof Event === 'function' && Event.prototype ? Event.prototype.stopImmediatePropagation : null;
@@ -15445,33 +15021,30 @@ function startWrite(diag, loaderHost, field) {
     else if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
   };
 
-  // ---- 狀態 ----
-  let cacheView = writeCacheView(readStored(SETTINGS_CACHE_KEY, ''));   // 提示語言用；按鍵當下會重讀
+  let cacheView = writeCacheView(readStored(SETTINGS_CACHE_KEY, ''));
   let dead = false;
   let sitePlayerOpen = false;
-  let composing = false;             // compositionstart～compositionend
+  let composing = false;
   let open = false;
-  let openSeq = 0;                   // 每次叫出、關閉都加一：設定回應對不上就丟
-  let genSeq = 0;                    // 每次產生、取消、關閉都加一：產生的回應對不上就丟
-  let pressed = '';                  // 叫出面板的那組快速鍵（再按一次＝關閉）
+  let openSeq = 0;
+  let genSeq = 0;
+  let pressed = '';
   let openHref = '';
-  let target = null;                 // 叫出當下焦點所在的合格輸入框 { el, value, href }；沒有＝沒有「插入」
-  let latest = null;                 // 這次叫出讀到的最新設定（writeSettingsView）；還沒回來是 null
-  let settingsState = 'idle';        // idle｜pending｜ok｜failed
+  let target = null;
+  let latest = null;
+  let settingsState = 'idle';
   let settingsReq = null;
   let genReq = null;
-  let waitingSend = false;           // 按了「產生」、在等設定回來
+  let waitingSend = false;
   let generating = false;
   let action = 'polish';
-  // 這次叫出用的 models.write（叫出時是快照的，最新設定回來後換成最新的）：'google' 時只能用「翻譯」
   //（plans/yakuru-google-all-tasks.md、D4：潤飾與照要點寫停用、翻譯鈕改名、語氣變灰、參考內容不送）
   let panelModel = '';
-  let langTouched = false;           // 使用者這次改過輸出語言／語氣：最新設定回來時不蓋掉
+  let langTouched = false;
   let toneTouched = false;
-  let pendingOpen = null;            // 快照不知道時：先讀設定、允許才開面板（{ req }）
+  let pendingOpen = null;
   let toastTimer = null;
   const listeners = [];
-  // 宿主（第一次叫出時才建）
   let host = null;
   let panelEl = null;
   let titleEl = null;
@@ -15505,14 +15078,12 @@ function startWrite(diag, loaderHost, field) {
   function uiLang() { return pickUiLang((latest && latest.uiLang) || cacheView.uiLang || readStored('uiLang', ''), navigatorLang()); }
   const googleMode = () => panelModel === 'google';
   const hintKey = () => (googleMode() ? 'wrtGoogleOnlyTranslate' : 'wrtHint');
-  // 換這次面板的引擎：Google 時動作固定「翻譯」；狀態列還是操作提示時換成對應的那一句
   function applyModel(m) {
     panelModel = typeof m === 'string' ? m : '';
     if (googleMode()) action = 'translate';
     if (statusKey === 'wrtHint' || statusKey === 'wrtGoogleOnlyTranslate') statusKey = hintKey();
   }
 
-  // 例外一律收在這裡：記一行、拿掉自己的東西、寫作面板停到重新整理
   function g(fn, label) {
     return function guarded(...args) {
       if (dead) return undefined;
@@ -15542,9 +15113,9 @@ function startWrite(diag, loaderHost, field) {
     if (toastTimer !== null) clearTimeout(toastTimer);
     toastTimer = null;
     for (const [tgt, type, fn, opts] of listeners.splice(0)) {
-      try { tgt.removeEventListener(type, fn, opts); } catch (_) { /* 忽略 */ }
+      try { tgt.removeEventListener(type, fn, opts); } catch (_) { }
     }
-    try { if (host) host.remove(); } catch (_) { /* 忽略 */ }
+    try { if (host) host.remove(); } catch (_) { }
     host = null;
   }
 
@@ -15555,14 +15126,13 @@ function startWrite(diag, loaderHost, field) {
   }
 
   function abortReq(h) {
-    try { if (h && typeof h.abort === 'function') h.abort(); } catch (_) { /* 忽略 */ }
+    try { if (h && typeof h.abort === 'function') h.abort(); } catch (_) { }
   }
 
   function prevent(e) {
     if (e && typeof e.preventDefault === 'function') e.preventDefault();
   }
 
-  // ---- 請求（同輸入框翻譯）----
   function wrtRequest(method, path, body, timeoutMs, cb) {
     let finished = false;
     const done = g((r) => {
@@ -15597,8 +15167,6 @@ function startWrite(diag, loaderHost, field) {
     }
   }
 
-  // ---- 叫出當下的上下文（修訂 4、5）----
-  // 焦點沿著 open shadow root 一路往裡取
   function activeDeep() {
     let a = doc.activeElement || null;
     for (let depth = 0; a && depth < 32; depth++) {
@@ -15609,7 +15177,6 @@ function startWrite(diag, loaderHost, field) {
     return a;
   }
 
-  // 焦點在任何輸入框裡（input、textarea、select、可編輯區塊；不論合不合格）
   function inAnyField(a) {
     if (!a || a.nodeType !== 1) return false;
     const tag = tagOf(a);
@@ -15628,7 +15195,6 @@ function startWrite(diag, loaderHost, field) {
     if (tools && a && a.nodeType === 1 && tools.eligible(a) === true) tg = { el: a, value: String(a.value), href };
     let ref = '';
     let refTrimmed = false;
-    // 焦點在輸入框時不讀選取：Chromium 會把輸入框裡選的字也回出來（可能是敏感欄位）
     if (!inAnyField(a) && getSel) {
       let raw = '';
       try {
@@ -15642,7 +15208,6 @@ function startWrite(diag, loaderHost, field) {
     return { href, target: tg, ref, refTrimmed };
   }
 
-  // ---- 宿主與面板：一個 closed shadow root（只是樣式封裝，網頁仍能移除宿主）；文字一律 textContent ----
   function mk(tag, cls, parent) {
     const n = doc.createElement(tag);
     if (cls) n.className = cls;
@@ -15682,7 +15247,6 @@ function startWrite(diag, loaderHost, field) {
     const panel = mk('div', 'panel', root);
     panel.setAttribute('role', 'dialog');
     titleEl = mk('div', 'title', panel);
-    // 參考內容（可編輯、可清除、字數）
     const refSec = mk('div', 'sec', panel);
     const refLbl = mk('div', 'lbl', refSec);
     refLblEl = mk('span', '', refLbl);
@@ -15692,14 +15256,12 @@ function startWrite(diag, loaderHost, field) {
     refEl = mk('textarea', 'ref', refSec);
     refEl.setAttribute('rows', '3');
     refEl.setAttribute('spellcheck', 'false');
-    // 草稿／要點（字數／4000）
     const draftSec = mk('div', 'sec', panel);
     const draftLbl = mk('div', 'lbl', draftSec);
     draftLblEl = mk('span', '', draftLbl);
     draftCountEl = mk('span', 'count', draftLbl);
     draftEl = mk('textarea', 'draft', draftSec);
     draftEl.setAttribute('rows', '4');
-    // 三個動作
     const actSec = mk('div', 'sec', panel);
     actLblEl = mk('div', 'lbl', actSec);
     const actRow = mk('div', 'row', actSec);
@@ -15709,7 +15271,6 @@ function startWrite(diag, loaderHost, field) {
       b.setAttribute('aria-pressed', 'false');
       actBtns[a] = b;
     }
-    // 輸出語言、語氣、產生
     const optRow = mk('div', 'row', panel);
     const langLbl = mk('label', '', optRow);
     langLblEl = mk('span', '', langLbl);
@@ -15722,17 +15283,14 @@ function startWrite(diag, loaderHost, field) {
     for (const v of WRITE_TONES) { const o = mk('option', '', toneSel); o.value = v; }
     toneSel.addEventListener('change', g(() => { toneTouched = true; }, 'wrt-change'));
     genBtn = mkBtn('primary', optRow, onGenerateClick);
-    // 結果（可手改）
     resSec = mk('div', 'sec', panel);
     resSec.hidden = true;
     resLblEl = mk('div', 'lbl', resSec);
     resEl = mk('textarea', 'res', resSec);
     resEl.setAttribute('rows', '6');
-    // 狀態列
     statusEl = mk('div', 'status', panel);
     statusEl.setAttribute('role', 'status');
     statusEl.setAttribute('aria-live', 'polite');
-    // 複製、插入（有目標才出現）、重新產生、關閉
     const btnRow = mk('div', 'row end', panel);
     copyBtn = mkBtn('', btnRow, onCopyClick);
     insertBtn = mkBtn('', btnRow, onInsertClick);
@@ -15747,7 +15305,6 @@ function startWrite(diag, loaderHost, field) {
     return true;
   }
 
-  // 介面文字（叫出時、最新設定回來時依介面語言重畫）
   function applyTexts() {
     if (!panelEl) return;
     const lang = uiLang();
@@ -15835,8 +15392,6 @@ function startWrite(diag, loaderHost, field) {
     }, 'wrt-toast'), WRT_TOAST_MS);
   }
 
-  // ---- 開／關面板 ----
-  // fresh＝v 是剛從伺服器讀到的（快照不知道的那條路），不必再讀
   function openPanel(ctx, shortcut, v, fresh) {
     if (!ensureHost()) return;
     hideToast();
@@ -15866,16 +15421,15 @@ function startWrite(diag, loaderHost, field) {
     applyTexts();
     renderCounts();
     panelEl.className = 'panel show';
-    try { draftEl.focus({ preventScroll: true }); } catch (_) { /* 忽略 */ }
+    try { draftEl.focus({ preventScroll: true }); } catch (_) { }
     diag('wrt-open', {
       fresh: !!fresh, target: !!target, insert: !!tools, draftChars: target ? target.value.length : 0,
       refChars: ctx.ref.length, refTrimmed: ctx.refTrimmed,
     });
-    callHost(loaderHost, 'notifyPlayerOpen');   // 載入器：使用者有動作了，順便查新版（外層自己節流）
+    callHost(loaderHost, 'notifyPlayerOpen');
     if (!fresh) requestSettings(my);
   }
 
-  // 關閉並中止進行中的請求；欄位清空（不留內容）。restore＝焦點原本在面板裡時還給原輸入框（還在的話）
   function closePanel(why, restore) {
     if (!open) return;
     const hadFocus = !!host && doc.activeElement === host;
@@ -15905,11 +15459,10 @@ function startWrite(diag, loaderHost, field) {
     const refocus = !!(restore && hadFocus && tg && tg.el.isConnected !== false);
     diag('wrt-close', { why, refocus });
     if (refocus) {
-      try { tg.el.focus({ preventScroll: true }); } catch (_) { /* 忽略 */ }
+      try { tg.el.focus({ preventScroll: true }); } catch (_) { }
     }
   }
 
-  // 網址變了（單頁網站換頁）→ 關閉。回 true＝已關
   function navCheck() {
     if (open && location.href !== openHref) {
       closePanel('nav', false);
@@ -15918,7 +15471,6 @@ function startWrite(diag, loaderHost, field) {
     return false;
   }
 
-  // ---- 設定（修訂 15）----
   function requestSettings(my) {
     settingsState = 'pending';
     if (!pairedOrigin() || readCredential() === '') {
@@ -15935,7 +15487,6 @@ function startWrite(diag, loaderHost, field) {
         settingsFailed(out.issue);
         return;
       }
-      // 回應裡的 settings 含通行碼：只抽需要的欄位（白名單），原始回應不留
       const settings = r.json.settings;
       const v = writeSettingsView(settings);
       cacheView = v;
@@ -15944,7 +15495,7 @@ function startWrite(diag, loaderHost, field) {
       if (uiNow) writeStored('uiLang', uiNow);
       const why = !v.known ? 'no-write' : writeSiteReason(location.hostname, v);
       diag('wrt-settings', { ok: true, status: r.status, pass: !why, reason: why || null });
-      if (why) {   // 舊伺服器、剛關掉、這個網站剛被擋：關面板並提示
+      if (why) {
         closePanel('settings', true);
         showToast(v.known ? 'wrtTurnedOff' : 'serverOutdated');
         return;
@@ -15959,7 +15510,6 @@ function startWrite(diag, loaderHost, field) {
     });
   }
 
-  // 設定讀不到：提示原因、不送（再按一次「產生」會重讀）
   function settingsFailed(issue) {
     settingsState = 'failed';
     waitingSend = false;
@@ -15967,8 +15517,6 @@ function startWrite(diag, loaderHost, field) {
     setStatus(issue, true);
   }
 
-  // ---- 產生／取消 ----
-  // 草稿與參考內容的檢查：不合格回提示鍵
   function inputProblem(draft, ref) {
     if (!draft.trim()) return 'wrtEmpty';
     if (draft.length > WRITE_MAX_CHARS) return 'wrtDraftTooLong';
@@ -15981,7 +15529,6 @@ function startWrite(diag, loaderHost, field) {
     const bad = inputProblem(getArea(draftEl), getArea(refEl));
     if (bad) { setStatus(bad, true); return; }
     if (settingsState === 'ok') { send(); return; }
-    // 還沒拿到最新設定：等它回來再送（失敗過就重讀一次）
     waitingSend = true;
     renderButtons();
     setStatus('wrtChecking', false);
@@ -15990,11 +15537,11 @@ function startWrite(diag, loaderHost, field) {
   }
 
   function send() {
-    if (!open || navCheck()) return;   // 排隊等設定的期間網站可能用 pushState 換了頁（沒有 popstate）：舊頁的草稿不送
+    if (!open || navCheck()) return;
     waitingSend = false;
     const draft = getArea(draftEl);
     const ref = getArea(refEl);
-    const bad = inputProblem(draft, ref);   // 等設定的期間可能又改過
+    const bad = inputProblem(draft, ref);
     if (bad) {
       renderButtons();
       setStatus(bad, true);
@@ -16003,7 +15550,7 @@ function startWrite(diag, loaderHost, field) {
     const v = latest;
     const lang = WRITE_TARGET_LANGS.indexOf(langSel.value) !== -1 ? langSel.value : v.targetLang;
     const tone = WRITE_TONES.indexOf(toneSel.value) !== -1 ? toneSel.value : v.tone;
-    const withRef = ref.trim() !== '' && !googleMode();   // Google：參考內容不適用，不送
+    const withRef = ref.trim() !== '' && !googleMode();
     const body = noProto();
     body.action = action;
     body.text = draft;
@@ -16018,7 +15565,7 @@ function startWrite(diag, loaderHost, field) {
     setStatus('wrtLoading', false);
     diag('wrt-send', { action, chars: draft.length, refChars: withRef ? ref.length : 0, lang, tone, timeoutMs: v.timeoutMs });
     genReq = wrtRequest('POST', WRITE_PATH, body, v.timeoutMs, (r) => {
-      if (!open || om !== openSeq || my !== genSeq) return;   // 面板已關、已重開、已取消或已重新產生
+      if (!open || om !== openSeq || my !== genSeq) return;
       genReq = null;
       generating = false;
       const ms = Math.round(nowMs() - t0);
@@ -16057,7 +15604,6 @@ function startWrite(diag, loaderHost, field) {
     else generate();
   }
 
-  // ---- 複製：先試 navigator.clipboard，失敗退回選取結果欄＋execCommand('copy') ----
   function fallbackCopy() {
     if (!execCmd || !resEl) return false;
     try {
@@ -16072,7 +15618,7 @@ function startWrite(diag, loaderHost, field) {
   function copyResult(str) {
     const om = openSeq;
     const gm = genSeq;
-    const same = () => open && om === openSeq && gm === genSeq;   // 面板沒關、沒重開、沒重新產生
+    const same = () => open && om === openSeq && gm === genSeq;
     const done = (ok, via) => {
       if (!same()) return;
       setStatus(ok ? 'wrtCopied' : 'wrtCopyFailed', !ok);
@@ -16083,7 +15629,7 @@ function startWrite(diag, loaderHost, field) {
       try { pr = clipWrite.call(clip, str); } catch (_) { pr = null; }
       if (pr && typeof pr.then === 'function') {
         pr.then(g(() => done(true, 'clipboard'), 'wrt-copy'), g(() => {
-          if (same()) done(fallbackCopy(), 'execCommand');   // 編號不符：不聚焦、不選取、不複製
+          if (same()) done(fallbackCopy(), 'execCommand');
         }, 'wrt-copy'));
         return;
       }
@@ -16091,31 +15637,27 @@ function startWrite(diag, loaderHost, field) {
     done(fallbackCopy(), 'execCommand');
   }
 
-  // ---- 插入（修訂 6、7、16）----
   function insertResult() {
     if (!open || !tools || !target || navCheck()) return;
     const tg = target;
     const str = getArea(resEl);
     if (!str.trim()) { setStatus('wrtResultEmpty', true); return; }
-    // 網站把欄位換掉：唯一一個像同一欄位、值也相同的替身接手（resolveField）；找不到就擋成「欄位變了」
     if (tg.el.isConnected === false && typeof tools.resolveField === 'function') {
       const next = tools.resolveField(tg.el, tg.value);
       if (next) tg.el = next;
     }
-    // 單行輸入框會把換行去掉（瀏覽器的規則）：不插入、面板與結果都留著，請使用者改成一行或改用複製
     if (tagOf(tg.el) === 'INPUT' && /[\r\n]/.test(str)) {
       diag('wrt-insert', { ok: false, reason: 'multiline', stage: 'check' });
       setStatus('wrtInsertMultiline', true);
       return;
     }
-    // 元素還在、網址沒變、仍合格、值等於叫出時記下的值（不要求焦點還在它身上）
     if (!(tg.el.isConnected !== false && location.href === tg.href && tools.eligible(tg.el) === true && String(tg.el.value) === tg.value)) {
       diag('wrt-insert', { ok: false, reason: 'changed', stage: 'check' });
       setStatus('wrtInsertChanged', true);
       return;
     }
-    try { tg.el.focus({ preventScroll: true }); } catch (_) { /* 焦點沒過去：下一步再驗時會擋下 */ }
-    const r = tools.replaceValue(tg.el, str, tg.value);   // 聚焦之後那邊再驗一次才寫
+    try { tg.el.focus({ preventScroll: true }); } catch (_) { }
+    const r = tools.replaceValue(tg.el, str, tg.value);
     if (r && r.ok === true) {
       diag('wrt-insert', { ok: true, via: r.via || null });
       closePanel('insert', false);
@@ -16124,22 +15666,21 @@ function startWrite(diag, loaderHost, field) {
     const reason = r && r.reason === 'maxlength' ? 'maxlength' : 'changed';
     diag('wrt-insert', { ok: false, reason, stage: 'write' });
     setStatus(reason === 'maxlength' ? 'wrtInsertTooLong' : 'wrtInsertChanged', true);
-    try { insertBtn.focus({ preventScroll: true }); } catch (_) { /* 忽略 */ }
+    try { insertBtn.focus({ preventScroll: true }); } catch (_) { }
   }
 
-  // ---- 面板上的操作（按鈕只聽 click、文字欄只聽 input；只認使用者親手的：isTrusted）----
   function trusted(e) { return !!e && e.isTrusted === true && open; }
 
   function onRefClear(e) {
     if (!trusted(e)) return;
     setArea(refEl, '');
     renderCounts();
-    try { refEl.focus({ preventScroll: true }); } catch (_) { /* 忽略 */ }
+    try { refEl.focus({ preventScroll: true }); } catch (_) { }
   }
 
   function onActionClick(e, a) {
     if (!trusted(e) || WRITE_ACTIONS.indexOf(a) === -1) return;
-    if (googleMode() && a !== 'translate') return;   // 停用的按鈕
+    if (googleMode() && a !== 'translate') return;
     action = a;
     renderButtons();
   }
@@ -16171,7 +15712,6 @@ function startWrite(diag, loaderHost, field) {
     closePanel('button', true);
   }
 
-  // ---- 按鍵（唯一一層攔截；修訂 8、20）----
   function fromHost(e) {
     if (!host || !e) return false;
     if (e.target === host) return true;
@@ -16180,11 +15720,10 @@ function startWrite(diag, loaderHost, field) {
         const p = e.composedPath();
         return !!(p && p.length && p[0] === host);
       }
-    } catch (_) { /* 退回 target */ }
+    } catch (_) { }
     return false;
   }
 
-  // 面板開著、事件目標是面板宿主：處理面板自己的三種鍵，然後一律不讓網頁（與後面的監聽）看到
   function onPanelKey(e) {
     if (e.type === 'keydown' && e.isTrusted === true && !(e.isComposing === true || composing)) {
       const k = String(e.key || '');
@@ -16214,30 +15753,28 @@ function startWrite(diag, loaderHost, field) {
     }
   }
 
-  function onKeyOther(e) {   // keyup／keypress：面板裡的只攔、不做事
+  function onKeyOther(e) {
     if (e && open && fromHost(e)) onPanelKey(e);
   }
 
-  // 帶文字的事件：面板開著、目標是宿主 → 在這裡算字數，然後不讓網頁看到（事件在 window 捕獲就停了）
   function onShield(e) {
     if (!e || !open || !fromHost(e)) return;
     if (e.type === 'input') renderCounts();
     stopNow(e);
   }
 
-  // 按鍵已確定是某一組寫作快速鍵：先看快照決定攔不攔，再叫出（快照不知道時先問伺服器）
   function onTrigger(e) {
     if (sitePlayerOpen) { diag('wrt-skip', { reason: 'player' }); return; }
     if (doc.fullscreenElement) { diag('wrt-skip', { reason: 'fullscreen' }); return; }
-    cacheView = writeCacheView(readStored(SETTINGS_CACHE_KEY, ''));   // 其他分頁可能剛改寫過：按鍵當下才讀
+    cacheView = writeCacheView(readStored(SETTINGS_CACHE_KEY, ''));
     const v = cacheView;
-    if (!matchWriteShortcut(e, v.shortcut)) return;   // 不是設定的那一組（快照不知道時是預設的 Alt+W）
+    if (!matchWriteShortcut(e, v.shortcut)) return;
     if (v.known) {
       const why = writeSiteReason(location.hostname, v);
       if (why) { diag('wrt-skip', { reason: why }); return; }
     }
-    const ctx = captureContext();   // 按鍵當下就抄下來（修訂 4）：之後焦點與選取都可能變
-    if (open) closePanel('reopen', false);   // 面板開著、焦點在頁面上又按了一次：換成這一次的輸入框
+    const ctx = captureContext();
+    if (open) closePanel('reopen', false);
     if (pendingOpen) {
       abortReq(pendingOpen.req);
       pendingOpen = null;
@@ -16252,7 +15789,6 @@ function startWrite(diag, loaderHost, field) {
     askThenOpen(ctx, v.shortcut);
   }
 
-  // 快照不知道：不攔這次按鍵，先讀設定，允許才開
   function askThenOpen(ctx, shortcut) {
     if (!pairedOrigin() || readCredential() === '') {
       diag('wrt-settings', { ok: false, status: 0, issue: 'notPaired', known: false });
@@ -16276,7 +15812,7 @@ function startWrite(diag, loaderHost, field) {
       if (uiNow) writeStored('uiLang', uiNow);
       const why = !v.known ? 'no-write' : (writeSiteReason(location.hostname, v) || (v.shortcut !== shortcut ? 'trigger-off' : ''));
       diag('wrt-settings', { ok: true, status: r.status, pass: !why, reason: why || null, known: false });
-      if (why) return;   // 舊伺服器、關閉、網站被擋、快速鍵不是這一組：靜靜結束
+      if (why) return;
       if (open || sitePlayerOpen || doc.fullscreenElement || location.href !== ctx.href) return;
       openPanel(ctx, v.shortcut, v, true);
     });
@@ -16313,7 +15849,7 @@ function startWrite(diag, loaderHost, field) {
   listen(win, 'keypress', onKeyOther, true);
   listen(win, 'compositionstart', onCompositionStart, true);
   listen(win, 'compositionend', onCompositionEnd, true);
-  for (const t of WRT_SHIELD_EVENTS) listen(win, t, onShield, true);   // 組字狀態的監聽先註冊：攔下之前已經記到
+  for (const t of WRT_SHIELD_EVENTS) listen(win, t, onShield, true);
   listen(win, 'popstate', onNavEvent);
   listen(win, 'hashchange', onNavEvent);
   listen(doc, 'fullscreenchange', onFullscreen);
@@ -16325,77 +15861,55 @@ function startWrite(diag, loaderHost, field) {
   };
 }
 
-// ===========================================================================
 // 網頁文字翻譯（懸浮球＋Alt+A；plans/imt-lite-m3-webpage.md 設計第 4–8、10 節）
-// ===========================================================================
-// 閒置只讀快照決定掛不掛球（不請求、不讀網頁文字）；觸發後才找段落、送出、插回，還原無殘留。
 // 網頁和腳本在同一個環境（docs/knowledge/pitfalls/tampermonkey-sandbox-not-isolated.md）：只認 isTrusted、選項用無原型物件。
 
 const WEB_STYLE_ID = 'yakuru-web-style';
 const BALL_ID = 'yakuru-ball';
 const BALL_SIZE_PX = 40;
-const BALL_READD_MAX = 3;                  // 球被網頁移除時最多補回幾次（避免和網頁互搶）
+const BALL_READD_MAX = 3;
 const BALL_KEY_TOP = 'ball.topPercent';
 const WEB_KEY_ACTIVE = 'web.activeSites';
-const WEB_QUEUE_DEBOUNCE_MS = 80;          // 剛進待翻佇列的段落合併成批
-// 頁面標題變了（站內換頁沿用同一個元素、網站的程式晚一點才設好標題）→ 仍留在頁面上的短段落改用新標題重送
+const WEB_QUEUE_DEBOUNCE_MS = 80;
 // （plans/imt-lite-web-page-title-context.md 步驟 2.4）：
-const WEB_TITLE_SETTLE_MS = 1500;          // 標題要穩定這麼久沒再變才算數（跑馬燈、倒數計時這種一直變的永遠等不到、不觸發）
-const WEB_TITLE_RESEND_MAX_ROUNDS = 3;     // 每一頁（換頁歸零）最多因標題變動重送幾輪；到上限就停、保留目前的譯文
+const WEB_TITLE_SETTLE_MS = 1500;
+const WEB_TITLE_RESEND_MAX_ROUNDS = 3;
 const WEB_MUTATION_DEBOUNCE_MS = 250;
 const WEB_IO_MARGIN = '400px 0px 800px 0px';
-const WEB_SAMPLE_PARAS = 10;               // 「總是自動翻譯」抽樣幾段
-const WEB_MAX_INFLIGHT = 4;                // 同時在飛的批數上限（號碼牌）
-const WEB_RETRY_MAX = 1;                   // 伺服器回報逾時（504／TIMEOUT）重試幾次
-const WEB_REVEAL_MAX = 1500;               // 記住「因藏著而略過」的元素最多幾個（每次重新檢查都要量樣式）
-// 會讓藏著的東西變看得到的屬性（展開選單、切換面板）
+const WEB_SAMPLE_PARAS = 10;
+const WEB_MAX_INFLIGHT = 4;
+const WEB_RETRY_MAX = 1;
+const WEB_REVEAL_MAX = 1500;
 const WEB_REVEAL_ATTRS = ['class', 'style', 'open', 'hidden', 'aria-hidden', 'aria-expanded'];
-// 變動觀察看的屬性：上面那些＋placeholder（網站自己改提示字）＋slot／name（宿主的子節點換了 slot、<slot> 改名：指派變了）；
-// 主文件與每個 open shadow root 都用這一組
 const WEB_WATCH_ATTRS = [...WEB_REVEAL_ATTRS, 'placeholder', 'slot', 'name'];
-const WEB_ROOT_LISTEN_MIN = 200;           // 聽 slotchange 的 shadow root 超過這個數就清掉宿主已離開文件的
-const WEB_LATE_HOST_MAX = 300;             // 記住「還沒有 shadow root 的自訂元素」最多幾個（之後才升級的要補掃）
+const WEB_ROOT_LISTEN_MIN = 200;
+const WEB_LATE_HOST_MAX = 300;
 // 沒有網址的同源內嵌框架（about:blank／srcdoc；plans/imt-lite-web-blank-frames.md）：框架文件當成主頁面的另一個根來掃
-const WEB_BLANK_FRAME_MAX = 8;             // 同一頁最多收幾份框架文件（廣告程式大量開的空白框架不多花額度）
-const WEB_FRAME_CAND_MAX = WEB_BLANK_FRAME_MAX * 2;   // 候選名單（同源、about: 網址，但還沒收：太小、藏著、還沒載入）最多記幾個
-const WEB_FRAME_SWEEP_MAX = 64;            // 「顯示出來」訊號或視窗換大小時，重新看主文件的前幾個 <iframe>
-const WEB_FRAME_SWEEP_GAP_MS = 1000;       // 上面那個重看最短隔多久一次
-// 和網站拉鋸（框架一再把原文寫回、或把換過字的節點換成原文的新節點）：同一節點／同一段在這段時間內第 3 次就放棄
+const WEB_BLANK_FRAME_MAX = 8;
+const WEB_FRAME_CAND_MAX = WEB_BLANK_FRAME_MAX * 2;
+const WEB_FRAME_SWEEP_MAX = 64;
+const WEB_FRAME_SWEEP_GAP_MS = 1000;
 const WEB_FIGHT_MAX = 3;
 const WEB_FIGHT_WINDOW_MS = 10000;
 // 行內重排（plans/imt-lite-web-inline-reorder.md）：搬動會有副作用的元素——單位本身或裡面有這些就不用新格式
 const WEB_INLINE_NO_MOVE = new Set(['IFRAME', 'VIDEO', 'AUDIO', 'OBJECT', 'EMBED', 'CANVAS', 'INPUT', 'SELECT', 'TEXTAREA', 'BUTTON']);
-const WEB_INLINE_BOX_DEPTH = 3;            // 行內重排往外殼裡最多走幾層（inlineEligible）
-const WEB_INLINE_SCAN_MAX = 300;          // 一段的單位裡最多看幾個元素（超過就不用新格式）
+const WEB_INLINE_BOX_DEPTH = 3;
+const WEB_INLINE_SCAN_MAX = 300;
 // 行內單位裡又夾格式時（plans/yakuru-inline-nested-unit.md）：單位裡有這些就不合併——畫面上看得到、但不在收集到的文字節點裡
-// （<br> 只是 tmpl 裡的空白、ruby 的讀音、圖片圖示），合併後譯文寫進一個節點，它們會留在原位、和譯文的相對位置就錯了
 const WEB_NEST_VISUAL = new Set(['BR', 'RUBY', 'RT', 'RP', 'IMG', 'SVG', 'PICTURE', 'MATH']);
 
-// 強制略過的子樹（挑段落與擷取文字共用同一套）
 const WEB_SKIP_MEDIA = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'MATH', 'CANVAS', 'IFRAME', 'OBJECT', 'EMBED', 'AUDIO', 'VIDEO']);
 const WEB_NO_RENDER = new Set(['STYLE', 'SCRIPT', 'LINK', 'META', 'TEMPLATE', 'NOSCRIPT']);
 const WEB_SKIP_CODE =new Set(['PRE', 'KBD', 'SAMP', 'VAR']);
 // 其中出現在句子裡（行內）時當程式碼收進段落的：按鍵、範例輸出、變數（plans/imt-lite-web-inline-literal.md）
 const WEB_INLINE_LITERAL = new Set(['KBD', 'SAMP', 'VAR']);
 // 程式文件的方法簽名容器（plans/imt-lite-code-signature.md）：文件產生器標在簽名上的 class（完整 token 比對）
-// Sphinx 4 以後的簽名是 <dt class="sig sig-object py"> 裡的 <span class="pre">、<em class="sig-param">，沒有 <code>
 const WEB_SIG_CLASSES = new Set([
-  // Sphinx（單獨的 sig 不認：論壇的個人簽名檔常用 class="sig"；Sphinx 的簽名一律同時帶 sig-object）
   'sig-object', 'sig-name', 'sig-prename', 'sig-param', 'sig-paren', 'sig-return', 'descname', 'descclassname',
-  'member-signature', 'type-signature',   // javadoc（JDK 16 以後）
-  'code-header',                          // rustdoc（docs.rs）
+  'member-signature', 'type-signature',
+  'code-header',
 ]);
 
-// 這個元素是簽名容器：它和它裡面的字都當程式碼（不翻、不寫；整段只有簽名就不送，夾在句子裡是原樣單位）。
-// tag＝大寫標籤名（目前不參與判斷，保留給之後的規則；不認 <tt>——只憑標籤會把用 <tt> 排版的一般文字擋掉）；
-// cls＝class 屬性字串（不是字串的——例如 SVG 的 className 物件——當成空字串）。
-// 不單獨認 <span class="pre">：Sphinx 的 span.pre 都在 dt.sig 或 <code> 裡，由容器帶進去，單獨認只是多一個誤傷面。
-// 安全方向：寧可漏翻（留原文），不要把簽名翻掉（識別字被翻是錯誤資訊：pop →「流行音樂」）。但只限簽名容器，
-// 不可擴大成所有 <dt>、所有等寬字。
-// 已知不處理（往危險方向錯＝簽名照樣被翻，和改動前一樣）：沒有上列 class 的文件站（Sphinx 2 以前、cppreference、手寫的 API 頁）、
-// 只靠等寬字型呈現的簽名、清單以外的文件產生器（Doxygen、TypeDoc…，真機看到再加）。
-// 已知不處理（往安全方向錯＝該翻沒翻）：簽名容器裡夾的自然語言（Sphinx 簽名尾端的 [source] 連結字、javadoc 簽名裡的註解標記）；
-// 非程式文件的網站剛好用了同名 class 包一般文字（那一塊連同裡面的子段落都不翻）。
 function webSigCode(tag, cls) {
   if (typeof cls !== 'string' || cls === '') return false;
   const list = cls.split(/\s+/);
@@ -16403,24 +15917,18 @@ function webSigCode(tag, cls) {
   return false;
 }
 const WEB_SKIP_FORM = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'OPTION']);
-// 僅譯文模式不略過的表單元素：下拉選單走進去、每個選項一段（原地換字）；雙語模式照舊整個略過
 const WEB_FORM_TEXT = new Set(['SELECT', 'OPTION']);
-const WEB_FIELD_TAGS = new Set(['INPUT', 'TEXTAREA']);   // 有提示字（placeholder）的欄位
+const WEB_FIELD_TAGS = new Set(['INPUT', 'TEXTAREA']);
 const WEB_BLOCK_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE', 'DD', 'DT', 'FIGCAPTION', 'CAPTION',
   'TD', 'TH', 'SUMMARY', 'DIV', 'SECTION', 'ARTICLE']);
 const WEB_LIST_TAGS = new Set(['UL', 'OL', 'DL', 'TABLE']);
-// 不可插兄弟節點的容器：譯文附掛在內部尾端
 const WEB_INSIDE_TAGS = new Set(['LI', 'TD', 'TH', 'SUMMARY', 'FIGCAPTION', 'CAPTION', 'DT', 'DD', 'BUTTON']);
-// 譯文字色：文字底下可能畫著圖的元素（<picture> 看它裡面的 <img>），往上看幾層
 const WEB_BACKDROP_MEDIA = new Set(['IMG', 'VIDEO']);
 const WEB_BACKDROP_LEVELS = 6;
-// 外掛式譯文（插在原文後面）沿用原文的計算後樣式：[getComputedStyle 的鍵, CSS 屬性]
 const WEB_TR_COPY_STYLES = [['color', 'color'], ['fontSize', 'font-size'], ['fontWeight', 'font-weight'],
   ['lineHeight', 'line-height'], ['textAlign', 'text-align']];
-// header／footer 只有不在這些元素裡面時才是整頁的頁首／頁尾（ARIA banner／contentinfo）
 const WEB_SECTIONING = new Set(['ARTICLE', 'ASIDE', 'MAIN', 'NAV', 'SECTION']);
 
-// 雙語模式的譯文元素（僅譯文模式原地換字，不插元素、不用樣式）
 const WEB_PAGE_CSS = [
   '.yakuru-tr{display:block !important;margin-top:0.35em !important;opacity:0.92;line-height:inherit;}',
 ].join('\n');
@@ -16438,7 +15946,6 @@ const BALL_CSS = [
     + 'color:#fff;font-size:13px;line-height:1.4;font-weight:400;padding:6px 10px;border-radius:6px;display:none;white-space:normal;pointer-events:none;}',
   '.left .bubble{right:auto;left:48px;}',
   '.bubble.show{display:block;}',
-  // 小面板（位置由 ballPanelPos 算；放不下時內部捲動）
   '.panel{all:initial;position:fixed;box-sizing:border-box;display:block;overflow:auto;padding:12px;border-radius:8px;background:#fff;color:#1f1f1f;'
     + 'border:1px solid #0002;box-shadow:0 4px 16px #0003;font-size:13px;line-height:1.4;color-scheme:light dark;user-select:none;}',
   '.panel [hidden]{display:none !important;}',
@@ -16472,11 +15979,8 @@ function attrOfEl(el, name) {
   try { return el.getAttribute(name); } catch (_) { return null; }
 }
 
-// 在框架裡啟動時（startBrowser 已核對過 loaderHost.frame＝{ sid, n, origin }，最上層給的工作階段，見「框架裡的字」一節）是框架模式，
-// 只跟著最上層開始／還原：沒有懸浮球、快捷鍵、自動翻譯、連續翻譯清單，同時只送 1 批、字數預算另計
 function startWebpage(diag, loaderHost, live) {
-  let imageOf = null;   // 圖片模組的取用函式（bindImage；面板打開時才呼叫）
-  // ---- document-start 先留住會用到的內建函式（網頁的程式之後才執行，改不到這些參照）----
+  let imageOf = null;
   const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
   const getStored = GM_getValue;
   const putStored = GM_setValue;
@@ -16489,9 +15993,7 @@ function startWebpage(diag, loaderHost, live) {
   const parseSafe = (text) => { try { return fromJson(text); } catch (_) { return undefined; } };
   const win = window;
   const doc = document;
-  // 是不是主文件。沙箱裡拿到的 document 萬一和節點的 ownerDocument 不是同一個物件（包過一層），改用 <html> 元素認（元素的比對一向可靠）
   const isMain = (d) => d === doc || (!!d && !!doc.documentElement && d.documentElement === doc.documentElement);
-  // 計算後樣式：元素在沒有網址的同源框架文件裡（見 frameDocOf）→ 用那份文件自己視窗的；拿不到再退回主視窗的
   const computed = (el) => {
     try {
       if (!el) return null;
@@ -16501,7 +16003,6 @@ function startWebpage(diag, loaderHost, live) {
       return typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
     } catch (_) { return null; }
   };
-  // 偽元素（'::before'／'::after'）的 content；讀不到回空字串（呼叫端當成「不確定」）
   const pseudoContent = (el, which) => {
     try {
       const d = el.ownerDocument;
@@ -16511,8 +16012,7 @@ function startWebpage(diag, loaderHost, live) {
       return cs ? String(cs.content || '').trim() : '';
     } catch (_) { return ''; }
   };
-  const frame = win.top !== win.self && loaderHost && isObj(loaderHost.frame) ? loaderHost.frame : null;   // null＝最上層
-  // 最上層視窗：腳本沙箱裡的 window 可能是包過一層的，和 event.source／別的視窗的 .top 比對時兩種都認
+  const frame = win.top !== win.self && loaderHost && isObj(loaderHost.frame) ? loaderHost.frame : null;
   let realWin = null;
   let topWin = null;
   let realTop = null;
@@ -16520,29 +16020,27 @@ function startWebpage(diag, loaderHost, live) {
   try { topWin = win.top; } catch (_) { topWin = null; }
   try { realTop = realWin ? realWin.top : null; } catch (_) { realTop = null; }
   const cryptoObj = typeof crypto === 'object' && crypto ? crypto : null;
-  // 這個網站要不要翻、掛不掛球；框架裡一律「翻、不掛球」（要不要翻只看最上層）
   const decide = (v) => {
     const d = webSiteDecision(location.hostname, v);
     return frame ? { ...d, active: true, showBall: false } : d;
   };
 
-  // ---- 狀態 ----
-  let cacheView = settingsCacheView(readStored(SETTINGS_CACHE_KEY, ''));   // 閒置時只看快照
-  let liveView = null;               // 觸發後從伺服器讀到的設定（webSettingsView）；這一頁讀過就沿用
+  let cacheView = settingsCacheView(readStored(SETTINGS_CACHE_KEY, ''));
+  let liveView = null;
   let decision = decide(cacheView);
   let dead = false;
-  let state = 'off';                 // off｜starting｜on
-  let halted = null;                 // 停止原因（on 但不再送）
-  let gen = 0;                       // 頁面版本：還原、換頁都加一；晚到的結果對不上就丟
+  let state = 'off';
+  let halted = null;
+  let gen = 0;
   let startSeq = 0;
   let pageKey = '';
   let seq = 0;
-  const paras = new Map();           // 段落元素 → 段落狀態
-  const byId = new Map();            // 送出的 id → 段落狀態
-  const ctlParas = new Set();        // 單獨成段的按鈕（外層區塊之後被收成一段時要丟掉，見 adopt）
-  const memo = new Map();            // 本頁的「原文 → 譯文」對照（還原後保留，再點立即重現）
-  let queue = [];                    // 待分批的段落
-  let batchQueue = [];               // 已分好、等著送的批
+  const paras = new Map();
+  const byId = new Map();
+  const ctlParas = new Set();
+  const memo = new Map();
+  let queue = [];
+  let batchQueue = [];
   const inflight = new Set();
   let flushTimer = null;
   let mutTimer = null;
@@ -16551,66 +16049,57 @@ function startWebpage(diag, loaderHost, live) {
   let mo = null;
   const changedNodes = new Set();
   const addedRoots = new Set();
-  const removedFrom = new Set();     // 有子節點被拿掉的元素：裡面有行內段落時要重新分段（區塊被拿掉 → 收回成一整段）
-  const hiddenSeen = new Set();     // 因藏著而略過的元素（web-fixes2 修訂 1）：屬性變動、移過去、Tab 到時重新看是否已看得到
+  const removedFrom = new Set();
+  const hiddenSeen = new Set();
   // 僅譯文模式的原地換字（plans/imt-lite-web-redesign.md 核心 1、3、修訂 1）：
-  // owned＝目前換過字的文字節點 → { orig（原本的 nodeValue）, written（我們寫的值）, P, hits, t0 }；強參照，
-  // 還原、段落作廢時放回，節點離開文件時清掉。擷取段落文字一律經 srcOf：值還是我們寫的就讀原文（重掃、比對、反白都看原文）
   const owned = new Map();
-  const selfWrites = new WeakMap();  // 腳本自己放回原文時寫的值：變動通知回來時認得，不當網站改字
-  const foughtNodes = new WeakSet(); // 和網站拉鋸放棄的節點：之後重建的段落含它就不換字
-  const foughtEls = new WeakSet();   // 同上（框架一再換掉節點的段落元素）
-  const fightEls = new WeakMap();    // 段落元素 → { n, t0 }：框架把換過字的節點換成原文新節點的次數
-  const lost = new WeakMap();        // 換過字、已離開文件的節點 → 同 owned 的紀錄（被放回來時 srcOf 照樣讀原文）
-  const changedParas = new Set();    // 換過字的節點被網站寫成新字的段落（mutationTick 處理）
+  const selfWrites = new WeakMap();
+  const foughtNodes = new WeakSet();
+  const foughtEls = new WeakSet();
+  const fightEls = new WeakMap();
+  const lost = new WeakMap();
+  const changedParas = new Set();
   // 行內重排（plans/imt-lite-web-inline-reorder.md）：照譯文的語序在同一個父元素裡搬動行內元素
-  // ordered＝搬過的段落元素 → { orig（搬動前的子節點清單）, applied（搬完後的完整清單，含新建的）, made（腳本新建的文字節點）, P }；
-  // 強參照（同 owned）：還原、段落作廢時放回原順序，元素離開文件時清掉
   const ordered = new Map();
-  const madeText = new WeakSet();    // 腳本新建的文字節點（承載多出來的標記外文字）：所有走訪都當它不存在
+  const madeText = new WeakSet();
   // 句段（plans/yakuru-web-sentence-split.md）：段落元素 → { kids（切的時候的直屬子節點，依先後）, ps（句段）}。只在僅譯文模式有；
-  // 句段全部不在表上（段落被移除等）時 mutationTick 清掉
   const pieceGroups = new Map();
-  const inlineFights = new WeakMap(); // 段落元素 → { n, t0 }：搬過的順序被網站動掉的次數（達上限 → 這一段改用現行格式，不是整段放棄）
-  let inlineOff = '';                // 這一頁不用行內重排的原因（'old-server'｜'server'；空＝可以用）。每次開始翻譯重新試
+  const inlineFights = new WeakMap();
+  let inlineOff = '';
   // 主文件以外的文字（plans/imt-lite-web-embedded.md）
-  const pins = new Map();            // 換字前釘住送出值的 <option>（原本沒有 value 屬性）→ 我們寫的 value
-  const selWatch = new Map();        // <select> → 等它進入可視範圍的選項段落（選項自己沒有版面框，觀察不到）
-  const phOwned = new WeakMap();     // 換過提示字的欄位 → { orig, written }
-  const iconSeen = new WeakMap();    // 量過 font-family 的元素 → { t（它直接帶的字）, c（class）, v（是不是圖示字型）}
-  let seenRoots = new WeakSet();     // 已掛變動觀察的 open shadow root（觀察器解除就換新的）
-  const rootStyles = new Map();      // 放了雙語樣式的 shadow root → 那個 <style>（還原時拿掉）
-  const lateHosts = new Set();       // 掃到時還沒有 shadow root 的自訂元素：之後升級了要補掃
-  let rootCount = 0;                 // 這次翻譯掛了觀察的 shadow root 數（診斷用）
+  const pins = new Map();
+  const selWatch = new Map();
+  const phOwned = new WeakMap();
+  const iconSeen = new WeakMap();
+  let seenRoots = new WeakSet();
+  const rootStyles = new Map();
+  const lateHosts = new Set();
+  let rootCount = 0;
   // 沒有網址的同源框架（plans/imt-lite-web-blank-frames.md）
-  const frameDocs = new Map();       // 收進來的框架元素 → { doc, body, onLoad, miss }（文件或 body 被換掉時和這裡比對）
-  let docFrames = new WeakMap();     // 收進來的框架文件 → 它的框架元素（往上找祖先穿過框架邊界用）
-  let watchedDocs = new WeakSet();   // 已掛變動觀察的框架文件（觀察器解除就換新的）
-  const frameCands = new Map();      // 候選：同源、about: 網址，但還沒收的框架元素 → load 監聽（依登記先後）
-  const frameDirty = new Set();      // 文件／body 可能換了、剛載入完的框架元素：下一輪變動處理時核對
-  let frameOverflow = false;         // 候選名單滿過（有框架沒登記到）：之後靠有上限的重看找回來
-  let frameSweepDue = false;         // 該重新看一次主文件的 <iframe>
-  let frameSweepAt = -Infinity;      // 上次重看的時間
+  const frameDocs = new Map();
+  let docFrames = new WeakMap();
+  let watchedDocs = new WeakSet();
+  const frameCands = new Map();
+  const frameDirty = new Set();
+  let frameOverflow = false;
+  let frameSweepDue = false;
+  let frameSweepAt = -Infinity;
   let frameSweepTimer = null;
-  let frameMiss = false;             // 有收進來的框架現在不能掃（藏起來、縮小）：之後顯示出來要補掃
-  let frameResizeOn = false;         // 已經在聽視窗的 resize（頁面上有這種框架才聽）
-  const rootListeners = [];          // 各 shadow root 的 slotchange 監聽（和變動觀察一起掛、一起解除）
+  let frameMiss = false;
+  let frameResizeOn = false;
+  const rootListeners = [];
   let rootListenMax = WEB_ROOT_LISTEN_MIN;
-  let slotSeen = new WeakMap();      // 宿主的子節點 → 掃到時它放進的 <slot>（之後指派變了要重來，見 slotCheck）
-  const slotHosts = new Set();       // slot 指派可能變了的宿主（slot／name 屬性變動、slotchange）：下一輪變動處理時核對
-  const slotDirty = new Set();       // 放進來的東西變了的 <slot>（slotchange 的對象、來源被拿掉）：空了就要掃它自己的預設內容
+  let slotSeen = new WeakMap();
+  const slotHosts = new Set();
+  const slotDirty = new Set();
   let revealDue = false;
-  let pageHidden = false;            // 整頁（body／<html>）藏著：顯示出來時整頁重掃
+  let pageHidden = false;
   let ballCheck = false;
-  let budget = createPageBudget();   // 框架模式佔到序號時換成那個序號的（frameBudget）
+  let budget = createPageBudget();
   let pausedNotified = false;
   // 框架裡的字（plans/imt-lite-web-embedded.md 第 4 項）
-  // 最上層：這個分頁的工作階段。sid 有框架來打招呼才產生；grants＝拿到 sid 的框架 [{ win, n }]（最多 FRAME_MAX 個）
   const tf = { sid: '', seq: 0, on: false, timer: null, beatAt: 0, grants: [], warned: false };
-  // 框架：跟著的工作階段。id＝佔住序號用的隨機值（空＝還沒佔）；st／code＝回報給最上層的狀態
   const fs = frame ? { sid: frame.sid, n: frame.n, origin: frame.origin, id: '', mode: 'dual', st: 'off', code: '', timer: null, following: false } : null;
-  // 同源大框架裡的 Alt+A（A126）。最上層：topId＝這一頁的識別（有同源框架打招呼才產生、寫到 <html>）；toggleWait＝等憑證傳到的
-  // frame-toggle [{ nonce, href }]；toggleSeen＝收過的 nonce（重放不認）。框架：frameKeyOn＝已經在聽 Alt+A（大框架才聽）
   let topId = '';
   let toggleWait = [];
   const toggleSeen = [];
@@ -16621,11 +16110,10 @@ function startWebpage(diag, loaderHost, live) {
   let sender = null;
   const idleListeners = [];
   const activeListeners = [];
-  const keepListeners = [];         // 只有還原原文才拿掉的監聽（停下來後頁面上還有譯文，要繼續照顧）
-  // 懸浮球
+  const keepListeners = [];
   let ballHost = null;
   let ballEl = null;
-  let ballLabelEl = null;            // 球上的字（介面語言換了要改，見 relangBall）
+  let ballLabelEl = null;
   let bubbleEl = null;
   let bubbleTimer = null;
   let ballReadds = 0;
@@ -16634,37 +16122,34 @@ function startWebpage(diag, loaderHost, live) {
   const dragListeners = [];
   let suppressClick = false;
   let autoRetried = false;
-  let sitePlayerOpen = false;        // 站內播放器（Prime Video）開著：和瀏覽器全螢幕一樣藏球
-  let ballRoot = null;               // 球的 closed shadow root（小面板也放這裡）
+  let sitePlayerOpen = false;
+  let ballRoot = null;
   let panelEl = null;
   let pnl = null;
   const panelListeners = [];
   let panelMsg = '';
-  let saving = null;                 // 寫入中 { key, shown }
-  let settingsEpoch = 0;             // liveView 每換一次加一
-  let reading = null;                // 進行中的設定讀取
-  let memoModel;                     // 對照表（memo）裡的譯文是哪個網頁模型翻的（undefined＝還沒讀過設定）。框架每輪把 liveView 清掉重讀，所以另外記
+  let saving = null;
+  let settingsEpoch = 0;
+  let reading = null;
+  let memoModel;
   // 引擎世代（plans/yakuru-claude-onboarding.md）：Claude Code 沒裝／沒登入時伺服器暫時改用 Google，設定的模型不變。
-  // engineSeen＝伺服器說的實際引擎 { model（當時設定的模型）, engine }（/api/settings 的 meta.webpageEngine，或批次回應的 fallback）；
-  // null＝舊伺服器或還沒讀到。memoEngine＝對照表裡的譯文實際是哪個引擎翻的（undefined＝還沒定）
   let engineSeen = null;
   let memoEngine;
-  let fallbackNoted = null;          // 已提示過「暫時用 Google」的頁（pageKey；每頁一次）
-  let inlineMin = 2;                 // 伺服器收的行內重排最少單位數（meta.inlineMinUnits；還沒讀到、舊伺服器＝2）
-  let webModels;                     // 面板可選的網頁模型：undefined＝還沒讀到；null＝舊伺服器（沒有 meta.webpageModels）；陣列＝清單
+  let fallbackNoted = null;
+  let inlineMin = 2;
+  let webModels;
   let startTrigger = '';
   // 頁面標題（plans/imt-lite-web-page-title-context.md）：段落的 P.tctx＝翻這段時用的標題（null＝不因標題重送）
-  let tmo = null;                    // 觀察 <head>（<title> 的字被改、整個 <title> 被換掉）
-  let titleTimer = null;             // 標題變動的去抖動計時器（WEB_TITLE_SETTLE_MS）
-  let titleSeen = '';                // 上一次穩定下來的標題（正規化後）
-  let titleRounds = 0;               // 這一頁因標題變動重送了幾輪（換頁歸零）
-  let titleCapped = false;           // 這一頁的重送輪數用完了（之後標題再變也不重送）
-  let titleDiagLen = -1;             // 上一次記 web-title 時的標題長度（-1＝這一頁還沒記）
+  let tmo = null;
+  let titleTimer = null;
+  let titleSeen = '';
+  let titleRounds = 0;
+  let titleCapped = false;
+  let titleDiagLen = -1;
 
   function view() { return liveView || cacheView; }
   function uiLang() { return pickUiLang(view().uiLang || readStored('uiLang', ''), navigatorLang()); }
 
-  // 例外一律收在這裡：記一行、拿掉自己動過的東西、整個網頁翻譯停到重新整理（不影響字幕與載入器）
   function g(fn, label) {
     return function guarded(...args) {
       if (dead) return undefined;
@@ -16680,14 +16165,14 @@ function startWebpage(diag, loaderHost, live) {
   function crash(label, e) {
     if (dead) return;
     diag('web-error', { where: label || null, message: errMsg(e) });
-    try { restore('error'); } catch (_) { /* 忽略 */ }
-    try { if (fs) frameStop('error', 'error'); } catch (_) { /* 忽略 */ }
+    try { restore('error'); } catch (_) { }
+    try { if (fs) frameStop('error', 'error'); } catch (_) { }
     dead = true;
     for (const [target, type, fn, opts] of idleListeners.splice(0)) {
-      try { target.removeEventListener(type, fn, opts); } catch (_) { /* 忽略 */ }
+      try { target.removeEventListener(type, fn, opts); } catch (_) { }
     }
     unlistenAll(panelListeners);
-    try { if (ballHost) ballHost.remove(); } catch (_) { /* 忽略 */ }
+    try { if (ballHost) ballHost.remove(); } catch (_) { }
     ballHost = null;
     panelEl = null;
     if (bubbleTimer !== null) clearTimeout(bubbleTimer);
@@ -16702,11 +16187,10 @@ function startWebpage(diag, loaderHost, live) {
 
   function unlistenAll(list) {
     for (const [target, type, fn, opts] of list.splice(0)) {
-      try { target.removeEventListener(type, fn, opts); } catch (_) { /* 忽略 */ }
+      try { target.removeEventListener(type, fn, opts); } catch (_) { }
     }
   }
 
-  // ---- 請求：選項與標頭用無原型物件（網頁在 Object.prototype 埋的 setter 收不到）----
   function webRequest(method, path, body, timeoutMs, cb) {
     let finished = false;
     const done = g((r) => {
@@ -16762,33 +16246,27 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function inflightLimit() {
-    if (frame) return 1;   // 框架同時只送 1 批（修訂 5）
-    // 同步送法與號碼牌同一個上限：請求帶 redirect:'manual'＋不重複網址後，瀏覽器不再把它們排成一筆一筆（makeParallelXhr）
+    if (frame) return 1;
     return Math.max(1, Math.min(view().concurrency, WEB_MAX_INFLIGHT));
   }
 
   // ---- open shadow DOM（plans/imt-lite-web-embedded.md 第 3 項）：掃描、擷取文字、往上找祖先都照「畫面上的樹」走 ----
-  // 元素的 open shadow root（closed 的讀不到 → null，照舊只走它自己的子節點）
   function openRoot(el) {
     let sr = null;
     try { sr = el && el.nodeType === 1 ? el.shadowRoot : null; } catch (_) { sr = null; }
     return sr && sr.nodeType === 11 && sr.host === el ? sr : null;
   }
 
-  // 往上一層（closest／parentNode 跨不出 shadow root，往上找祖先一律用這個）：
-  // 放進 <slot> 的節點 → 那個 slot；shadow root 的子節點 → 宿主；其餘 → parentNode
   function upOf(n) {
     if (!n) return null;
     let slot = null;
     try { slot = n.assignedSlot || null; } catch (_) { slot = null; }
     if (slot) return slot;
     const p = n.parentNode;
-    if (p && p.nodeType === 9 && !isMain(p)) return frameElOf(p);   // 框架文件的 <html> → 框架元素（穿過框架邊界）
+    if (p && p.nodeType === 9 && !isMain(p)) return frameElOf(p);
     return p && p.nodeType === 11 && p.host ? p.host : (p || null);
   }
 
-  // 走訪用的子節點：有 open shadow root 的元素 → shadow root 的子節點（它自己的子節點只有放進 <slot> 的才畫得出來，從 slot 走到）；
-  // <slot> → 放進來的節點（沒有就是它自己的預設內容）；其餘 → childNodes。走到的 shadow root 順手掛上變動觀察
   function kidsOf(el) {
     const sr = openRoot(el);
     if (sr) {
@@ -16797,7 +16275,6 @@ function startWebpage(diag, loaderHost, live) {
     }
     const tag = tagOf(el);
     if (tag === 'IFRAME') {
-      // 沒有網址的同源框架：畫面上接在它底下的是框架文件的 body（走到時順手記下來、掛變動觀察）
       const fd = frameDocOf(el);
       if (fd) { frameAdopt(el, fd); return fd.body ? [fd.body] : []; }
       return el.childNodes || [];
@@ -16810,13 +16287,11 @@ function startWebpage(diag, loaderHost, live) {
         return got;
       }
     } else if (mo && tag.indexOf('-') !== -1 && lateHosts.size < WEB_LATE_HOST_MAX) {
-      lateHosts.add(el);   // 自訂元素還沒有 shadow root（還沒升級、或是 closed）：之後再看一次
+      lateHosts.add(el);
     }
     return el.childNodes || [];
   }
 
-  // 每個走到的 open shadow root 掛變動觀察（設定同主文件；同一個觀察器，halt／還原時一起解除）；
-  // 另外聽 slotchange（不會傳出 shadow root，只能各自聽）：程式指派（slot.assign）沒有任何屬性變動
   function watchRoot(sr) {
     if (!mo || seenRoots.has(sr)) return;
     seenRoots.add(sr);
@@ -16825,41 +16300,35 @@ function startWebpage(diag, loaderHost, live) {
       rootCount++;
       if (rootListeners.length >= rootListenMax) pruneRootListeners();
       listen(rootListeners, sr, 'slotchange', (e) => onSlotChange(sr, e));
-    } catch (_) { /* 忽略 */ }
+    } catch (_) { }
   }
 
-  // 宿主已離開文件的 shadow root 不再聽（清單不會一直長；宿主之後放回來、再走到時重新掛）
   function pruneRootListeners() {
     const keep = [];
     for (const rec of rootListeners.splice(0)) {
       const sr = rec[0];
       if (sr.host && sr.host.isConnected) { keep.push(rec); continue; }
-      try { sr.removeEventListener(rec[1], rec[2], rec[3]); } catch (_) { /* 忽略 */ }
+      try { sr.removeEventListener(rec[1], rec[2], rec[3]); } catch (_) { }
       seenRoots.delete(sr);
     }
     for (const rec of keep) rootListeners.push(rec);
     rootListenMax = Math.max(WEB_ROOT_LISTEN_MIN, keep.length * 2);
   }
 
-  // n 放進的 <slot>（沒有 → null）
   function slotOf(n) {
     try { return (n && n.assignedSlot) || null; } catch (_) { return null; }
   }
 
-  // n 是宿主（有 open shadow root）的子節點、卻沒放進任何 slot：畫不出來
   function unslotted(n) {
     return !!n && !!openRoot(n.parentNode) && !slotOf(n);
   }
 
-  // 譯文元素要插成 ref 的兄弟、而 ref 是宿主的子節點：帶上 ref 的 slot 名字，和原文進同一個 slot
-  // （不帶名字只進得了預設 slot，宿主沒有預設 slot 時畫不出來）。插入前設好；譯文元素拿掉時跟著走
   function slotLike(el, ref) {
     if (!ref || ref.nodeType !== 1 || !openRoot(ref.parentNode)) return;
     const name = attrOfEl(ref, 'slot');
     if (name) el.setAttribute('slot', name);
   }
 
-  // 節點所在的 shadow root 或框架文件（在主文件裡 → null）
   function rootOf(n) {
     let top = n;
     while (top && top.parentNode) top = top.parentNode;
@@ -16867,15 +16336,12 @@ function startWebpage(diag, loaderHost, live) {
     return top && top.nodeType === 9 && !isMain(top) ? top : null;
   }
 
-  // 雙語模式的譯文元素樣式進不了 shadow root／框架文件：第一次在某個 root 插譯文時放一份（id 同主文件的，掃描略過；還原時拿掉）。
-  // 框架文件的放進它的 head（沒有就 <html>）；「還在不在」shadow root 看樣式的父節點是不是它，文件看樣式還接在這份文件上
-  // （只換 body 時 head 裡的樣式還在，不重放）
   function styleRoot(el) {
     const sr = rootOf(el);
     if (!sr) return;
     const isDoc = sr.nodeType === 9;
     const had = rootStyles.get(sr);
-    if (had && (isDoc ? had.isConnected && had.ownerDocument === sr : had.parentNode === sr)) return;   // 被網站重繪掉了就再放一份
+    if (had && (isDoc ? had.isConnected && had.ownerDocument === sr : had.parentNode === sr)) return;
     const st = docOf(el).createElement('style');
     st.id = WEB_STYLE_ID;
     st.textContent = WEB_PAGE_CSS;
@@ -16884,17 +16350,11 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   // ---- 沒有網址的同源內嵌框架（about:blank／srcdoc；plans/imt-lite-web-blank-frames.md）----
-  // 油猴不會注入這種框架，裡面的字由這一份腳本直接掃：框架文件和 shadow root 一樣是「另一棵樹，畫面上接在某個元素底下」。
-  // 不握手、不占框架名額、不另開佇列（算這一頁的一部分）；有網址的同源／跨網域框架照舊走握手那條路，這裡不碰。
-  // 跨 realm：不用 instanceof；建節點用節點所在的文件（docOf）、量樣式用那份文件的視窗（computed）
 
-  // 節點所在的文件（拿不到就當主文件）
   function docOf(ref) {
     return (ref && ref.ownerDocument) || doc;
   }
 
-  // 節點所在的文件是編輯區（所見即所得編輯器）：designMode 開著（沒有 contenteditable 屬性，skipOf 的屬性判斷看不到）；
-  // 框架文件另看 body 是不是可編輯。讀不到一律當成是（不寫）
   function docLocked(node) {
     try {
       const d = node && node.nodeType === 9 ? node : docOf(node);
@@ -16905,15 +16365,11 @@ function startWebpage(diag, loaderHost, live) {
     }
   }
 
-  // 這個元素現在在編輯區裡：所在文件是編輯區（docLocked），或它自己／祖先是 contenteditable（isContentEditable 連繼承來的都算）。
-  // 掃描時 skipOf 已經照屬性排除過；這裡給「掃描之後才變成編輯區」用——送出前、寫入前、重新分類時各查一次
-  // （打開 designMode 沒有任何變動通知；把外層改成 contenteditable 只有屬性變動，已掃到的段落不會重新走訪）
   function inEditor(el) {
     if (docLocked(el)) return true;
     try { return !!el && el.nodeType === 1 && el.isContentEditable === true; } catch (_) { return true; }
   }
 
-  // 框架文件的框架元素（收進來時記的；沒記到就問它的視窗）
   function frameElOf(d) {
     const known = docFrames.get(d);
     if (known) return known;
@@ -16926,8 +16382,6 @@ function startWebpage(diag, loaderHost, live) {
     }
   }
 
-  // 節點還在畫面上的樹裡。在框架文件裡的：框架元素也要還連著、而且框架現在的文件還是這一份
-  // （框架被拿掉或換了文件之後，裡面的節點對那份已丟棄的文件仍然是 isConnected）
   function alive(n) {
     if (!n || !n.isConnected) return false;
     const d = n.ownerDocument;
@@ -16937,18 +16391,12 @@ function startWebpage(diag, loaderHost, live) {
     try { return fe.contentDocument === d; } catch (_) { return false; }
   }
 
-  // 框架元素現在的文件：同源讀得到（丟例外或 null＝不同源，不碰）而且框架視窗的網址是 about:（about:blank／about:srcdoc）。
-  // 有 http(s) 網址的同源框架油猴會注入、走握手那條路（不能兩邊都翻）；blob:／data: 不收。
-  // 例外：空白框架被這一頁用 document.open() 重寫之後，瀏覽器照規格把它的網址改成呼叫那一頁的網址——沒有換頁、油猴一樣不會注入。
-  // 認定條件：網址（不看 #）和這一頁相同，而且 <iframe> 沒有 src（或 src 是 about:）；真的把自己這一頁再載入一次的框架有 src，不算。
-  // 已經來打過招呼的框架視窗（握手那條路在管）一律不碰
   function frameProbe(el) {
     try {
       const d = el.contentDocument;
       const w = el.contentWindow;
       if (!d || !w || d.nodeType !== 9 || isMain(d)) return null;
       const href = String(w.location.href);
-      // 已經收進來的那一份文件不再看網址（之後這一頁站內換頁、網址變了，那份文件還是同一份；真的換頁會是另一個 Document）
       if (href.slice(0, 6) !== 'about:' && docFrames.get(d) !== el) {
         const src = attrOfEl(el, 'src');
         if (src !== null && src !== '' && String(src).trim().slice(0, 6).toLowerCase() !== 'about:') return null;
@@ -16961,7 +16409,6 @@ function startWebpage(diag, loaderHost, live) {
     }
   }
 
-  // 這份框架文件現在能不能掃：已載入而且有 body、不是編輯區、框架元素沒藏著、尺寸過 frameSizeOk（1×1 追蹤框架、收起來的廣告框架不收）
   function frameUsable(el, d) {
     try {
       if (d.readyState === 'loading' || !d.body) return false;
@@ -16974,9 +16421,6 @@ function startWebpage(diag, loaderHost, live) {
     return !!r && frameSizeOk(r.width, r.height);
   }
 
-  // el 是不是要掃的「沒有網址的同源框架」：是就回它的文件，不是回 null。
-  // 只收一層（框架元素要在主文件裡）；同頁最多 WEB_BLANK_FRAME_MAX 份。同源、about: 網址這兩關過了就先登記成候選
-  // （在尺寸／可見判斷之前：一開始太小、藏著、還沒載入的，之後再看一次）
   function frameDocOf(el) {
     if (tagOf(el) !== 'IFRAME' || !isMain(docOf(el))) return null;
     const d = frameProbe(el);
@@ -16985,13 +16429,12 @@ function startWebpage(diag, loaderHost, live) {
     if (!rec) candNote(el);
     if (!frameUsable(el, d)) { if (rec) { rec.miss = true; frameMiss = true; } return null; }
     if (!rec && frameDocs.size >= WEB_BLANK_FRAME_MAX) {
-      for (const k of [...frameDocs.keys()]) if (!k.isConnected) frameForget(k);   // 已離開文件的先讓出名額
+      for (const k of [...frameDocs.keys()]) if (!k.isConnected) frameForget(k);
       if (frameDocs.size >= WEB_BLANK_FRAME_MAX) return null;
     }
     return d;
   }
 
-  // 登記候選並聽它的 load（翻譯中才記）。名單滿了：先淘汰已離開文件的，再淘汰登記最久的
   function candNote(el) {
     if (!mo || frameCands.has(el)) return;
     if (frameCands.size >= WEB_FRAME_CAND_MAX) {
@@ -17006,7 +16449,6 @@ function startWebpage(diag, loaderHost, live) {
     watchResize();
   }
 
-  // 視窗換大小時重看框架：頁面上有這種框架才聽（跟著 activeListeners 一起解除）
   function watchResize() {
     if (frameResizeOn) return;
     frameResizeOn = true;
@@ -17017,20 +16459,17 @@ function startWebpage(diag, loaderHost, live) {
     const h = frameCands.get(el);
     if (h === undefined) return;
     frameCands.delete(el);
-    try { el.removeEventListener('load', h); } catch (_) { /* 忽略 */ }
+    try { el.removeEventListener('load', h); } catch (_) { }
   }
 
-  // 框架文件掛變動觀察：掛在 Document 節點本身（<html>／<body> 被換掉、document.open() 重寫時，紀錄的目標是 Document 或 <html>，
-  // 照樣收得到；只掛在 body 的話重寫之後就掛在已經不在文件裡的舊 body 上）。設定同主文件、同一個觀察器
   function watchDoc(d) {
     if (!mo || watchedDocs.has(d)) return;
     watchedDocs.add(d);
     try {
       mo.observe(d, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: WEB_WATCH_ATTRS });
-    } catch (_) { /* 忽略 */ }
+    } catch (_) { }
   }
 
-  // 走訪到框架時（kidsOf）：第一次 → 記下 { doc, body }、掛觀察、聽 load；記過 → 和現在的比對（不一樣先把舊的作廢）
   function frameAdopt(el, d) {
     if (!mo) return;
     let rec = frameDocs.get(el);
@@ -17038,7 +16477,7 @@ function startWebpage(diag, loaderHost, live) {
     if (rec) { rec.miss = false; return; }
     let h = frameCands.get(el);
     if (h !== undefined) {
-      frameCands.delete(el);   // 候選轉正：load 監聽沿用
+      frameCands.delete(el);
     } else {
       h = g(() => onFrameLoad(el), 'web-frame-load');
       try { el.addEventListener('load', h); } catch (_) { h = null; }
@@ -17047,23 +16486,18 @@ function startWebpage(diag, loaderHost, live) {
     docFrames.set(d, el);
     watchDoc(d);
     watchResize();
-    diag('web-blank-frame', { add: 1, n: frameDocs.size });   // 只有數量
+    diag('web-blank-frame', { add: 1, n: frameDocs.size });
   }
 
-  // 不再記這個框架（離開文件、變成有網址）：解除 load 監聽、放過的樣式紀錄跟著刪
   function frameForget(el) {
     const rec = frameDocs.get(el);
     if (!rec) return;
     frameDocs.delete(el);
-    if (rec.onLoad) { try { el.removeEventListener('load', rec.onLoad); } catch (_) { /* 忽略 */ } }
+    if (rec.onLoad) { try { el.removeEventListener('load', rec.onLoad); } catch (_) { } }
     const st = rootStyles.get(rec.doc);
-    if (st) { rootStyles.delete(rec.doc); try { st.remove(); } catch (_) { /* 忽略 */ } }
+    if (st) { rootStyles.delete(rec.doc); try { st.remove(); } catch (_) { } }
   }
 
-  // 比對框架「現在的文件與 body」和記下來的（三個地方會問：變動紀錄的目標是框架的 Document／<html>、走訪到這個框架、框架的 load）。
-  // 不一樣 → 舊文件裡的段落全部作廢（譯文拿掉、換過的字不再佔用、在途的結果回來不寫），記錄更新；回 true＝換過（呼叫端排重掃）。
-  // 文件換了（改 src／srcdoc、重新載入）：樣式紀錄刪掉、新文件重新掛觀察；變成有網址或讀不到 → 不再當根。
-  // 文件沒換、只換了 body（含 document.open() 重寫：同一個 Document 物件）：head 裡的樣式還接在這份文件上就留著紀錄、不重放
   function frameSync(el) {
     const rec = frameDocs.get(el);
     if (!rec) return false;
@@ -17078,7 +16512,7 @@ function startWebpage(diag, loaderHost, live) {
         frameForget(el);
       } else {
         const st = rootStyles.get(old);
-        if (st) { rootStyles.delete(old); try { st.remove(); } catch (_) { /* 忽略 */ } }
+        if (st) { rootStyles.delete(old); try { st.remove(); } catch (_) { } }
         rec.doc = d;
         rec.body = body;
         docFrames.set(d, el);
@@ -17099,18 +16533,12 @@ function startWebpage(diag, loaderHost, live) {
     if (mutTimer === null) mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
   }
 
-  // 視窗換大小：原本太小的框架可能夠大了
   function onFrameResize() {
     if (state !== 'on' || halted || (!frameCands.size && !frameDocs.size && !frameOverflow)) return;
     if (frameOverflow) frameSweepDue = true;
     if (mutTimer === null) mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
   }
 
-  // 每輪變動處理看一次框架（和 lateHosts 同一個時機）：
-  // - 收進來的：框架離開文件 → 不再記（裡面的段落由 paraAlive 清掉）；文件或 body 換了 → 重掃；之前變得不能掃（藏起來、縮小）現在又可以 → 重掃
-  // - 剛 load 的、候選名單裡的：現在符合條件 → 重掃（走訪到時才正式收進來）
-  // - 候選名單滿過（frameOverflow：有框架沒登記到）而且有「顯示出來」訊號或視窗換大小：重新看主文件的前 WEB_FRAME_SWEEP_MAX 個 <iframe>，
-  //   符合條件的一律重掃（和名單滿不滿無關）；最短隔 WEB_FRAME_SWEEP_GAP_MS，沒到就等到了再看一次
   function frameCheck(changed, roots) {
     const hit = (el) => {
       const rec = frameDocs.get(el);
@@ -17128,13 +16556,13 @@ function startWebpage(diag, loaderHost, live) {
       if (frameDocs.has(el)) return;
       const d = frameDocOf(el);
       if (!d) return;
-      if (paraOf(el)) frameAdopt(el, d);   // 在已登記的段落裡：段落文字沒變就不會重新走訪，這裡直接收
+      if (paraOf(el)) frameAdopt(el, d);
       hit(el);
     };
     for (const el of [...frameDirty]) if (el.isConnected) retry(el);
     frameDirty.clear();
     for (const el of [...frameCands.keys()]) {
-      if (!el.isConnected || !frameProbe(el)) { candDrop(el); continue; }   // 離開文件、變成有網址或讀不到了：不再記
+      if (!el.isConnected || !frameProbe(el)) { candDrop(el); continue; }
       retry(el);
     }
     if (!frameSweepDue) return;
@@ -17149,7 +16577,7 @@ function startWebpage(diag, loaderHost, live) {
     try { list = doc.querySelectorAll('iframe') || []; } catch (_) { list = []; }
     for (let i = 0; i < list.length && i < WEB_FRAME_SWEEP_MAX; i++) {
       const el = list[i];
-      if (frameDocs.has(el) || frameCands.has(el)) continue;   // 上面看過了
+      if (frameDocs.has(el) || frameCands.has(el)) continue;
       retry(el);
     }
   }
@@ -17157,11 +16585,10 @@ function startWebpage(diag, loaderHost, live) {
   function frameSweepTick() {
     frameSweepTimer = null;
     if (state !== 'on' || halted || !frameSweepDue) return;
-    if (mutTimer === null) mutationTick();   // 已經排了一輪的話，那一輪會看
+    if (mutTimer === null) mutationTick();
   }
 
   // ---- 下拉選單選項、輸入框提示字（plans/imt-lite-web-embedded.md 第 1、2 項；只在僅譯文模式）----
-  // 包住 el 的 <option>（el 自己或往上幾層；碰到 <select> 就停）
   function optionUp(el) {
     let n = el;
     for (let i = 0; n && n.nodeType === 1 && i < 4; i++, n = upOf(n)) {
@@ -17172,14 +16599,12 @@ function startWebpage(diag, loaderHost, live) {
     return null;
   }
 
-  // 選項所屬的 <select>（<optgroup> 裡的往上一層）
   function selectUp(opt) {
     let n = upOf(opt);
     for (let i = 0; n && n.nodeType === 1 && i < 3; i++, n = upOf(n)) if (tagOf(n) === 'SELECT') return n;
     return null;
   }
 
-  // 沒有 value 屬性的 <option> 送出值就是它的文字：換字前先把原本的值釘成 value 屬性（修訂 1），表單送出值不變
   function pinOption(opt, P) {
     const pin = pins.get(opt);
     if (pin) { pin.users.add(P); return; }
@@ -17191,16 +16616,14 @@ function startWebpage(diag, loaderHost, live) {
     pins.set(opt, { v, users: new Set([P]) });
   }
 
-  // 這一段不再佔用選項的字：沒有別的段落還在用就拿掉釘上去的 value（還是我們寫的那個值才拿）。P 沒給＝不管誰在用都拿掉
   function unpinOption(opt, P) {
     const pin = pins.get(opt);
     if (!pin) return;
     if (P) { pin.users.delete(P); if (pin.users.size) return; }
     pins.delete(opt);
-    if (attrOfEl(opt, 'value') === pin.v) { try { opt.removeAttribute('value'); } catch (_) { /* 忽略 */ } }
+    if (attrOfEl(opt, 'value') === pin.v) { try { opt.removeAttribute('value'); } catch (_) { } }
   }
 
-  // 欄位的提示字要不要翻（webPlaceholderWanted）：只在這裡讀欄位的名稱類屬性做判斷，送出的只有提示字
   function phWanted(el) {
     let typeProp = '';
     try { typeProp = typeof el.type === 'string' ? el.type : ''; } catch (_) { typeProp = ''; }
@@ -17210,7 +16633,6 @@ function startWebpage(diag, loaderHost, live) {
     });
   }
 
-  // 欄位略過的原因（欄位本身在 skipOf 一律是 'form'，提示字另外看）：不翻譯標記、藏著
   function phSkip(el) {
     if (String(attrOfEl(el, 'translate') || '').toLowerCase() === 'no') return 'no-translate';
     if (el.classList && typeof el.classList.contains === 'function' && el.classList.contains('notranslate')) return 'no-translate';
@@ -17219,50 +16641,41 @@ function startWebpage(diag, loaderHost, live) {
     return why;
   }
 
-  // 提示字該當成原文的值：換過、目前值還是我們寫的 → 記憶體裡的原文；否則照目前的值
   function phSrc(el) {
     const v = attrOfEl(el, 'placeholder');
     const r = phOwned.get(el);
     return r && v === r.written ? r.orig : String(v === null ? '' : v);
   }
 
-  // 放回提示字的原文（目前值仍是我們寫的才放回；網站改寫過的保留網站的值）
   function restorePh(el) {
     const r = phOwned.get(el);
     if (!r) return;
     phOwned.delete(el);
-    if (attrOfEl(el, 'placeholder') === r.written) { try { el.setAttribute('placeholder', r.orig); } catch (_) { /* 忽略 */ } }
+    if (attrOfEl(el, 'placeholder') === r.written) { try { el.setAttribute('placeholder', r.orig); } catch (_) { } }
   }
 
-  // ---- 段落偵測（設計第 4 節）----
-  // 強制略過的子樹：回原因；'own'＝自己插入的節點（不算被跳過的內容）
-  // noCode：不看「程式碼標籤」那一條（extractPara 判斷行內的 <kbd>／<samp>／<var> 其餘條件時用）
   function skipOf(el, noCode) {
     const tag = tagOf(el);
-    // 沒有網址的同源框架（frameDocOf）不算媒體：走進去掃它的文件；其餘框架照舊整個略過
     if (WEB_SKIP_MEDIA.has(tag) && !(tag === 'IFRAME' && frameDocOf(el))) return 'media';
     if (!noCode && WEB_SKIP_CODE.has(tag)) return 'code';
     if (WEB_SKIP_FORM.has(tag) && !(WEB_FORM_TEXT.has(tag) && inPlace())) return 'form';
     const id = el.id;
     if (attrOfEl(el, 'data-imt-tr') !== null || id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === IMAGE_HOST_ID || id === LIVE_HOST_ID || id === 'dv-web-player') return 'own';
-    if (docLocked(el)) return 'editable';   // 所在文件是編輯區（designMode；主文件也適用）：使用者的草稿不送、不改
+    if (docLocked(el)) return 'editable';
     const ce = attrOfEl(el, 'contenteditable');
     if (ce !== null && String(ce).toLowerCase() !== 'false') return 'editable';
     const role = String(attrOfEl(el, 'role') || '').toLowerCase();
-    if ((role === 'textbox' || role === 'combobox') && tag !== 'SELECT') return 'editable';   // <select role="combobox"> 是原生選單，不是輸入區
+    if ((role === 'textbox' || role === 'combobox') && tag !== 'SELECT') return 'editable';
     if (String(attrOfEl(el, 'translate') || '').toLowerCase() === 'no') return 'no-translate';
     if (el.classList && typeof el.classList.contains === 'function' && el.classList.contains('notranslate')) return 'no-translate';
-    // 選項看不看得到跟著它的 <select>：標了 hidden 的選項（「請選擇」那種預設項）選中時照樣顯示在收合的選單上
     if (tag === 'OPTION') return '';
     return hiddenReason(el);
   }
 
-  // 看不到：hidden、aria-hidden="true"、display:none、visibility:hidden（skipOf 與整頁判斷共用）
   function isHiddenEl(el) {
     return hiddenReason(el) === 'hidden';
   }
 
-  // 看不到的原因：'hidden'｜'sr-only'（只給讀屏的文字，不翻、保持原樣）｜''（web-fixes2 步驟 7）
   function hiddenReason(el) {
     if (attrOfEl(el, 'hidden') !== null || attrOfEl(el, 'aria-hidden') === 'true') return 'hidden';
     const cs = computed(el);
@@ -17272,7 +16685,6 @@ function startWebpage(diag, loaderHost, live) {
     return srOnlyStyle(cs) ? 'sr-only' : '';
   }
 
-  // visually-hidden：寬高都 ≤1px，且有 clip／clip-path 裁切，或 absolute／fixed 搭配 overflow:hidden
   function srOnlyStyle(cs) {
     const w = parseFloat(String(cs.width || ''));
     const hgt = parseFloat(String(cs.height || ''));
@@ -17283,14 +16695,12 @@ function startWebpage(diag, loaderHost, live) {
     return /^(absolute|fixed)$/.test(String(cs.position || '')) && /hidden|clip/.test(String(cs.overflow || ''));
   }
 
-  // skipOf＋把「因藏著而略過」的元素記下來（挑段落、擷取文字、祖先檢查都用這個）
   function skipNote(el, noCode) {
     const why = skipOf(el, noCode);
     if ((why === 'hidden' || why === 'sr-only') && hiddenSeen.size < WEB_REVEAL_MAX) hiddenSeen.add(el);
     return why;
   }
 
-  // 範圍外的區塊（設計第 4 節「翻譯範圍」）
   function landmark(el, tag, inSec, scope) {
     if (scope === 'all') return false;
     const role = String(attrOfEl(el, 'role') || '').toLowerCase();
@@ -17305,14 +16715,12 @@ function startWebpage(diag, loaderHost, live) {
     return WEB_BLOCK_TAGS.has(tag) || WEB_LIST_TAGS.has(tag) || isFrameBody(el);
   }
 
-  // 框架文件的 body：一律當區塊（段落不跨框架邊界——框架外的字和框架裡的字不併成一段；重掃也只需要從它開始）
   function isFrameBody(el) {
     if (tagOf(el) !== 'BODY') return false;
     const d = el.ownerDocument;
     return !!d && !isMain(d) && d.body === el;
   }
 
-  // 第一個自己和祖先都沒被排除的 main（只對候選往上查，不對每個元素算樣式）；都不合格回 null
   function excludedUpTo(el, body) {
     for (let n = el; n && n !== body; n = n.parentNode) if (n.nodeType === 1 && skipOf(n)) return true;
     return false;
