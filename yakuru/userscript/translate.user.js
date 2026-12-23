@@ -5315,9 +5315,9 @@ function tabUserAct(e) {
   if (e.type === 'keydown') {
     if (TAB_MOD_KEYS.includes(String(e.key || '')) || pageKeyMatch(e)) return false;
   } else if (e.type !== 'pointerdown' && e.type !== 'wheel') return false;
-  for (let n = e.target, d = 0; n && d < 64; d++, n = n.parentNode || n.host || null) {
-    if (typeof n.id === 'string' && /^yakuru-/.test(n.id)) return false;
-  }
+  const own = (n) => !!n && typeof n.id === 'string' && /^yakuru-/.test(n.id);
+  for (let n = e.target, d = 0; n && d < 64; d++, n = n.parentNode || n.host || null) if (own(n)) return false;
+  try { if (typeof e.composedPath === 'function' && Array.prototype.some.call(e.composedPath(), own)) return false; } catch (_) { }
   return true;
 }
 
@@ -6510,7 +6510,11 @@ function callHost(host, name, arg) {
 
 const WRITE_HOST_ID = 'yakuru-write';
 function isWriteHost(n) {
-  return !!n && n.nodeType === 1 && n.id === WRITE_HOST_ID;
+  for (let a = n, d = 0; a && a.nodeType === 1 && d < 32; d++) {
+    if (a.id === WRITE_HOST_ID) return true;
+    a = a.shadowRoot ? a.shadowRoot.activeElement : null;
+  }
+  return false;
 }
 const IMAGE_HOST_ID = 'yakuru-image';
 
@@ -6520,10 +6524,13 @@ function elementOf(node) {
 }
 
 // 網站小視窗裡的宿主：搬進使用者剛操作的元素、放最上層，關掉就搬回 <html>（plans/yakuru-sel-dialog.md A–E、plans/yakuru-hosts-in-dialogs.md）
-function createDialogHome({ doc, computed, host: hostOf, diag, name }) {
+const HOME_CHECK_MS = 250;
+function createDialogHome({ doc, computed, host: hostOf, diag, name, onLost }) {
   let hostHome = null;
   let homeFresh = false;
   const homeBan = new WeakSet();
+  let lostTimer = null;
+  let hadFocus = false;
 
   function dialogKind(n) {
     const tag = tagOf(n);
@@ -6545,7 +6552,7 @@ function createDialogHome({ doc, computed, host: hostOf, diag, name }) {
     if (tag === 'A' && attrOfEl(n, 'href') !== null) return true;
     if (SEL_ACTION_TAGS.has(tag)) return true;
     if (SEL_ACTION_ROLES.has(String(attrOfEl(n, 'role') || '').toLowerCase())) return true;
-    if (attrOfEl(n, 'onclick') !== null) return true;
+    if (attrOfEl(n, 'onclick') !== null || n.isContentEditable === true) return true;
     const cs = computed(n);
     return !!cs && cs.cursor === 'pointer';
   }
@@ -6585,6 +6592,8 @@ function createDialogHome({ doc, computed, host: hostOf, diag, name }) {
     if (host.parentNode !== doc.documentElement && doc.documentElement) doc.documentElement.appendChild(host);
     hostHome = null;
     homeFresh = false;
+    clearTimeout(lostTimer);
+    lostTimer = null;
   }
 
   function homeEvicted() {
@@ -6634,16 +6643,46 @@ function createDialogHome({ doc, computed, host: hostOf, diag, name }) {
     homeHost(dialogHomeOf(anchor));
     if (!homeFresh) return;
     homeFresh = false;
-    let boxes = 1;
-    try { boxes = typeof host.getClientRects === 'function' ? host.getClientRects().length : 1; } catch (_) { boxes = 1; }
-    if (boxes === 0) {
+    if (!drawn(host)) {
       homeBan.add(hostHome);
       homeBack();
+    } else if (onLost) {
+      hadFocus = true;
+      watchLost();
     }
   }
 
+  function drawn(host) {
+    try { return typeof host.getClientRects !== 'function' || host.getClientRects().length > 0; } catch (_) { return true; }
+  }
+
+  function watchLost() {
+    clearTimeout(lostTimer);
+    lostTimer = setTimeout(() => {
+      lostTimer = null;
+      const host = hostOf();
+      if (!host || hostHome === null) return;
+      if (host.isConnected !== false && drawn(host)) {
+        hadFocus = focused();
+        watchLost();
+        return;
+      }
+      homeBack();
+      onLost(hadFocus);
+    }, HOME_CHECK_MS);
+  }
+
   function keepClickInside(e) {
-    if (hostHome !== null && e && typeof e.stopPropagation === 'function') e.stopPropagation();
+    if (e && (hostHome !== null || cameFromHome(e)) && typeof e.stopPropagation === 'function') e.stopPropagation();
+  }
+
+  function cameFromHome(e) {
+    const host = hostOf();
+    try {
+      const path = e.composedPath();
+      const i = path.indexOf(host);
+      return i !== -1 && path[i + 1] !== doc.documentElement;
+    } catch (_) { return false; }
   }
 
   function focused() {
@@ -14664,6 +14703,9 @@ function startWrite(diag, loaderHost, field) {
   };
   const tools = field && typeof field.eligible === 'function' && typeof field.replaceValue === 'function' ? field : null;
   const nowMs = () => performance.now();
+  const computed = (el) => {
+    try { return el && typeof getComputedStyle === 'function' ? getComputedStyle(el) : null; } catch (_) { return null; }
+  };
   let nativeStop = null;
   try {
     const f = typeof Event === 'function' && Event.prototype ? Event.prototype.stopImmediatePropagation : null;
@@ -14727,6 +14769,9 @@ function startWrite(diag, loaderHost, field) {
   let statusKey = '';
   let statusErr = false;
   let hostReadds = 0;
+  let anchor = null;
+  let escHeld = false;
+  const home = createDialogHome({ doc, computed, host: () => host, diag, name: 'wrt', onLost: g(onHomeLost, 'wrt-home') });
 
   function uiLang() { return pickUiLang((latest && latest.uiLang) || cacheView.uiLang || readStored('uiLang', ''), navigatorLang()); }
   const googleMode = () => panelModel === 'google';
@@ -14878,6 +14923,7 @@ function startWrite(diag, loaderHost, field) {
   function ensureHost() {
     if (host) {
       if (host.isConnected === false && doc.documentElement) {
+        if (home.evicted()) return true;
         if (hostReadds >= WRT_HOST_READD_MAX) return false;
         hostReadds++;
         doc.documentElement.appendChild(host);
@@ -14951,6 +14997,7 @@ function startWrite(diag, loaderHost, field) {
     closeBtn = mkBtn('', btnRow, onCloseClick);
     toastEl = mk('div', 'toast', root);
     toastEl.setAttribute('role', 'status');
+    for (const type of SEL_HOST_STOP_EVENTS) listen(h, type, home.keepClickInside);
     host = h;
     panelEl = panel;
     doc.documentElement.appendChild(h);
@@ -15031,10 +15078,18 @@ function startWrite(diag, loaderHost, field) {
   function hideToast() {
     clearToastTimer();
     if (toastEl) toastEl.className = 'toast';
+    home.back();
   }
 
-  function showToast(key) {
+  function onHomeLost(hadFocus) {
+    const a = doc.activeElement;
+    if (!open || !hadFocus || (a && a !== doc.body)) return;
+    try { draftEl.focus({ preventScroll: true }); } catch (_) { }
+  }
+
+  function showToast(key, from) {
     if (!ensureHost()) return;
+    home.homeFor(from);
     clearToastTimer();
     toastEl.textContent = t(key, uiLang());
     toastEl.style.setProperty('font-family', fontFamilyFor(langTagFor(uiLang())));
@@ -15042,12 +15097,15 @@ function startWrite(diag, loaderHost, field) {
     toastTimer = setTimeout(g(() => {
       toastTimer = null;
       if (toastEl) toastEl.className = 'toast';
+      if (!open) home.back();
     }, 'wrt-toast'), WRT_TOAST_MS);
   }
 
   function openPanel(ctx, shortcut, v, fresh) {
     if (!ensureHost()) return;
     hideToast();
+    anchor = ctx.target ? ctx.target.el : activeDeep();
+    home.homeFor(anchor);
     open = true;
     const my = ++openSeq;
     genSeq++;
@@ -15085,7 +15143,7 @@ function startWrite(diag, loaderHost, field) {
 
   function closePanel(why, restore) {
     if (!open) return;
-    const hadFocus = !!host && doc.activeElement === host;
+    const hadFocus = home.focused();
     open = false;
     openSeq++;
     genSeq++;
@@ -15114,6 +15172,8 @@ function startWrite(diag, loaderHost, field) {
     if (refocus) {
       try { tg.el.focus({ preventScroll: true }); } catch (_) { }
     }
+    anchor = null;
+    home.back();
   }
 
   function navCheck() {
@@ -15149,8 +15209,9 @@ function startWrite(diag, loaderHost, field) {
       const why = !v.known ? 'no-write' : writeSiteReason(location.hostname, v);
       diag('wrt-settings', { ok: true, status: r.status, pass: !why, reason: why || null });
       if (why) {
+        const from = anchor;
         closePanel('settings', true);
-        showToast(v.known ? 'wrtTurnedOff' : 'serverOutdated');
+        showToast(v.known ? 'wrtTurnedOff' : 'serverOutdated', from);
         return;
       }
       latest = v;
@@ -15395,8 +15456,24 @@ function startWrite(diag, loaderHost, field) {
     stopNow(e);
   }
 
+  function onHomeEsc(e) {
+    const k = String(e.key || '');
+    if ((k !== 'Escape' && k !== 'Esc') || e.isTrusted !== true || e.isComposing === true || composing) return false;
+    if (e.type === 'keydown') {
+      if (open && home.inside()) {
+        escHeld = true;
+        closePanel('esc', true);
+      } else if (e.repeat !== true) escHeld = false;
+    }
+    if (!escHeld) return false;
+    if (e.type === 'keyup') escHeld = false;
+    prevent(e);
+    stopNow(e);
+    return true;
+  }
+
   function onKeyDown(e) {
-    if (!e) return;
+    if (!e || onHomeEsc(e)) return;
     if (open && fromHost(e)) { onPanelKey(e); return; }
     if (open) navCheck();
     if (e.isTrusted !== true || e.repeat === true) return;
@@ -15407,7 +15484,7 @@ function startWrite(diag, loaderHost, field) {
   }
 
   function onKeyOther(e) {
-    if (e && open && fromHost(e)) onPanelKey(e);
+    if (e && !onHomeEsc(e) && open && fromHost(e)) onPanelKey(e);
   }
 
   function onShield(e) {

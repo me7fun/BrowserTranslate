@@ -3217,6 +3217,9 @@ test('分頁畫面（純邏輯）tabUserAct：方向鍵、一般鍵、pointerdow
   assert.equal(us.tabUserAct(ev('pointerdown', { target: inBall })), false, '宿主裡面');
   assert.equal(us.tabUserAct(ev('wheel', { target: { id: '', parentNode: null, host: { id: 'yakuru-write' } } })), false, 'shadow root 接宿主');
   assert.equal(us.tabUserAct(null), false);
+  const comp = { id: 'site-form', parentNode: null };
+  assert.equal(us.tabUserAct(ev('pointerdown', { target: comp, composedPath: () => [{ id: 'yakuru-write' }, comp] })), false, '宿主搬進網站的 open shadow root：看事件路徑');
+  assert.equal(us.tabUserAct(ev('pointerdown', { target: comp, composedPath: () => [{ id: 'field' }, comp] })), true);
 });
 
 test('分頁畫面（純邏輯）要求參數只用實測過的那一組加上會被略過的成員；不帶 cursor 限制；具名常數', () => {
