@@ -290,7 +290,7 @@ test('月費沒登入但勾著：環境頁與開始使用都說目前用 API 額
     return nodes;
   };
   const on = go({ enabled: true });
-  assert.deepEqual([on['env-claude-reason'].textContent, on['env-claude-fallback'].hidden, on['gs-engine'].textContent, on['gs-s4-ok'].hidden], ['credit.noSub', true, 'credit.noSub', false]);
+  assert.deepEqual([on['env-claude-reason'].hidden, on['env-claude-reason'].textContent, on['env-claude-fallback'].hidden, on['env-claude-fallback'].textContent, on['gs-engine'].textContent, on['gs-s4-ok'].hidden], [true, '', false, 'credit.noSub', 'credit.noSub', false]);
   for (const credit of [undefined, null, { enabled: false }]) {
     const off = go(credit);
     assert.deepEqual([off['env-claude-reason'].textContent, off['env-claude-fallback'].textContent, off['gs-engine'].textContent, off['gs-s4-ok'].hidden], ['gs.engineLogin', 'PAUSED', 'gs.engineLogin', true]);

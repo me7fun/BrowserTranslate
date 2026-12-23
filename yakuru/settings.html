@@ -8759,11 +8759,11 @@
     var login = !why && !!state.claude && state.claude.state === 'not-logged-in';
     // 勾著用 API 額度：月費沒登入也照常翻譯，不寫成暫停（plans/yakuru-api-credit.md「做法」4）
     var byCredit = login && !!state.credit && state.credit.enabled === true;
-    reason.textContent = why ? t('iso.reason', { msg: why }) : byCredit ? t(tk('credit.noSub')) : login ? t(tk('gs.engineLogin')) : '';
+    reason.textContent = why ? t('iso.reason', { msg: why }) : login && !byCredit ? t(tk('gs.engineLogin')) : '';
     setTitle(reason, why && state.iso ? state.iso.reason : '');
-    reason.hidden = !why && !login;
-    // 沒裝／沒登入時各功能暫時改用什麼、哪些暫停
-    var fb = byCredit ? '' : claudeFallbackText(state.claude, state.settings);
+    reason.hidden = !why && (!login || byCredit);
+    // 沒裝／沒登入時各功能暫時改用什麼、哪些暫停；用 API 額度是正常狀態，寫在一般說明行、不用紅色原因行
+    var fb = byCredit ? t(tk('credit.noSub')) : claudeFallbackText(state.claude, state.settings);
     $('env-claude-fallback').textContent = fb;
     $('env-claude-fallback').hidden = !fb;
     // 最上面「找不到 Claude Code」的提示：新伺服器裝好後按「重新檢查」就好，舊伺服器要重開
