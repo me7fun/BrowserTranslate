@@ -3,6 +3,12 @@ import { noUnlinkedComments } from "./tools/eslint/agent-rules.mjs";
 const USERSCRIPT = "yakuru/userscript/translate.user.js";
 const FROZEN_OLD_USERSCRIPT = "yakuru/test-fixtures/translate-0.15.18.user.js";
 
+const PROJECT_DOC_LINKS = [
+  "(?<![\\w-])plans/(?:done/)?[\\w.-]+\\.md\\b",
+  "(?<![\\w-])docs/knowledge/(?:[\\w-]+/)*[\\w-]+\\.md\\b",
+  "(?<![\\w-])docs/knowledge/(?:[\\w-]+/)+[\\w-]+(?![\\w/*<-])",
+];
+
 const USERSCRIPT_HEADER = [
   "^ ==/?UserScript==$",
   "^ @(?:name(?::[\\w-]+)?|namespace|version|icon(?:64)?|match|include|run-at|grant|connect|downloadURL|updateURL)\\s",
@@ -29,6 +35,6 @@ export default [
   { linterOptions: { reportUnusedDisableDirectives: "off" } },
   { files: ["yakuru/**/*.js"], languageOptions: { sourceType: "commonjs" } },
   { files: [USERSCRIPT], languageOptions: { sourceType: "script" } },
-  noUnlinkedComments(["yakuru/**/*.js", "tools/**/*.mjs", "eslint.config.mjs"], { level: "warn" }),
-  noUnlinkedComments([USERSCRIPT], { level: "warn", allow: [...USERSCRIPT_HEADER, ...SECTION_MARKS_SEARCHED_BY_TESTS] }),
+  noUnlinkedComments(["yakuru/**/*.js", "tools/**/*.mjs", "eslint.config.mjs"], { level: "warn", allow: PROJECT_DOC_LINKS }),
+  noUnlinkedComments([USERSCRIPT], { level: "warn", allow: [...PROJECT_DOC_LINKS, ...USERSCRIPT_HEADER, ...SECTION_MARKS_SEARCHED_BY_TESTS] }),
 ];
