@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { addPopover } = require('../test-fixtures/fake-popover');
 
 const SCRIPT = path.join(__dirname, '..', 'userscript', 'translate.user.js');
 const SOURCE = fs.readFileSync(SCRIPT, 'utf8');
@@ -488,8 +489,9 @@ async function settle(env, rounds = 4) {
 const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
 
 // restrict：true＝提供 RestrictionTarget（只拍某個元素；plans/yakuru-tab-element-capture.md）。fromElement 記在 env.lims.from，
-function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = false, bitmap = false, dpr, fakeNow = false, media, restrict = false } = {}) {
+function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = false, bitmap = false, dpr, fakeNow = false, media, restrict = false, popover = true } = {}) {
   const dom = makeDom();
+  const pop = popover ? addPopover(dom) : null;
   const clock = makeClock();
   const logs = [];
   const requests = [];
@@ -571,7 +573,7 @@ function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = 
   run(gm.GM_xmlhttpRequest, gm.GM_getValue, gm.GM_setValue, gm.GM_registerMenuCommand, undefined, win, undefined);
   const diags = () => logs.filter((a) => a[0] === '[yakuru:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]) }));
   const by = (e) => diags().filter((d) => d.event === e).map((d) => d.data);
-  return Object.assign(env, { ctx, win, dom, clock, logs, diags, by, requests, reads, gmStore, loc, blobs, probes: dom.ctl.probes });
+  return Object.assign(env, { ctx, win, dom, clock, logs, diags, by, requests, reads, gmStore, loc, blobs, pop, probes: dom.ctl.probes });
 }
 
 function fakeBitmap(env, width = 800, height = 600) {
@@ -1167,7 +1169,7 @@ test('腳本太舊（426 SCRIPT_TOO_OLD）：顯示「腳本太舊」；這一�
   const img = addImg(env);
   hover(env, img);
   const rec = await trigger(env);
-  assert.equal(rec.opts.headers['X-Imt-Script'], '0.15.80');
+  assert.equal(rec.opts.headers['X-Imt-Script'], '0.15.81');
   reply(rec, 426, { error: { code: 'SCRIPT_TOO_OLD', message: 'x', minVersion: '0.15.50' } });
   await settle(env);
   const TEXT = "This userscript is too old. Reload this page; if that doesn't help, update the userscript from the settings page";
@@ -1178,7 +1180,7 @@ test('腳本太舊（426 SCRIPT_TOO_OLD）：顯示「腳本太舊」；這一�
   clickBtn(env);
   const settingsReq = last(env, '/api/settings');
   assert.ok(settingsReq, '/api/settings 照常送');
-  assert.equal(settingsReq.opts.headers['X-Imt-Script'], '0.15.80');
+  assert.equal(settingsReq.opts.headers['X-Imt-Script'], '0.15.81');
   reply(settingsReq, 200, SETTINGS());
   await settle(env);
   assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, submits, '不再交件');
@@ -3217,6 +3219,9 @@ test('分頁畫面（純邏輯）tabUserAct：方向鍵、一般鍵、pointerdow
   assert.equal(us.tabUserAct(ev('pointerdown', { target: inBall })), false, '宿主裡面');
   assert.equal(us.tabUserAct(ev('wheel', { target: { id: '', parentNode: null, host: { id: 'yakuru-write' } } })), false, 'shadow root 接宿主');
   assert.equal(us.tabUserAct(null), false);
+  const comp = { id: 'site-form', parentNode: null };
+  assert.equal(us.tabUserAct(ev('pointerdown', { target: comp, composedPath: () => [{ id: 'yakuru-write' }, comp] })), false, '宿主搬進網站的 open shadow root：看事件路徑');
+  assert.equal(us.tabUserAct(ev('pointerdown', { target: comp, composedPath: () => [{ id: 'field' }, comp] })), true);
 });
 
 test('分頁畫面（純邏輯）要求參數只用實測過的那一組加上會被略過的成員；不帶 cursor 限制；具名常數', () => {
@@ -7600,3 +7605,323 @@ for (const variant of ['reject', 'notarget', 'nofollow']) {
     });
   }
 }
+
+// 燈箱（原生 modal dialog、開著的 popover）裡的圖（plans/yakuru-hosts-in-dialogs.md 步驟 4）
+function lightbox(env, { tag = 'dialog', attrs = { open: '' }, modal = true, open = false } = {}) {
+  const box = env.dom.document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) box.setAttribute(k, v);
+  box._modal = modal;
+  box._popOpen = open;
+  const slide = env.dom.document.createElement('div');
+  box.appendChild(slide);
+  env.dom.body.appendChild(box);
+  return { box, slide };
+}
+const closeBox = (box) => { box.removeAttribute('open'); box._modal = false; box._popOpen = false; box.noBox = true; };
+const homeActs = (env) => env.by('img-host').map((d) => d.action);
+const atHtml = (env, note) => {
+  assert.equal(host(env).parentNode, env.dom.html, `${note}：在最外層`);
+  assert.equal(host(env).getAttribute('popover'), null, `${note}：沒有 popover`);
+};
+const noErr = (env) => assert.deepEqual(env.by('img-error'), []);
+
+test('燈箱：滑過 showModal()、開著的 popover 裡的圖 → 宿主搬到圖的上一層、放最上層，按鈕看得到、按了照常翻；游標移開搬回', async () => {
+  for (const [o, kind] of [[{}, 'dialog'], [{ tag: 'div', attrs: { popover: 'auto' }, modal: false, open: true }, 'popover']]) {
+    const env = makeEnv({ gmStore: paired() });
+    const { slide } = lightbox(env, o);
+    const img = addImg(env, { parent: slide });
+    hover(env, img);
+    assert.equal(host(env).parentNode, slide, '不放進 <img> 裡');
+    assert.equal(host(env).matches(':popover-open'), true);
+    assert.ok(shown(btn(env)));
+    assert.deepEqual(env.by('img-host'), [{ action: 'mount' }, { action: 'into', kind }]);
+    frame(env);
+    frame(env);
+    assert.equal(env.pop.calls.length, 1, '在同一個小視窗裡不重開');
+    const seen = [];
+    for (const t of ['pointerdown', 'click', 'contextmenu', 'dblclick']) slide.addEventListener(t, () => seen.push(t));
+    clickBtn(env);
+    dispatch(env, btn(env), 'contextmenu');
+    dispatch(env, btn(env), 'dblclick');
+    assert.deepEqual(seen, [], '不觸發燈箱自己的點擊');
+    reply(last(env, '/api/settings'), 200, SETTINGS());
+    await settle(env);
+    leave(env);
+    assert.equal(host(env).parentNode, slide, '翻譯中：移開也留著');
+    await done(env, last(env, SUBMIT));
+    assert.notEqual(img.src, PLAIN, '換成譯圖');
+    frame(env);
+    atHtml(env, '翻好、游標不在圖上');
+    hover(env, img);
+    assert.equal(host(env).parentNode, slide);
+    assert.equal(btn(env).textContent, '↺');
+    clickBtn(env);
+    assert.equal(img.src, PLAIN, '還原照常');
+    leave(env);
+    atHtml(env, '移開');
+    noErr(env);
+  }
+});
+
+test('燈箱：role=dialog、aria-modal、非 modal 的 <dialog open>、沒開的 popover、一般頁面 → 不搬', () => {
+  for (const o of [{ tag: 'div', attrs: { role: 'dialog' }, modal: false }, { tag: 'div', attrs: { 'aria-modal': 'true' }, modal: false }, { modal: false }, { tag: 'div', attrs: { popover: 'auto' }, modal: false }]) {
+    const env = makeEnv({ gmStore: paired() });
+    hover(env, addImg(env, { parent: lightbox(env, o).slide }));
+    frame(env);
+    assert.ok(shown(btn(env)));
+    atHtml(env, JSON.stringify(o));
+    assert.equal(env.pop.calls.length, 0);
+    assert.deepEqual(homeActs(env), ['mount']);
+    noErr(env);
+  }
+});
+
+test('燈箱：瀏覽器沒有 popover、開不起來、丟例外 → 宿主在最外層，照舊出按鈕、不每格重試', () => {
+  for (const mode of ['none', 'refuse', 'throws']) {
+    const env = makeEnv({ gmStore: paired(), popover: mode !== 'none' });
+    if (env.pop) env.pop[mode] = true;
+    hover(env, addImg(env, { parent: lightbox(env).slide }));
+    for (let i = 0; i < 5; i++) frame(env);
+    atHtml(env, mode);
+    assert.ok(shown(btn(env)));
+    if (env.pop) assert.equal(env.pop.calls.length, 1);
+    noErr(env);
+  }
+});
+
+test('燈箱：裡面的疊圖留著時宿主不搬回；外面頁面的疊圖與狀態藏起來、不蓋到燈箱上；燈箱關掉（留在頁面裡、整個移除）→ 搬回、外面的疊圖回來', async () => {
+  for (const how of ['close', 'remove']) {
+    const env = cspEnv();
+    const outer = await canvasDone(env);
+    const outOv = ovOf(env);
+    assert.ok(shown(outOv));
+    leave(env);
+    const { box, slide } = lightbox(env);
+    const inner = await canvasDone(env, { parent: slide, rect: rectAt(200, 50, 500, 600) });
+    const inOv = part(env, 'ov').find((c) => c !== outOv);
+    leave(env);
+    frame(env);
+    assert.equal(host(env).parentNode, slide, '疊圖還在：不搬回');
+    assert.ok(shown(inOv));
+    assert.ok(!shown(outOv), '外面的疊圖不蓋到燈箱上');
+    const pageImg = addImg(env, { url: 'https://upload.example.org/other-2.jpg', rect: rectAt(700, 400, 300, 300) });
+    hover(env, pageImg);
+    assert.equal(host(env).parentNode, slide, '滑過外面的圖：不搬');
+    leave(env);
+    if (how === 'close') closeBox(box); else box.remove();
+    inner.rect = rectAt(0, 0, 0, 0);
+    frame(env);
+    frame(env);
+    atHtml(env, how);
+    assert.ok(shown(outOv), '外面的疊圖回來');
+    assert.ok(outer.isConnected);
+    assert.ok(!homeActs(env).includes('readd'));
+    noErr(env);
+  }
+});
+
+test('燈箱：換到另一個最上層小視窗裡的圖 → 跟著搬；宿主被網站清掉 → 退回最外層、那個位置不再試', () => {
+  const env = makeEnv({ gmStore: paired() });
+  const a = lightbox(env);
+  hover(env, addImg(env, { parent: a.slide }));
+  const b = lightbox(env);
+  a.box.appendChild(b.box);
+  const img = addImg(env, { parent: b.slide });
+  hover(env, img);
+  assert.equal(host(env).parentNode, b.slide);
+  const hEl = host(env);
+  hEl.remove();
+  for (let i = 0; i < 3; i++) frame(env);
+  atHtml(env, '清掉');
+  assert.equal(host(env), hEl);
+  assert.ok(shown(btn(env)));
+  assert.equal(env.pop.calls.length, 2);
+  noErr(env);
+});
+
+test('燈箱：換頁（網址變了）→ 搬回', () => {
+  const env = makeEnv({ gmStore: paired() });
+  const { slide } = lightbox(env);
+  hover(env, addImg(env, { parent: slide }));
+  assert.equal(host(env).parentNode, slide);
+  env.loc.pathname = '/next';
+  dispatch(env, env.win, 'popstate');
+  atHtml(env, '換頁');
+  noErr(env);
+});
+
+test('燈箱＋分享分頁：要求分享的那一刻先搬回（呼叫 getDisplayMedia 之前）；要求中、擷取中、譯圖還在時滑過燈箱裡的圖都不搬；分享結束後才搬', async () => {
+  const env = tabEnv();
+  const { cvs } = giga(env, { lefts: [52] });
+  const { slide } = lightbox(env);
+  const img = addImg(env, { parent: slide, rect: rectAt(700, 100, 400, 300) });
+  hover(env, img);
+  assert.equal(host(env).parentNode, slide);
+  const at = [];
+  const ask = env.media.getDisplayMedia;
+  assert.ok(ask);
+  const mark = env.dom.html.appendChild;
+  env.dom.html.appendChild = function appendChild(c) { if (c.id === HOST_ID) at.push(env.media.calls.length); return mark.call(this, c); };
+  env.at = () => [cvs[0].parentNode, env.dom.body, env.dom.html];
+  pageKey(env);
+  assert.equal(env.media.calls.length, 1);
+  assert.deepEqual(at, [0], '搬回在要求分享之前');
+  atHtml(env, '要求中');
+  hover(env, img);
+  frame(env);
+  atHtml(env, '要求中滑過');
+  await env.grant();
+  for (const r of live(env, '/api/settings')) reply(r, 200, CONTENT_SETTINGS());
+  await settle(env);
+  await pump(env, 40, { before: () => { hover(env, img); assert.equal(host(env).parentNode, env.dom.html, '擷取中'); } });
+  assert.ok(env.by('img-page').some((d) => d.action === 'tab-grab' && d.ok), '擷取照常完成');
+  env.endTrack();
+  await pump(env, 2);
+  hover(env, img);
+  frame(env);
+  assert.equal(host(env).parentNode, slide, '分享結束後');
+  noErr(env);
+});
+
+// 燈箱裡「譯」避開網站的控制項（plans/yakuru-hosts-in-dialogs.md 步驟 4）
+function toolbar(env, slide, { tag = 'button', rect = rectAt(460, 100, 60, 46), css = {} } = {}) {
+  const el = env.dom.document.createElement(tag);
+  el.rect = rect;
+  el.css = css;
+  slide.appendChild(el);
+  return el;
+}
+function layered(env, els) {
+  const calls = [];
+  env.at = (x, y) => {
+    calls.push([x, y]);
+    return els().filter((e) => x >= e.rect.left && x < e.rect.right && y >= e.rect.top && y < e.rect.bottom);
+  };
+  return calls;
+}
+const spot = (env) => ['left', 'top'].map((k) => parseFloat(btn(env).style.getPropertyValue(k)));
+const later = (env, ms = 1000) => { env.t += ms; frame(env); frame(env); };
+const TR = [468, 106];
+const BR = [468, 368];
+const TL = [106, 106];
+const BL = [106, 368];
+
+test('燈箱避讓：預設角被可點的控制項擋住 → 換下一個沒被擋的角；四角都擋 → 原位；圖的外層可點、不可點的裝飾不算擋', () => {
+  const at = (l, t) => rectAt(l - 5, t - 5, 60, 46);
+  const cases = [
+    ['右上', [{ rect: at(...TR) }], BR],
+    ['右上＋右下', [{ rect: at(...TR) }, { rect: at(...BR), tag: 'div', css: { cursor: 'pointer' } }], TL],
+    ['只剩左下', [{ rect: at(...TR) }, { rect: at(...BR) }, { rect: at(...TL) }], BL],
+    ['四角', [TR, BR, TL, BL].map((p) => ({ rect: at(...p) })), TR],
+    ['只壓到一點點', [{ rect: rectAt(490, 90, 40, 20) }], BR],
+    ['不可點的裝飾', [{ rect: at(...TR), tag: 'div' }], TR],
+    ['沒有控制項', [], TR],
+  ];
+  for (const [name, bars, want] of cases) {
+    const env = makeEnv({ gmStore: paired(), fakeNow: true });
+    const { box, slide } = lightbox(env);
+    slide.css = { cursor: 'pointer' };
+    slide.rect = box.rect = rectAt(0, 0, 1200, 800);
+    const img = addImg(env, { parent: slide });
+    const els = bars.map((b) => toolbar(env, slide, b));
+    layered(env, () => [host(env), ...els, img, slide, box].filter(Boolean));
+    hover(env, img);
+    assert.deepEqual(spot(env), want, `${name}：第一次出現就在對的位置`);
+    for (let i = 0; i < 5; i++) { later(env); assert.deepEqual(spot(env), want, name); }
+    noErr(env);
+  }
+});
+
+test('燈箱避讓：控制項裡面的圖示、縮圖也算；圖本身被連結包著不算', () => {
+  const env = makeEnv({ gmStore: paired(), fakeNow: true });
+  const { slide } = lightbox(env);
+  const link = env.dom.document.createElement('a');
+  link.setAttribute('href', '/x');
+  slide.appendChild(link);
+  const img = addImg(env, { parent: link });
+  const bar = toolbar(env, slide);
+  const icon = env.dom.document.createElement('img');
+  icon.rect = bar.rect;
+  bar.appendChild(icon);
+  let on = [img, link];
+  layered(env, () => on);
+  hover(env, img);
+  assert.deepEqual(spot(env), TR);
+  on = [icon, bar, img, link];
+  later(env);
+  assert.deepEqual(spot(env), BR);
+  noErr(env);
+});
+
+test('燈箱避讓：工具列淡出再出現、換下一張 → 位置不來回跳；游標在按鈕上時不搬走；滑鼠一直動也不一直做命中測試', () => {
+  const env = makeEnv({ gmStore: paired(), fakeNow: true });
+  const { slide } = lightbox(env);
+  const img = addImg(env, { parent: slide });
+  const bar = toolbar(env, slide);
+  let on = [img];
+  const calls = layered(env, () => on);
+  hover(env, img);
+  assert.deepEqual(spot(env), TR, '工具列還沒出現');
+  on = [bar, img];
+  dispatch(env, btn(env), 'pointerenter');
+  later(env);
+  assert.deepEqual(spot(env), TR, '游標在按鈕上');
+  dispatch(env, btn(env), 'pointerleave');
+  later(env);
+  assert.deepEqual(spot(env), BR);
+  for (let i = 0; i < 4; i++) {
+    on = i % 2 ? [bar, img] : [img];
+    later(env);
+    assert.deepEqual(spot(env), BR, '淡出、再出現');
+  }
+  calls.length = 0;
+  for (let i = 0; i < 100; i++) { env.t += 5; hover(env, img); }
+  assert.ok(calls.length <= 15, `半秒 100 次移動：${calls.length} 次命中`);
+  const next = addImg(env, { url: 'https://upload.example.org/next.jpg', parent: slide });
+  on = [bar, next];
+  hover(env, next);
+  assert.deepEqual(spot(env), BR, '下一張一開始就在同一角');
+  later(env);
+  assert.deepEqual(spot(env), BR);
+  noErr(env);
+});
+
+test('燈箱避讓：沒搬家時（一般頁面、role=dialog）位置照舊、不做命中測試', () => {
+  for (const role of [false, true]) {
+    const env = makeEnv({ gmStore: paired(), fakeNow: true });
+    const parent = role ? lightbox(env, { tag: 'div', attrs: { role: 'dialog' }, modal: false }).slide : env.dom.body;
+    const img = addImg(env, { parent });
+    const bar = toolbar(env, parent);
+    const calls = layered(env, () => [bar, img]);
+    hover(env, img);
+    for (let i = 0; i < 4; i++) later(env);
+    assert.deepEqual(spot(env), TR);
+    assert.equal(calls.length, 0);
+    noErr(env);
+  }
+});
+
+test('燈箱避讓：四個角先後都被擋過之後，只剩預設角被擋 → 過了檢查間隔換到沒被擋的角；四角一直都被擋 → 位置不變', () => {
+  const env = makeEnv({ gmStore: paired(), fakeNow: true });
+  const { slide } = lightbox(env);
+  const img = addImg(env, { parent: slide });
+  const bars = [TR, BR, TL, BL].map(([l, t]) => toolbar(env, slide, { rect: rectAt(l - 5, t - 5, 60, 46) }));
+  let on = [];
+  layered(env, () => [...on, img]);
+  hover(env, img);
+  assert.deepEqual(spot(env), TR);
+  for (const [i, want] of [BR, TL, BL, TR].entries()) {
+    on = [bars[i]];
+    later(env);
+    assert.deepEqual(spot(env), want, `擋第 ${i} 角`);
+  }
+  on = [bars[0]];
+  later(env);
+  assert.deepEqual(spot(env), BR, '只擋預設角');
+  on = bars;
+  for (let i = 0; i < 6; i++) {
+    later(env);
+    assert.deepEqual(spot(env), TR, '四角一直被擋');
+  }
+  noErr(env);
+});

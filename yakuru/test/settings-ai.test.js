@@ -167,6 +167,19 @@ test('送出失敗：下拉回到伺服器上的 AI、顯示錯誤；伺服器�
   assert.equal(q.$('ai-dialog').open, true);
 });
 
+test('換 AI 成功才發一次 yakuru:settings-saved；伺服器拒絕（409）不發', async () => {
+  const saved = (p) => p.calls.filter((c) => c === 'saved-event').length;
+  const p = await opened({ view: { ...VIEW, accepted: { gpt: true, gemini: false } } });
+  p.srv.fail = 'AI_NOT_ACCEPTED';
+  p.dd.pick('gpt');
+  await tick();
+  assert.equal(saved(p), 0);
+  p.srv.fail = null;
+  p.$('ai-ok').fire('click');
+  await tick();
+  assert.equal(saved(p), 1);
+});
+
 test('選 GPT／Gemini：選單只列那一家＋PLaMo、Google；寫作沒有 PLaMo；圖片、直播各一句、選單照舊', async () => {
   const g = await opened({ view: GPT_ON, models: allTo('gpt-astra') });
   assert.deepEqual(labels(g.menu('webpage')).slice(0, 3), ['GPT 5.6 Luna：慢，人名偶爾錯', 'GPT 6 Astra：慢，較準', 'PLaMo 3（本機）：快，俚語易錯']);

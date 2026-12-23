@@ -8,8 +8,8 @@ const us = require(path.join(__dirname, '..', 'userscript', 'translate.user.js')
 
 const http = (status, code) => ({ status, json: { error: { code, message: 'x' } } });
 
-test('版本 0.15.80', () => {
-  assert.equal(us.VERSION, '0.15.80');
+test('版本 0.15.81', () => {
+  assert.equal(us.VERSION, '0.15.81');
 });
 
 test('反白、輸入框、寫作：GOOGLE_UNAVAILABLE／GOOGLE_BAD_RESPONSE → googleUnavailable；GOOGLE_RATE_LIMITED → googleRateLimited', () => {
