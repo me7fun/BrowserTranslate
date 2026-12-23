@@ -1,19 +1,5 @@
 'use strict';
-// 圖片下載器（防 SSRF）與檔頭解析。只用 Node 內建模組；本模組被 require 時不做任何 I/O。
 //
-// 伺服器照網址替瀏覽器腳本下載圖片：網址是網頁給的、不可信。規則：
-// - 只接受 http／https、不帶帳密、主機不是 localhost／*.localhost。
-// - 只連「公開的單播位址」（isBlockedIp）。主機本身是 IP 時用 new URL() 正規化後的結果判斷、不查 DNS；
-//   是名稱時查 DNS（全部位址），任何一筆不合格就整個拒絕。
-// - 連線直接連到驗過的那個 IP（http.request 的 host 給 IP），Host 標頭與 TLS servername 保留原主機名，
-//   所以 DNS 在「驗」與「連」之間換答案（rebinding）也連不到別處。
-// - 轉址最多 MAX_REDIRECTS 跳，每一跳都重新做上面全部檢查。
-// - 不帶 cookie、不帶 Authorization、不共用連線（agent: false）；Referer 只帶網頁的來源（origin + '/'），
-//   https 網頁對 http 圖片、跨來源轉址、https → http 轉址之後都不帶。
-// - timeoutMs 是整次下載的絕對期限（從呼叫開始算，含 DNS、每一跳、讀完內容）；呼叫端的 signal 也能中止。
-// - 內容最多 maxBytes（先看 Content-Length，再逐塊計數）；格式只看檔頭魔術位元組（不信 Content-Type）。
-// - 錯誤一律是 ImageError：固定代碼＋固定訊息，不帶網址、上游標頭或內容。reason 是給 log 的短標記
-//   （例如 status=404、dns、redirects），也不含網址。
 
 const net = require('node:net');
 const dns = require('node:dns');
@@ -23,8 +9,8 @@ const https = require('node:https');
 const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_MAX_BYTES = 3.5 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
-const MAX_SIDE = 4096;            // 單邊像素上限
-const MAX_PIXELS = 16000000;      // 總像素上限
+const MAX_SIDE = 4096;
+const MAX_PIXELS = 16000000;
 const MAX_ORIGIN_CHARS = 256;
 const USER_AGENT = 'Mozilla/5.0 (compatible; yakuru-image/1.0; local image translator)';
 const ACCEPT = 'image/png,image/jpeg,image/webp,image/gif,*/*;q=0.8';
@@ -51,10 +37,8 @@ class ImageError extends Error {
 }
 
 // ---------------------------------------------------------------------------
-// 位址政策
 // ---------------------------------------------------------------------------
 
-// [網段起點, 前綴長度]：擋下來的 IPv4（其餘公開單播放行）
 const BLOCKED_V4 = [
   ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
   ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16],
@@ -74,8 +58,6 @@ function isBlockedV4Int(n) {
   return false;
 }
 
-// IPv6 字串 → 8 個 16 位元數字；不合法回 null。支援 :: 與結尾的點分 IPv4。
-// 只在 net.isIP(s) === 6 之後呼叫（格式已由 Node 驗過）。
 function parseV6(s) {
   let str = s.toLowerCase();
   let tail = [];
@@ -85,7 +67,7 @@ function parseV6(s) {
     if (!net.isIPv4(last)) return null;
     const n = v4ToInt(last);
     tail = [n >>> 16, n & 0xffff];
-    str = str.slice(0, lastColon + 1);          // 以 ':' 結尾（可能是 '::'）
+    str = str.slice(0, lastColon + 1);
     if (!str.endsWith('::')) str = str.slice(0, -1);
   }
   const halves = str.split('::');
@@ -105,10 +87,6 @@ function parseV6(s) {
   return out.length === 8 ? out : null;
 }
 
-// IPv6：只放行 2000::/3（全球單播）裡、不屬於特殊用途的位址；::ffff:a.b.c.d（IPv4-mapped）取出 IPv4 再套 IPv4 規則。
-// 其餘（::、::1、ULA、連結本機、群播、NAT64 64:ff9b::/96 與 64:ff9b:1::/48、IPv4-compatible ::/96、
-// IPv4-translated ::ffff:0:0:0/96、丟棄 100::/64……都在 2000::/3 之外）一律擋；
-// 2000::/3 裡再擋 2001::/23（含 Teredo 2001::/32）、2001:db8::/32（文件）、2002::/16（6to4）、3fff::/20（文件）。
 function isBlockedV6(h) {
   if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
     return isBlockedV4Int(((h[6] << 16) >>> 0) + h[7]);
@@ -121,13 +99,12 @@ function isBlockedV6(h) {
   return false;
 }
 
-// 純函式：不是公開單播位址（或根本不是 IP）就回 true。
 function isBlockedIp(ip) {
   if (typeof ip !== 'string') return true;
   const kind = net.isIP(ip);
   if (kind === 4) return isBlockedV4Int(v4ToInt(ip));
   if (kind === 6) {
-    if (ip.includes('%')) return true; // 帶介面編號＝連結本機範圍
+    if (ip.includes('%')) return true;
     const h = parseV6(ip);
     return h === null ? true : isBlockedV6(h);
   }
@@ -135,7 +112,6 @@ function isBlockedIp(ip) {
 }
 
 // ---------------------------------------------------------------------------
-// 檔頭解析
 // ---------------------------------------------------------------------------
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -145,12 +121,12 @@ function jpegSize(b) {
   let i = 2;
   while (i < b.length) {
     if (b[i] !== 0xff) return null;
-    while (i < b.length && b[i] === 0xff) i += 1; // 填充的 0xFF
+    while (i < b.length && b[i] === 0xff) i += 1;
     if (i >= b.length) return null;
     const m = b[i];
     i += 1;
-    if (m === 0x01 || (m >= 0xd0 && m <= 0xd8)) continue; // 沒有長度的標記
-    if (m === 0xd9 || m === 0xda) return null;            // 檔尾或掃描資料：沒遇到 SOF
+    if (m === 0x01 || (m >= 0xd0 && m <= 0xd8)) continue;
+    if (m === 0xd9 || m === 0xda) return null;
     if (i + 2 > b.length) return null;
     const len = b.readUInt16BE(i);
     if (len < 2 || i + len > b.length) return null;
@@ -182,8 +158,6 @@ function webpSize(b) {
   return null;
 }
 
-// 純函式：依魔術位元組辨識格式與像素寬高（不信 Content-Type）。
-// 回 { mediaType, width, height }；認不得、毀損、寬高 ≤ 0 → IMAGE_UNSUPPORTED；太大 → IMAGE_TOO_LARGE。
 function parseImageHeader(buf) {
   if (!Buffer.isBuffer(buf)) throw new ImageError('IMAGE_UNSUPPORTED', 'not-buffer');
   let mediaType = null;
@@ -209,7 +183,6 @@ function parseImageHeader(buf) {
 }
 
 // ---------------------------------------------------------------------------
-// 網址
 // ---------------------------------------------------------------------------
 
 const stripBrackets = (h) => (h.startsWith('[') && h.endsWith(']') ? h.slice(1, -1) : h);
@@ -223,7 +196,6 @@ function normalizeOrigin(value) {
   return u.origin;
 }
 
-// 字串 → URL；不合規定（協定、帳密、localhost、空主機）丟 IMAGE_URL_BLOCKED
 function checkUrl(value) {
   let u;
   try { u = typeof value === 'string' || value instanceof URL ? new URL(value) : null; } catch { u = null; }
@@ -239,14 +211,8 @@ const defaultLookup = (host) => dns.promises.lookup(host, { all: true, verbatim:
 const defaultRequest = (opts) => (opts.protocol === 'https:' ? https : http).request(opts);
 
 // ---------------------------------------------------------------------------
-// fetchImage
 // ---------------------------------------------------------------------------
 
-// fetchImage(url, { pageOrigin, timeoutMs, maxBytes, maxRedirects, signal, lookup, requestImpl })
-//   → { buffer, mediaType, width, height, bytes, host }（host＝原網址的主機名，給 log 用）
-// lookup(host) → Promise<[{ address, family }]>；requestImpl(options) → http.ClientRequest（測試注入用）。
-// 失敗一律 reject ImageError：IMAGE_URL_BLOCKED｜IMAGE_TOO_LARGE｜IMAGE_UNSUPPORTED｜IMAGE_FETCH_FAILED｜
-// IMAGE_FETCH_TIMEOUT｜IMAGE_FETCH_ABORTED（呼叫端的 signal）。
 async function fetchImage(rawUrl, {
   pageOrigin = null, timeoutMs = DEFAULT_TIMEOUT_MS, maxBytes = DEFAULT_MAX_BYTES, maxRedirects = MAX_REDIRECTS,
   signal, lookup = defaultLookup, requestImpl = defaultRequest,
@@ -255,19 +221,17 @@ async function fetchImage(rawUrl, {
   let url = checkUrl(rawUrl);
   const host = stripBrackets(url.hostname);
   const origin = normalizeOrigin(pageOrigin);
-  // https 網頁對 http 圖片：瀏覽器預設不送 Referer，這裡也不送
   let referer = origin && !(origin.startsWith('https:') && url.protocol === 'http:') ? `${origin}/` : null;
 
-  // 一個計時器管整次下載；到期或呼叫端中止 → 結束目前的連線、所有等待立刻 reject
   let stopError = null;
-  let current = null; // 目前的 ClientRequest
+  let current = null;
   let rejectStop;
   const stopped = new Promise((_, reject) => { rejectStop = reject; });
   stopped.catch(() => {});
   const stop = (err) => {
     if (stopError) return;
     stopError = err;
-    if (current) { try { current.destroy(); } catch { /* 已結束 */ } }
+    if (current) { try { current.destroy(); } catch { } }
     rejectStop(err);
   };
   const timer = setTimeout(() => stop(new ImageError('IMAGE_FETCH_TIMEOUT')), Math.max(0, timeoutMs));
@@ -307,16 +271,15 @@ async function fetchImage(rawUrl, {
     const info = parseImageHeader(buffer);
     return { buffer, mediaType: info.mediaType, width: info.width, height: info.height, bytes: buffer.length, host };
   } catch (err) {
-    if (stopError) throw stopError; // 到期／中止之後連線錯誤也會冒出來：以到期／中止為準
+    if (stopError) throw stopError;
     throw err instanceof ImageError ? err : new ImageError('IMAGE_FETCH_FAILED', 'internal');
   } finally {
     clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', onAbort);
-    if (current) { try { current.destroy(); } catch { /* 已結束 */ } }
+    if (current) { try { current.destroy(); } catch { } }
   }
 }
 
-// 這一跳要連的位址 { address, family }：主機是 IP 直接判斷；是名稱就查 DNS，全部位址都要合格，連第一筆
 async function resolveTarget(url, lookup) {
   const host = stripBrackets(url.hostname);
   const kind = net.isIP(host);
@@ -334,7 +297,6 @@ async function resolveTarget(url, lookup) {
   return { address: first.address, family: net.isIP(first.address) };
 }
 
-// 送出一跳的 GET，回應標頭到了就 resolve（內容還沒讀）
 function sendRequest({ url, target, referer, requestImpl, setCurrent }) {
   return new Promise((resolve, reject) => {
     const isHttps = url.protocol === 'https:';
@@ -352,7 +314,7 @@ function sendRequest({ url, target, referer, requestImpl, setCurrent }) {
     setCurrent(req);
     req.on('error', (e) => reject(new ImageError('IMAGE_FETCH_FAILED', `network:${(e && e.code) || 'ERROR'}`)));
     req.on('response', (res) => {
-      res.on('error', () => { /* 由 readBody 或 destroy 處理 */ });
+      res.on('error', () => { });
       resolve(res);
     });
     req.end();

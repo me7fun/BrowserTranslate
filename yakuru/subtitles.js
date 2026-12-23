@@ -1,6 +1,4 @@
 'use strict';
-// 字幕翻譯流程：驗證輸入 → 取一次設定 → 等隔離自檢 → 接上同鍵進行中的工作或新開一份
-// （查快取 → 排隊呼叫 claude → 驗證輸出 → 寫快取與紀錄）。
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -20,13 +18,11 @@ const MAX_TITLE_LENGTH = 500;
 const MAX_CONTEXT_ITEMS = 10;
 const MAX_CONTEXT_CHARS = 2000;
 const DEFAULT_TARGET_LANG = 'zh-TW';
-// 人名對照表：字幕端點收的 glossary 欄位與對照表端點的輸出共用同一組上限（glossary.js 引用這裡，不反向引用）
 const MAX_GLOSSARY_ENTRIES = 80;
 const MAX_GLOSSARY_SOURCE_LENGTH = 60;
 const MAX_GLOSSARY_TARGET_LENGTH = 80;
 const BRACKET_RE = /[（）()]/;
-const LINE_BREAK_RE = /[\r\n\u2028\u2029]/; // 與腳本端相同
-// 設定 subtitles.thinking 為 false 時給子行程的環境變數：要求模型不思考（寫法同 webpage.js）
+const LINE_BREAK_RE = /[\r\n\u2028\u2029]/;
 const THINKING_OFF_ENV = Object.freeze({ MAX_THINKING_TOKENS: '0' });
 
 const LANG_NAMES = {
@@ -45,8 +41,6 @@ function loadSystemPrompt() {
 
 const badRequest = (message) => new HttpError(400, 'INVALID_REQUEST', message);
 
-// 前文（選填）：該段之前的幾句原文，只供模型理解稱呼與語氣。沒帶、null、空陣列都回 []。
-// 每項只留 text（和 cues 一樣忽略多餘欄位）；超量回 400（不是 413：腳本本來就該守這個上限）。
 function validateContext(context) {
   if (context === undefined || context === null) return [];
   if (!Array.isArray(context)) throw badRequest('context 必須是陣列');
@@ -66,7 +60,6 @@ function validateContext(context) {
   return out;
 }
 
-// 對照表裡的一個名字或譯名：去頭尾空白後非空、單行、不超過 max 字元 → 回傳去頭尾空白的值；否則 null。
 function cleanGlossaryText(value, max) {
   if (typeof value !== 'string') return null;
   const s = value.trim();
@@ -74,7 +67,6 @@ function cleanGlossaryText(value, max) {
   return s;
 }
 
-// 作品名（選填）：省略、null、空字串都回 null；非字串或過長回 400。對照表端點共用。
 function normalizeTitle(title) {
   if (title !== undefined && title !== null && (typeof title !== 'string' || title.length > MAX_TITLE_LENGTH)) {
     throw badRequest(`title 必須是字串（最長 ${MAX_TITLE_LENGTH} 字元）`);
@@ -82,15 +74,12 @@ function normalizeTitle(title) {
   return typeof title === 'string' && title !== '' ? title : null;
 }
 
-// 目標語言（選填）：省略、null 用預設值；不在清單內回 400。對照表端點共用。
 function normalizeTargetLang(targetLang) {
   const lang = targetLang === undefined || targetLang === null ? DEFAULT_TARGET_LANG : targetLang;
   if (!TARGET_LANGS.includes(lang)) throw badRequest(`targetLang 必須是下列其中之一：${TARGET_LANGS.join('、')}`);
   return lang;
 }
 
-// 人名對照表（選填）：用戶端送來的，所以在這裡重新驗一次（不因為是本伺服器產生的就信任）。
-// 沒帶、null、空陣列都回 []；正規化成只留 source／target（去頭尾空白）、依 source 排序。錯誤訊息只講第幾筆。
 function validateGlossary(glossary) {
   if (glossary === undefined || glossary === null) return [];
   if (!Array.isArray(glossary)) throw badRequest('glossary 必須是陣列');
@@ -116,7 +105,6 @@ function validateGlossary(glossary) {
   return out.sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : 0));
 }
 
-// 驗證請求並正規化。回傳 { cues, title, targetLang, context, glossary }；不合法時丟 HttpError。
 function validateRequest(body) {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) throw badRequest('請求內容必須是 JSON 物件');
   const { cues, title, targetLang } = body;
@@ -148,9 +136,6 @@ function validateRequest(body) {
   return { cues: out, title: normTitle, targetLang: lang, context, glossary };
 }
 
-// 快取鍵的輸入：沒有前文／對照表時不放 context／glossary 鍵（undefined 會被 stableStringify 略過），
-// 所以「沒帶」與「空陣列」是同一把鍵，形狀也和加這兩個欄位之前相同。
-// thinking 同理：開著（預設）時不放鍵，鍵與加開關之前逐字相同；關著才多一個 thinking:false。
 function cacheInput(req, thinking = true) {
   return {
     cues: req.cues,
@@ -162,8 +147,6 @@ function cacheInput(req, thinking = true) {
   };
 }
 
-// 模型輸出必須與輸入逐句對應（數量、順序、id）。
-// 錯誤訊息會進重試提示（在 </input> 之外），所以只講第幾句、數量與「應為」的 id，不帶模型回傳的內容。
 function makeOutputValidator(cues) {
   return (data) => {
     if (!data || typeof data !== 'object' || !Array.isArray(data.cues)) throw new Error('輸出缺少 cues 陣列');
@@ -179,9 +162,6 @@ function makeOutputValidator(cues) {
   };
 }
 
-// 不可信資料（字幕、前文、作品名、對照表、說話者）只放在使用者訊息裡，用 JSON 呈現。
-// 把每個 < 寫成 JSON 的 unicode 跳脫（仍是合法 JSON、JSON.parse 還原後字面不變），
-// 內容就無法偽造出 </input>、<context>、<glossary> 之類的區塊標記。兩支提示詞共用。
 function safeJson(value) {
   return JSON.stringify(value).replace(/</g, '\\u003c');
 }
@@ -213,7 +193,6 @@ function ts() {
   return new Date().toISOString();
 }
 
-// 上下文大小：異常變大（數百 → 數萬）代表使用者設定又滲進子程序了
 function formatUsage(envelope) {
   const u = envelope && envelope.usage;
   if (!u || typeof u !== 'object') return '';
@@ -222,10 +201,6 @@ function formatUsage(envelope) {
   return ` inputTokens=${input} outputTokens=${num(u.output_tokens)}`;
 }
 
-// 同鍵進行中工作表：作用域是佇列（每個伺服器實例、每個測試各自一份），不開放外部注入。
-// entry = { key, started, settled, urgent, urgentWaiters, waiters: Set<{ resolve, reject }>, job }
-// urgent：進佇列時是否插隊（佇列工作建立前被升級時先記在這裡，enqueue 當下才讀）。
-// urgentWaiters：仍在等的 urgent 等待者有幾位（每位最多算 1）；取消到歸零且還沒開始 → 降回一般順序。
 const inflightByQueue = new WeakMap();
 function getInflightMap(queue) {
   let map = inflightByQueue.get(queue);
@@ -238,21 +213,18 @@ function getInflightMap(queue) {
 
 const errorInfo = (err) => ({ code: err.code || 'INTERNAL_ERROR', message: err.message });
 
-// 把共用工作升為優先：還沒進佇列 → 記旗標；排隊中 → 佇列 promote；已開始或已結束 → false
 function promoteEntry(entry) {
   if (entry.settled || entry.started) return false;
   entry.urgent = true;
   return entry.job ? entry.job.promote() : true;
 }
 
-// 最後一位 urgent 等待者離開：還沒開始的共用工作降回一般（排隊中 → 佇列 demote 回到原本的位置）
 function demoteEntry(entry) {
   if (entry.settled || entry.started) return;
   entry.urgent = false;
   if (entry.job) entry.job.demote();
 }
 
-// 結算一個共用工作：先從表裡收掉（只收自己），再把結果或錯誤發給仍在等的每一位。可重入。
 function settleEntry(inflight, entry, ok, value) {
   entry.settled = true;
   if (inflight.get(entry.key) === entry) inflight.delete(entry.key);
@@ -264,8 +236,6 @@ function settleEntry(inflight, entry, ok, value) {
   }
 }
 
-// 一個共用工作只跑一次：讀快取 →（沒命中且還有人在等）排隊呼叫 claude → 寫快取 → 結算。
-// 結果形狀 { data, cached, retried, durationMs }；history 只記一筆。整段不丟出、不留未處理的拒絕。
 async function runSharedJob(entry, ctx) {
   const { req, key, model, thinking, timeoutMs, promptVersion, count, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, inflight } = ctx;
   const t0 = Date.now();
@@ -281,7 +251,6 @@ async function runSharedJob(entry, ctx) {
     try {
       hit = await cache.get(key);
     } catch (e) {
-      // 快取只是加速：讀不到（例如檔案被鎖住）就當作沒有快取，與寫入端一樣盡力而為
       log.warn(`[yakuru] ${ts()} 警告：讀取快取失敗，當作沒有快取：${e.message}`);
     }
     let usable = false;
@@ -289,9 +258,8 @@ async function runSharedJob(entry, ctx) {
       usable = true;
       try { validate(hit.data); } catch { usable = false; }
     }
-    // 「還有沒有人在等」與「收掉 entry」在同一個同步區段：中間沒有 await，後到的請求不會接上已收掉的工作
     if (entry.waiters.size === 0) {
-      settleEntry(inflight, entry, true, null); // 全部在讀快取期間取消了：不進佇列、不記紀錄
+      settleEntry(inflight, entry, true, null);
       return;
     }
     if (usable) {
@@ -309,19 +277,16 @@ async function runSharedJob(entry, ctx) {
       const q = queue.getStats();
       log.info(`[yakuru] ${ts()} 翻譯開始 task=${TASK} model=${model} cues=${count} cached=false active=${q.active} pending=${q.pending}`);
       try {
-        // 排隊期間自檢結果可能已改變（例如 CLI 更新後重檢不通過）：啟動 claude 前再確認一次
         if (ensureIsolation) await ensureIsolation();
         const runOpts = {
           ...claudeOptions,
           prompt: buildPrompt(req),
           model,
           timeoutMs,
-          config: store.get(), // 只用來解析 claude 啟動方式（claude 區塊不經網頁修改）
+          config: store.get(),
           validate,
           systemPrompt: loadSystemPrompt(),
-          // 刻意不傳 jsonSchema（不加 --json-schema）：帶了 CLI 內部每次多跑一輪；格式由系統提示要求、makeOutputValidator 自驗
         };
-        // 思考開關看請求送出當下的快照（與快取鍵一致），不看這裡的 store.get()；呼叫端 env 的其他鍵保留
         if (!thinking) runOpts.env = { ...claudeOptions.env, ...THINKING_OFF_ENV };
         const res = await runClaude(runOpts);
         const durationMs = Date.now() - start;
@@ -341,49 +306,35 @@ async function runSharedJob(entry, ctx) {
         throw err;
       }
     }, { urgent: entry.urgent });
-    // cache.set 在 taskFn 裡完成之後才走到這裡收掉 entry：後到的請求不是接上 entry，就是讀得到快取
     const value = await entry.job.promise;
     settleEntry(inflight, entry, true, value);
   } catch (err) {
-    // CANCELLED：最後一位等待者取消了排隊中的工作（各筆的「翻譯取消」log 由各自請求記），不記紀錄
     if (err.code !== 'CANCELLED' && !recorded) {
-      // 還沒進 taskFn 就失敗（QUEUE_FULL／SHUTTING_DOWN 等）
       try {
         log.info(`[yakuru] ${ts()} 翻譯未執行 task=${TASK} model=${model} cues=${count} result=${err.code || 'ERROR'}`);
         record({ durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(err) });
-      } catch { /* 記錄失敗也要結算，否則 entry 會永遠留在表裡 */ }
+      } catch { }
     }
     settleEntry(inflight, entry, false, err);
   } finally {
-    // 保險：任何意外路徑都不留下佔著鍵的 entry 或沒被結算的等待者
     if (!entry.settled) settleEntry(inflight, entry, false, Object.assign(new Error('翻譯共用工作意外結束'), { code: 'INTERNAL_ERROR' }));
   }
 }
 
-// deps: { store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions }
-// opts: { urgent }——urgent 的工作在佇列裡插隊（可臨時多跑 1 個，見 queue.js）。
-// 回傳 { promise, cancel, promote }；promise 成功值為 { cues, cached, retried, durationMs }。
-// promote() 把這筆所在的共用工作升為優先（只對還沒開始的有效，回傳是否仍可能生效）。
-// 輸入不合法時同步丟 HttpError（不進紀錄）。
-// 同一個佇列上、快取鍵相同且正在讀快取／排隊／執行的請求共用同一份工作（只啟動一次 claude、只記一筆紀錄）；
-// 帶 urgent 的請求接上還沒開始的共用工作時會把它升級。
 function translateSubtitles(body, deps, opts = {}) {
   const req = validateRequest(body);
   const { store, cache, queue, history, ensureIsolation, claudeOptions = {} } = deps;
   const runClaude = deps.runClaude || runClaudeJson;
   const log = deps.log || { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
 
-  // 一筆請求只取一次設定：之後全部用這一份
   const settings = store.get();
   // deps.engine：server.js 在 Claude Code 沒裝／沒登入時暫時改用的引擎（plans/yakuru-claude-onboarding.md；不改設定檔）；沒給＝照設定
   const model = deps.engine || settings.models.subtitles;
   const timeoutMs = settings.timeouts.subtitles * 1000;
   // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列；思考開關不適用（plans/imt-lite-plamo-all.md）。
-  // 延遲載入 plamo-translate.js：它間接引用本模組（避免循環引用時拿到未完成的 exports）
   if (model === 'plamo' && req.cues.length) return translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent: opts.urgent === true });
   // Google 翻譯（plans/yakuru-google-all-tasks.md 3.4）：同樣不經 Claude 隔離自檢與佇列；前文、人名對照表、思考都不用
   if (model === 'google' && req.cues.length) return translateSubtitlesGoogle(req, deps, { timeoutMs, log });
-  // 只有明確設成 false 才關（舊設定沒有這個鍵 → 照舊不干預）
   const thinking = !(settings.subtitles && settings.subtitles.thinking === false);
   const promptVersion = PROMPT_VERSION;
   const count = req.cues.length;
@@ -392,23 +343,21 @@ function translateSubtitles(body, deps, opts = {}) {
     return { promise: Promise.resolve({ cues: [], cached: false, retried: false, durationMs: 0 }), cancel: () => false, promote: () => false };
   }
 
-  // 快取鍵只看快照模型、思考開關、提示詞版本與輸入：同步算好（進行中工作表也用這把鍵，兩種模式不共用）
   const key = makeKey({ task: TASK, model, promptVersion, input: cacheInput(req, thinking) });
   const inflight = getInflightMap(queue);
 
   let cancelled = false;
   let entry = null;
   let waiter = null;
-  let urgent = opts.urgent === true; // 還沒接上共用工作前被 promote() 也記在這裡
+  let urgent = opts.urgent === true;
   const cancelledError = () => Object.assign(new Error('排隊中的翻譯已取消（用戶端已中斷連線）'), { code: 'CANCELLED' });
 
   const promise = (async () => {
     const t0 = Date.now();
     try {
-      if (ensureIsolation) await ensureIsolation(); // 自檢不過連快取也不給
+      if (ensureIsolation) await ensureIsolation();
       if (cancelled) throw cancelledError();
 
-      // 同一個同步區段內：查表 → 接上既有工作，或登記新工作
       const waited = new Promise((resolve, reject) => { waiter = { resolve, reject }; });
       const existing = inflight.get(key);
       if (existing) {
@@ -440,19 +389,17 @@ function translateSubtitles(body, deps, opts = {}) {
       if (err.code === 'CANCELLED') {
         log.info(`[yakuru] ${ts()} 翻譯取消 task=${TASK} model=${model} cues=${count}（排隊中用戶端已中斷連線）`);
       } else if (!entry) {
-        // 接上共用工作之前就失敗（隔離自檢不通過、伺服器關閉中）：逐筆記錄
         log.info(`[yakuru] ${ts()} 翻譯未執行 task=${TASK} model=${model} cues=${count} result=${err.code || 'ERROR'}`);
         history.add({ task: TASK, model, count, durationMs: Date.now() - t0, cached: false, retried: false, ok: false, error: errorInfo(err) });
       }
-      // 接上之後的失敗已由共用工作記過一筆
       throw err;
     }
   })();
 
   const cancel = () => {
-    if (cancelled) return false; // 同一筆取消第二次：不可再動共用工作
-    if (!entry) { cancelled = true; return true; } // 還在等自檢：進共用表前會檢查
-    if (entry.settled || entry.started) return false; // 執行中：照常跑完、寫快取、服務其他等待者
+    if (cancelled) return false;
+    if (!entry) { cancelled = true; return true; }
+    if (entry.settled || entry.started) return false;
     if (!entry.waiters.has(waiter)) return false;
     const last = entry.waiters.size === 1;
     if (last && entry.job && !entry.job.cancel()) return false;
@@ -462,7 +409,6 @@ function translateSubtitles(body, deps, opts = {}) {
       entry.urgentWaiters -= 1;
       if (entry.urgentWaiters === 0) demoteEntry(entry);
     }
-    // 最後一位且佇列工作剛被取消：同步收掉 entry，緊接著送來的同鍵請求才不會接上這個已取消的工作
     if (last && entry.job) settleEntry(inflight, entry, true, null);
     waiter.reject(cancelledError());
     return true;
@@ -470,27 +416,15 @@ function translateSubtitles(body, deps, opts = {}) {
 
   const promote = () => {
     if (cancelled) return false;
-    if (!entry) { urgent = true; return true; } // 還在等自檢：接上或登記共用工作時套用
-    if (!urgent) { urgent = true; entry.urgentWaiters += 1; } // 同一筆升級兩次只算一位
+    if (!entry) { urgent = true; return true; }
+    if (!urgent) { urgent = true; entry.urgentWaiters += 1; }
     return promoteEntry(entry);
   };
 
   return { promise, cancel, promote };
 }
 
-// 影片字幕走本機 PLaMo（models.subtitles＝'plamo'）：
-// - 快取鍵：model 'plamo'、輸入同 Claude 路徑（字幕、作品名、目標語言、人名對照表），前文換成實際送進推論的那幾句（plamoContextOf），
-//   再加詞彙表指紋，不含思考開關（修訂 8）。
-// - 逐句送 deps.plamo，帶前 2 句的原文＋譯文當上下文（這一段的第一句用送來的前文最後 2 句，先翻過）；
-//   人名對照表（請求的 glossary，Claude 產生）當詞彙表放最前面。
-//   空白句原樣；一句翻不出來（已重試過）→ 那句顯示原文、整段不寫快取（下次可重試）；行程無法使用、整個請求逾時（timeouts.subtitles）、
-//   取消、排隊滿 → 整段失敗（錯誤帶 status，server 照常回應）。
 // 譯文檢查（plans/imt-lite-plamo-quality.md）：推論時一句判壞（PLAMO_INVALID，非致命）→ 那句顯示原文、整段不寫快取；
-// 讀快取時逐句跑同一個檢查（checkCachedPlamo，詞條＝請求的人名對照表＋使用者詞彙表），有一句壞就整段當沒命中、重翻
-// （log event=plamo-cache-invalid reason=…）。
-// 回傳形狀與 Claude 路徑相同：{ cues, cached, retried, durationMs }；紀錄記一筆（model 'plamo'）。
-// PLaMo 用的前文：送來的前文（原文）取最後 PLAMO_CONTEXT_ITEMS 句、合計不超過 PLAMO_CONTEXT_MAX_CHARS 字（從最後一句往前取，
-// 放不下就停；最後一句本身就太長 → 不帶前文）。這幾句先翻（譯文不回傳），當這一段第一句的上下文
 const PLAMO_CONTEXT_ITEMS = 2;
 const PLAMO_CONTEXT_MAX_CHARS = 200;
 function plamoContextOf(context) {
@@ -511,7 +445,6 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
   const { cache, history } = deps;
   const model = 'plamo';
   const count = req.cues.length;
-  // 快取鍵用實際送進推論的前文（不是送來的整份前文）
   const usedContext = plamoContextOf(req.context);
   const key = makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input: { ...cacheInput({ ...req, context: usedContext }, true), plamoGlossary: glossaryFingerprint(settings) } });
   const validate = makeOutputValidator(req.cues);
@@ -546,7 +479,7 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
         return { cues: req.cues.map((c, i) => ({ id: c.id, text: hit.data.cues[i].text })), cached: true, retried: false, durationMs };
       }
       if (!deps.plamo) throw Object.assign(new Error('no plamo'), { code: 'PLAMO_MISSING' });
-      session = deps.plamo.begin({ caller: TASK, timeoutMs, urgent: promoted, glossary: plamoGlossaryOf(settings), settings }); // 與指紋同一份設定快照（詞彙表與模型）
+      session = deps.plamo.begin({ caller: TASK, timeoutMs, urgent: promoted, glossary: plamoGlossaryOf(settings), settings });
       if (cancelled) session.cancel();
       const out = [];
       let retried = false;
@@ -554,7 +487,6 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
       const recent = [];
       let contextFailed = false;
       try {
-        // 前文先翻（只當上下文，譯文不回傳）；翻不出來就不帶那句，而且這段不寫快取（快取鍵含那句前文，寫了之後命中就不會重試）
         for (const c of usedContext) {
           try {
             const r = await session.translate(c.text, { targetLang: req.targetLang, history: recent.slice(-2), extraGlossary: req.glossary });
@@ -622,13 +554,7 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
   return { promise, cancel, promote };
 }
 
-// 影片字幕走 Google 翻譯（models.subtitles＝'google'）：骨架同 translateSubtitlesPlamo。
-// - 快取鍵：model 'google'、只有 cues（含 id）與 targetLang——title、context、glossary、thinking 都不送 Google，不進鍵。
-// - 空白句原樣；其餘整段一次送（google-text.js 依序切塊），不帶 urgent（等名額時讓直播、反白先），promote() 回 false。
-// - 某句譯文空白或解不回來 → 那句顯示原文、整段不寫快取（同 PLaMo）。
-// - 整批錯誤 → 帶 status 的錯誤（googleHttpError）；不改用別的引擎。取消＝中止在途或排隊中的 Google 請求。紀錄記 model 'google'。
 function translateSubtitlesGoogle(req, deps, { timeoutMs, log }) {
-  // 延遲載入：google-text.js 不引用本模組，但和 PLaMo 一樣保持「本模組被 require 時不拉其他翻譯層」
   const { translatePlain } = require('./google-text');
   const { cache, history } = deps;
   const model = 'google';
@@ -694,8 +620,6 @@ function translateSubtitlesGoogle(req, deps, { timeoutMs, log }) {
   return { promise, cancel, promote: () => false };
 }
 
-// Google 路線的錯誤 → 帶 status 的新 Error（固定訊息）：GOOGLE_* 用 GOOGLE_PUBLIC；TIMEOUT／QUEUE_FULL／SHUTTING_DOWN 用
-// plamo-translate.js 的 httpError（同一張表）；CANCELLED 不帶 status；其他 → 500 INTERNAL_ERROR
 function googleHttpError(err) {
   const { GOOGLE_PUBLIC } = require('./google-text');
   const code = err && typeof err.code === 'string' ? err.code : '';

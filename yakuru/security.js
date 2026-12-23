@@ -1,6 +1,4 @@
 'use strict';
-// 安全檢查：Host 白名單（防 DNS rebinding）、X-Token、同源檢查、Content-Type、請求體上限。
-// 信任範圍：防的是瀏覽器裡的網頁；同一使用者帳號的本機程式不在防護範圍內。
 
 const crypto = require('node:crypto');
 
@@ -24,13 +22,11 @@ function expectedOrigin(port) {
   return `http://127.0.0.1:${port}`;
 }
 
-// Host 必須精確等於 127.0.0.1:<listeningPort>
 function checkHost(req, port) {
   const host = req.headers.host;
   return typeof host === 'string' && host.toLowerCase() === expectedHost(port);
 }
 
-// 長度檢查 + timingSafeEqual
 function verifyToken(req, token) {
   const given = req.headers['x-token'];
   if (typeof given !== 'string' || typeof token !== 'string' || token.length === 0) return false;
@@ -40,7 +36,6 @@ function verifyToken(req, token) {
   return crypto.timingSafeEqual(a, b);
 }
 
-// /health 與 /translate/*：一定要 token，不接受同源豁免
 function requireToken(req, token) {
   if (!verifyToken(req, token)) {
     throw new HttpError(401, 'UNAUTHORIZED', '缺少或錯誤的通行碼（X-Token）');
@@ -66,19 +61,16 @@ function sameOriginRejection(req, port) {
   return null;
 }
 
-// /api/*：帶正確 token 直接放行；否則走同源規則
 function authorizeApi(req, { port, token }) {
   if (verifyToken(req, token)) return;
   const rejection = sameOriginRejection(req, port);
   if (rejection) throw rejection;
 }
 
-// 設定頁本身發出的請求（和 authorizeApi 同一套同源規則；不看通行碼）。功能端點的腳本相容下限用它認出設定頁、不擋
 function isSameOriginPage(req, port) {
   return sameOriginRejection(req, port) === null;
 }
 
-// 媒體型別必須是 application/json（忽略 ; charset=... 參數）
 function requireJsonContentType(req) {
   const ct = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
   if (ct !== 'application/json') {
@@ -86,8 +78,6 @@ function requireJsonContentType(req) {
   }
 }
 
-// 讀取 JSON 請求體。超過上限：停止累積、把剩下的讀掉、回 413（不直接斷線，讓用戶端收得到回應）。
-// 回傳 undefined 表示空的請求體。
 function readJsonBody(req, limit = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const declared = Number(req.headers['content-length']);
@@ -95,7 +85,7 @@ function readJsonBody(req, limit = MAX_BODY_BYTES) {
     const chunks = [];
     let size = 0;
     req.on('data', (chunk) => {
-      if (tooLarge) return; // 丟棄
+      if (tooLarge) return;
       size += chunk.length;
       if (size > limit) { tooLarge = true; chunks.length = 0; return; }
       chunks.push(chunk);
