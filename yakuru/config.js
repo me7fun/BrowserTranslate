@@ -51,6 +51,10 @@ const LIVE_ENGINES = Object.freeze(['claude', 'plamo', 'google']);
 // 直播字幕的「語音辨識」引擎（和上面的翻譯引擎 live.engine 無關）：whisper＝內建的 faster-whisper；
 // haas＝speech.cpp 的 Haas-ja（只有日文）：裝了 haas-ja 元件就由伺服器自己開關（haas-host.js），否則用使用者自己開的
 const LIVE_ASR_ENGINES = Object.freeze(['whisper', 'haas']);
+// 漫畫頁的翻譯路線（image.mangaEngine，plans/yakuru-manga-local.md）：claude＝兩段式（本機找框＋Claude 讀字翻譯）；
+// local＝本機元件找字讀字、擦字貼字。本機路線的翻譯（image.mangaTranslator）：google｜plamo
+const MANGA_ENGINES = Object.freeze(['claude', 'local']);
+const MANGA_TRANSLATORS = Object.freeze(['google', 'plamo']);
 // 本機 PLaMo 的模型大小（plamo.size）：只選 live-plamo.js 的固定檔名（PLAMO_MODEL_FILES），不收任意路徑；2b 是預設（8b 較慢、約 5.4 GB 顯存；
 // 31b 約 20 GB，全部放顯示卡，元件安裝要求約 21 GB 顯示卡記憶體，小顯卡裝不了）
 const PLAMO_SIZES = Object.freeze(['2b', '8b', '31b']);
@@ -157,6 +161,10 @@ function defaultConfig() {
       thinking: false,           // 翻譯前要不要讓模型先思考：false＝子行程帶 MAX_THINKING_TOKENS=0；true＝不干預
       follow: true,              // 按 Alt+P 翻了畫面上的圖之後，換頁自動翻新的一頁（腳本讀；每一頁用掉一次圖片翻譯）
       manga: true,               // 黑白漫畫頁先在本機找對話框再請 Claude 讀字翻譯（plans/yakuru-manga-two-stage.md）；false＝全部照一段式
+      // 圖片用哪一條路翻（manga 開著才有作用；plans/yakuru-manga-local.md）：'claude'＝上面的兩段式（行為不變）；
+      // 'local'＝所有圖片（不只漫畫）都用本機元件找字讀字、擦字貼字（image-local.js），翻譯用 mangaTranslator
+      mangaEngine: 'claude',     // MANGA_ENGINES 其中之一
+      mangaTranslator: 'google', // MANGA_TRANSLATORS 其中之一：本機路線的翻譯（PLaMo 沒裝或不可用時回 PLaMo 的錯誤，不偷偷改用 Google）
     },
     // YouTube 聊天室翻譯（plans/yakuru-youtube-chat.md）：engine＝CHAT_ENGINES 其中之一，刻意沒有 Claude
     chat: { enabled: true, engine: 'google' },
@@ -526,6 +534,8 @@ function validateSettings(input) {
     checkBool(errors, 'image.thinking', img.thinking);
     checkBool(errors, 'image.follow', img.follow);
     checkBool(errors, 'image.manga', img.manga);
+    checkEnum(errors, 'image.mangaEngine', img.mangaEngine, MANGA_ENGINES);
+    checkEnum(errors, 'image.mangaTranslator', img.mangaTranslator, MANGA_TRANSLATORS);
   }
 
   const ch = value.chat;
@@ -1031,6 +1041,8 @@ module.exports = {
   LIVE_ENGINES,
   CHAT_ENGINES,
   LIVE_ASR_ENGINES,
+  MANGA_ENGINES,
+  MANGA_TRANSLATORS,
   PLAMO_SIZES,
   PLAMO_PARALLEL_MIN,
   PLAMO_PARALLEL_MAX,

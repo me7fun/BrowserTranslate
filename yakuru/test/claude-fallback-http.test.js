@@ -1,5 +1,6 @@
 'use strict';
 // Claude Code 沒裝／沒登入時的狀態、錯誤碼與暫時改用別的引擎（plans/yakuru-claude-onboarding.md），經 HTTP 端點：
+// 圖片翻譯選「本機」（image.manga 開著且 mangaEngine＝'local'）：交件不重新確認 Claude 狀態（plans/yakuru-manga-local.md；worker 用假的，不跑 Python）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -16,6 +17,7 @@ const { PA_ENDPOINT } = require('../google-translate');
 const FAKE_CLAUDE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const FAKE_LLAMA = path.join(__dirname, '..', 'test-fixtures', 'fake-llama-server.js');
 const FAKE_WHISPER = path.join(__dirname, '..', 'test-fixtures', 'fake-whisper.js');
+const FAKE_MANGA_LOCAL = path.join(__dirname, '..', 'test-fixtures', 'fake-manga-local.js');
 const NEW = { 'X-Imt-Script': '0.15.61' };
 const OLD = { 'X-Imt-Script': '0.15.60' };
 
@@ -76,7 +78,7 @@ function fakeGoogle() {
 const IMG = fs.readFileSync(path.join(__dirname, 'fixtures', 'image-sample.png'));
 const fakeImage = async (url) => ({ buffer: IMG, mediaType: 'image/png', width: 1200, height: 800, bytes: IMG.length, host: new URL(url).hostname });
 
-async function startServer(t, { auth = 'ok', env = {}, settings = {}, plamo = false, resolveCommand, retryAfterMs } = {}) {
+async function startServer(t, { auth = 'ok', env = {}, settings = {}, plamo = false, resolveCommand, retryAfterMs, mangaLocal } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'srv-'));
   const configPath = path.join(dir, 'config.json');
   const token = `QZTOKEN${crypto.randomBytes(24).toString('hex')}`;
@@ -98,6 +100,7 @@ async function startServer(t, { auth = 'ok', env = {}, settings = {}, plamo = fa
     warmPool: { disabled: true }, googleFetch: google.fn, fetchImage: fakeImage, submitGraceMs: 100,
     ...(resolveCommand ? { resolveCommand } : {}),
     ...(retryAfterMs !== undefined ? { claudeRetryAfterMs: retryAfterMs } : {}),
+    ...(mangaLocal ? { mangaLocal } : {}),
     childEnv: { FAKE_CLAUDE_LOG: claudeLog, FAKE_CLAUDE_VERSION: 'fake-1.0.0', FAKE_CLAUDE_AUTH_FILE: authFile, FAKE_CLAUDE_AUTH_LOG: authLog, ...env },
     liveWorkerCommand: () => ({ command: process.execPath, args: [FAKE_WHISPER], checkExists: true }),
     liveLimits: { plamo: { healthIntervalMs: 10 } },
@@ -389,3 +392,52 @@ test('0.15.63 腳本、沒登入、本機模型可用：字幕回應同時有 fa
   await s.post('/translate/live/stop', { sessionId: id }, NEW63);
   assert.equal(s.claudeRuns().length, 0);
 });
+
+const LOCAL_WORKER = {
+  resolve: () => ({ complete: true, vlComplete: false, python: process.execPath, detectorDir: 'D', ocrDir: 'O', lamaCkpt: 'C', vlDir: null }),
+  workerCommand: (setup, { reader }) => ({ command: process.execPath, args: [FAKE_MANGA_LOCAL, '--reader', reader] }),
+};
+const IMAGE_SUBMITS = [
+  ['給網址', { url: 'https://example.com/a.png', targetLang: 'zh-TW' }],
+  ['直接帶圖片內容', { imageBase64: IMG.toString('base64'), mediaType: 'image/png', targetLang: 'zh-TW' }],
+];
+
+for (const [label, body] of IMAGE_SUBMITS) {
+  test(`圖片選「本機」、沒登入、過了冷卻時間：${label}的交件與取件都不確認 Claude 狀態，照樣翻得出來；同一台伺服器的網頁請求照舊會確認`, async (t) => {
+    const s = await startServer(t, { auth: 'not-logged-in', retryAfterMs: 0, mangaLocal: LOCAL_WORKER, settings: { image: { mangaEngine: 'local' } } });
+    assert.equal(s.authChecks(), 1, '啟動時那一次');
+    const sub = await s.post('/translate/image/submit', body);
+    assert.equal(s.srv.getClaudeState().probing, false, '交件沒有開始確認 Claude 狀態');
+    assert.ok(sub.status === 200 || sub.status === 202, sub.text);
+    let result = sub.json.result;
+    if (sub.status === 202) {
+      await until(async () => {
+        const p = await s.post('/translate/image/poll', { tickets: [sub.json.ticket], waitMs: 500 });
+        const r = p.json.results[0];
+        assert.notEqual(r.status, 'error', p.text);
+        result = r.result;
+        return r.status === 'done';
+      }, '取件');
+    }
+    assert.deepEqual(result.blocks.map((b) => b.dst), ['G:原文1', 'G:原文2', 'G:原文3']);
+    assert.equal(s.srv.getClaudeState().probing, false);
+    assert.equal(s.authChecks(), 1, '確認次數 0（只有啟動時那一次）');
+    assert.equal(s.claudeRuns().length, 0);
+    const w = await s.post('/translate/webpage', WEB());
+    assert.equal(w.json.fallback, 'google', w.text);
+    await until(() => s.authChecks() === 2, '網頁請求照舊確認一次');
+  });
+
+  for (const [name, image] of [
+    ['圖片選 Claude', { mangaEngine: 'claude' }],
+    ['image.manga 關著（mangaEngine 是 local 也不算本機）', { manga: false, mangaEngine: 'local' }],
+  ]) {
+    test(`對照：${name}、沒登入、過了冷卻時間：${label}的交件照舊確認一次 Claude 狀態、回 CLAUDE_NOT_LOGGED_IN`, async (t) => {
+      const s = await startServer(t, { auth: 'not-logged-in', retryAfterMs: 0, mangaLocal: LOCAL_WORKER, settings: { image } });
+      const sub = await s.post('/translate/image/submit', body);
+      assert.deepEqual([sub.status, sub.json.error.code], [503, 'CLAUDE_NOT_LOGGED_IN'], sub.text);
+      await until(() => s.authChecks() === 2, '確認一次');
+      assert.equal(s.claudeRuns().length, 0);
+    });
+  }
+}

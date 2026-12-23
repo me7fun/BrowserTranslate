@@ -4,7 +4,8 @@
 // 規則（使用者改需求：載入／釋放跟著「功能選了 PLaMo 沒有」走，不跟直播字幕開關、會話走，避免一直載入釋放）：
 // - plamoWanted(config) → 想用 PLaMo 的功能集合：models.webpage／selection／input／subtitles 是 'plamo' → 'webpage'…；
 //   直播字幕：live.engine＝plamo → 'live'。只看模型／引擎的選擇、不看功能開關（關掉功能但仍選 PLaMo 也常駐）。
-//   寫作輔助、圖片翻譯、人名對照表不提供 PLaMo（plans/imt-lite-plamo-all.md）。
+//   寫作輔助、人名對照表不提供 PLaMo（plans/imt-lite-plamo-all.md）。圖片翻譯只有漫畫本機路線用（'image'：image.enabled、
+//   image.manga 開著、image.mangaEngine＝local 且 image.mangaTranslator＝plamo；這一項例外地看功能開關，見 plamoWanted）。
 // - sync(reason)：伺服器啟動時、每次設定存檔後呼叫（每次都重新檢查執行檔與模型：管理器在 stopped／error 時 ensureStarted 會先查檔）。
 //   集合非空 → 取消倒數、重設崩潰重啟次數、確保已載入（ensureStarted userInitiated：崩潰／載入失敗後的重試點，管理器在 ready／loading
 //   時不會重開）；集合變空 → 倒數 releaseMs（PLAMO_SWITCH_RELEASE_MS＝60 秒），倒數期間又非空就取消（不重載），到期才停掉 llama-server。
@@ -48,6 +49,10 @@ function plamoWanted(config) {
   const lv = config.live;
   if (lv && lv.engine === 'plamo') out.add('live');
   if (config.chat && config.chat.engine === 'plamo') out.add('chat');
+  // 圖片翻譯的漫畫本機路線（plans/yakuru-manga-local.md）：只有本機路線真的會用到 PLaMo 時才算——圖片翻譯開著、漫畫頁開著、
+  // 漫畫用本機、本機的翻譯選 PLaMo（漫畫路線關著或用 Claude 時這個選擇沒有作用，不讓它把 PLaMo 留在顯示卡上）
+  const im = config.image;
+  if (im && im.enabled !== false && im.manga !== false && im.mangaEngine === 'local' && im.mangaTranslator === 'plamo') out.add('image');
   return out;
 }
 

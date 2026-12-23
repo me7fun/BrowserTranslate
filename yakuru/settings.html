@@ -1512,7 +1512,7 @@
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
             <span><span id="img-us-gate-text"></span> <a href="/userscript/translate.user.js" target="_blank" rel="noopener" data-i18n="us.reinstall"></a></span>
           </div>
-          <!-- 找不到 Claude Code 時提示（圖片翻譯只能用 Claude）；renderClaudeMarks() 決定顯示 -->
+          <!-- 找不到 Claude Code 時提示；選了本機模式（漫畫頁開著而且選「本機」）時所有圖片都不用 Claude，不提示；renderClaudeMarks() 決定顯示 -->
           <div class="imt-banner" id="img-claude-gate" role="status" hidden>
             <svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-warn"/></svg>
             <span><span data-i18n="claude.needPage"></span> <a href="#env" data-i18n="claude.seeEnv"></a></span>
@@ -1566,6 +1566,27 @@
               <div class="imt-row-ctl">
                 <button type="button" class="imt-switch" id="sw-img-manga" role="switch" aria-checked="false" aria-labelledby="lbl-img-manga"></button>
               </div>
+            </div>
+            <!-- 漫畫翻譯用（image.mangaEngine：'claude'｜'local'）與本機模式的翻譯（image.mangaTranslator：'google'｜'plamo'）：伺服器沒有這兩個鍵（舊伺服器）就藏起來。
+                 漫畫頁開關關著 → 兩列都變灰；選 Claude → 「本機模式的翻譯」變灰（只改畫面、不改設定值）。
+                 本機元件沒裝 → 「本機」選項變灰、不能選，「漫畫翻譯用」下面一行提示與「去安裝」；設定已經是「本機」而元件不在（裝完又移除）
+                 → 改成醒目的提示：所有圖片翻譯都會失敗（伺服器回錯、不會改用 Claude）；
+                 PLaMo 3（本機）確定用不了 → 那個選項變灰＋一行提示與「去安裝」（和其他功能的 PLaMo 選項同一套判斷 plamoUsable）；renderImageManga() 決定 -->
+            <div class="imt-row" id="row-img-manga-engine" hidden>
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-img-manga-engine" data-i18n="img.mangaEngineTitle"></div>
+                <div class="imt-row-desc" data-i18n="img.mangaEngineDesc"></div>
+                <div class="imt-row-desc" id="img-manga-local-gate" hidden><span id="img-manga-local-gate-need" data-i18n="img.mangaLocalGate"></span><span id="img-manga-local-gate-missing" data-i18n="img.mangaLocalMissing" hidden></span> <a href="#env" data-gate="mangaLocal" data-i18n="gate.goInstall"></a></div>
+              </div>
+              <div class="imt-row-ctl" id="slot-img-manga-engine"></div>
+            </div>
+            <div class="imt-row" id="row-img-manga-translator" hidden>
+              <div class="imt-row-text">
+                <div class="imt-row-title" id="lbl-img-manga-translator" data-i18n="img.mangaTranslatorTitle"></div>
+                <div class="imt-row-desc" data-i18n="img.mangaTranslatorDesc"></div>
+                <div class="imt-row-desc imt-row-warn" id="img-manga-plamo-gate" hidden><span data-i18n="gate.plamo"></span> <a href="#env" data-gate="plamo" data-i18n="gate.goInstall"></a></div>
+              </div>
+              <div class="imt-row-ctl" id="slot-img-manga-translator"></div>
             </div>
             <!-- 用法說明（沒有欄位） -->
             <div class="imt-row" id="row-img-how">
@@ -2446,7 +2467,7 @@
       "wrt.sitesDesc": "在這些網站按快速鍵不會叫出面板；改完重新整理該網頁後生效。",
       "wrt.sitesEmpty": "目前沒有不使用寫作輔助的網站。",
       "img.title": "圖片翻譯",
-      "img.desc": "按了「譯」的那張圖片，會由本機伺服器照網址下載，交給 Claude 辨識與翻譯；沒按的圖片不會送出。伺服器把原文擦掉、在原來的位置寫上譯文，做成一張一樣大的譯圖換上去；再按一次就換回原圖。產生譯圖需要本機 Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv，含 opencv 與 pillow），沒有的話會顯示錯誤。漫畫閱讀器這類網站，頁面只存在瀏覽器裡、伺服器下載不到：這時按「譯」或 Alt+P，是由瀏覽器把畫面上的內容交給本機伺服器（不是伺服器去下載）。",
+      "img.desc": "按了「譯」的那張圖片，會由本機伺服器照網址下載，交給 Claude 辨識與翻譯（下面「漫畫翻譯用」選「本機」時，改在這台電腦處理）；沒按的圖片不會送出。伺服器把原文擦掉、在原來的位置寫上譯文，做成一張一樣大的譯圖換上去；再按一次就換回原圖。產生譯圖需要本機 Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv，含 opencv 與 pillow），沒有的話會顯示錯誤。漫畫閱讀器這類網站，頁面只存在瀏覽器裡、伺服器下載不到：這時按「譯」或 Alt+P，是由瀏覽器把畫面上的內容交給本機伺服器（不是伺服器去下載）。",
       "img.enabledTitle": "啟用圖片翻譯",
       "img.enabledDesc": "打開時，游標移到夠大的圖片上，右上角會出現紫色的「譯」；按了才會送出那一張。關掉就不出現按鈕。",
       "img.minSizeTitle": "最小圖片尺寸（像素）",
@@ -2456,7 +2477,16 @@
       "img.followTitle": "翻頁後自動翻譯",
       "img.followDesc": "按 Alt+P 翻了畫面上的圖之後，換頁會自動翻新的一頁，再按一次 Alt+P 結束。每一頁都會用掉一次圖片翻譯。",
       "img.mangaTitle": "漫畫頁先找對話框再翻",
-      "img.mangaDesc": "開著時，黑白漫畫頁會先在這台電腦找出對話框，再請 Claude 讀字翻譯，譯文畫回對話框裡；彩色頁、橫書的漫畫和一般圖片照原本的做法。關掉就全部照原本的做法。",
+      "img.mangaDesc": "開著時，黑白漫畫頁會先在這台電腦找出對話框，再請 Claude 讀字翻譯，譯文畫回對話框裡；彩色頁、橫書的漫畫和一般圖片照原本的做法。關掉就全部照原本的做法（都用 Claude）。下面選「本機」時，所有圖片改在這台電腦處理。",
+      "img.mangaEngineTitle": "漫畫翻譯用",
+      "img.mangaEngineDesc": "選「Claude」就是上面說的做法。「本機」還在試用，翻譯可能不準。選「本機」時，所有圖片（不只漫畫）都在這台電腦找字、讀字、擦掉原文再畫上譯文，不用 Claude；讀字以日文為主，其他語言的圖可能讀不準或讀錯。第一次使用（或閒置幾分鐘後）要先載入模型，會慢幾十秒，有顯示卡較快。要先裝好本機元件才能選「本機」。",
+      "img.mangaEngineClaude": "Claude",
+      "img.mangaEngineLocal": "本機（試用，翻譯可能不準；不用登入 Claude）",
+      "img.mangaEngineLocalShort": "本機",
+      "img.mangaLocalGate": "要用「本機」，先到「環境」分頁安裝「漫畫本機翻譯」元件；裝好之前不能選。",
+      "img.mangaLocalMissing": "本機元件（「漫畫本機翻譯」）沒裝，現在所有圖片翻譯都會失敗（不會改用 Claude）；請到「環境」分頁安裝元件，或改回 Claude。",
+      "img.mangaTranslatorTitle": "本機模式的翻譯",
+      "img.mangaTranslatorDesc": "「漫畫翻譯用」選「本機」時，從圖片讀出來的文字交給誰翻。Google 翻譯免費、要連網，文字會送到 Google（圖片本身不送）；PLaMo 3 在這台電腦翻、不用連網，要先安裝 PLaMo 模型。",
       "img.howTitle": "怎麼用",
       "img.howDesc": "游標移到圖片上 → 按右上角的「譯」→ 圖片中央顯示「翻譯中…」，等幾秒圖片就換成譯圖；按「原」換回原圖。文字多的圖片可能要 10 秒以上。同一張圖片再翻一次會直接用伺服器的快取。需要登入才看得到的圖片抓不到；有些網站不允許顯示譯圖，會提示並保留原圖。漫畫閱讀器這類把頁面畫在畫面上的網站，圖片上不會出現「譯」：按 Alt+P，畫面上看得到的頁面一起翻（游標經過這種頁面後，Tampermonkey 選單和懸浮球面板也會多一項「翻譯畫面上的圖」）；再按一次 Alt+P 換回原圖。有些網站把畫面保護起來（例如少年ジャンプ＋），按 Alt+P 時瀏覽器會問要不要分享這個分頁，按允許才讀得到；同一頁之後不用再按。這種頁面開著「翻頁後自動翻譯」時：在新版的 Edge 或 Chrome 上，按鍵、點擊或滾輪不會讓譯圖閃回原圖，換了頁約半秒內舊的譯圖會收掉，新的一頁接著自動翻譯；頁面捲到只剩一小部分看得到、或瀏覽器不支援時，按鍵、點擊或滾輪照舊會讓譯圖先藏起來，換了頁就翻新的一頁、沒換就顯示回來。關著時只要按鍵、點擊或滾輪，譯圖就會收掉，要再按一次 Alt+P。網站自己換頁（沒有按鍵、點擊或滾輪）時舊譯圖可能留著，動一下就會藏起來或收掉。翻譯用的是螢幕上顯示的大小，字太小時先把頁面放大。瀏覽器不能分享分頁、或頁面在內嵌框架裡時，會提示讀不到內容。",
 
@@ -2823,14 +2853,14 @@
       "err.UNSUPPORTED_PLATFORM": "只有 Windows 能存金鑰，這次沒有存。",
       "err.SAVE_FAILED": "寫入失敗，請確認磁碟空間後再試。",
       "env.gpuTitle": "顯示卡",
-      "env.gpuDesc": "直播字幕的語音辨識與本機翻譯模型會用到 NVIDIA 顯示卡；圖片翻譯不需要",
+      "env.gpuDesc": "直播字幕的語音辨識與本機翻譯模型會用到 NVIDIA 顯示卡；圖片翻譯用「本機」時有顯示卡會快很多、沒有也能用，用 Claude 時不需要",
       "env.gpuValue": "{name}（顯示卡記憶體 {vram}）",
       "env.gpuNone": "沒有 NVIDIA 顯示卡",
       "env.diskTitle": "磁碟剩餘空間",
       "env.diskDesc": "安裝位置（%LOCALAPPDATA%\\Yakuru\\）所在的磁碟",
-      "claude.envNotice": "這台電腦上找不到 Claude Code。沒有 Claude Code 也能用：網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」可以改用 Google 翻譯；有 NVIDIA 顯示卡的話，可以改用本機模型（在下方安裝）。圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code；裝好後請重新啟動伺服器。",
+      "claude.envNotice": "這台電腦上找不到 Claude Code。沒有 Claude Code 也能用：網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」可以改用 Google 翻譯；有 NVIDIA 顯示卡的話，可以改用本機模型（在下方安裝）。圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code（圖片翻譯選「本機」時不用）；裝好後請重新啟動伺服器。",
       "claude.envNoticeLink": "到「模型」分頁換引擎",
-      "claude.envNoticeRecheck": "這台電腦上找不到 Claude Code。沒有 Claude Code 也能用：網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」可以改用 Google 翻譯；有 NVIDIA 顯示卡的話，可以改用本機模型（在下方安裝）。圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code；裝好後按上方的「重新檢查」就好，不用重新啟動伺服器。",
+      "claude.envNoticeRecheck": "這台電腦上找不到 Claude Code。沒有 Claude Code 也能用：網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」可以改用 Google 翻譯；有 NVIDIA 顯示卡的話，可以改用本機模型（在下方安裝）。圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code（圖片翻譯選「本機」時不用）；裝好後按上方的「重新檢查」就好，不用重新啟動伺服器。",
       "claude.needPage": "這個功能需要 Claude Code，這台電腦上找不到。請安裝 Claude Code，裝好後重新啟動伺服器。",
       "claude.needLive": "翻譯模型選的是 Claude，但這台電腦上找不到 Claude Code。請安裝 Claude Code（裝好後重新啟動伺服器），或把翻譯模型改成 PLaMo 3（本機）或 Google 翻譯。",
       "claude.seeEnv": "查看「環境」",
@@ -2852,7 +2882,7 @@
       "gs.autoOff": "腳本自動更新目前關著：伺服器更新之後，請回到這裡重新安裝腳本（或等 Tampermonkey 自己定期檢查更新）。",
       "gs.autoHow": "自動更新的開關不在設定頁上，在設定檔 config.json 的 \"userscriptAutoUpdate\"（true＝開、false＝關）：先在右下角的 Yakuru 圖示選「停止」，用記事本改好存檔，再選「啟動」。設定檔在 %LOCALAPPDATA%\\Yakuru\\data\\；從原始碼執行時在 yakuru 資料夾裡。",
       "gs.s4Title": "選翻譯引擎",
-      "gs.s4Desc": "各功能預設用 Claude，透過這台電腦上的 Claude Code 執行，用的是你自己的 Claude 額度。沒有 Claude Code 也能用一部分：網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」可以在「模型」分頁換成 Google 翻譯；有 NVIDIA 顯示卡的話，可以在「環境」分頁安裝本機翻譯模型，再到「模型」分頁換引擎。圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code。",
+      "gs.s4Desc": "各功能預設用 Claude，透過這台電腦上的 Claude Code 執行，用的是你自己的 Claude 額度。沒有 Claude Code 也能用一部分：網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」可以在「模型」分頁換成 Google 翻譯；有 NVIDIA 顯示卡的話，可以在「環境」分頁安裝本機翻譯模型，再到「模型」分頁換引擎。圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code（圖片翻譯選「本機」時不用）。",
       "gs.engineChecking": "正在檢查這台電腦上的 Claude Code…",
       "gs.engineOk": "找到 Claude Code，不用另外設定就能用。想換模型或引擎，到「模型」分頁。",
       "gs.engineMissing": "這台電腦上找不到 Claude Code。可以到「模型」分頁把網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」換成 Google 翻譯，或到「環境」分頁安裝本機翻譯模型（要 NVIDIA 顯示卡）。之後裝了 Claude Code，請重新啟動伺服器。",
@@ -2878,6 +2908,8 @@
       "comp.namePlamo8b": "本機翻譯模型 PLaMo 3（8B）",
       "comp.namePlamo31b": "本機翻譯模型 PLaMo 3（31B）",
       "comp.nameHaas": "日文語音辨識 Haas-ja（speech.cpp 與模型）",
+      "comp.nameMangaLocal": "漫畫本機翻譯（找字、讀字、擦字）",
+      "comp.nameMangaOcrVl": "漫畫讀字加強（PaddleOCR-VL，要顯示卡）",
       "comp.stMissing": "沒有",
       "comp.stInstalled": "已安裝",
       "comp.stExternal": "已經有了（不是由這裡安裝）",
@@ -2898,6 +2930,8 @@
       "comp.license": "授權 {name}",
       "comp.bkNeedsPython": "要先安裝「Python 環境」",
       "comp.bkNeedsLlama": "要先安裝「本機翻譯程式（llama-server）」",
+      "comp.bkNeedsImage": "要先安裝「圖片翻譯的 Python 套件」",
+      "comp.bkNeedsMangaLocal": "要先安裝「漫畫本機翻譯」",
       "comp.bkNoGpu": "沒有 NVIDIA 顯示卡（這個元件只能用 NVIDIA 顯示卡）",
       "comp.bkLowVram": "顯示卡記憶體不夠",
       "comp.bkLowDisk": "磁碟空間不夠（要有下載大小加裝好後的大小，再多 1 GB）",
@@ -2916,6 +2950,7 @@
       "comp.manualLlama": "要手動安裝的話：把 llama.cpp 的 llama-server.exe（含 CUDA 執行庫）放到 %LOCALAPPDATA%\\Yakuru\\plamo\\llama\\。",
       "comp.manualPlamo": "要手動安裝的話：把模型檔 {file} 放到 %LOCALAPPDATA%\\Yakuru\\plamo\\models\\。",
       "comp.manualHaas": "要手動安裝的話：把 speech.cpp 的 speech.exe 和 speech.dll 放到 %LOCALAPPDATA%\\Yakuru\\haas\\speech\\，模型檔 Haas-616M-ja-v1.0-Q8_0.gguf 放到 %LOCALAPPDATA%\\Yakuru\\haas\\models\\。",
+      "comp.manualManga": "這個元件只能由這裡安裝：模型資料夾要有這裡寫的安裝紀錄（installed.json），手動放的檔案不會被使用。",
       "comp.install": "安裝",
       "comp.retry": "再試一次",
       "comp.repair": "修復",
@@ -2953,6 +2988,8 @@
       "comp.cfExtra": "另外會下載：",
       "comp.cfExtraSep": "、",
       "comp.cfExtraLicense": "授權",
+      "comp.cfNoteMangaLocal": "內容：PyTorch（CUDA 版，占下載的大半；沒有 NVIDIA 顯示卡也會用 CPU 跑，但很慢）、Transformers，以及找字、讀字、擦字的模型。注意：漫畫版擦字權重 lama_large_512px.ckpt 由個人帳號發佈，不是原作者的官方來源；來源與授權見下方「另外會下載」。",
+      "comp.cfNoteMangaOcrVl": "內容：PaddleOCR-VL 1.5 讀字模型（Apache-2.0）。整體和內建的讀字模型差不多準，不在對話框裡的字、橫排字讀得比較好；只能用 NVIDIA 顯示卡，跑的時候會多佔顯示卡記憶體（約 4.6 GB），顯示卡記憶體不夠時會自動改用內建的讀字模型。",
       "comp.cfUnknown": "不明",
       "comp.cfOkInstall": "確定安裝",
       "comp.cfOkRemove": "確定移除",
@@ -3107,7 +3144,7 @@
       "plamo.unreachable": "讀不到最新狀態（顯示的是上次讀到的），稍後會再試",
       "plamo.missing": "找不到本機翻譯模型（要放在 %LOCALAPPDATA%\\Yakuru\\plamo\\），各功能的「PLaMo 3（本機）」不能選。",
       "plamo.scopeTitle": "哪些功能可以用",
-      "plamo.scopeDesc": "網頁翻譯、反白翻譯、輸入框翻譯、影片字幕、直播字幕可以選。寫作輔助（要改寫、潤飾）與圖片翻譯（要讀圖）不提供；影片字幕的人名對照表一律用 Claude（Sonnet）產生。選本機模型時，反白翻譯不提供字典式的讀音與詞義，只給一般翻譯。",
+      "plamo.scopeDesc": "網頁翻譯、反白翻譯、輸入框翻譯、影片字幕、直播字幕可以選；圖片翻譯選「本機」時，也可以用它翻從圖片讀出來的文字（在「圖片翻譯」分頁選）。寫作輔助（要改寫、潤飾）不提供；影片字幕的人名對照表一律用 Claude（Sonnet）產生。選本機模型時，反白翻譯不提供字典式的讀音與詞義，只給一般翻譯。",
       "plamo.thinkingNA": "這個功能選了「PLaMo 3（本機）」，思考開關不適用。",
       "model.plamo": "PLaMo 3（本機）",
       "model.plamoMissing": "PLaMo 3（本機，找不到模型）",
@@ -3225,6 +3262,8 @@
       "field.image.manga": "漫畫頁先找對話框再翻",
       "field.chat.enabled": "啟用 YouTube 聊天室翻譯",
       "field.chat.engine": "YouTube 聊天室翻譯引擎",
+      "field.image.mangaEngine": "漫畫翻譯用",
+      "field.image.mangaTranslator": "本機模式的翻譯",
       "field.subtitles.primeVideo": "在 Prime Video 翻譯字幕",
       "field.subtitles.skipIfTargetLang": "已是目標語言時略過",
       "field.subtitles.thinking": "翻譯字幕前先思考",
@@ -3306,6 +3345,8 @@
       "detail.image.manga": "必須是布林值（true 或 false）",
       "detail.chat.enabled": "必須是布林值（true 或 false）",
       "detail.chat.engine": "必須是可用的選項",
+      "detail.image.mangaEngine": "必須是可用的選項",
+      "detail.image.mangaTranslator": "必須是可用的選項",
       "detail.subtitles.primeVideo": "必須是布林值（true 或 false）",
       "detail.subtitles.skipIfTargetLang": "必須是布林值（true 或 false）",
       "detail.subtitles.thinking": "必須是布林值（true 或 false）",
@@ -3499,7 +3540,7 @@
       "wrt.sitesDesc": "The shortcut won't open the panel on these sites. Reload the page after changing.",
       "wrt.sitesEmpty": "No sites turn off the writing assistant yet.",
       "img.title": "Image translation",
-      "img.desc": "When you press \"T\" on an image, the local server downloads that image from its address and gives it to Claude to read and translate; images you don't press are never sent. The server erases the original text, writes the translation in the same place, and swaps in a translated copy of the same size; press again to switch back to the original. Making the translated image needs the local Python environment (%LOCALAPPDATA%\\Yakuru\\whisper-venv, with opencv and pillow); without it you'll see an error. On comic readers, where pages exist only in the browser and the server can't download them, pressing \"T\" or Alt+P makes the browser hand what's on screen to the local server (the server doesn't download anything).",
+      "img.desc": "When you press \"T\" on an image, the local server downloads that image from its address and gives it to Claude to read and translate (or handles it on this computer when \"Translate comic pages with\" below is set to \"This computer\"); images you don't press are never sent. The server erases the original text, writes the translation in the same place, and swaps in a translated copy of the same size; press again to switch back to the original. Making the translated image needs the local Python environment (%LOCALAPPDATA%\\Yakuru\\whisper-venv, with opencv and pillow); without it you'll see an error. On comic readers, where pages exist only in the browser and the server can't download them, pressing \"T\" or Alt+P makes the browser hand what's on screen to the local server (the server doesn't download anything).",
       "img.enabledTitle": "Turn on image translation",
       "img.enabledDesc": "When on, a purple \"T\" appears in the top-right corner when the pointer is over a large enough image; only the image you press is sent. Turn it off to hide the button.",
       "img.minSizeTitle": "Minimum image size (pixels)",
@@ -3509,7 +3550,16 @@
       "img.followTitle": "Translate the next page automatically",
       "img.followDesc": "After Alt+P, each new page is translated automatically until you press Alt+P again. Every page uses one image translation.",
       "img.mangaTitle": "Find speech bubbles first on comic pages",
-      "img.mangaDesc": "When on, black-and-white comic pages are first searched on this computer for speech bubbles, then Claude reads and translates the text, and the translation is drawn back into the bubbles. Color pages, comics written horizontally, and other images are translated the usual way. When off, everything is translated the usual way.",
+      "img.mangaDesc": "When on, black-and-white comic pages are first searched on this computer for speech bubbles, then Claude reads and translates the text, and the translation is drawn back into the bubbles. Color pages, comics written horizontally, and other images are translated the usual way. When off, everything is translated the usual way (with Claude). If you choose \"This computer\" below, all images are handled on this computer instead.",
+      "img.mangaEngineTitle": "Translate comic pages with",
+      "img.mangaEngineDesc": "\"Claude\" works as described above. \"This computer\" is experimental, and its translations may be inaccurate. With \"This computer\", all images, not just comics, are scanned for text, read, erased, and redrawn with the translation on this computer, without using Claude. Reading works best with Japanese; text in other languages may be misread. The first use (or the first after a few idle minutes) loads the models first and takes tens of seconds longer; a graphics card makes it faster. \"This computer\" can be chosen only after the local component is installed.",
+      "img.mangaEngineClaude": "Claude",
+      "img.mangaEngineLocal": "This computer (experimental, may be inaccurate; no Claude sign-in)",
+      "img.mangaEngineLocalShort": "This computer",
+      "img.mangaLocalGate": "To use \"This computer\", first install the \"Local manga translation\" component on the Environment tab; it can't be chosen until then.",
+      "img.mangaLocalMissing": "The local component (\"Local manga translation\") isn't installed, so every image translation will fail for now (Claude isn't used instead). Install the component on the Environment tab, or switch back to Claude.",
+      "img.mangaTranslatorTitle": "Translation for local mode",
+      "img.mangaTranslatorDesc": "Who translates the text read from images when \"Translate comic pages with\" is set to \"This computer\". Google Translate is free and needs an internet connection; the text goes to Google (the image itself doesn't). PLaMo 3 translates on this computer without an internet connection and needs a PLaMo model installed first.",
       "img.howTitle": "How to use it",
       "img.howDesc": "Move the pointer over an image → press \"T\" in the top-right corner → \"Translating…\" appears in the middle of the image, and after a few seconds the image is replaced by the translated one; press the button again to switch back. Images with a lot of text can take over 10 seconds. Translating the same image again uses the server's cache. Images that need you to sign in can't be downloaded; some sites don't allow showing the translated image, in which case you'll see a note and the original stays. On comic readers that draw pages on the screen, there is no \"T\" on those pages: press Alt+P to translate the pages you can see at once (after the pointer passes over such a page, the Tampermonkey menu and the floating ball panel also get \"Translate images on screen\"); press Alt+P again to switch back. Some sites protect what's on screen (for example Shonen Jump+): when you press Alt+P, the browser asks whether to share this tab, and the page can be read only if you allow it; after that you won't be asked again on the same page. On these pages, with \"Translate the next page automatically\" on: in recent versions of Edge or Chrome, a key press, click, or scroll doesn't make the translated images flash back to the original, and when the page changes, the old translated images are removed within about half a second and the new page is then translated automatically; if the page is scrolled so that only a small part of it is visible, or the browser doesn't support this, a key press, click, or scroll still hides the translated images first: if the page changed, the new page is translated; if not, they come back. With it off, any key press, click, or scroll removes the translated images, so press Alt+P again. If the site turns the page by itself (without a key press, click, or scroll), the old translation may stay until you do something. Translation uses the size shown on screen, so zoom in on the page first if the text is small. If the browser can't share the tab, or the page is inside an embedded frame, you'll see a note that it can't be read.",
 
@@ -3876,14 +3926,14 @@
       "err.UNSUPPORTED_PLATFORM": "Keys can only be saved on Windows. Nothing was saved.",
       "err.SAVE_FAILED": "Couldn't write the file. Check disk space and try again.",
       "env.gpuTitle": "Graphics card",
-      "env.gpuDesc": "Live-caption speech recognition and the local translation model use an NVIDIA graphics card; image translation does not",
+      "env.gpuDesc": "Live-caption speech recognition and the local translation model use an NVIDIA graphics card. Image translation set to \"This computer\" is much faster with one but works without it; with Claude it does not need one",
       "env.gpuValue": "{name} ({vram} video memory)",
       "env.gpuNone": "No NVIDIA graphics card",
       "env.diskTitle": "Free disk space",
       "env.diskDesc": "On the drive that holds the install location (%LOCALAPPDATA%\\Yakuru\\)",
-      "claude.envNotice": "Claude Code wasn't found on this computer. You can still use Yakuru without it: web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate can use Google Translate, and with an NVIDIA graphics card you can use the local model (install it below). Image translation and the writing assistant's Polish and Write from notes require Claude Code; after installing it, restart the server.",
+      "claude.envNotice": "Claude Code wasn't found on this computer. You can still use Yakuru without it: web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate can use Google Translate, and with an NVIDIA graphics card you can use the local model (install it below). Image translation and the writing assistant's Polish and Write from notes require Claude Code (image translation doesn't when it's set to \"This computer\"); after installing it, restart the server.",
       "claude.envNoticeLink": "Change engines on the Models tab",
-      "claude.envNoticeRecheck": "Claude Code wasn't found on this computer. You can still use Yakuru without it: web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate can use Google Translate, and with an NVIDIA graphics card you can use the local model (install it below). Image translation and the writing assistant's Polish and Write from notes require Claude Code; after installing it, just press Recheck above. There's no need to restart the server.",
+      "claude.envNoticeRecheck": "Claude Code wasn't found on this computer. You can still use Yakuru without it: web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate can use Google Translate, and with an NVIDIA graphics card you can use the local model (install it below). Image translation and the writing assistant's Polish and Write from notes require Claude Code (image translation doesn't when it's set to \"This computer\"); after installing it, just press Recheck above. There's no need to restart the server.",
       "claude.needPage": "This feature needs Claude Code, which wasn't found on this computer. Install Claude Code, then restart the server.",
       "claude.needLive": "The translation model is set to Claude, but Claude Code wasn't found on this computer. Install Claude Code (then restart the server), or switch the translation model to PLaMo 3 (local) or Google Translate.",
       "claude.seeEnv": "See Environment",
@@ -3905,7 +3955,7 @@
       "gs.autoOff": "Automatic script updates are off: after the server is updated, come back here and reinstall the script (or wait for Tampermonkey's own periodic update check).",
       "gs.autoHow": "The switch isn't on the settings page; it's \"userscriptAutoUpdate\" in the settings file config.json (true = on, false = off). Choose \"停止\" (Stop) on the Yakuru tray icon, edit and save the file in Notepad, then choose \"啟動\" (Start). The file is in %LOCALAPPDATA%\\Yakuru\\data\\; when running from source it's in the yakuru folder.",
       "gs.s4Title": "Choose a translation engine",
-      "gs.s4Desc": "Every feature uses Claude by default, run through Claude Code on this computer with your own Claude usage. Without Claude Code you can still use part of Yakuru: web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate can switch to Google Translate on the Models tab, and with an NVIDIA graphics card you can install the local translation model on the Environment tab and pick it on the Models tab. Image translation and the writing assistant's Polish and Write from notes require Claude Code.",
+      "gs.s4Desc": "Every feature uses Claude by default, run through Claude Code on this computer with your own Claude usage. Without Claude Code you can still use part of Yakuru: web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate can switch to Google Translate on the Models tab, and with an NVIDIA graphics card you can install the local translation model on the Environment tab and pick it on the Models tab. Image translation and the writing assistant's Polish and Write from notes require Claude Code (image translation doesn't when it's set to \"This computer\").",
       "gs.engineChecking": "Checking for Claude Code on this computer…",
       "gs.engineOk": "Claude Code found; it works without further setup. To change models or engines, use the Models tab.",
       "gs.engineMissing": "Claude Code wasn't found on this computer. You can switch web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate to Google Translate on the Models tab, or install the local translation model on the Environment tab (needs an NVIDIA graphics card). If you install Claude Code later, restart the server.",
@@ -3931,6 +3981,8 @@
       "comp.namePlamo8b": "Local translation model PLaMo 3 (8B)",
       "comp.namePlamo31b": "Local translation model PLaMo 3 (31B)",
       "comp.nameHaas": "Japanese speech recognition Haas-ja (speech.cpp and model)",
+      "comp.nameMangaLocal": "Local manga translation (find, read and erase text)",
+      "comp.nameMangaOcrVl": "Better manga text reading (PaddleOCR-VL, needs a GPU)",
       "comp.stMissing": "Not installed",
       "comp.stInstalled": "Installed",
       "comp.stExternal": "Already present (not installed from here)",
@@ -3951,6 +4003,8 @@
       "comp.license": "License {name}",
       "comp.bkNeedsPython": "Install \"Python environment\" first",
       "comp.bkNeedsLlama": "Install \"Local translation server (llama-server)\" first",
+      "comp.bkNeedsImage": "Install \"Python packages for image translation\" first",
+      "comp.bkNeedsMangaLocal": "Install \"Local manga translation\" first",
       "comp.bkNoGpu": "No NVIDIA graphics card (this component needs one)",
       "comp.bkLowVram": "Not enough video memory",
       "comp.bkLowDisk": "Not enough disk space (needs the download size plus the installed size, plus 1 GB)",
@@ -3969,6 +4023,7 @@
       "comp.manualLlama": "To install by hand: put llama.cpp's llama-server.exe (with the CUDA runtime) in %LOCALAPPDATA%\\Yakuru\\plamo\\llama\\.",
       "comp.manualPlamo": "To install by hand: put the model file {file} in %LOCALAPPDATA%\\Yakuru\\plamo\\models\\.",
       "comp.manualHaas": "To install by hand: put speech.exe and speech.dll from speech.cpp in %LOCALAPPDATA%\\Yakuru\\haas\\speech\\, and the model file Haas-616M-ja-v1.0-Q8_0.gguf in %LOCALAPPDATA%\\Yakuru\\haas\\models\\.",
+      "comp.manualManga": "This component can only be installed here: the model folder needs the install record (installed.json) written here, and files placed by hand are not used.",
       "comp.install": "Install",
       "comp.retry": "Try again",
       "comp.repair": "Repair",
@@ -4006,6 +4061,8 @@
       "comp.cfExtra": "Also downloads: ",
       "comp.cfExtraSep": ", ",
       "comp.cfExtraLicense": "license",
+      "comp.cfNoteMangaLocal": "Contents: PyTorch (CUDA build, most of the download; without an NVIDIA GPU it runs on the CPU, but slowly), Transformers, and the models that find, read and erase text. Note: the manga erasing weights lama_large_512px.ckpt are published by a personal account, not by the original authors. Sources and licenses are under \"Also downloads\" below.",
+      "comp.cfNoteMangaOcrVl": "Contents: the PaddleOCR-VL 1.5 text-reading model (Apache-2.0). Overall it is about as accurate as the built-in reader, and reads text outside speech bubbles and horizontal text better. It only works with an NVIDIA GPU and uses extra GPU memory while running (about 4.6 GB); when GPU memory is short, the built-in reader is used instead.",
       "comp.cfUnknown": "Unknown",
       "comp.cfOkInstall": "Install",
       "comp.cfOkRemove": "Remove",
@@ -4160,7 +4217,7 @@
       "plamo.unreachable": "Couldn't read the latest state (showing the last one); will try again shortly",
       "plamo.missing": "The local translation model wasn't found (it must be in %LOCALAPPDATA%\\Yakuru\\plamo\\), so \"PLaMo 3 (local)\" can't be selected for any feature.",
       "plamo.scopeTitle": "Which features can use it",
-      "plamo.scopeDesc": "Web page translation, selected text, input boxes, video subtitles and live captions can use it. The writing assistant (rewrites and polishes) and image translation (reads images) don't offer it; the name list for video subtitles is always made by Claude (Sonnet). With the local model, selected text gets a plain translation without dictionary-style readings and meanings.",
+      "plamo.scopeDesc": "Web page translation, selected text, input boxes, video subtitles and live captions can use it. When image translation is set to \"This computer\", it can also translate the text read from images (choose it on the Image translation tab). The writing assistant (rewrites and polishes) doesn't offer it; the name list for video subtitles is always made by Claude (Sonnet). With the local model, selected text gets a plain translation without dictionary-style readings and meanings.",
       "plamo.thinkingNA": "This feature is set to \"PLaMo 3 (local)\", so the thinking switch doesn't apply.",
       "model.plamo": "PLaMo 3 (local)",
       "model.plamoMissing": "PLaMo 3 (local, model not found)",
@@ -4278,6 +4335,8 @@
       "field.image.manga": "Find speech bubbles first on comic pages",
       "field.chat.enabled": "Turn on YouTube chat translation",
       "field.chat.engine": "YouTube chat translation engine",
+      "field.image.mangaEngine": "Translate comic pages with",
+      "field.image.mangaTranslator": "Translation for local mode",
       "field.subtitles.primeVideo": "Translate subtitles on Prime Video",
       "field.subtitles.skipIfTargetLang": "Skip target-language subtitles",
       "field.subtitles.thinking": "Think before translating subtitles",
@@ -4359,6 +4418,8 @@
       "detail.image.manga": "Must be true or false",
       "detail.chat.enabled": "Must be true or false",
       "detail.chat.engine": "Must be one of the available options",
+      "detail.image.mangaEngine": "Must be one of the available options",
+      "detail.image.mangaTranslator": "Must be one of the available options",
       "detail.subtitles.primeVideo": "Must be true or false",
       "detail.subtitles.skipIfTargetLang": "Must be true or false",
       "detail.subtitles.thinking": "Must be true or false",
@@ -4552,7 +4613,7 @@
       "wrt.sitesDesc": "これらのサイトではショートカットキーを押してもパネルは開きません。変更後はそのページを再読み込みしてください。",
       "wrt.sitesEmpty": "文章作成アシストを使わないサイトはありません。",
       "img.title": "画像翻訳",
-      "img.desc": "「訳」を押した画像は、ローカルサーバーがそのアドレスからダウンロードし、Claude に渡して文字を読み取り翻訳します。押していない画像は送信されません。サーバーが元の文字を消して同じ位置に訳文を書き込み、同じ大きさの翻訳画像に差し替えます。もう一度押すと元の画像に戻ります。翻訳画像の作成にはこのパソコンの Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv、opencv と pillow 入り）が必要です。ない場合はエラーになります。漫画ビューアーのようにページがブラウザーの中にしかなく、サーバーがダウンロードできないサイトでは、「訳」や Alt+P を押すと、ブラウザーが画面の内容をローカルサーバーに渡します（サーバーはダウンロードしません）。",
+      "img.desc": "「訳」を押した画像は、ローカルサーバーがそのアドレスからダウンロードし、Claude に渡して文字を読み取り翻訳します（下の「漫画の翻訳に使うもの」が「このパソコン」のときは、このパソコンで処理します）。押していない画像は送信されません。サーバーが元の文字を消して同じ位置に訳文を書き込み、同じ大きさの翻訳画像に差し替えます。もう一度押すと元の画像に戻ります。翻訳画像の作成にはこのパソコンの Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv、opencv と pillow 入り）が必要です。ない場合はエラーになります。漫画ビューアーのようにページがブラウザーの中にしかなく、サーバーがダウンロードできないサイトでは、「訳」や Alt+P を押すと、ブラウザーが画面の内容をローカルサーバーに渡します（サーバーはダウンロードしません）。",
       "img.enabledTitle": "画像翻訳を有効にする",
       "img.enabledDesc": "オンのとき、十分な大きさの画像にポインターを合わせると右上に紫の「訳」が出ます。押した画像だけが送信されます。オフにするとボタンは出ません。",
       "img.minSizeTitle": "最小の画像サイズ（ピクセル）",
@@ -4562,7 +4623,16 @@
       "img.followTitle": "ページをめくったら自動で翻訳",
       "img.followDesc": "Alt+P のあと、ページをめくるたびに自動で翻訳します。もう一度 Alt+P で終了。ページごとに画像翻訳を 1 回使います。",
       "img.mangaTitle": "漫画ページは先に吹き出しを探して翻訳",
-      "img.mangaDesc": "オンのときは、白黒の漫画ページはこのパソコンで先に吹き出しを見つけてから Claude に文字を読んで翻訳させ、訳文を吹き出しの中に描き戻します。カラーのページ、横書きの漫画、ふつうの画像はこれまでどおりの方法で翻訳します。オフにするとすべてこれまでどおりの方法で翻訳します。",
+      "img.mangaDesc": "オンのときは、白黒の漫画ページはこのパソコンで先に吹き出しを見つけてから Claude に文字を読んで翻訳させ、訳文を吹き出しの中に描き戻します。カラーのページ、横書きの漫画、ふつうの画像はこれまでどおりの方法で翻訳します。オフにするとすべてこれまでどおりの方法（Claude）で翻訳します。下で「このパソコン」を選ぶと、すべての画像をこのパソコンで処理します。",
+      "img.mangaEngineTitle": "漫画の翻訳に使うもの",
+      "img.mangaEngineDesc": "「Claude」は上で説明した方法です。「このパソコン」は試験提供中で、翻訳が正確でないことがあります。「このパソコン」を選ぶと、漫画に限らずすべての画像について、文字を探す・読む・消す・訳文を描くまでをこのパソコンで行い、Claude は使いません。文字の読み取りは日本語が中心で、ほかの言語の画像はうまく読めないことがあります。初めて使うとき（または数分使わなかったあと）はモデルの読み込みで数十秒遅くなります。グラフィックボードがあると速くなります。「このパソコン」はローカル用のコンポーネントをインストールしてから選べます。",
+      "img.mangaEngineClaude": "Claude",
+      "img.mangaEngineLocal": "このパソコン（試験提供中、翻訳が不正確な場合あり。Claude のログイン不要）",
+      "img.mangaEngineLocalShort": "このパソコン",
+      "img.mangaLocalGate": "「このパソコン」を使うには、先に「環境」タブで「漫画のローカル翻訳」コンポーネントをインストールしてください。インストールするまでは選べません。",
+      "img.mangaLocalMissing": "ローカル用のコンポーネント（「漫画のローカル翻訳」）がインストールされていないため、今はすべての画像の翻訳が失敗します（Claude に切り替わることはありません）。「環境」タブでコンポーネントをインストールするか、Claude に戻してください。",
+      "img.mangaTranslatorTitle": "ローカルモードの翻訳",
+      "img.mangaTranslatorDesc": "「漫画の翻訳に使うもの」が「このパソコン」のとき、画像から読み取った文字を何で翻訳するか。Google 翻訳は無料でインターネット接続が必要、文字は Google に送られます（画像そのものは送りません）。PLaMo 3 はこのパソコンで翻訳し、インターネット接続は不要ですが、先に PLaMo モデルのインストールが必要です。",
       "img.howTitle": "使い方",
       "img.howDesc": "画像にポインターを合わせる → 右上の「訳」を押す → 画像の中央に「翻訳中…」が出て、数秒で翻訳画像に差し替わります。「原」を押すと元の画像に戻ります。文字の多い画像は 10 秒以上かかることがあります。同じ画像をもう一度翻訳するとサーバーのキャッシュを使います。ログインしないと見られない画像は取得できません。翻訳画像の表示を許可しないサイトでは、お知らせを出して元の画像のままにします。画面にページを描く漫画ビューアーでは、そのページに「訳」は出ません。Alt+P を押すと、見えているページをまとめて翻訳します（ポインターがそのようなページを通ると、Tampermonkey のメニューとフローティングボールのパネルにも「画面の画像を翻訳」が加わります）。もう一度 Alt+P を押すと元に戻ります。画面を保護しているサイト（例：少年ジャンプ＋）では、Alt+P を押すとブラウザーがこのタブを共有するか確認します。許可すると読み取れます。同じページでは次から押す必要はありません。このようなページでは、「ページをめくったら自動で翻訳」がオンのとき、新しい Edge や Chrome では、キー操作・クリック・スクロールをしても翻訳画像が原画像に戻ってちらつくことはなく、ページが変わると約 0.5 秒で古い翻訳画像が消え、続けて新しいページを自動で翻訳します。ページのごく一部しか見えないところまでスクロールしたときや、ブラウザーが対応していないときは、これまでどおりキー操作・クリック・スクロールをすると翻訳画像がいったん隠れ、ページが変わっていれば新しいページを翻訳し、変わっていなければ元に戻ります。オフのときは、キー操作・クリック・スクロールをすると翻訳画像が消えるので、もう一度 Alt+P を押してください。サイトが自分でページを切り替えたとき（キー操作・クリック・スクロールなし）は古い翻訳画像が残ることがありますが、操作すると隠れるか消えます。翻訳には画面に表示されている大きさを使うので、文字が小さいときは先にページを拡大してください。ブラウザーがタブを共有できない場合や、ページが埋め込みフレームの中にある場合は、読み取れないとお知らせします。",
 
@@ -4929,14 +4999,14 @@
       "err.UNSUPPORTED_PLATFORM": "キーを保存できるのは Windows だけです。保存されていません。",
       "err.SAVE_FAILED": "書き込みに失敗しました。ディスクの空き容量を確認して、もう一度お試しください。",
       "env.gpuTitle": "グラフィックカード",
-      "env.gpuDesc": "ライブ字幕の音声認識とローカル翻訳モデルは NVIDIA のグラフィックカードを使います。画像翻訳には不要です",
+      "env.gpuDesc": "ライブ字幕の音声認識とローカル翻訳モデルは NVIDIA のグラフィックカードを使います。画像翻訳は、「このパソコン」で行う場合はあるとずっと速くなり（なくても使えます）、Claude を使う場合は不要です",
       "env.gpuValue": "{name}（ビデオメモリ {vram}）",
       "env.gpuNone": "NVIDIA のグラフィックカードがありません",
       "env.diskTitle": "ディスクの空き容量",
       "env.diskDesc": "インストール先（%LOCALAPPDATA%\\Yakuru\\）のあるドライブ",
-      "claude.envNotice": "このパソコンに Claude Code が見つかりません。Claude Code がなくても使えます：ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」は Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあればローカルモデル（下でインストール）も使えます。画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です。インストールしたらサーバーを再起動してください。",
+      "claude.envNotice": "このパソコンに Claude Code が見つかりません。Claude Code がなくても使えます：ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」は Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあればローカルモデル（下でインストール）も使えます。画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です（画像翻訳は「このパソコン」を選べば不要）。インストールしたらサーバーを再起動してください。",
       "claude.envNoticeLink": "「モデル」タブでエンジンを変更",
-      "claude.envNoticeRecheck": "このパソコンに Claude Code が見つかりません。Claude Code がなくても使えます：ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」は Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあればローカルモデル（下でインストール）も使えます。画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です。インストールしたら上の「再チェック」を押すだけで、サーバーの再起動は不要です。",
+      "claude.envNoticeRecheck": "このパソコンに Claude Code が見つかりません。Claude Code がなくても使えます：ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」は Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあればローカルモデル（下でインストール）も使えます。画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です（画像翻訳は「このパソコン」を選べば不要）。インストールしたら上の「再チェック」を押すだけで、サーバーの再起動は不要です。",
       "claude.needPage": "この機能には Claude Code が必要ですが、このパソコンに見つかりません。Claude Code をインストールして、サーバーを再起動してください。",
       "claude.needLive": "翻訳モデルが Claude になっていますが、このパソコンに Claude Code が見つかりません。Claude Code をインストールする（その後サーバーを再起動）か、翻訳モデルを PLaMo 3（ローカル）か Google 翻訳に切り替えてください。",
       "claude.seeEnv": "「環境」を見る",
@@ -4958,7 +5028,7 @@
       "gs.autoOff": "スクリプトの自動更新は現在オフです。サーバーを更新したら、ここに戻ってスクリプトを入れ直してください（または Tampermonkey 自身の定期的な更新チェックを待ちます）。",
       "gs.autoHow": "自動更新のスイッチは設定ページにはなく、設定ファイル config.json の \"userscriptAutoUpdate\" です（true＝オン、false＝オフ）。タスクトレイの Yakuru アイコンで「停止」を選び、メモ帳で書き換えて保存してから「啟動」（起動）を選びます。設定ファイルは %LOCALAPPDATA%\\Yakuru\\data\\ にあります。ソースコードから実行している場合は yakuru フォルダーの中です。",
       "gs.s4Title": "翻訳エンジンを選ぶ",
-      "gs.s4Desc": "各機能は既定で Claude を使い、このパソコンの Claude Code を通して実行します（ご自身の Claude の利用枠を使います）。Claude Code がなくても一部は使えます：ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」は「モデル」タブで Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあれば「環境」タブでローカル翻訳モデルをインストールして「モデル」タブで選べます。画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です。",
+      "gs.s4Desc": "各機能は既定で Claude を使い、このパソコンの Claude Code を通して実行します（ご自身の Claude の利用枠を使います）。Claude Code がなくても一部は使えます：ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」は「モデル」タブで Google 翻訳に切り替えられ、NVIDIA のグラフィックカードがあれば「環境」タブでローカル翻訳モデルをインストールして「モデル」タブで選べます。画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です（画像翻訳は「このパソコン」を選べば不要）。",
       "gs.engineChecking": "このパソコンの Claude Code を確認しています…",
       "gs.engineOk": "Claude Code が見つかりました。追加の設定なしで使えます。モデルやエンジンを変えるときは「モデル」タブへ。",
       "gs.engineMissing": "このパソコンに Claude Code が見つかりません。「モデル」タブでウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」を Google 翻訳に切り替えるか、「環境」タブでローカル翻訳モデルをインストールできます（NVIDIA のグラフィックカードが必要）。あとで Claude Code をインストールしたら、サーバーを再起動してください。",
@@ -4984,6 +5054,8 @@
       "comp.namePlamo8b": "ローカル翻訳モデル PLaMo 3（8B）",
       "comp.namePlamo31b": "ローカル翻訳モデル PLaMo 3（31B）",
       "comp.nameHaas": "日本語音声認識 Haas-ja（speech.cpp とモデル）",
+      "comp.nameMangaLocal": "漫画のローカル翻訳（文字の検出・読み取り・消去）",
+      "comp.nameMangaOcrVl": "漫画の文字読み取り強化（PaddleOCR-VL、GPU が必要）",
       "comp.stMissing": "未インストール",
       "comp.stInstalled": "インストール済み",
       "comp.stExternal": "すでにあります（ここからのインストールではありません）",
@@ -5004,6 +5076,8 @@
       "comp.license": "ライセンス {name}",
       "comp.bkNeedsPython": "先に「Python 環境」をインストールしてください",
       "comp.bkNeedsLlama": "先に「ローカル翻訳プログラム（llama-server）」をインストールしてください",
+      "comp.bkNeedsImage": "先に「画像翻訳用の Python パッケージ」をインストールしてください",
+      "comp.bkNeedsMangaLocal": "先に「漫画のローカル翻訳」をインストールしてください",
       "comp.bkNoGpu": "NVIDIA のグラフィックカードがありません（このコンポーネントには必要です）",
       "comp.bkLowVram": "ビデオメモリが足りません",
       "comp.bkLowDisk": "ディスクの空きが足りません（ダウンロードサイズとインストール後のサイズに加えて 1 GB 必要です）",
@@ -5022,6 +5096,7 @@
       "comp.manualLlama": "手動でインストールする場合：llama.cpp の llama-server.exe（CUDA ランタイムを含む）を %LOCALAPPDATA%\\Yakuru\\plamo\\llama\\ に置いてください。",
       "comp.manualPlamo": "手動でインストールする場合：モデルファイル {file} を %LOCALAPPDATA%\\Yakuru\\plamo\\models\\ に置いてください。",
       "comp.manualHaas": "手動でインストールする場合：speech.cpp の speech.exe と speech.dll を %LOCALAPPDATA%\\Yakuru\\haas\\speech\\ に、モデルファイル Haas-616M-ja-v1.0-Q8_0.gguf を %LOCALAPPDATA%\\Yakuru\\haas\\models\\ に置いてください。",
+      "comp.manualManga": "このコンポーネントはここからしかインストールできません。モデルフォルダーにここで書き込むインストール記録（installed.json）が必要で、手動で置いたファイルは使われません。",
       "comp.install": "インストール",
       "comp.retry": "もう一度試す",
       "comp.repair": "修復",
@@ -5059,6 +5134,8 @@
       "comp.cfExtra": "あわせて入手：",
       "comp.cfExtraSep": "、",
       "comp.cfExtraLicense": "ライセンス",
+      "comp.cfNoteMangaLocal": "内容：PyTorch（CUDA 版。ダウンロードの大半を占めます。NVIDIA の GPU がなくても CPU で動きますが、とても遅くなります）、Transformers、文字の検出・読み取り・消去に使うモデル。注意：漫画用の消去モデル lama_large_512px.ckpt は個人アカウントの公開で、原作者の公式配布ではありません。入手元とライセンスは下の「あわせて入手」を見てください。",
+      "comp.cfNoteMangaOcrVl": "内容：PaddleOCR-VL 1.5 の文字読み取りモデル（Apache-2.0）。全体の精度は内蔵の読み取りモデルとほぼ同じで、吹き出しの外の文字や横書きの文字をよりうまく読めます。NVIDIA の GPU でしか使えず、動かすときに GPU メモリを多く使います（約 4.6 GB）。GPU メモリが足りないときは自動で内蔵の読み取りモデルに切り替わります。",
       "comp.cfUnknown": "不明",
       "comp.cfOkInstall": "インストールする",
       "comp.cfOkRemove": "削除する",
@@ -5213,7 +5290,7 @@
       "plamo.unreachable": "最新の状態を読み取れません（前回の状態を表示しています）。少ししてから再試行します",
       "plamo.missing": "ローカル翻訳モデルが見つからないため（%LOCALAPPDATA%\\Yakuru\\plamo\\ に置く必要があります）、各機能で「PLaMo 3（ローカル）」は選べません。",
       "plamo.scopeTitle": "使える機能",
-      "plamo.scopeDesc": "Web ページ翻訳、選択テキスト翻訳、入力欄翻訳、動画字幕、ライブ字幕で選べます。文章作成アシスト（書き換えや推敲が必要）と画像翻訳（画像を読む必要がある）では使えません。動画字幕の人名対照表は常に Claude（Sonnet）で作ります。ローカルモデルを選ぶと、選択テキスト翻訳は辞書のような読みや語義を出さず、普通の翻訳だけになります。",
+      "plamo.scopeDesc": "Web ページ翻訳、選択テキスト翻訳、入力欄翻訳、動画字幕、ライブ字幕で選べます。画像翻訳で「このパソコン」を選んだときは、画像から読み取った文字の翻訳にも使えます（「画像翻訳」タブで選びます）。文章作成アシスト（書き換えや推敲が必要）では使えません。動画字幕の人名対照表は常に Claude（Sonnet）で作ります。ローカルモデルを選ぶと、選択テキスト翻訳は辞書のような読みや語義を出さず、普通の翻訳だけになります。",
       "plamo.thinkingNA": "この機能は「PLaMo 3（ローカル）」を選んでいるため、思考のスイッチは使われません。",
       "model.plamo": "PLaMo 3（ローカル）",
       "model.plamoMissing": "PLaMo 3（ローカル、モデルが見つかりません）",
@@ -5331,6 +5408,8 @@
       "field.image.manga": "漫画ページは先に吹き出しを探して翻訳",
       "field.chat.enabled": "YouTube チャット翻訳を有効にする",
       "field.chat.engine": "YouTube チャットの翻訳エンジン",
+      "field.image.mangaEngine": "漫画の翻訳に使うもの",
+      "field.image.mangaTranslator": "ローカルモードの翻訳",
       "field.subtitles.primeVideo": "Prime Video で字幕を翻訳",
       "field.subtitles.skipIfTargetLang": "翻訳先言語の字幕をスキップ",
       "field.subtitles.thinking": "字幕翻訳の前に考える",
@@ -5412,6 +5491,8 @@
       "detail.image.manga": "true または false を指定してください",
       "detail.chat.enabled": "true または false を指定してください",
       "detail.chat.engine": "使用できる選択肢を指定してください",
+      "detail.image.mangaEngine": "使用できる選択肢を指定してください",
+      "detail.image.mangaTranslator": "使用できる選択肢を指定してください",
       "detail.subtitles.primeVideo": "true または false を指定してください",
       "detail.subtitles.skipIfTargetLang": "true または false を指定してください",
       "detail.subtitles.thinking": "true または false を指定してください",
@@ -5627,7 +5708,8 @@
   var COMP_NAMES = {
     'python-env': tk('comp.namePython'), 'image-render': tk('comp.nameImage'), asr: tk('comp.nameAsr'),
     'llama-server': tk('comp.nameLlama'), 'plamo-2b': tk('comp.namePlamo2b'), 'plamo-8b': tk('comp.namePlamo8b'),
-    'plamo-31b': tk('comp.namePlamo31b'), 'haas-ja': tk('comp.nameHaas')
+    'plamo-31b': tk('comp.namePlamo31b'), 'haas-ja': tk('comp.nameHaas'),
+    'manga-local': tk('comp.nameMangaLocal'), 'manga-ocr-vl': tk('comp.nameMangaOcrVl')
   };
   var COMP_STATUS = {
     missing: tk('comp.stMissing'), installed: tk('comp.stInstalled'), external: tk('comp.stExternal'),
@@ -5643,6 +5725,7 @@
   };
   var COMP_BLOCKERS = {
     NEEDS_PYTHON_ENV: tk('comp.bkNeedsPython'), NEEDS_LLAMA_SERVER: tk('comp.bkNeedsLlama'), NO_NVIDIA_GPU: tk('comp.bkNoGpu'),
+    NEEDS_IMAGE_RENDER: tk('comp.bkNeedsImage'), NEEDS_MANGA_LOCAL: tk('comp.bkNeedsMangaLocal'),
     LOW_VRAM: tk('comp.bkLowVram'), LOW_DISK: tk('comp.bkLowDisk'), EXTERNAL_ENV: tk('comp.bkExternalEnv'), TARGET_EXISTS: tk('comp.bkTargetExists')
   };
   var COMP_WARNINGS = { NO_NVIDIA_GPU: tk('comp.warnNoGpu') };
@@ -5651,14 +5734,17 @@
   var COMP_MANUAL = {
     'python-env': tk('comp.manualPython'), 'image-render': tk('comp.manualImage'), asr: tk('comp.manualAsr'),
     'llama-server': tk('comp.manualLlama'), 'plamo-2b': tk('comp.manualPlamo'), 'plamo-8b': tk('comp.manualPlamo'),
-    'plamo-31b': tk('comp.manualPlamo'), 'haas-ja': tk('comp.manualHaas')
+    'plamo-31b': tk('comp.manualPlamo'), 'haas-ja': tk('comp.manualHaas'),
+    'manga-local': tk('comp.manualManga'), 'manga-ocr-vl': tk('comp.manualManga')
   };
+  // 安裝確認框另加的說明（內容、用途；來源不是原作者官方的檔要在按下安裝前看得到）
+  var COMP_CF_NOTES = { 'manga-local': tk('comp.cfNoteMangaLocal'), 'manga-ocr-vl': tk('comp.cfNoteMangaOcrVl') };
   var COMP_PLAMO_FILES = { 'plamo-2b': 'plamo-3-translate-2b-Q4_K_M.gguf', 'plamo-8b': 'plamo-3-translate-8b-Q4_K_M.gguf', 'plamo-31b': 'plamo-3-translate-31b-Q4_K_M.gguf' };
   // 元件列的顯示卡記憶體估計：元件 → meta.vram 估計表的鍵（語音辨識裝的是 large-v3-turbo）
   var COMP_VRAM_KEYS = { asr: 'whisper:large-v3-turbo', 'plamo-2b': 'plamo:2b', 'plamo-8b': 'plamo:8b', 'plamo-31b': 'plamo:31b', 'haas-ja': 'haas:ja' };
   // 元件依賴（A128，plans/yakuru-components-memory.md 修訂 R5）：功能要先裝好哪些元件（全部都要）。PLaMo 另外要「至少一個模型」，
-  // Haas-ja 有使用者自己開的 speech 時照舊可選（gateMissing）
-  var GATE_NEEDS = { live: ['python-env', 'asr'], img: ['python-env', 'image-render'], plamo: ['llama-server'], haas: ['haas-ja'] };
+  // Haas-ja 有使用者自己開的 speech 時照舊可選（gateMissing）。mangaLocal＝漫畫翻譯選「本機」（圖片翻譯的兩個＋漫畫本機翻譯元件；只用來提示與捲到要裝的那一個，不擋選項）
+  var GATE_NEEDS = { live: ['python-env', 'asr'], img: ['python-env', 'image-render'], plamo: ['llama-server'], haas: ['haas-ja'], mangaLocal: ['python-env', 'image-render', 'manga-local'] };
   var GATE_PLAMO_MODELS = ['plamo-2b', 'plamo-8b', 'plamo-31b'];
   // 顯示卡記憶體卡片：實際已用到總量的這個比例就標紅「快滿了」
   var VRAM_FULL_RATIO = 0.95;
@@ -7126,6 +7212,77 @@
     IMG_SWITCHES.forEach(function (f) { setSwitch($(f.id), f.get(s) === true); });
     IMG_NUMBER_FIELDS.forEach(function (f) { syncNumber($(f.id), f.get(s)); });
   }
+  // 漫畫翻譯用（image.mangaEngine）與本機模式的翻譯（image.mangaTranslator）：值的清單＝config.js 的同名驗證（'claude'｜'local'、'google'｜'plamo'）
+  var ddImgMangaEngine = createDropdown({
+    labelId: 'lbl-img-manga-engine',
+    onChange: function (v) { save('image', { image: { mangaEngine: v } }); }
+  });
+  var ddImgMangaTr = createDropdown({
+    labelId: 'lbl-img-manga-translator',
+    onChange: function (v) { save('image', { image: { mangaTranslator: v } }); }
+  });
+  $('slot-img-manga-engine').appendChild(ddImgMangaEngine.el);
+  $('slot-img-manga-translator').appendChild(ddImgMangaTr.el);
+  // 漫畫本機翻譯的元件能不能用：環境頁的元件清單已載入而且有「漫畫本機翻譯」這一項時以清單為準（它＋它要的 Python 環境、
+  // 圖片翻譯套件都在才算；在環境頁裝好或移除後不用重新整理）；清單還沒載入、停用或沒有這一項時才看 GET /api/settings 的
+  // meta.mangaLocal.installed（舊伺服器沒有這欄 → 當成沒裝）。
+  // 已知限制：測試模式用 IMT_TEST_MANGA_LOCAL_JSON 把模型指到別處時，清單是 missing、會被當成沒裝——只影響開發，正式使用者碰不到。
+  function mangaLocalInstalled() {
+    if (compAvailable('manga-local') !== null) return gateMissing('mangaLocal') === '';
+    var m = state.meta && state.meta.mangaLocal;
+    return !!m && typeof m === 'object' && m.installed === true;
+  }
+  // 兩個下拉的選項（切換語言時重畫）。PLaMo 3（本機）確定用不了（plamoUsable() === false：元件沒裝或找不到模型檔）→ 變灰、不能選，
+  // 目前選著的照常顯示在按鈕上（和其他功能的 PLaMo 選項同一套）；Google 翻譯沿用模型分頁的選項文字（寫明內容會送到 Google）
+  // installed === false（本機元件沒裝）→「本機」變灰、不能選（目前選著的照常顯示在按鈕上）
+  function imgMangaEngineOptions(installed) {
+    // 「本機」的按鈕上只顯示短名（整句在選單與滑鼠提示裡），窄視窗時下拉才不會擠掉說明文字
+    var localOpt = { value: 'local', label: t(tk('img.mangaEngineLocal')), short: t(tk('img.mangaEngineLocalShort')) };
+    if (installed === false) localOpt.disabled = true;
+    return [{ value: 'claude', label: t(tk('img.mangaEngineClaude')) }, localOpt];
+  }
+  function imgMangaTrOptions(plamo) {
+    return [
+      { value: 'google', label: t(tk('model.google')), short: t(tk('model.google.short')) },
+      plamo === false ? { value: 'plamo', label: t(tk('model.plamoMissing')), disabled: true } : { value: 'plamo', label: t(tk('model.plamo')) }
+    ];
+  }
+  // 兩列的顯示、值、變灰與提示：伺服器沒有 image.mangaEngine（舊伺服器）→ 兩列藏起來；沒有 image.mangaTranslator → 只藏第二列。
+  // 漫畫頁開關關著 → 兩列都變灰；選 Claude → 第二列變灰；圖片翻譯要的元件沒裝（gateMissing('img')）→ 和整張卡一起變灰。只改畫面、不改也不送設定值。
+  // 本機元件沒裝 →「本機」選項變灰、不能選，第一列下面顯示提示與「去安裝」；設定已經是「本機」（裝完又移除）而且漫畫頁開著
+  // → 提示換成「所有圖片翻譯都會失敗」那句、用醒目的字色（伺服器照回 IMAGE_RENDER_UNAVAILABLE、不改用 Claude）。
+  // renderCompGates() 最後呼叫（讀完設定、存檔後、切換語言都經過 renderAll() → applyUiLang() → renderEnv()，讀完元件清單也是），
+  // 所以這裡的變灰蓋在整張卡的變灰之後
+  function renderImageManga() {
+    var s = state.settings;
+    if (!s) return;
+    var I = img(s);
+    var hasEngine = typeof I.manga === 'boolean' && typeof I.mangaEngine === 'string';
+    var hasTr = hasEngine && typeof I.mangaTranslator === 'string';
+    $('row-img-manga-engine').hidden = !hasEngine;
+    $('row-img-manga-translator').hidden = !hasTr;
+    if (!hasEngine) return;
+    var off = gateMissing('img') !== '' || I.manga !== true;
+    var local = I.mangaEngine === 'local';
+    var installed = mangaLocalInstalled();
+    ddImgMangaEngine.setOptions(imgMangaEngineOptions(installed));
+    ddImgMangaEngine.setValue(I.mangaEngine);
+    setGated('row-img-manga-engine', off);
+    // 醒目的「所有圖片翻譯都會失敗」只在設定是本機而且漫畫頁開著時（伺服器真的會走本機路線）；漫畫頁關著時圖片照常用 Claude，
+    // 顯示一般的「要先安裝」那句
+    var failing = local && I.manga === true;
+    var gate = $('img-manga-local-gate');
+    gate.hidden = installed;
+    gate.classList.toggle('imt-row-warn', failing);
+    $('img-manga-local-gate-need').hidden = failing;
+    $('img-manga-local-gate-missing').hidden = !failing;
+    if (!hasTr) return;
+    var plamo = plamoUsable();
+    ddImgMangaTr.setOptions(imgMangaTrOptions(plamo));
+    ddImgMangaTr.setValue(I.mangaTranslator);
+    setGated('row-img-manga-translator', off || !local);
+    $('img-manga-plamo-gate').hidden = plamo !== false;
+  }
   // 圖片翻譯是 0.10.0 才有的功能：已安裝的腳本比這舊或沒偵測到就提示（只提示，不停用欄位）；跟著 renderUserscript() 重畫。
   // 會自動更新（見 scriptGateNotice）時改成柔性提示
   function renderImageGate() {
@@ -8048,7 +8205,9 @@
       var tr = el('tr');
       tr.appendChild(el('td', 'is-nowrap', formatTime(h.timestamp)));
       tr.appendChild(el('td', 'is-nowrap', codeLabel('task.', h.task)));
-      tr.appendChild(el('td', 'is-nowrap', h.model === 'google' ? 'Google' : (MODEL_LABELS[h.model] || String(h.model == null ? '—' : h.model))));
+      // local＝漫畫本機路線（image-local.js 的紀錄）：顯示圖片翻譯頁下拉的「本機」短名
+      tr.appendChild(el('td', 'is-nowrap', h.model === 'google' ? 'Google' : h.model === 'local' ? t(tk('img.mangaEngineLocalShort'))
+        : (MODEL_LABELS[h.model] || String(h.model == null ? '—' : h.model))));
       tr.appendChild(el('td', 'is-nowrap', h.count == null ? '—' : String(h.count)));
       tr.appendChild(el('td', 'is-nowrap', formatDuration(h.durationMs)));
       tr.appendChild(el('td', 'is-nowrap', h.cached ? t('history.hit') : '—'));
@@ -8507,10 +8666,13 @@
     var missing = claudeMissing();
     $('env-claude-banner').hidden = !missing;
     $('wrt-claude-gate').hidden = !(missing && mdl(s).write !== 'google');
-    $('img-claude-gate').hidden = !missing;
+    // 圖片翻譯走本機模式（漫畫頁開著而且選了「本機」）：所有圖片都不用 Claude（伺服器 image-local.js），圖片頁不提示、模型分頁不標
+    var im = s.image && typeof s.image === 'object' ? s.image : {};
+    var imgLocal = im.manga === true && im.mangaEngine === 'local';
+    $('img-claude-gate').hidden = !(missing && !imgLocal);
     $('live-claude-gate').hidden = !(missing && lv(s).engine !== 'plamo' && lv(s).engine !== 'google');
     ['webpage', 'selection', 'input', 'write', 'subtitles', 'image', 'live'].forEach(function (task) {
-      $('m-claude-' + task).hidden = !(missing && claudeOnlyTask(task, s, meta));
+      $('m-claude-' + task).hidden = !(missing && claudeOnlyTask(task, s, meta) && !(task === 'image' && imgLocal));
     });
   }
   // 記下 /api/status 的 isolation 與 claude（伺服器分頁的定時更新、載入時與進環境頁時的讀取都經過這裡）
@@ -8871,6 +9033,7 @@
   // 沒換、而設定是用 Claude 的功能（含沒有替代引擎的寫作輔助、圖片翻譯）列為暫停；設定還沒讀到又沒有任何備援 → 通用的「暫停」一句
   var CLAUDE_FALLBACK_ORDER = ['webpage', 'selection', 'input', 'subtitles', 'live', 'write', 'image'];
   function claudeUsesTask(task, s) {
+    if (task === 'image' && s.image && s.image.manga === true && s.image.mangaEngine === 'local') return false; // 本機模式：圖片都不用 Claude
     var v = modelValue(task, s);
     return typeof v === 'string' && v !== 'plamo' && v !== 'google';
   }
@@ -9055,6 +9218,8 @@
         ctext.appendChild(el('div', 'imt-comp-cf-line', t(tk('comp.cfInstalled'), { size: compSize(c.installedSize) || t(tk('comp.cfUnknown')) })));
         ctext.appendChild(compLinkLine(tk('comp.cfSource'), c.sourcePage, siteName(c.sourcePage)));
         ctext.appendChild(compLinkLine(tk('comp.cfLicense'), c.licensePage, typeof c.license === 'string' && c.license ? c.license : t(tk('comp.cfLicenseLink'))));
+        // 說明（內容與非官方來源的提醒）放在「另外會下載」的上一行：文字裡說「見下方」
+        if (hasOwn(COMP_CF_NOTES, c.id)) ctext.appendChild(el('div', 'imt-comp-cf-line', t(COMP_CF_NOTES[c.id])));
         var extra = compExtraLine(c.extraSources);
         if (extra) ctext.appendChild(extra);
       }
@@ -9220,6 +9385,7 @@
     renderLiveModel();
     renderLiveAsr();
     renderChat();
+    renderImageManga(); // 漫畫翻譯兩列的變灰要蓋在上面整張卡的變灰之後
   }
   // 「去安裝」：記下要捲到哪個元件（環境頁讀完元件清單時捲過去），連結本身照常換到 #env
   document.addEventListener('click', function (e) {
@@ -9468,6 +9634,8 @@
     // 模型分頁的顯示卡記憶體卡片：進頁時查一次（之後只有按「重新整理」才查）
     if (state.loaded && changed && page === 'models') refreshGpu();
     if (state.loaded && page === 'start') renderGuide();
+    // 圖片翻譯頁：「本機模式的翻譯」的 PLaMo 選項看本機模型的檔案檢查（plamoUsable；狀態在直播、模型分頁才讀），進頁時照最新的重畫
+    if (state.loaded && page === 'image') renderImageManga();
     // 環境頁：進頁時讀一次元件與 Claude 的狀態（之後有工作才每秒重讀）；離開就停、收起確認框（重畫，回來時才不會還留著）
     if (state.loaded && changed && page === 'env') { refreshComponents(false); refreshClaudeStatus(); }
     if (page !== 'env') {

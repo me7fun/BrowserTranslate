@@ -158,6 +158,47 @@ test('白名單裡有階段 2、3a 的檔與 zip 根目錄的安裝腳本：comp
   for (const f of ['register.ps1', 'uninstall-entry.ps1']) assert.equal(rel.REQUIRED_FILES.find((x) => x.to === f).from, `yakuru/${f}`, `${f} 從 yakuru 資料夾來、放在 zip 根目錄`);
 });
 
+test('漫畫本機翻譯（plans/yakuru-manga-local.md）：白名單有常駐 worker 與 mangalocal 套件的 8 個檔（從 yakuru 資料夾來、同樣的相對路徑）；worker 匯入的、套件裡互相匯入的（含延後匯入）每個 mangalocal 模組都在白名單裡', () => {
+  const mods = ['__init__', 'detect', 'boxes', 'classify', 'ocr', 'erase', 'lama_net', 'draw'];
+  for (const f of ['render/manga_local_worker.py', ...mods.map((m) => `render/mangalocal/${m}.py`)]) {
+    const w = rel.REQUIRED_FILES.find((x) => x.to === f);
+    assert.ok(w, `白名單缺 ${f}`);
+    assert.equal(w.from, `yakuru/${f}`);
+  }
+  const worker = fs.readFileSync(path.join(__dirname, '..', 'render', 'manga_local_worker.py'), 'utf8');
+  const used = new Set([...worker.matchAll(/\bmod\('(\w+)'\)/g)].map((m) => m[1]));
+  for (const name of ['detect', 'boxes', 'classify', 'ocr', 'erase', 'draw']) assert.ok(used.has(name), `worker 沒用到 ${name}（清單與 worker 不一致）`);
+  for (const name of used) assert.ok(mods.includes(name), `worker 匯入 mangalocal.${name}，白名單沒有`);
+  // 套件裡的模組互相匯入：函式裡的延後匯入也算（縮排不管）。from . import a, b｜from .a import x｜from mangalocal import a｜from mangalocal.a import x｜import mangalocal.a
+  const dir = path.join(__dirname, '..', 'render', 'mangalocal');
+  const importsOf = (src) => [
+    ...[...src.matchAll(/^\s*from\s+(?:\.|mangalocal)\s+import\s+\(?([^\n#)]+)/gm)].flatMap((m) => m[1].split(',').map((s) => s.trim().split(/\s+/)[0]).filter(Boolean)),
+    ...[...src.matchAll(/^\s*(?:from\s+(?:\.|mangalocal\.)|import\s+mangalocal\.)(\w+)/gm)].map((m) => m[1]),
+  ];
+  assert.deepEqual(importsOf('from . import a, b as c\n    from .d import x\nfrom mangalocal import e  # y\nimport mangalocal.f\nimport numpy'), ['a', 'b', 'e', 'd', 'f']);
+  assert.ok(importsOf(fs.readFileSync(path.join(dir, 'erase.py'), 'utf8')).includes('lama_net'), 'erase.py 延後匯入 lama_net');
+  for (const m of mods) {
+    for (const name of importsOf(fs.readFileSync(path.join(dir, `${m}.py`), 'utf8'))) assert.ok(mods.includes(name), `${m}.py 匯入 mangalocal.${name}，白名單沒有`);
+  }
+});
+
+test('擦字網路 lama_net.py 改自 LaMa（Apache-2.0）：一定會打包的 THIRD-PARTY.md 有授權全文、兩個上游的版權、釘住的 commit 與已修改說明；lama_net.py 的檔頭也有', () => {
+  assert.ok(rel.REQUIRED_FILES.some((f) => f.to === 'THIRD-PARTY.md' && f.from === 'THIRD-PARTY.md'));
+  const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8').replace(/\r\n/g, '\n');
+  const doc = read('..', 'THIRD-PARTY.md');
+  const net = read('render', 'mangalocal', 'lama_net.py');
+  for (const [name, text] of [['THIRD-PARTY.md', doc], ['lama_net.py', net]]) {
+    for (const s of ['https://github.com/advimman/lama', '786f5936b27fb3dacd2b1ad799e4de968ea697e7', 'Copyright [2021] Samsung Research', 'Copyright 2022 Lu Chi', 'pkumivision/FFC', '已修改']) {
+      assert.ok(text.includes(s), `${name} 缺「${s}」`);
+    }
+  }
+  // 全文一個字都不能少：比上游 LICENSE（去掉結尾空白）的雜湊
+  const full = /```\n( +Apache License\n[\s\S]*?)\n```/.exec(doc);
+  assert.ok(full, 'THIRD-PARTY.md 沒有 Apache-2.0 授權全文');
+  assert.equal(crypto.createHash('sha256').update(full[1]).digest('hex'), '0d02d0f518d1b068f383b33e5ee100b7e3609e5022b666f827a64135e9ad7a89');
+  assert.ok(!/big-lama\.pt|simple-lama/.test(doc), '不再下載的 big-lama.pt 不列');
+});
+
 test('真的 repo：伺服器啟動會載入的每個 .js（從 server.js、instance.js 順著 require 找）與每份提示詞都在白名單展開的結果裡；缺的只會是 3c 的三份文件', () => {
   const repo = path.resolve(__dirname, '..', '..');
   const { files, missing } = rel.expandWhitelist(repo);
@@ -542,4 +583,14 @@ test('installer/yakuru.iss：有 GetCustomSetupExitCode，failed 回 20、沒有
   assert.match(fn[1], /Result := 0;/);
   assert.match(fn[1], /if not GotResult then Result := ExitNoResult/);
   assert.match(fn[1], /else if Outcome = 'failed' then Result := ExitInstallFailed;/);
+});
+
+test('漫畫本機翻譯：清單 requirements 指到的每一份鎖定檔都在白名單（components/requirements-manga.txt 也在），從 yakuru 資料夾來', () => {
+  const to = new Set(rel.REQUIRED_FILES.map((f) => f.to));
+  assert.ok(to.has('components/requirements-manga.txt'));
+  assert.equal(rel.REQUIRED_FILES.find((f) => f.to === 'components/requirements-manga.txt').from, 'yakuru/components/requirements-manga.txt');
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'components-manifest.json'), 'utf8'));
+  const reqs = [...new Set(Object.values(manifest.components).map((c) => c.requirements).filter(Boolean))];
+  assert.ok(reqs.includes('requirements-manga.txt'));
+  for (const r of reqs) assert.ok(to.has(`components/${r}`), `白名單缺 components/${r}`);
 });

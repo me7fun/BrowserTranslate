@@ -11,6 +11,9 @@
 //   沒有就等 render 名額跑本機偵測（image-manga.js；失敗／逾時＝這次走一段式、不記路線；不是漫畫＝記路線、走一段式）
 //   → urgent 排隊呼叫 runClaudeImageJson（圖＝偵測的標號圖、提示 image-manga-v2、decodeMangaOutput）→ 寫漫畫文字快取
 //   → 等 render 名額 → 漫畫畫法（Python）→ 寫漫畫譯圖快取與紀錄。image.manga 關著＝完全是一段式（不偵測、不讀這三把鍵）。
+//   漫畫本機路線（image.manga 開著且 image.mangaEngine＝'local'，在 Claude 版漫畫路線之前；流程與規則見 image-local.js）：
+//   常駐 Python worker 找字讀字 → Google／PLaMo 翻譯 → worker 擦字貼字。所有圖片都走這條（不看是不是漫畫），
+//   成功、沒字、失敗都在這裡結束：任何情況都不自檢、不呼叫 Claude。
 //   回應的 result＝{ width, height, blocks, rendered:{ mediaType, base64 } | null（沒有文字）, partial?: true }（兩條路線同形狀）。
 //   partial：有塊不合格被丟掉、超過 MAX_BLOCKS 被截斷、或舊腳本（沒宣告 maxBlocks）只拿到前 80 塊；
 //   前兩種不寫快取（下次重試）。純保護框（keep）只給 renderer、不送腳本。
@@ -45,6 +48,9 @@ const { LANG_NAMES, ts, formatUsage, settleEntry, normalizeTargetLang } = requir
 const { fetchImage: defaultFetchImage, parseImageHeader, normalizeOrigin, DEFAULT_MAX_BYTES } = require('./image-fetch');
 const imageRender = require('./image-render');
 const imageManga = require('./image-manga');
+const imageLocal = require('./image-local');
+const { GOOGLE_PUBLIC } = require('./google-text');
+const { PLAMO_PUBLIC } = require('./plamo-translate');
 
 const TASK = 'image';
 const PROMPT_VERSION = 'image-v4';
@@ -338,6 +344,10 @@ const PUBLIC_ERRORS = Object.freeze({
   SCHEMA_MISMATCH: [502, '模型回覆的格式不符合要求'],
   IMAGE_RENDER_UNAVAILABLE: [503, '無法產生譯圖：需要本機 Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv，含 opencv 與 pillow）'],
   IMAGE_RENDER_FAILED: [502, '產生譯圖失敗'],
+  // 漫畫本機路線的翻譯（image.mangaTranslator＝google｜plamo，image-local.js）：Google／PLaMo 的錯誤碼照各自的表
+  // （同 webpage.js／selection.js 的做法；PLAMO_PUBLIC 的 COMPONENT_MAINTENANCE 和下一行同狀態同訊息）
+  ...PLAMO_PUBLIC,
+  ...GOOGLE_PUBLIC,
   COMPONENT_MAINTENANCE: [503, '正在安裝或移除元件，請稍後再試'], // components.js 的維護鎖（安裝或移除 Python 環境／譯圖套件中）
   INTERNAL_ERROR: [500, '圖片翻譯發生內部錯誤'],
 });
@@ -577,7 +587,8 @@ async function runImageJob(entry, ctx) {
     settleEntry(state.jobs, entry, true, { result, cached: true, retried: false, durationMs });
   };
   try {
-    if (ensureIsolation) await ensureIsolation(); // 自檢不過連快取也不給
+    // 自檢不過連快取也不給。本機路線不用 Claude（沒裝、沒登入也能翻）：不檢查
+    if (ensureIsolation && !ctx.local) await ensureIsolation();
     if (entry.settled) return;
 
     // ① 等下載名額 → 下載（不記「網址 → 內容」：同網址換了內容時一定拿到新內容）（關機時的中止只管得到當下已存在的下載：之後才走到這裡的一律不開始）
@@ -621,6 +632,12 @@ async function runImageJob(entry, ctx) {
     d.dims = `${header.width}x${header.height}`;
     imageRender.inspectRenderable(img.buffer, header); // render 不了的圖（太大、動圖、EXIF 要旋轉）不呼叫 claude
     const keyArgs = { imageHash: sha256(img.buffer), targetLang: req.targetLang, model, thinking };
+    // 本機路線（image.manga 開著且 image.mangaEngine＝'local'，image-local.js）：一定在裡面結算（翻好、沒字、失敗、取消），
+    // 下面全是 Claude 的路線，不可以走到
+    if (ctx.local) {
+      await imageLocal.runLocalRoute(entry, ctx, { buffer: img.buffer, header, imageHash: keyArgs.imageHash, t0, downloadMs, hooks: LOCAL_HOOKS });
+      return;
+    }
     const renderKey = imageRenderCacheKey(keyArgs);
 
     // 漫畫路線（image.manga 開著）：結算了（快取命中、翻好、失敗、取消）就結束；回 false＝這次走下面的一段式
@@ -764,6 +781,14 @@ function registerRec(state, rec) {
   rec.promise.then(drop, drop);
   return rec;
 }
+
+// 漫畫本機路線（image-local.js）用的接點：快取讀取與驗證、共用工作登記、對外錯誤與紀錄標記都沿用這裡的同一份
+const LOCAL_HOOKS = Object.freeze({
+  readCacheData, readCachedResult, renderedFrom, registerRec, errorInfo,
+  publicError: (err, log) => publicError(err, log),
+  markRecorded: (pub) => { if (!pub[RECORDED]) Object.defineProperty(pub, RECORDED, { value: true }); },
+  isRecorded: (pub) => Boolean(pub && pub[RECORDED]),
+});
 
 // 同內容同設定共用的一份「claude（或文字框快取）→ render」。回 rec：
 //   { key, count, phase, job, ctl, renderWait, promise }
@@ -1177,7 +1202,8 @@ function abortEntry(state, entry) {
 
 // deps: { store, cache, queue, history, log, ensureIsolation, claudeOptions, fetchImage?, runClaude?, renderer?（測試注入）,
 //   maintenance?（components.js 的維護鎖：回 true＝不呼叫 claude、不啟動譯圖行程，以 503 COMPONENT_MAINTENANCE 失敗），
-//   manga?（測試注入漫畫路線的 { detector, renderer }；正式用 image-manga.js 的 defaultManga()） }
+//   manga?（測試注入漫畫路線的 { detector, renderer }；正式用 image-manga.js 的 defaultManga()）,
+//   mangaLocal?（manga-local-host.js 的 host；漫畫本機路線用，沒給＝本機元件不可用）, google?, plamo?（本機路線的翻譯器） }
 // opts：與字幕／網頁的號碼牌介面相同（{ urgent }），圖片一律 urgent，所以不用。
 // 回傳 { promise, cancel, promote }：
 //   promise 成功值 { result: { width, height, blocks, rendered, partial? }, cached, retried, durationMs }（cached＝沒有呼叫 claude）；
@@ -1204,10 +1230,13 @@ function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unuse
   const timeoutMs = settings.timeouts.image * 1000;
   const thinking = block.thinking === true; // 只有明確設成 true 才開
   const manga = block.manga !== false;      // 漫畫路線：預設開，只有明確設成 false 才關（關＝完全照一段式）
+  // 漫畫本機路線（image.manga 開著且 image.mangaEngine＝'local'；image-local.js）：null＝不走（預設 claude 時一行新程式都不跑）
+  const local = manga ? imageLocal.localContext(settings, deps) : null;
   const content = req.content || null;
   const srcKey = content ? contentKeyOf(content) : urlKeyOf(req.url, req.pageOrigin);
-  // 漫畫路線開著時鍵多一段：設定改了之後的請求不會接上另一條路線進行中的工作；設定相同的照舊併成一件
-  const jobKey = `${srcKey}|${model}|${req.targetLang}|${thinking ? 1 : 0}${manga ? '|manga' : ''}`;
+  // 漫畫路線開著時鍵多一段：設定改了之後的請求不會接上另一條路線進行中的工作；設定相同的照舊併成一件。
+  // 本機路線再多引擎與翻譯器（改了翻譯器的請求不接上舊翻譯器進行中的工作）
+  const jobKey = `${srcKey}|${model}|${req.targetLang}|${thinking ? 1 : 0}${manga ? '|manga' : ''}${local ? `|local:${local.translator}` : ''}`;
   const state = getState(queue, claudeOptions.signal);
   if (state.closed) throw publicError({ code: 'SHUTTING_DOWN' });
   const host = content ? '-' : hostOf(req.url);
@@ -1231,7 +1260,7 @@ function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unuse
     state.jobs.set(jobKey, entry);
     runImageJob(entry, {
       req, content, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, fetchImageFn, state, renderer,
-      manga, mangaParts: manga ? (deps.manga || imageManga.defaultManga()) : null,
+      manga, mangaParts: manga ? (deps.manga || imageManga.defaultManga()) : null, local,
       maintenance: typeof deps.maintenance === 'function' ? deps.maintenance : null,
     }).catch(() => log.warn(`[yakuru] ${ts()} 警告：圖片翻譯共用工作意外錯誤`));
   }

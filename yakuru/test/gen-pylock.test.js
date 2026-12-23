@@ -73,3 +73,43 @@ test('版本清單：兩份鎖定檔共用的套件只寫一次（同一個版�
   assert.ok(!asr.includes('pillow') && !asr.includes('opencv-python-headless'));
   for (const names of Object.values(G.SETS)) for (const n of names) assert.equal(typeof G.PINS[n], 'string', n);
 });
+
+test('漫畫本機翻譯：手動釘選的 CUDA 版 wheel（DIRECT）——索引頁讀雜湊（檔名的 + 編成 %2B 也認、別的檔不算）、檔名要和套件名與版本對得上、下載合計算進去', () => {
+  const sha = 'a'.repeat(64);
+  const html = `<a href="/whl/cu128/torch-2.11.0%2Bcu128-cp313-cp313-win_amd64.whl#sha256=${sha}">x</a>`
+    + `<a href="torch-2.11.0%2Bcu128-cp312-cp312-win_amd64.whl#sha256=${'b'.repeat(64)}">y</a>`;
+  assert.equal(G.indexSha256(html, 'torch-2.11.0+cu128-cp313-cp313-win_amd64.whl'), sha);
+  assert.equal(G.indexSha256(html, 'torch-2.11.0+cu128-cp313-cp313-linux_x86_64.whl'), null);
+  assert.equal(G.indexSha256('<a href="torch-2.11.0%2Bcu128-cp313-cp313-win_amd64.whl#md5=1">', 'torch-2.11.0+cu128-cp313-cp313-win_amd64.whl'), null);
+  const d = { filename: 'torch-2.11.0+cu128-cp313-cp313-win_amd64.whl', sha256: sha, size: 1000 };
+  assert.deepEqual(G.directWheels('torch', '2.11.0+cu128', d).map((w) => [w.filename, w.size]), [[d.filename, 1000]]);
+  assert.throws(() => G.directWheels('torch', '2.11.0', d), /對不上/);
+  assert.throws(() => G.directWheels('torchvision', '2.11.0+cu128', d), /對不上/);
+  assert.throws(() => G.directWheels('torch', '2.11.0+cu128', { ...d, filename: 'torch-2.11.0+cu128-cp313-cp313-linux_x86_64.whl' }), /裝得起來/);
+  assert.throws(() => G.directWheels('torch', '2.11.0+cu128', { ...d, sha256: 'x' }), /雜湊或大小/);
+  // 真實的 DIRECT：版本＝PINS、檔名對得上、網址在 PyTorch 官方索引底下
+  for (const [name, x] of Object.entries(G.DIRECT)) {
+    assert.equal(G.directWheels(name, G.PINS[name], x)[0].sha256, x.sha256, name);
+    assert.ok(x.url.startsWith(`${G.MANGA_EXTRA_INDEX}/`), x.url);
+    assert.ok(x.index.startsWith(`${G.MANGA_EXTRA_INDEX}/`), x.index);
+  }
+  const text = G.render([{ name: 'torch', version: '2.11.0+cu128', wheels: G.directWheels('torch', '2.11.0+cu128', d) }], G.NOTES['requirements-manga.txt']);
+  assert.equal(G.declaredTotal(text), 1000);
+  assert.match(text, /--extra-index-url https:\/\/download\.pytorch\.org\/whl\/cu128/);
+});
+
+test('漫畫本機翻譯：版本清單——torch／torchvision 是 CUDA 12.8 版、transformers 5.27.1；fugashi、unidic-lite、jaconv、accelerate、psutil 不在；和別份鎖定檔共用的套件同一版；語音辨識的清單不變', () => {
+  const m = G.SETS['requirements-manga.txt'];
+  assert.equal(G.PINS.torch, '2.11.0+cu128');
+  assert.equal(G.PINS.torchvision, '0.26.0+cu128');
+  assert.equal(G.PINS.transformers, '5.27.1');
+  for (const n of ['torch', 'torchvision', 'transformers', 'safetensors', 'kernels', 'tokenizers', 'huggingface-hub', 'numpy', 'pillow']) assert.ok(m.includes(n), n);
+  for (const n of ['fugashi', 'unidic-lite', 'jaconv', 'accelerate', 'psutil', 'opencv-python-headless', 'faster-whisper']) assert.ok(!m.includes(n), n);
+  assert.equal(new Set(m).size, m.length, '不重複');
+  assert.deepEqual(Object.keys(G.DIRECT).sort(), ['torch', 'torchvision']);
+  // 語音辨識：明列之後的內容和既有鎖定檔相同（漫畫的套件沒有混進來）
+  const asrText = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'components', 'requirements-asr.txt'), 'utf8');
+  const asrPkgs = parseRequirements(asrText).packages.map((p) => p.name).sort();
+  assert.deepEqual([...G.SETS['requirements-asr.txt']].map((n) => n.toLowerCase()).sort(), asrPkgs);
+  for (const n of ['torch', 'transformers', 'kernels']) assert.ok(!G.SETS['requirements-asr.txt'].includes(n), n);
+});
