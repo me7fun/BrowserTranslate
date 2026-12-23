@@ -45,7 +45,7 @@ def mask_full(shape, p):
 
 def summary(p, shape, diff):
     M = mask_full(shape, p)
-    return {'solid': p['solid'], 'bg': p['bg'], 'ink': p['ink'], 'light': p['light'],
+    return {'solid': p['solid'], 'bg': p['bg'], 'ink': p['ink'], 'light': p['light'], 'missed': bool(p.get('missed')),
             'maskPx': int(M.sum()), 'textPx': int(diff.sum()), 'textCovered': round(float((M & diff).sum()) / max(1, int(diff.sum())), 4)}
 
 
@@ -243,6 +243,255 @@ def case_stroke_pixels():
     core = s | halo
     g = np.full((H, W), 178, np.int16); g[halo] = 240; g[s] = 22
     out['sideHalo'] = med(E.stroke_pixels(core, g, 178.0), g)
+    return out
+
+
+def case_dots_big():
+    """網點底上的大字、分塊當成對話框（cw-kuchibeta-p01 #7）：網點的點數比字的筆畫多很多。不能把網點量成字、填成一塊白、字留著：
+    要判成不是單色，遮罩蓋住字、不碰離字遠的網點。"""
+    H, W = 620, 260
+    base = tone_page(H, W, period=8, r=2)
+    img = base.copy()
+    for k, ch in enumerate('ABCDE'):
+        text(img, ch, (90, 110 + 105 * k), (0, 0, 0), scale=3.0, th=9)
+    diff = np.any(img != base, axis=2)
+    p = E.probe(img, block(1, ink_box(diff), 'bubble', 72), [])
+    r = summary(p, img.shape, diff)
+    r['farTouched'] = int((mask_full(img.shape, p) & ~E._dil(diff, 36)).sum())
+    return r
+
+
+def case_joined_bits():
+    """同上，但粗筆畫旁有乾筆刷出的細碎墨（比框線細、不連框線）：筆畫擦掉後碎墨也要不見，框線不動。"""
+    H, W = 300, 300
+    base = np.full((H, W, 3), 255, np.uint8)
+    cv2.rectangle(base, (60, 50), (240, 250), (0, 0, 0), 2)
+    img = base.copy()
+    for a, b in (((60, 90), (134, 124)), ((100, 140), (190, 95)), ((100, 140), (195, 150)), ((195, 150), (105, 190)), ((105, 190), (200, 190))):
+        cv2.line(img, a, b, (0, 0, 0), 8, cv2.LINE_AA)
+    bits = np.zeros((H, W), bool)
+    for k in range(6):
+        x = 116 + 12 * k
+        cv2.line(img, (x, 191), (x, 199), (0, 0, 0), 1)       # 從粗筆畫底邊刷出去的細毛邊（和筆畫相連、比框線細）
+        bits[197:200, x] = True
+    text(img, 'c', (140, 232), (0, 0, 0), scale=0.7, th=2)
+    p = E.probe(img, dict(block(1, [72, 88, 206, 236], 'bubble', 90), bubble=[60, 50, 241, 251]), [])
+    M = mask_full(img.shape, p)
+    frame = np.any(base != 255, axis=2)
+    return {'inner': p.get('inner') is not None, 'missed': p.get('missed'), 'joined': p.get('joined'), 'bitsCovered': round(float((M & bits).sum()) / int(bits.sum()), 4),
+            'frameTouched': int((M & frame).sum())}
+
+
+def case_joined_nobubble():
+    """同 case_joined 的粗筆畫，但沒偵測到對話框（bubble 是空的）、字框直接壓在框線上：不知道框線在哪，擦字會連框線一起擦破
+    （cw-keroro-p19「ボテッ」）→ 不分開，標 missed、原文留著。"""
+    H, W = 300, 300
+    img = np.full((H, W, 3), 255, np.uint8)
+    cv2.ellipse(img, (150, 150), (56, 78), 0, 0, 360, (0, 0, 0), 3, cv2.LINE_AA)
+    for a, b in (((97, 120), (200, 112)), ((150, 80), (150, 220)), ((110, 160), (190, 160)), ((190, 160), (112, 205))):
+        cv2.line(img, a, b, (0, 0, 0), 9, cv2.LINE_AA)
+    text(img, 'c', (166, 206), (0, 0, 0), scale=0.7, th=2)
+    p = E.probe(img, dict(block(1, [94, 72, 206, 228], 'bubble', 40), bubble=None), [])
+    return {'missed': p.get('missed'), 'joined': p.get('joined')}
+
+
+def case_joined(stroke):
+    """手寫大字的一筆連到對話框框線（cw-shimmai-p23「えっ」），旁邊另有一個沒連到的小字。stroke＝筆畫粗細（框線 2px）。
+    粗筆畫：填色範圍要蓋到字、框外的框線不動。和框線一樣粗：分不開 → missed（這塊不畫）。"""
+    H, W = 300, 300
+    base = np.full((H, W, 3), 255, np.uint8)
+    cv2.rectangle(base, (60, 50), (240, 250), (0, 0, 0), 2)
+    img = base.copy()
+    cv2.line(img, (60, 90), (134, 124), (0, 0, 0), stroke, cv2.LINE_AA)
+    for a, b in (((100, 140), (190, 95)), ((100, 140), (195, 150)), ((195, 150), (105, 190)), ((105, 190), (200, 190))):
+        cv2.line(img, a, b, (0, 0, 0), stroke, cv2.LINE_AA)
+    text(img, 'c', (140, 226), (0, 0, 0), scale=0.7, th=2)
+    diff = np.any(img != base, axis=2)
+    box = [72, 88, 206, 232]
+    own = np.zeros(diff.shape, bool)
+    own[box[1]:box[3], box[0]:box[2]] = True
+    p = E.probe(img, dict(block(1, box, 'bubble', 90), bubble=[60, 50, 241, 251]), [])
+    r = summary(p, img.shape, diff & own)
+    frame = np.any(base != 255, axis=2)
+    r.update(inner=p.get('inner') is not None, missed=p.get('missed'), frameTouched=int((mask_full(img.shape, p) & frame).sum()))
+    return r
+
+
+def case_plate():
+    """框外字其實在白底黑框的小名牌裡、名牌外是黑色的畫（cw-kancolle4-p01 #7、cw-kingyo-p09 #9）：照對話框填色，
+    名牌的框線與外面的畫不動、字色是深的。對照：同樣的字直接壓在黑白相間的畫上，不能當成名牌。"""
+    H, W = 200, 360
+    rng = np.random.RandomState(5)
+    art = np.full((H, W, 3), 255, np.uint8)
+    for _ in range(60):
+        a, b = rng.randint(0, W, 2), rng.randint(0, H, 2)
+        cv2.line(art, (int(a[0]), int(b[0])), (int(a[1]), int(b[1])), (0, 0, 0), 5)
+    out = {}
+    for name in ('plate', 'art'):
+        base = art.copy()
+        if name == 'plate':
+            cv2.rectangle(base, (90, 70), (270, 116), (255, 255, 255), -1)
+            cv2.rectangle(base, (90, 70), (270, 116), (0, 0, 0), 2)
+        img, diff = with_text(base, 'PLATE', (112, 104), (0, 0, 0), scale=1.0, th=2)
+        p = E.probe(img, block(1, [92, 72, 269, 115], 'free', 24), [])
+        r = summary(p, img.shape, diff)
+        M = mask_full(img.shape, p)
+        inside = np.zeros(M.shape, bool)
+        inside[72:115, 92:269] = True
+        r['outsideMask'] = int((M & ~inside).sum())
+        out[name] = r
+    return out
+
+
+def case_thin_ink():
+    """白底上的細小字，筆畫大半是反鋸齒的灰（cw-sekai1-p17 #6）：字色要是墨的黑，不是灰。
+    淺色的細字（黑底）同樣取最亮的。"""
+    out = {}
+    for name, bg, fg in (('dark', 255, 0), ('light', 0, 255)):
+        img = np.full((120, 300, 3), bg, np.uint8)
+        for k in range(8):                          # 「田」形的字：直畫落在一個像素裡（全黑），橫畫跨兩個像素（半灰）
+            x = 40 + 27 * k
+            for y in (48, 57, 66):
+                img[y:y + 2, x:x + 20] = 128
+            for dx in (0, 19):
+                img[48:68, x + dx] = fg
+        diff = np.any(img != bg, axis=2)
+        box = ink_box(diff)
+        p = E.probe(img, block(1, box, 'free', 22), [])
+        out[name] = {'solid': p['solid'], 'ink': p['ink'], 'light': p['light']}
+    return out
+
+
+def case_halo_thin(art=False):
+    """漸層底、帶白邊的字，其中一個字只有三條細淡的橫線（cw-sekai1-p05 #3 的「三」）：筆畫抓不到，要靠白邊找到整個字。
+    對照：框裡一個純白的亮點（裡面沒有筆畫）不擦；art＝字旁邊是黑髮之類的畫，同樣夾著細線的白塊當成畫、不擦。"""
+    H, W = 260, 300
+    g = np.broadcast_to(np.linspace(165, 225, H)[:, None], (H, W))
+    base = np.repeat(g[..., None], 3, axis=2).astype(np.uint8)
+    img = base.copy()
+    if art:
+        cv2.rectangle(base, (0, 0), (84, H - 1), (0, 0, 0), -1)
+        cv2.rectangle(img, (0, 0), (84, H - 1), (0, 0, 0), -1)
+    letters = base.copy()
+    for k in range(4):
+        text(letters, 'M', (150, 70 + 45 * k), (0, 0, 0), scale=0.9)
+    ink = letters.min(axis=2) < base.min(axis=2) - 30
+    img[E._dil(ink, 4)] = 255                       # 白邊用外擴畫：OpenCV 5 的 putText 不理粗細參數，疊粗白字畫不出白邊
+    img[ink] = letters[ink]
+    thin = np.zeros((H, W), bool)
+    for k in range(3):
+        y = 52 + 7 * k
+        cv2.line(img, (100, y), (119, y), (255, 255, 255), 5)
+    for k in range(3):
+        y = 52 + 7 * k
+        cv2.line(img, (100, y), (119, y), (165, 165, 165), 1)
+        thin[y, 100:120] = True
+    cv2.circle(img, (110, 170), 5, (255, 255, 255), -1)
+    spot = np.zeros((H, W), bool)
+    spot[165:176, 105:116] = True
+    p = E.probe(img, block(1, [92, 40, 182, 215], 'free', 26), [])
+    M = mask_full(img.shape, p)
+    return {'solid': p['solid'], 'thinCovered': round(float((M & thin).sum()) / int(thin.sum()), 4), 'spotTouched': int((M & spot).sum())}
+
+
+def _run(img, box, font, bubble, kind='bubble'):
+    """probe＋erase（沒有擦字模型）。回 (probe, 整頁遮罩, 擦完的圖)；missed 的塊照 worker 的做法不擦。"""
+    p = E.probe(img, dict(block(1, box, kind, font), bubble=bubble), [])
+    out = img if p['missed'] else E.erase(img, [p], None)[0]
+    return p, mask_full(img.shape, p), out
+
+
+def case_two_tone():
+    """對話框上半白底黑字、下半黑底白字（cw-kuchibeta-p00 #4 的標題徽章）：底色判黑、字判白，上半的白底不是字的筆畫，
+    不能塗黑。上半的黑字擦不到（只有一個底色）→ 整塊留原文。"""
+    H, W = 420, 360
+    img = np.full((H, W, 3), 255, np.uint8)
+    cv2.rectangle(img, (78, 100), (282, 340), (0, 0, 0), 4)
+    cv2.rectangle(img, (78, 170), (282, 340), (0, 0, 0), -1)
+    white = (img.min(axis=2) == 255) & (np.arange(H)[:, None] < 166)
+    white[:104] = white[:, :82] = white[:, 279:] = False
+    text(img, 'ABCD', (110, 150), (0, 0, 0), scale=1.4, th=4)
+    text(img, 'EFGHK', (92, 280), (255, 255, 255), scale=1.6, th=5)
+    p, M, out = _run(img, [94, 118, 266, 300], 34, [76, 98, 285, 343])
+    return {'missed': p['missed'], 'joined': p['joined'], 'light': p['light'],
+            'whiteBlackened': int((white & (img.min(axis=2) > 200) & (out.max(axis=2) < 80)).sum())}
+
+
+def case_silhouette():
+    """黑色人影伸進字框（和框線連著）：人影不能被挖白；字和人影沒有相連、擦得掉，要照常擦（不能因為人影也是墨就當成沒擦到）。"""
+    H, W = 460, 420
+    img = np.full((H, W, 3), 255, np.uint8)
+    cv2.ellipse(img, (210, 220), (170, 190), 0, 0, 360, (0, 0, 0), 4, cv2.LINE_AA)
+    shape = np.zeros((H, W), np.uint8)
+    cv2.fillPoly(shape, [np.array([[90, 235], [245, 225], [270, 380], [120, 380]])], 1)
+    img[shape > 0] = 0
+    before = img.copy()
+    text(img, 'AB', (214, 180), (0, 0, 0), scale=1.0, th=3)
+    diff = np.any(img != before, axis=2)
+    p, M, out = _run(img, [180, 150, 262, 290], 26, [38, 28, 383, 413])
+    return {'missed': p['missed'], 'artTouched': int((M & (shape > 0)).sum()), 'textLeft': int(((out.min(axis=2) < 128) & diff).sum())}
+
+
+def case_thick_frame(bw, kind='bubble', dx=0, em=26, panel=False):
+    """粗黑框的旁白小框，字框收緊到框線外緣（dx＞0：往內縮 dx px，框線一部分在字框外）：框線不是字。panel＝框線右半邊疊在黑色的畫上、和它連成一片。
+    字要擦掉（不能標 missed），框線不能跟著擦掉、也不能把底判成不是單色。"""
+    H, W = 560, 260
+    img = np.full((H, W, 3), 255, np.uint8)
+    n = 8                                           # 框要比 GLYPH_MAX 個字長：短的框會先被當成字（和框線粗細無關的舊行為）
+    x0, y0 = 90, 90
+    x1, y1 = x0 + em + 2 * (bw + 7), y0 + n * (em + 6) + 2 * (bw + 7)
+    cv2.rectangle(img, (x0, y0), (x1, y1), (0, 0, 0), -1)
+    if panel:
+        cv2.rectangle(img, (x0 + 20, y0 - 60), (W - 1, y0 + 120), (0, 0, 0), -1)
+    cv2.rectangle(img, (x0 + bw, y0 + bw), (x1 - bw, y1 - bw), (255, 255, 255), -1)
+    frame = img.max(axis=2) == 0                    # panel 時含黑底
+    base = img.copy()
+    for k in range(n):                              # 「田」形的字
+        a, b = x0 + bw + 8, y0 + bw + 9 + k * (em + 6)
+        cv2.rectangle(img, (a, b), (a + em - 2, b + em - 2), (0, 0, 0), 2)
+        cv2.line(img, (a, b + em // 2), (a + em - 2, b + em // 2), (0, 0, 0), 1)
+        cv2.line(img, (a + em // 2, b), (a + em // 2, b + em - 2), (0, 0, 0), 1)
+    diff = np.any(img != base, axis=2)
+    box = [x0 - 2 + dx, y0 - 2 + dx, x1 + 3 - dx, y1 + 3 - dx]
+    p, M, out = _run(img, box, em, list(box) if kind == 'bubble' else None, kind)
+    inner = np.zeros(frame.shape, bool)
+    if p.get('inner'):
+        a0, b0, a1, b1 = p['inner']['win']
+        inner[b0:b1, a0:a1] = p['inner']['mask']
+    return {'inner': bool(p.get('inner')), 'innerOnFrame': int((inner & E._dil(frame, 1)).sum()), 'innerText': round(float((inner & diff).sum()) / int(diff.sum()), 4),
+            'missed': p['missed'], 'solid': p['solid'], 'joined': p['joined'], 'frameTouched': int((M & frame).sum()),
+            'textLeft': int(((out.min(axis=2) < 128) & diff).sum())}
+
+
+def case_big_sigma():
+    """大字級、大視窗：不能把 σ 上百的 GaussianBlur 直接套在整個視窗上（OpenCV 會吃掉 10 GB 以上）。
+    攔下 GaussianBlur 記「像素數 × σ」的最大值；另比大小字級的結果：和「直接模糊」的亮度差多少（縮小做的誤差）。"""
+    H, W = 1500, 1500
+    g = np.broadcast_to(np.linspace(150, 210, W)[None, :], (H, W))
+    img = np.repeat(g[..., None], 3, axis=2).astype(np.uint8)
+    text(img, 'M', (520, 980), (255, 255, 255), scale=14, th=90)
+    text(img, 'M', (520, 980), (0, 0, 0), scale=14, th=40)
+    seen = []
+    og = cv2.GaussianBlur
+
+    def spy(src, k, sig, *a, **kw):
+        seen.append((float(sig), int(src.shape[0] * src.shape[1])))
+        return og(src, k, sig, *a, **kw)
+    cv2.GaussianBlur = spy
+    try:
+        p = E.probe(img, block(1, [480, 560, 1010, 1010], 'free', 400), [])
+    finally:
+        cv2.GaussianBlur = og
+    out = {'solid': p['solid'], 'maxSigma': max(s for s, _ in seen), 'maxWork': max(s * n for s, n in seen)}
+    rng = np.random.RandomState(3)
+    base = cv2.GaussianBlur(rng.rand(420, 500).astype(np.float32) * 255, (0, 0), 6)
+    base = (base - base.min()) / (base.max() - base.min()) * 255
+    w = np.ones(base.shape, np.float32)
+    w[120:260, 150:330] = 0
+    for sig in (12.0, 30.0, 60.0):
+        ref = og(base * w, (0, 0), sig) / np.maximum(og(w, (0, 0), sig), 1e-3)
+        d = np.abs(E.local_mean(base, w, sig) - ref)
+        out['err%d' % sig] = round(float(d.max()), 3)
     return out
 
 
@@ -453,6 +702,12 @@ def main():
                      ('blackBg', case_black_bg),
                      ('colorFlat', lambda: case_color(0)), ('colorTexture', lambda: case_color(12)),
                      ('tone', case_tone), ('haloTone', case_halo_tone), ('inkHalo', case_ink_halo), ('inkOutline', case_ink_outline), ('strokePixels', case_stroke_pixels), ('others', case_others), ('keep', case_keep), ('fallback', case_fallback),
+                     ('dotsBig', case_dots_big), ('joined', lambda: case_joined(8)), ('joinedSame', lambda: case_joined(2)),
+                     ('joinedBits', case_joined_bits), ('joinedNoBubble', case_joined_nobubble), ('plate', case_plate), ('thinInk', case_thin_ink), ('haloThin', case_halo_thin), ('haloArt', lambda: case_halo_thin(True)),
+                     ('twoTone', case_two_tone), ('silhouette', case_silhouette), ('bigSigma', case_big_sigma),
+                     ('frame3', lambda: case_thick_frame(3)), ('frame5', lambda: case_thick_frame(5)), ('frame6', lambda: case_thick_frame(6)),
+                     ('frame6in', lambda: case_thick_frame(6, dx=3)), ('frame8', lambda: case_thick_frame(8)), ('frame5big', lambda: case_thick_frame(5, em=40)),
+                     ('framePanel', lambda: case_thick_frame(5, em=20, panel=True)), ('frame5free', lambda: case_thick_frame(5, 'free', em=16)), ('frame6free', lambda: case_thick_frame(6, 'free', em=20)),
                      ('featherPaste', case_feather_paste), ('crops', case_crops), ('padReflect', case_pad_reflect)):
         try:
             cases[name] = fn()

@@ -42,14 +42,19 @@
 #        畫面太多（> FREE_ART_MAX，網點不均、扣下去很碎）時第二級退回 box 外擴 FREE_FALLBACK_PAD 個字，
 #        兩級只扣掉細框線（見 _cut_lines），字停在框線這一側。
 #        第二級一定包含第一級。
+#      probe['inner']（粗黑框的旁白，框線整圈落在字框裡）：兩級都只留框線以內——框線在字框裡會被當成原字的筆畫補成底色。
 #      兩級都扣掉別塊（blocks 裡其他全部，含 skip 的）的字框 parts 外擴 GUARD 個字（跟著字級算），且夾在圖內。
 #      字（含描邊）整塊落在範圍裡；寫字時範圍外的像素一律不寫——寧可 tooLong 也不畫出框。
 #   4. 直排的英數（v_cells，換掉私有那份 manga_render 的 v_cells）：manga_render 原本已做到「兩位數字打橫擠一格、
 #      三位以上數字與兩個字以上的英文轉 90 度、單一個英數直立」；這裡補「兩個半形英數（含字母）打橫擠一格」，
 #      以及「空白隔開的幾個英文字算一整段：每個字都轉 90 度、字間的空白保留」（原本空白被丟掉、字黏在一起）。
 #      全形英數（１２、ＯＫ）照一般字直立。
-#   5. 字色＝probe['ink']（黑底白字時就是淺色）；描邊：kind 'free' 且 probe['solid'] 為 False → 反差色描邊
-#      （字深→白邊、字淺→黑邊），寬 max(OUTLINE_MIN, round(字級/OUTLINE_DIV))，描邊寬算進字塊大小；其餘不描邊。
+#      譯文先整理（tidy_text）：中日文裡連續的「...」「。。。」「・・・」換成「…」（逐字直排會變成分開的「。。。」）、
+#      直排時「！ ？」這種全形標點之間的空白拿掉（不然「!?」不會擠成一格、多佔一格）。
+#   5. 字色＝probe['ink']（黑底白字時就是淺色）；描邊：probe['solid'] 為 False，而且是 kind 'free' 或字色和底太近
+#      （low_contrast：原圖字框裡、擦除範圍以外的底）→ 反差色描邊（字深→白邊、字淺→黑邊），寬 max(OUTLINE_MIN, round(字級/OUTLINE_DIV))，描邊寬算進字塊大小；其餘不描邊。
+#      對話框加了描邊就排不下時退回不描邊。
+#      probe['missed']（原文擦不掉）的塊不排、不畫，算 unrenderable：原文留著，不把譯文疊上去。
 #      字型照 manga_render 的字型表（粗體優先；Windows 字型，不隨 repo 散佈）。
 #
 # 只用 numpy、cv2、PIL；不連網、不寫檔（只讀系統字型）；沒有 torch 也能 import。
@@ -57,6 +62,7 @@
 import importlib.util
 import math
 import os
+import re
 
 import numpy as np
 import cv2
@@ -73,6 +79,9 @@ ENLARGE_MAX = 1.5       # 最多放大到原字級的 1.5 倍（brief-E）
 FLOOR_RATIO = 0.6       # 最小字級＝原字六成（使用者拍板）
 OUTLINE_DIV = 8         # 反差描邊寬＝字級/8，至少 2px（brief-E）
 OUTLINE_MIN = 2
+CONTRAST_MIN = 90       # 對話框裡非單色的底：和字色的灰階差 < 90 的底佔 CONTRAST_FRAC 以上＝看不清，要描邊
+CONTRAST_FRAC = 0.1
+CONTRAST_BLUR = 4       #   底先模糊（σ 4px）再比：網點看的是整體灰度，不是一顆顆黑點
 BG_TOL_SOLID = 48       # 「和底色接近」：各通道最大差（單色底；JPEG 雜訊與淡網點在 48 以內，框線反鋸齒的灰在外）
 BG_TOL_LOOSE = 80       # 非單色底放寬（漸層、淡網點）
 RING = 0.5              # 非單色時量底色的外圈寬（個字）
@@ -178,6 +187,26 @@ def v_cells(text, fs):
     return cells
 
 
+DOTS = re.compile(r'[.．](?:\s?[.．])+|[。｡](?:\s?[。｡])+|[・･·](?:\s?[・･·])+|⋯+|‥{2,}')
+PUNCT_GAP = re.compile(r'(?<=[！？!?…，。、～])\s+(?=[！？!?…，。、～」』）】》〉])')
+
+
+def tidy_text(text, lang, vertical=True):
+    """譯文排版前的整理（只對中日文；規則 4）。連續的點 → 「…」，每 3 點一個（「......」＝「……」；最多兩個）。
+    翻譯回來的「...」是半形句點，直排會逐字換成直式的「︒」；數字裡的單一個點（3.5）、單一個句號不動。
+    直排（vertical）另把標點之間的空白拿掉；橫排留著：「！ ！ ！」沒有空白就不能拆行，窄長的框會被迫縮得很小。"""
+    if lang not in _m().VERT_LANGS:
+        return text
+
+    def dots(mt):
+        s = mt.group(0)
+        n = len(re.sub(r'\s', '', s))
+        n = n if s[0] == '⋯' else int(round(n * (2 if s[0] == '‥' else 1) / 3.0))
+        return '…' * max(1, min(2, n))
+    text = DOTS.sub(dots, text)
+    return PUNCT_GAP.sub('', text) if vertical else text
+
+
 # ---------------------------------------------------------------------------
 # 可排字範圍（規則 3）
 # ---------------------------------------------------------------------------
@@ -277,6 +306,17 @@ class _Ranges:
             else:
                 self.L1 = rect1 & ~art
                 self.L2free = ~art
+        if probe.get('inner'):
+            a1, b1, a2, b2 = probe['inner']['win']
+            x1, y1, x2, y2 = max(win[0], a1), max(win[1], b1), min(win[2], a2), min(win[3], b2)
+            m = np.zeros(shape, bool)
+            if x1 < x2 and y1 < y2:
+                m[y1 - win[1]:y2 - win[1], x1 - win[0]:x2 - win[0]] = probe['inner']['mask'][y1 - b1:y2 - b1, x1 - a1:x2 - a1]
+            self.L1 = self.L1 & m
+            if self.kind == 'bubble':
+                self.region = self.region & m
+            else:
+                self.L2free = self.L2free & m
         # 別塊的字框：只留碰得到 window 的
         self.others = [p for p in other_parts if p[2] > win[0] - f and p[0] < win[2] + f
                        and p[3] > win[1] - f and p[1] < win[3] + f]
@@ -314,6 +354,13 @@ class _Ranges:
             like = cv2.medianBlur(like.astype(np.uint8) * 255, 5) > 127
             # 多數決會把 1～2px 的框線一起抹成底色、範圍跨過框線：細線在抹平前的原圖上另外找，抹平後再扣掉
             self.lines = self._thin_lines(rgb[y1:y2, x1:x2], own, bool(probe.get('light')))
+        if solid and probe.get('joined'):
+            # 字的筆畫連著框線（erase.joined_strokes）：筆畫和框線是同一片，補洞補不到；擦字會把它填成底色，這裡先當成底色
+            ex1, ey1, ex2, ey2 = probe['win']
+            a1, b1, a2, b2 = max(x1, ex1), max(y1, ey1), min(x2, ex2), min(y2, ey2)
+            if a1 < a2 and b1 < b2:
+                like[b1 - y1:b2 - y1, a1 - x1:a2 - x1] |= \
+                    np.asarray(probe['mask'], bool)[b1 - ey1:b2 - ey1, a1 - ex1:a2 - ex1] & own[b1 - y1:b2 - y1, a1 - x1:a2 - x1]
         # 底色區裡的小雜點（網點、殘影）不挖洞：比 SPECK 字見方小的非底色元件當成底色
         nb = (~like & ~own).astype(np.uint8)
         n, lab, st, _ = cv2.connectedComponentsWithStats(nb, connectivity=8)
@@ -588,6 +635,25 @@ def orig_font(blk, fs, vertical_src):
     return max(m.MIN_FONT, int(round(float(blk['font']) / max(0.3, em))))
 
 
+def low_contrast(rgb, box, probe):
+    """非單色底上，字色和底是不是太近。底＝字框裡、擦除範圍外的像素（擦掉的地方會補成周圍的樣子），
+    先模糊（只用底的像素平均，字不混進去）再取灰階。底的像素太少（< 20）＝不知道，回 True。"""
+    x1, y1, x2, y2 = box
+    ex1, ey1, ex2, ey2 = probe['win']
+    keep = np.ones((y2 - y1, x2 - x1), np.float32)
+    a1, b1, a2, b2 = max(x1, ex1), max(y1, ey1), min(x2, ex2), min(y2, ey2)
+    m = np.asarray(probe['mask'], bool)
+    if a1 < a2 and b1 < b2 and m.shape == (ey2 - ey1, ex2 - ex1):
+        keep[b1 - y1:b2 - y1, a1 - x1:a2 - x1][m[b1 - ey1:b2 - ey1, a1 - ex1:a2 - ex1]] = 0
+    if keep.sum() < 20:
+        return True
+    g = cv2.cvtColor(np.ascontiguousarray(rgb[y1:y2, x1:x2]), cv2.COLOR_RGB2GRAY).astype(np.float32)
+    w = cv2.GaussianBlur(keep, (0, 0), CONTRAST_BLUR)
+    v = cv2.GaussianBlur(g * keep, (0, 0), CONTRAST_BLUR) / np.maximum(w, 1e-3)
+    near = np.abs(v - _lum(probe.get('ink') or (0, 0, 0))) < CONTRAST_MIN
+    return float((near & (keep > 0)).sum()) >= CONTRAST_FRAC * float(keep.sum())
+
+
 def outline_width(size):
     return max(OUTLINE_MIN, int(round(size / float(OUTLINE_DIV))))
 
@@ -616,8 +682,8 @@ def _bbox(U):
     return int(xs[0]), int(ys[0]), int(xs[-1]) + 1, int(ys[-1]) + 1
 
 
-def _plan_one(m, rgb, blk, probe, text, brk, fs, lang, other_parts):
-    """排一塊；回 plan dict、'tooLong' 或 'unrenderable'。"""
+def _plan_one(m, rgb, blk, probe, text, brk, fs, lang, other_parts, plain=False):
+    """排一塊；回 plan dict、'tooLong' 或 'unrenderable'。plain＝對話框不加描邊。"""
     rng = _Ranges(rgb, blk, probe, other_parts)
     src_v = blk.get('dir') == 'v'
     vertical = src_v and lang in m.VERT_LANGS
@@ -627,7 +693,8 @@ def _plan_one(m, rgb, blk, probe, text, brk, fs, lang, other_parts):
     ref = None
     if vertical == src_v:
         ref = ((by2 - by1) if vertical else (bx2 - bx1), ((bx1 + bx2) / 2.0 - wx1, (by1 + by2) / 2.0 - wy1))
-    outline = blk.get('kind') == 'free' and not probe.get('solid')
+    outline = not probe.get('solid') and (
+        blk.get('kind') == 'free' or (not plain and low_contrast(rgb, rng.box, probe)))
     cache = {}
 
     def stroke_of(s):
@@ -727,8 +794,8 @@ def plan(rgb, blocks, items, lang, probes, report=None):
             fail(i, 'unmatched')
             continue
         seen.add(i)
-        text, brk = m.parse_breaks(m.visible_text(it.get('dst') or ''))
-        if not text:
+        text, brk = m.parse_breaks(tidy_text(m.visible_text(it.get('dst') or ''), lang, blk.get('dir') == 'v'))
+        if not text or probe.get('missed'):
             fail(i, 'unrenderable')
             continue
         path, bold = m.font_paths(lang, text)
@@ -743,6 +810,9 @@ def plan(rgb, blocks, items, lang, probes, report=None):
             continue
         others = [p for b in blocks if b['id'] != i for p in (b.get('parts') or [b['box']])]
         res, _ = _plan_one(m, rgb, blk, probe, text, brk, fs, lang, others)
+        if res == 'tooLong' and blk.get('kind') != 'free' and not probe.get('solid'):
+            # 小對話框加了描邊才排不下：不描邊再排一次（看不太清楚也好過整塊沒翻）
+            res, _ = _plan_one(m, rgb, blk, probe, text, brk, fs, lang, others, plain=True)
         if isinstance(res, str):
             fail(i, res)
             continue

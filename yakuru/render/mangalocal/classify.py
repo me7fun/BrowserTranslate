@@ -2,7 +2,9 @@
 """漫畫本機翻譯 worker：哪些塊不翻（只用標準庫）。
 
 職責：讀完字之後，就地替每塊寫 block['skip']：None＝要翻；其餘是不翻的原因（不擦不寫、原樣留著）。
-介面：classify(blocks, W, H) -> None。吃 block 的 'src'（沒有當空字串）、'hitLimit'、'kind'、'font'、'box'、'conf'（沒有就不套擬聲 ⓓ）。
+介面：classify(blocks, W, H, reader=None) -> None。吃 block 的 'src'（沒有當空字串）、'hitLimit'、'kind'、'font'、'box'、
+      'conf'（沒有就不套擬聲 ⓓ 與「沒有字」㋐㋒）、'score'（找字分數；沒有就不套「沒有字」㋐㋑）、'parts'（算面積；沒有用 box）。
+      reader＝實際用的讀字器（'paddle'｜'manga-ocr'）；沒給就不套「沒有字」㋐（那條的信心門檻分讀字器）。
 規則（計畫 plans/yakuru-manga-local.md 第 2 節「分類」；**第一版、P3-6 看 40 頁實際效果再調**，門檻都在下面的常數）：
   依序判，先中先算：
   - empty  ：讀出空字串、或去掉標點空白後沒有字（只有「……」「！？」這類符號的塊也算）；
@@ -20,8 +22,15 @@
                 去掉符號後 ≤4 個字、信心 < 0.6、沒有刪節號，全中才算。各門檻替哪個狀態代打、怎麼量的見 SFX_UNSURE_*。
              ⓑⓒ 是 Fix3 依複核收窄的版本（舊版誤擋框外的「パパ」「コーヒー」「テスト」「はいはい」…）；
              和對話字級差很多的 3 字以內片假名（例如大字的「アリス」）第一版仍會擋。
-  框內字（kind 'bubble'）只會被 empty、runaway 擋。信心分數不單獨拿來擋（兩個讀字器尺度不同，試驗裡擋不乾淨還會誤擋），
-  只在 ⓓ 裡和字級、字數一起用。
+  - empty（框外、上面都沒中）：有讀出字，但那裡其實沒有字——找字把樹幹、花蕊、書背筆畫、效果線當成字，讀字器硬讀出句子。
+             下面任一條（見 is_no_text）：
+             ㋐ 找字分數 < 0.4，而且讀字器也沒把握（信心門檻分讀字器：paddle 0.4、manga-ocr 0.6）、沒有刪節號；
+             ㋑ 找字分數 < 0.4，而且讀出的字照量到的字級要用掉框面積的 4 倍以上（字塞不進去）。讀字器對花紋吐例句時信心不低
+                （0.70～0.93），㋐ 擋不到；
+             ㋒ 字級 < 頁面對話字級中位數 × 0.6、框的短邊也小，而且信心 < 0.6、沒有刪節號：畫面裡的裝飾小字（書背、雜誌封面），本來就讀不出。
+             放在最後判、不重算字級中位數：頁碼、小註、擬聲的結果不因此改變。
+  框內字（kind 'bubble'）只會被空字串、只有符號、runaway 擋。信心分數不單獨拿來擋（兩個讀字器尺度不同，試驗裡擋不乾淨還會誤擋），
+  只和別的條件一起用（ⓓ 字級、字數；㋐ 找字分數；㋒ 字級）。
   招牌、書名、手機畫面第一版不另判（讀得出就翻）。
   「頁面字級中位數」＝這頁沒被 empty／runaway 擋的塊的 font 中位數；「頁面對話字級中位數」＝其中 kind 'bubble' 的塊（沒有就用全部）。
 """
@@ -61,6 +70,18 @@ SFX_UNSURE_CONF = 0.6     # 信心 < 0.6（0＝這條關掉）：代打「讀字
 SFX_UNSURE_MAX = 4        # 去掉符號後 ≤ 4 個字：代打「一個擬聲詞的長度」。上限 3 會漏掉擬聲，放到 8 會誤擋讀不準的標題與台詞
                           # 有刪節號的不算：代打「信心低是因為點的數量不確定，不是字讀錯」——manga-ocr 讀「くそ……」這類短句，
                           #   字讀對了信心也只有 0.33～0.53
+# 「沒有字」（框外；is_no_text）。毛病是在另外 30 頁新頁看到的，門檻值用 56 頁定（NOTEXT_TINY_SIDE 是看新頁誤擋才加的），再用 35 張別的圖驗。
+NOTEXT_SCORE = 0.4        # 找字分數 < 0.4：代打「整頁看的時候沒認出是字，切塊放大才勉強有」。就是 detect.PAGE_THR，不是另外調的
+NOTEXT_CONF = {'paddle': 0.4, 'manga-ocr': 0.6}   # ㋐ 信心門檻，分讀字器（沒列的讀字器不套）。56 頁裡找字分數 < 0.4 的框外塊：
+                          #   paddle 沒有字的 ≤ 0.366、該翻的最低 0.423（「なんだあーっ」），餘裕很小；
+                          #   manga-ocr 沒有字的 ≤ 0.596、該翻的最低 0.672
+NOTEXT_CROWD = 4.0        # ㋑ 讀出的字要用掉的面積（字數 × 字級²，半形字算半個）> 框面積 × 4（＝字級要估大 2 倍以上才說得通）。
+                          #   96 頁裡只靠這條擋下的只有一塊（cw-daija-p03 樹幹，5.6 倍）；同樣範圍裡真字最高 2.5 倍（「to drink -wine」）。
+                          #   只能和找字分數一起用：找字有把握的真字，字級也常被估大（見 boxes.font_by_text），單看這個比值有到 19 的
+NOTEXT_TINY = 0.6         # ㋒ 字級 < 對話字級中位數 × 0.6（和頁邊小註同一個倍數）……
+NOTEXT_TINY_SIDE = 2.0    #   ……而且框的短邊 ≤ 對話字級中位數 × 2：代打「真的是小字，不是大字量錯」。粗黑大字的筆畫斷成小塊時，58×57 的
+                          #   一個字會量成 8（cw-kancolle4-p06 標題「説」，短邊 2.9 倍）；書背、雜誌小字短邊 ≤ 1.7 倍
+NOTEXT_TINY_CONF = 0.6    #   ……而且信心 < 0.6（同 ⓓ；兩個讀字器在 56 頁都沒有該翻的塊落在這裡）
 RUN_UNIT_MAX = 10         # 失控：2～10 字的同一小段連續重複 ≥ RUN_REPEAT 次
 RUN_REPEAT = 8            # 原為 4：56 頁兩個讀字器裡，真的失控都已由 hitLimit 擋下；沒到上限、重複 4～5 次的
                           # 都是台詞（「ゲロゲロゲロゲロゲロ！！」照原文；「イヤだ」原文 3 次、PaddleOCR-VL 讀成 5 次）
@@ -222,7 +243,28 @@ def is_sfx(src, font, talk_font, conf=None):
     return big or kana_repeat(s)
 
 
-def classify(blocks, W, H):
+def text_em(src):
+    """讀出的字排起來要幾個全形字的面積：全形字 1、半形字（英文、數字）0.5；標點不算。"""
+    return sum(1.0 if unicodedata.east_asian_width(c) in 'WF' else 0.5 for c in letters(norm(src)))
+
+
+def is_no_text(b, talk_font, reader):
+    """框外的塊讀得出字，但那裡其實沒有字（或小到讀不出）：㋐㋑㋒，見檔頭與 NOTEXT_*。"""
+    src, font, conf, score = b.get('src') or '', b['font'], b.get('conf'), b.get('score')
+    dots = '..' in norm(src).replace('・', '.')   # 刪節號多的短句字讀對了信心也低，同 unsure_big
+    if score is not None and score < NOTEXT_SCORE:
+        if conf is not None and conf < NOTEXT_CONF.get(reader, 0) and not dots:
+            return True
+        area = sum((p[2] - p[0]) * (p[3] - p[1]) for p in (b.get('parts') or [b['box']]))
+        if text_em(src) * font * font > NOTEXT_CROWD * area:
+            return True
+    if conf is None or conf >= NOTEXT_TINY_CONF or dots or talk_font is None:
+        return False
+    x1, y1, x2, y2 = b['box']
+    return font < NOTEXT_TINY * talk_font and min(x2 - x1, y2 - y1) <= NOTEXT_TINY_SIDE * talk_font
+
+
+def classify(blocks, W, H, reader=None):
     """就地寫每塊的 block['skip']。"""
     for b in blocks:
         src = b.get('src') or ''
@@ -246,3 +288,5 @@ def classify(blocks, W, H):
             b['skip'] = 'margin'
         elif is_sfx(src, b['font'], talk_font, b.get('conf')):
             b['skip'] = 'sfx'
+        elif is_no_text(b, talk_font, reader):
+            b['skip'] = 'empty'

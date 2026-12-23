@@ -174,6 +174,21 @@ check('cls_sfx_tsu', (r) => {
   for (const [w, skip] of Object.entries(r.pos)) assert.equal(skip, 'sfx', `「${w}」算擬聲`);
   for (const [w, skip] of Object.entries(r.neg)) assert.equal(skip, null, `「${w}」不該被擋`);
 });
+// 框外讀出字但其實沒有字（樹幹、花蕊、書背筆畫）→ empty；框內、讀得準、找字有把握的都不擋
+for (const name of ['cls_notext_faint', 'cls_notext_crowded', 'cls_notext_tiny']) {
+  check(name, (r) => {
+    assert.ok(Object.keys(r.pos).length >= 3 && Object.keys(r.neg).length >= 4);
+    for (const [k, skip] of Object.entries(r.pos)) assert.equal(skip, 'empty', k);
+    for (const [k, skip] of Object.entries(r.neg)) assert.equal(skip, null, k);
+  });
+}
+check('font_by_text', (r) => {
+  assert.ok(r.merged >= 26 && r.merged <= 36, `併欄 122 → ${r.merged}`);
+  assert.ok(r.twoParts >= 24 && r.twoParts <= 36, `併欄 154 → ${r.twoParts}`);
+  assert.ok(r.wide >= 30 && r.wide <= 40, `兩行橫排 158 → ${r.wide}`);
+  assert.deepEqual([r.normal, r.rubyBig, r.one, r.noText], [24, 52, 58, 40], '量得合理的不動');
+});
+check('cls_notext_order', (r) => { assert.equal(r.noise, 'empty'); assert.equal(r.sfx, 'sfx'); });
 check('cls_sfx_neg', (r) => {
   for (const k of ['normal', 'mixed', 'kanji', 'kataKanji', 'bubble', 'bubbleKata', 'kataLong', 'notUnit', 'long']) {
     assert.equal(r[k], null, k);

@@ -40,8 +40,8 @@ const { isFatal, publicCode, glossaryFingerprint, plamoGlossaryOf } = require('.
 const { renderError } = imageRender;
 
 // 改了 worker 的找字／讀字／分塊／分類規則加一（文字與譯圖快取都失效）；只改擦字貼字加 LOCAL_RENDER_VERSION（只重畫）
-const LOCAL_VERSION = 'manga-local-v2';
-const LOCAL_RENDER_VERSION = 'manga-local-render-v1';
+const LOCAL_VERSION = 'manga-local-v3';
+const LOCAL_RENDER_VERSION = 'manga-local-render-v2';
 const LOCAL_MODEL = 'local';
 const TRANSLATORS = new Set(['google', 'plamo']);
 const READERS = new Set(['manga-ocr', 'paddle']);

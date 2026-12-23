@@ -309,9 +309,12 @@ class FakeDet:
 class FakeReader:
     calls = 0
 
+    def __init__(self, conf=0.8, text='こんにちは'):
+        self.conf, self.text = conf, text
+
     def read_batch(self, crops):
         self.calls += 1
-        return [{'text': 'こんにちは', 'raw': 'こんにちは', 'conf': 0.8, 'hitLimit': False} for _ in crops]
+        return [{'text': self.text, 'raw': self.text, 'conf': self.conf, 'hitLimit': False} for _ in crops]
 
 
 def case_analyze():
@@ -337,8 +340,16 @@ def case_analyze():
     rd = FakeReader()
     empty = go([], [], reader=rd)
     lazy = go([], [], reader_name=None, want_reader='manga-ocr')
-    return {'bubble': head(bub), 'block': pick(bub), 'freeOnly': head(free), 'freeBlock': pick(free),
-            'empty': head(empty), 'emptyReads': rd.calls, 'lazyReader': lazy['reader'],
+    # 「沒有字」的信心門檻分讀字器：同一塊（找字分數 0.3、信心 0.5），manga-ocr 擋、paddle 不擋 → worker 有把讀字器名交給分類
+    faint = [{'box': word, 'cls': 'text_free', 'score': 0.3}]
+    by_reader = {n: go(faint, [], reader=FakeReader(0.5), reader_name=n)['blocks'][0]['skip'] for n in ('manga-ocr', 'paddle')}
+    # 讀出的字用量到的字級塞不進框 → 字級改小（給擦字、貼字用）；被擋的塊讀到的字不可信，字級照原樣
+    full = [{'box': word, 'cls': 'text_free', 'score': 0.9}]
+    fonts = {'few': go(full, []), 'many': go(full, [], reader=FakeReader(text='本日は晴天なり' * 7)),
+             'skipped': go(full, [], reader=FakeReader(text='そうです' * 35))}
+    fonts = {k: [v['blocks'][0]['font'], v['blocks'][0]['skip']] for k, v in fonts.items()}
+    return {'fonts': fonts, 'bubble': head(bub), 'block': pick(bub), 'freeOnly': head(free), 'freeBlock': pick(free),
+            'empty': head(empty), 'emptyReads': rd.calls, 'lazyReader': lazy['reader'], 'faintByReader': by_reader,
             'mangaField': ['manga' in x for x in (bub, free, empty)]}
 
 

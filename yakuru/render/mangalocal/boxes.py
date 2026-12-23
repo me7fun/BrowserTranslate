@@ -74,6 +74,11 @@ SEG_RATIO = 0.8           # 字段長第 75 百分位 < 欄寬 × 0.8 …
 SEG_S_RATIO = 0.85        # … 而且墨跡塊大小 < 欄寬 × 0.85 → 欄寬被撐大，改取 max(字段長, 墨跡塊大小)
                           # （SLANT_*、SEG_*：56 頁字級有變的 29 塊逐塊看圖定的，第一版）
 
+# 讀完字後的字級上限（font_by_text）
+FONT_CROWD = 1.6          # 量到的字級 > √(框面積 ÷ 字數) 的 1.6 倍 → 量錯。96 頁＋別的圖 1109 塊：超過的 30 塊看圖，有字的都是量得過大；
+                          # 量對的最高 1.52（大字「和」連旁邊的標音一起讀進來，字數變多）
+FONT_FILL = 0.8           # 改成 √(框面積 ÷ 字數) × 0.8：同一批塊裡，框外字量到的比值中位數 0.78（框內 0.66，行距較寬）
+
 # 閱讀順序
 SPREAD_RATIO = 1.3        # 寬 > 高 × 1.3 視為跨頁，右半頁先讀（同 manga_detect.py）
 
@@ -546,6 +551,17 @@ def _font_size(m, s):
         # 推平後的欄寬還含手寫筆畫的左右擺動（濁點、往外甩的筆畫）：再以墨跡塊大小 s 當上限，但不低於推平欄寬的 SLANT_S_MIN
         width = max(min(width, float(s)), SLANT_S_MIN * width)
     return width, line, how
+
+
+def font_by_text(font, parts, em):
+    """讀完字後修正量得過大的字級（只會改小）。em＝讀出的字排起來等於幾個全形字（classify.text_em）；parts＝成員字框。回 int。
+    量字級靠投影找欄與欄之間的空白；字壓在畫或網點上、或振假名填滿欄距時沒有空白，幾欄併成一段，字級變成整塊的寬
+    （cw-sekai1-p04 四欄量成 171、兩欄量成 122）。圖上分不出欄，但讀完字就知道有幾個字：字數 × 字級² 不會比框大很多。
+    放在分類之後：分類的字級門檻是用沒修過的字級定的，擋不擋的結果不跟著變。"""
+    size = math.sqrt(sum(area(p) for p in parts) / em) if em > 0 else 0.0
+    if size <= 0 or font <= FONT_CROWD * size:
+        return int(font)
+    return max(MIN_FONT, int(round(FONT_FILL * size)))
 
 
 def _otsu_ink(sub):

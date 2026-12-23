@@ -335,7 +335,9 @@ def cmd_blocks(a, root):
     ocr_dir = root / 'runs' / a.ocr_run
     if not ocr_dir.is_dir():
         die(f'讀字 run 不存在：{ocr_dir}')
-    out_dir = root / 'out' / 'p35-blocks'
+    out_dir = root / 'out' / a.blocks_out
+    reader = a.reader or ('paddle' if 'paddle' in a.ocr_run else 'manga-ocr' if 'mangaocr' in a.ocr_run else None)
+    print(f'讀字 {a.ocr_run}（分類當成讀字器 {reader}）')
     draw = set(a.draw.split(',')) if a.draw else set()
     skips = {k: 0 for k in C.SKIPS}
     split_hist = {}
@@ -360,7 +362,7 @@ def cmd_blocks(a, root):
             b['src'], hit, b['hitLimit'], b['conf'] = ocr_text_for(b, ocr_blocks)
             nparts += len(b['parts'])
             part_hit += hit
-        C.classify(blocks, W, H)
+        C.classify(blocks, W, H, reader)
         nblocks += len(blocks)
         for b in blocks:
             if b['skip']:
@@ -482,6 +484,8 @@ def main():
     ap.add_argument('--out', default=None, help='found：寫 out\\<名稱>\\found.json')
     ap.add_argument('--ref-dir', default=None, help='found：參考答案資料夾（預設 <樣本根>\\ref）')
     ap.add_argument('--ocr-run', default='p33-mangaocr-best')
+    ap.add_argument('--reader', default=None, choices=['paddle', 'manga-ocr'], help='blocks：分類用哪個讀字器的信心門檻（預設看 --ocr-run 的名稱）')
+    ap.add_argument('--blocks-out', default='p35-blocks', help='blocks：寫 out\\<名稱>\\')
     ap.add_argument('--draw', default=DRAW_DEFAULT)
     ap.add_argument('--repeat', type=int, default=3)
     ap.add_argument('--overwrite', action='store_true')

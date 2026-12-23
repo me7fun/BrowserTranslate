@@ -142,6 +142,95 @@ test('填色時貼框線的標音：被淡線連到框線、舊規則留著的�
   assert.ok(c.gray.rubyChanged < c.rubyPx, '淡灰的小記號：靠近淡線的那幾 px 照舊留著');
 });
 
+test('網點底上的大字（分塊當成對話框）：不把網點當成字填白、字留著——判成不是單色，遮罩蓋住整個字、不碰遠處的網點', { skip: SKIP }, async () => {
+  const c = get(await cases(), 'dotsBig');
+  assert.equal(c.solid, false, '網點底不是單色');
+  assert.ok(c.textCovered >= 0.99, `遮罩蓋住字：${c.textCovered}`);
+  assert.equal(c.farTouched, 0, '離字遠的網點不擦');
+});
+
+test('手寫大字的筆畫連到對話框框線：粗筆畫照樣擦掉、框線不動；和框線一樣粗、分不開時標 missed（不疊譯文）', { skip: SKIP }, async () => {
+  const o = await cases();
+  const c = get(o, 'joined');
+  assert.equal(c.solid, true);
+  assert.equal(c.missed, false);
+  assert.ok(c.textCovered >= 0.97, `成員框裡的筆畫都擦到：${c.textCovered}`);
+  assert.equal(c.frameTouched, 0, '框線一個像素都不擦');
+  const bits = get(o, 'joinedBits');
+  assert.equal(bits.joined, true);
+  assert.equal(bits.bitsCovered, 1, `筆畫邊的細毛邊也擦掉：${bits.bitsCovered}`);
+  assert.equal(bits.frameTouched, 0);
+  assert.deepEqual([c.inner, bits.inner], [false, false], '大對話框：排版範圍不限在字框附近');
+  const nb = get(o, 'joinedNoBubble');
+  assert.equal(nb.joined, false, '沒偵測到對話框：不分開（會把框線一起擦破）');
+  assert.equal(nb.missed, true);
+  assert.equal(get(o, 'joinedSame').missed, true);
+  assert.equal(get(o, 'whiteBubble').missed, false, '一般對話框不會被標');
+});
+
+test('一半白底一半黑底的對話框（標題徽章）：判成黑底白字時，上半的白底不是筆畫、不能塗黑；另一半的字擦不到 → 留原文', { skip: SKIP }, async () => {
+  const c = get(await cases(), 'twoTone');
+  assert.equal(c.light, true, '案例要重現：字判成白的');
+  assert.equal(c.whiteBlackened, 0, `白底被塗黑 ${c.whiteBlackened} px`);
+  assert.equal(c.missed, true);
+});
+
+test('黑色人影伸進字框：人影不挖白，字照常擦掉（人影不算沒擦到的字）', { skip: SKIP }, async () => {
+  const c = get(await cases(), 'silhouette');
+  assert.equal(c.artTouched, 0, `人影被擦 ${c.artTouched} px`);
+  assert.equal(c.missed, false);
+  assert.equal(c.textLeft, 0);
+});
+
+test('粗黑框的旁白（字框收緊到框線外緣、或切在框線裡）：框線不算沒擦到的字、也不擦；字擦乾淨', { skip: SKIP }, async () => {
+  const o = await cases();
+  for (const k of ['frame3', 'frame5', 'frame6', 'frame6in', 'frame8', 'frame5big', 'framePanel', 'frame5free', 'frame6free']) {
+    const c = get(o, k);
+    assert.equal(c.missed, false, `${k}：不能留原文`);
+    assert.equal(c.solid, true, `${k}：白底`);
+    assert.equal(c.frameTouched, 0, `${k}：框線被擦 ${c.frameTouched} px`);
+    assert.equal(c.textLeft, 0, `${k}：字還剩 ${c.textLeft} px`);
+    assert.equal(c.inner, true, `${k}：框內的範圍要交給排版`);
+    assert.equal(c.innerOnFrame, 0, `${k}：框內不含框線`);
+    assert.equal(c.innerText, 1);
+  }
+});
+
+test('大字級、大視窗：模糊先縮小再做（不把上百的 σ 直接套在整個視窗，記憶體才不會爆）；縮小的誤差 < 1 灰階', { skip: SKIP }, async () => {
+  const c = get(await cases(), 'bigSigma');
+  assert.equal(c.solid, false, '案例要走到 ink2');
+  assert.ok(c.maxSigma <= 24, `最大 σ：${c.maxSigma}`);
+  for (const k of ['err12', 'err30', 'err60']) assert.ok(c[k] < 1, `${k}：${c[k]}`);
+  assert.equal(c.err12, 0, '小字級照原本的算法');
+});
+
+test('框外字在白底黑框的小名牌裡：照單色填色、不擦到框線與外面的畫、字色是深的；直接壓在畫上的字不算', { skip: SKIP }, async () => {
+  const c = get(await cases(), 'plate');
+  assert.equal(c.plate.solid, true);
+  assert.deepEqual(c.plate.bg, [255, 255, 255]);
+  assert.equal(c.plate.light, false);
+  assert.ok(Math.max(...c.plate.ink) < 60, `字色：${c.plate.ink}`);
+  assert.equal(c.plate.textCovered, 1);
+  assert.equal(c.plate.outsideMask, 0, '遮罩不碰名牌的框線與外面');
+  assert.equal(c.art.solid, false, '壓在畫上的字不填色');
+});
+
+test('字色：細小字的筆畫大半是反鋸齒的灰，仍取到墨的顏色（黑字夠黑、黑底白字夠白）', { skip: SKIP }, async () => {
+  const c = get(await cases(), 'thinInk');
+  assert.equal(c.dark.light, false);
+  assert.ok(Math.max(...c.dark.ink) < 60, `黑字：${c.dark.ink}`);
+  assert.equal(c.light.light, true);
+  assert.ok(Math.min(...c.light.ink) > 195, `白字：${c.light.ink}`);
+});
+
+test('白邊字裡筆畫細又淡的字（「三」）：靠白邊找到、整個擦掉；沒有筆畫的白色亮點不擦', { skip: SKIP }, async () => {
+  const c = get(await cases(), 'haloThin');
+  assert.equal(c.solid, false);
+  assert.equal(c.thinCovered, 1, `細橫線：${c.thinCovered}`);
+  assert.equal(c.spotTouched, 0);
+  assert.equal(get(await cases(), 'haloArt').thinCovered, 0, '底是畫的時候，夾著細線的白塊是畫，不擦');
+});
+
 test('ink2 遮罩（網點底）：蓋住字與白邊、面積不到字的 5 倍；不吃別塊的字框（兩塊只隔幾 px：不給 others 會吃進去，給了 0 px）', { skip: SKIP }, async () => {
   const o = await cases();
   const t = get(o, 'tone');

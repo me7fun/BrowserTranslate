@@ -144,6 +144,10 @@ test('(b) analyze：假的找字與讀字；有對話框、只有框外字、完
   assert.deepEqual(c.empty, [true, 'no-bubble', 'manga-ocr', 0]);
   assert.deepEqual(c.emptyReads, 0, '沒有塊就不叫讀字器');
   assert.equal(c.lazyReader, 'manga-ocr', '讀字器還沒載入（退 CPU 那組）而且沒有塊：照樣回得出讀字器名');
+  assert.deepEqual(c.faintByReader, { 'manga-ocr': 'empty', paddle: null }, '分類拿得到實際用的讀字器');
+  assert.equal(c.fonts.many[1], null);
+  assert.ok(c.fonts.many[0] < c.fonts.few[0], '讀完字後修正字級');
+  assert.deepEqual(c.fonts.skipped, [c.fonts.few[0], 'runaway'], '被擋的塊不修');
   assert.deepEqual(c.mangaField, [false, false, false], '回應不再有 manga 欄位');
   assert.equal(c.block.kind, 'bubble');
   assert.equal(c.block.src, 'こんにちは');

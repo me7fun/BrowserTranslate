@@ -11,7 +11,7 @@
 #   協定用「原本的 stdout 檔案描述元」的複本；fd 1 與 sys.stdout 改指到 stderr（第三方套件與原生程式庫亂印都不會混進協定）。
 #   錯誤一律 {rid, ok:false, code, reason}：code＝IMAGE_TOO_LARGE｜IMAGE_UNSUPPORTED｜RENDER_UNAVAILABLE｜RENDER_FAILED；
 #   reason 只放固定短標記或例外類別名。不印圖、原文、譯文、例外訊息（stderr 也一樣）。
-#   - {cmd:'hello'} → {ok, version:'manga-local-v2', device:'cuda'|'cpu', readers:[…], reader}
+#   - {cmd:'hello'} → {ok, version:'manga-local-v3', device:'cuda'|'cpu', readers:[…], reader}
 #       這時才載入找字與讀字模型（擦字模型延後到第一次需要，但擦字權重檔在不在這時就看：缺檔＝元件壞了，
 #       hello 直接回 RENDER_UNAVAILABLE/missing:inpainter，讓使用者早點看到；擦字模型檔在但載不起來＝第一次需要時
 #       回 RENDER_UNAVAILABLE/load:inpainter）。
@@ -45,7 +45,7 @@ import os
 import sys
 import time
 
-VERSION = 'manga-local-v2'
+VERSION = 'manga-local-v3'
 # 一行請求的上限：圖片 base64 上限（manga_render.MAX_INPUT_BYTES＝24 MB）＋blocks／items 的 JSON，留餘裕
 MAX_LINE_BYTES = 40 * 1024 * 1024
 MAX_BLOCKS = 200                 # 同 image.js 的 MAX_BLOCKS、manga_detect.MAX_REGIONS
@@ -522,10 +522,12 @@ def analyze(models, req):
         b['conf'] = num(r.get('conf') if isinstance(r, dict) else 0, 0.0, 1.0, 0.0)
         b['hitLimit'] = bool(isinstance(r, dict) and r.get('hitLimit'))
     t_ocr = ms_since(t2)
-    mod('classify').classify(blocks, W, H)
+    mod('classify').classify(blocks, W, H, models.reader_name)
     for b in blocks:
         if b['id'] in truncated:
             b['skip'] = 'runaway'
+        if b['skip'] is None:      # 要翻的塊：字級量得過大的用讀到的字數修正（擦字、貼字用；分類已經做完）
+            b['font'] = mod('boxes').font_by_text(b['font'], b['parts'], mod('classify').text_em(b['src']))
     out = []
     ids = {int(b['id']) for b in blocks}
     for b in blocks:
@@ -574,8 +576,8 @@ def render(models, req):
         probes[b['id']] = probe_of(b)
     plans, st_plan = draw.plan(work, blocks, items, lang, probes)
     planned = [p for p in plans if isinstance(p, dict) and p.get('id') in probes]
-    # 排版在擦字之前，排不下的塊這時才知道：併進硬禁區，字框和它們相交的要畫的塊重算 probe（排法不重算：
-    #   排版只用 probe 的底色／字色，重算只改遮罩）
+    # 排版在擦字之前，排不下的塊這時才知道：併進硬禁區，字框和它們相交的要畫的塊重算 probe。
+    #   只換擦字用的 probe，排法不重算：排版還會看 probe 的 solid、底色、字色、遮罩、missed、joined、inner，用的都是重算前的那份
     missed_ids = {it['id'] for it in items} - {p['id'] for p in planned} - keep_ids
     if missed_ids:
         keep_ids |= missed_ids

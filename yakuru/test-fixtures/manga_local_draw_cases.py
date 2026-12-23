@@ -436,6 +436,83 @@ def main():
                          [{'id': 1, 'dst': '\u200b\u200b'}, {'id': 2, 'dst': '好'}, {'id': 99, 'dst': '好'}], 'zh-TW',
                          {1: probe(1, box=VBOX), 2: probe(2, box=LB)}))
 
+    # 規則 4：刪節號——直排、橫排各畫一次；量中間那格（直排）的墨跡：三個點排成一直行、在格子正中，不是三個「︒」佔三格
+    for name, dst, d, box in (('dotsV', '好...啊', 'v', OBOX), ('dotsRefV', '好…啊', 'v', OBOX),
+                              ('dotsH', '好...啊', 'h', HBOX), ('dotsRefH', '好…啊', 'h', HBOX)):
+        rgb = page()
+        bubble(rgb, C, AX)
+        fake_glyphs(rgb, box, f, d == 'v')
+        erased = erase_boxes(rgb, [box], (255, 255, 255))
+        cases.append(measure(name, rgb, erased, [block(1, box, 'bubble', bub, d, f)], [{'id': 1, 'dst': dst}], 'zh-TW',
+                             {1: probe(1, box=box)}))
+
+    # 規則 5：對話框的底是深灰、不是單色、字是黑的（cw-kekkai-p02 #9）→ 描白邊；底是淺灰或淺底密網點 → 不描
+    for name, lo, hi, dots in (('dimBubble', 50, 100, False), ('paleBubble', 200, 235, False), ('dotBubble', 255, 255, True)):
+        rgb = page()
+        rgb[:] = np.linspace(lo, hi, H)[:, None, None].astype(np.uint8)
+        if dots:
+            rgb[::4, ::4] = 0
+        cv2.ellipse(rgb, C, AX, 0, 0, 360, (0, 0, 0), 3)
+        erased = rgb.copy()
+        fake_glyphs(rgb, VBOX, f, True)
+        pr = probe(1, solid=False, bg=None, box=VBOX)
+        pr['mask'] = cv2.dilate((rgb != erased).any(axis=2)[VBOX[1]:VBOX[3], VBOX[0]:VBOX[2]].astype(np.uint8), np.ones((5, 5))) > 0
+        cases.append(measure(name, rgb, erased, [block(1, VBOX, 'bubble', bub, 'v', f)], [{'id': 1, 'dst': '今天天氣很好'}],
+                             'zh-TW', {1: pr}))
+
+    # 小對話框：加了描邊就排不下 → 退回不描邊照畫，不能因為描邊就整塊沒翻（cw-keroro-p02 #4）
+    TB = [306, 290, 328, 350]
+    rgb = page()
+    rgb[:] = 70
+    cv2.rectangle(rgb, (TB[0] - 3, TB[1] - 3), (TB[2] + 2, TB[3] + 2), (0, 0, 0), 2)
+    erased = rgb.copy()
+    fake_glyphs(rgb, TB, 12, True)
+    pr = probe(1, solid=False, bg=None, box=TB)
+    pr['mask'] = (rgb != erased).any(axis=2)[TB[1]:TB[3], TB[0]:TB[2]]
+    for name, n in (('tightDim', 9), ('tightDimLong', 60)):
+        cases.append(measure(name, rgb, erased, [block(1, TB, 'bubble', [TB[0] - 3, TB[1] - 3, TB[2] + 3, TB[3] + 3], 'v', 12)],
+                             [{'id': 1, 'dst': '天' * n}], 'zh-TW', {1: pr}))
+
+    # 手寫大字的筆畫連到框線（probe 的 joined）：這些筆畫會被填成底色，排版不能再當成障礙、把譯文擠到角落（cw-shimmai-p23 #11）
+    big = [C[0] - AX[0] - 6, C[1] - AX[1] - 6, C[0] + AX[0] + 6, C[1] + AX[1] + 6]      # 連框線一起包進來
+    for name, joined in (('joinedRoom', True), ('joinedWall', False)):
+        rgb = page()
+        bubble(rgb, C, AX)
+        erased = rgb.copy()
+        jb = list(VBOX)
+        cv2.line(rgb, (C[0] - AX[0], C[1]), (jb[2] - 4, C[1]), (0, 0, 0), 8)
+        cv2.line(rgb, (jb[0] + 26, jb[1] + 6), (jb[0] + 26, jb[3] - 6), (0, 0, 0), 8)
+        pr = probe(1, box=jb)
+        pr['mask'] = np.ones((jb[3] - jb[1], jb[2] - jb[0]), bool)
+        pr['joined'] = joined
+        cases.append(measure(name, rgb, erased, [block(1, jb, 'bubble', big, 'v', 40)], [{'id': 1, 'dst': '嗯？'}], 'zh-TW', {1: pr}))
+
+    # 粗黑框的旁白、字框收緊到框線外緣（probe 的 inner＝框線以內）：譯文只排在框裡，不壓到框線
+    FB = [260, 200, 316, 400]
+    for name, kind, inner in (('frameInBubble', 'bubble', True), ('frameInFree', 'free', True), ('frameInNo', 'free', False)):
+        rgb = page()
+        cv2.rectangle(rgb, (FB[0], FB[1]), (FB[2] - 1, FB[3] - 1), (0, 0, 0), -1)
+        cv2.rectangle(rgb, (FB[0] + 7, FB[1] + 7), (FB[2] - 8, FB[3] - 8), (255, 255, 255), -1)
+        erased = rgb.copy()
+        fake_glyphs(rgb, [FB[0] + 14, FB[1] + 14, FB[2] - 14, FB[3] - 14], 26, True)
+        pr = probe(1, box=FB)
+        pr['mask'] = np.zeros((FB[3] - FB[1], FB[2] - FB[0]), bool)
+        if inner:
+            pr['inner'] = {'win': [FB[0] + 9, FB[1] + 9, FB[2] - 9, FB[3] - 9], 'mask': np.ones((FB[3] - FB[1] - 18, FB[2] - FB[0] - 18), bool)}
+        c = measure(name, rgb, erased, [block(1, FB, kind, list(FB) if kind == 'bubble' else None, 'v', 26)],
+                    [{'id': 1, 'dst': '放學後的社辦裡面'}], 'zh-TW', {1: pr})
+        r = c['info'][0]['rect'] if c['info'] else None
+        c['inFrame'] = bool(r and r[0] >= FB[0] + 9 and r[1] >= FB[1] + 9 and r[2] <= FB[2] - 9 and r[3] <= FB[3] - 9)
+        cases.append(c)
+
+    # 原文擦不掉的塊（probe 的 missed）：不排、不畫
+    rgb = page()
+    bubble(rgb, C, AX)
+    cases.append(measure('eraseMissed', rgb, rgb.copy(), [block(1, VBOX, 'bubble', big, 'v', 24)], [{'id': 1, 'dst': '好啊'}],
+                         'zh-TW', {1: dict(probe(1, box=VBOX), missed=True)}))
+    tidy = [[s, D.tidy_text(s, 'zh-TW')] for s in ('我認為...', '這。。。', '可口的...！ ？', '啊……', '好......', '嗯・・・', '嗯．．．？', '3.5 公里。', '你好。我是', '真的！ ！ ！', '好 啊', '嗯. . .')]
+    tidy_en = D.tidy_text('Well... ok', 'en')
+
     # Claude 版不受影響：另外載入一份 manga_render，它的 v_cells 照舊（「AB」轉向、不是打橫）
     import importlib.util
     spec = importlib.util.spec_from_file_location('mr_fresh', os.path.join(HERE, '..', 'render', 'manga_render.py'))
@@ -444,7 +521,7 @@ def main():
     fsx = mr.FontSet(mr.font_paths('zh-TW', '中')[0], True)
     claude = [[c['k'], c['t']] for c in mr.v_cells('第AB話', fsx)]
     local = [[c['k'], c['t']] for c in D.v_cells('第AB話', fsx)]
-    print(json.dumps({'ok': True, 'cases': cases, 'claudeCells': claude, 'localCells': local,
+    print(json.dumps({'ok': True, 'cases': cases, 'claudeCells': claude, 'localCells': local, 'tidy': tidy, 'tidyEn': tidy_en, 'tidyH': D.tidy_text('真的...！ ！', 'zh-TW', False),
                       'minFont': D._m().MIN_FONT, 'l1pad': l1pad, 'font': f}, ensure_ascii=False))
 
 

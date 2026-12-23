@@ -9,8 +9,11 @@
   erase(rgb, probes, inpainter)  單色底的塊直接填底色，其餘聯集成一張遮罩交給 Inpainter（None → OpenCV TELEA）。
   另有可單測的純函式：plan_groups／crop_box／prepare／restore／is_gray_crop／feather_alpha／paste／inpaint_crops。
 
-介面（P3-5 的 interfaces.md；下游：draw.py 吃 probe 的 solid／bg／ink／light，manga_local_worker.py 呼叫 probe、erase、Inpainter）：
-  probe → {'id', 'solid': bool, 'bg': [r,g,b]|None, 'ink': [r,g,b], 'light': bool, 'win': [x1,y1,x2,y2], 'mask': H'×W' bool}
+介面（P3-5 的 interfaces.md；下游：draw.py 吃 probe 的 solid／bg／ink／light／missed／joined／inner，manga_local_worker.py 呼叫 probe、erase、Inpainter）：
+  probe → {'id', 'solid': bool, 'bg': [r,g,b]|None, 'ink': [r,g,b], 'light': bool, 'win': [x1,y1,x2,y2], 'mask': H'×W' bool,
+           'missed': bool}   missed＝遮罩蓋不到這塊的字（擦不掉）：draw.plan 不排這塊、原文照留，不把譯文疊上去
+           'joined': bool（字的筆畫連著框線、另外分出來擦：排版時遮罩裡的筆畫算底色，不是障礙）、
+           'inner': {'win', 'mask'}|None}   粗黑框的旁白小框，框線整圈落在字框裡（frame_and_mass）：框線以內的範圍，排版只排在裡面
     座標是原圖像素、左上含右下不含；mask 對應 win 這個視窗；rgb＝H×W×3 uint8 RGB。
   erase → (rgb, {'filled', 'inpainted', 'fallback', 'ms': {'fill', 'lama'}})；遮罩外一個像素都不變（有斷言）。
 
@@ -20,6 +23,8 @@
      擦除範圍＝字的外接長方形外擴 0.3f、只在泡內（不碰畫面外擴 2px）；底色＝長方形外緊貼一圈的中位數色，
      各通道標準差 < 18 算單色（不是白也不是黑的底收緊到 8）。kind='free' 改看框外一圈、外圈墨水 ≥ 1% 一律不填。
      kind='bubble' 與 'free' 都先試填色，外圈不是單色才退到 2。
+     字框裡不是字的墨（粗框線、伸進來的黑色人影；frame_and_mass）不算「沒擦到」，也不擦；連到框線的粗筆畫另外分出來擦（joined_strokes）；
+     真的擦不到大半的字 → missed，原文留著。
      框內字填色時，貼著框線、被反鋸齒淡線連到框線的標音小字另外加擦（ruby_parts，本包自訂、第一版）。
   2. 不是單色 → ink2 遮罩（照 masks.py「只蓋筆畫、含標音與白邊」）交給擦字模型；不吃到別塊的字框（others）。
      別塊字框和自己的成員框重疊的地方算自己的（兩塊都要畫時，重疊區的字由自己擦）；但這次不畫的塊（keep）
@@ -37,6 +42,7 @@
 匯入：本模組只在頂層匯入 numpy、cv2；torch 與 lama_net（它頂層就匯入 torch）只在 Inpainter 載入時才匯入（純影像的測試在沒有 torch 的 venv 跑）。
 stdout 不印任何東西。
 """
+import math
 import time
 
 import numpy as np
@@ -66,6 +72,23 @@ HALO_RING = 0.6         # 墨水子元件外擴 1～3px 那圈 ≥ 60% 是底色
 FREE_RING_INK = 1.0     # kind='free'：框外一圈的墨水 ≥ 1%＝字壓在畫上，不填
 ART_GUARD = 2           # 畫面外擴 2px 不動
 RING_MIN = 20           # 判底色至少要 20 個像素
+DOT_HIJACK = 0.3        # 框內墨水有 3 成以上在「整個在框內、只因為比 GLYPH_MAX 個字長才不算字」的元件裡＝字大小量到的是
+                        #   網點、不是字 → 底不是單色，交給 ink2（cw-kuchibeta-p01 #7：網點 4px、字 73px）
+FILL_MISS = 0.6         # 填色範圍漏掉成員框裡 6 成以上的墨水＝沒擦到字（96 頁：沒擦到的 ≥ 0.65，擦乾淨、剩的是框內小圖的 ≤ 0.41）
+JOIN_THICK = 0.8        #   這時找連到框線的粗筆畫：半寬比框線多 0.8px 以上的像素當種子（見 joined_strokes）
+JOIN_MISS = 0.35        #   補完還漏掉 3 成 5 以上（字和框線一樣粗）＝擦不乾淨，當作沒擦到
+JOIN_BAND = 25          #   框線的粗細量成員框外 25px 內、同一個元件的墨水
+JOIN_MAX = 0.25         #   種子所在的元件在成員框裡最粗的半寬 > 0.25 字＝不是筆畫（白底、人影），整個元件不拿來找筆畫。82 頁裡走到這步的 4 塊：
+                        #   真的字 0.08～0.14（cw-shimmai-p23 #11、cw-daija-p02 #1），白底 0.68（cw-kuchibeta-p00 #4）；中間很空
+FRAME_MAX = 0.25        # 粗框線（frame_and_mass）：框內底色區凸包以外的墨，半寬 ≤ 0.25 字＋1px 才算框線（20px 的字配 8px 的框也算得到）
+MASS_MIN = 0.2          # 實心的畫（人影）：半寬 > 成員框短邊的 0.2 倍。短邊至少一個字寬，字的筆畫不會這麼粗（不用字級比：大字連著框線時字級會量得過小）
+FOREIGN = 0.2           # 凸包以外還圍著別的東西（≥ 字的墨水的 0.2 倍，元件長邊 ≥ 0.3 字）：另一半是反白的字（標題徽章），
+FOREIGN_SIDE = 0.3      #   那一半沒擦到，照樣算漏掉
+PLATE_SPREAD = 8.0      # kind='free' 其實在封閉的單色小框裡（名牌、廣告欄）：框內底色標準差 < 8 就照對話框填色（見 closed_plate）
+PLATE_MISS = 0.05       #   而且成員框裡（最外 PLATE_EDGE 個字那圈除外）漏掉的墨水 ≤ 5%：小框裡只有字、沒有畫
+PLATE_EDGE = 0.25
+INK_TAIL = 30           # 字色：筆畫裡離底色最遠的 30% 像素的中位數（細字大半是反鋸齒，整體中位數會變灰）
+INK_TAIL_GAP = 24       #   和整體中位數的灰階差 ≥ 24 才改用（粗字兩者幾乎一樣，照舊）
 PART_COLOR_TOL = 16     # 一塊有好幾個成員框時，各框的底色和整塊底色各通道差 ≤ 16 才算同一個單色（本包自訂）
 
 INK_SPLIT_MIN = 0.1     # 字色：core 分暗亮兩群、兩群都 ≥ 10% 才挑筆畫那群（見 stroke_pixels）
@@ -94,6 +117,13 @@ INK2_TH_PEAK = 70       # 元件內 top-hat 最大值 ≥ max(70, 0.5×字筆畫
 INK2_TH_REL = 0.5
 INK2_HALO_REACH = 0.5   # 白邊最多從字往外 max(6, round(0.5f))
 INK2_HALO_FRAC = 0.5    # 離字 d px 那一圈「像白邊」的比例 < 0.5 的第一個 d＝白邊寬
+INK2_BLOB_IN = 0.6      # 白邊自己成一塊、筆畫太細太淡沒被抓到的字（見 halo_blobs）：六成在框內、長邊 ≤ 1.5 字、
+INK2_BLOB_MAX = 1.5     #   裡面夾著比白邊暗 INK2_BLOB_GAP 以上、合計 ≥ 0.3 字長的線
+INK2_BLOB_GAP = 40
+INK2_BLOB_LINE = 0.3
+INK2_BLOB_FLAT = 20.0   #   整塊的底（字與候選以外）標準差 < 20 才找：底是畫的時候，白色的塊多半是畫（臉、衣服、紙）
+INK2_BLOB_SIGMA = 8     #   「附近的底」用的模糊：σ 縮到這個值以上才縮小做（見 local_mean）
+INK2_BLOB_HALO = 0.2    #   這一塊有白邊＝字（外擴後）的範圍裡 2 成以上像白邊，或緊貼字有一圈像白邊
 INK2_SMALL_PARTIAL = 0.5  # 小而完整的元件和已選的字重疊、但重疊不到元件的一半時也收（試驗是「有重疊就不收」：
                           #   字底只抓到標音的幾個像素時，標音整個沒進遮罩、擦完留半個標音；cw-kingyo-p26 #4）
 
@@ -278,9 +308,116 @@ def rescue_outlined(line, ink, glyph, art, box, f):
     return glyph | rescued, art & ~rescued, rescued
 
 
-def plan_fill(rgb, gray, box, free=False, others=(), own=(), grow=PART_GROW, keep=()):
+def frame_and_mass(ink, glyph, interior, region, fb, em):
+    """region（成員框，bool）裡不是字的墨：回 (粗框線, 實心的畫, 框內＝底色區的凸包)，視窗座標 bool。
+    旁白小框的字框常收緊到框線外緣，框線整圈落在成員框裡；細框線的墨比字少，5～6px 以上的就比字還多，會被當成
+    「沒擦到的字」（FILL_MISS）、「量錯大小的字」（dots_hijacked）或「連到框線的筆畫」（joined_strokes）。
+    - 框線：在框內底色區（interior 裡和字相連、最大的那區）的凸包外面，而且細（FRAME_MAX）。連到框線的字從框線伸進框裡，落在凸包裡面，
+      不會被算進來。凹的框（雲朵形）凸包會蓋到框線，那部分照舊算墨。
+    - 實心的畫：比字的筆畫粗得多（MASS_MIN）的地方，例如伸進字框的黑色人影。
+    凸包外面如果還圍著別的字（FOREIGN：一半白底黑字、一半黑底白字的標題），兩個都不算——那邊的字真的沒擦到。"""
+    empty = np.zeros(ink.shape, bool)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(interior.astype(np.uint8), connectivity=4)
+    if n <= 1:
+        return empty, empty, empty
+    main = lab == 1 + int(np.argmax(st[1:, 4]))
+    hull = np.zeros(ink.shape, np.uint8)
+    cs, _ = cv2.findContours(main.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cv2.fillConvexPoly(hull, cv2.convexHull(np.concatenate(cs)), 1)
+    out = hull == 0
+    n, lab, st, _ = cv2.connectedComponentsWithStats((~ink & ~_dil(hull > 0, 2)).astype(np.uint8), connectivity=4)   # 2px：底色區離框線留的那圈縫不算
+    h, w = ink.shape
+    x, y, ww, hh, a = (st[:, k] for k in range(5))
+    foreign = (x > 0) & (y > 0) & (x + ww < w) & (y + hh < h) & (np.maximum(ww, hh) >= FOREIGN_SIDE * em) & \
+        (np.bincount(lab[region], minlength=n) >= 0.6 * a)
+    foreign[0] = False
+    if a[foreign].sum() >= FOREIGN * max(1, int((glyph & ink).sum())):
+        return empty, empty, empty
+    dt = cv2.distanceTransform(ink.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    n, lab = cv2.connectedComponents((ink & region & out & ~fb).astype(np.uint8), connectivity=8)
+    thick = np.zeros(n, np.float32)
+    np.maximum.at(thick, lab.ravel(), dt.ravel())
+    thin = thick <= FRAME_MAX * em + 1.0
+    thin[0] = False
+    ys, xs = np.nonzero(region)
+    lim = MASS_MIN * min(int(xs.max() - xs.min()) + 1, int(ys.max() - ys.min()) + 1)
+    core = dt > lim
+    mass = empty
+    if (core & region).any():       # 離粗的地方（dt > lim 的中心線）lim 以內的墨＝整個粗塊
+        mass = ink & region & (cv2.distanceTransform((~core).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE) <= lim + 1.5)
+    return thin[lab], mass, ~out
+
+
+def dots_hijacked(line, box, f, frame=None):
+    """字大小 f 量到的是不是網點：框內整個在框裡、不橫跨整個框、不是細線圍起來的元件裡，比 GLYPH_MAX×f 長（所以不算字）
+    的佔框內墨水 DOT_HIJACK 以上。網點的點數比字的筆畫多很多時，「最大三分之一個元件的中位數」會落在網點上：
+    字被當成畫面留著、網點反而被當成字擦白。frame（frame_and_mass 的粗框線）不算墨水：框線本來就比字長。"""
+    if f <= 0:
+        return False
+    x1, y1, x2, y2 = box
+    n, lab, st, _ = cv2.connectedComponentsWithStats(line.astype(np.uint8), connectivity=8)
+    x, y, w, h, a = (st[1:, k] for k in range(5))
+    m = line
+    if frame is not None and frame.any():
+        m = line & ~_dil(frame, 1)
+        a = np.bincount(lab[m], minlength=n)[1:]
+    bw, bh = x2 - x1, y2 - y1
+    ok = (x > x1) & (y > y1) & (x + w < x2) & (y + h < y2) & ~((w >= SPAN * bw) & (h >= SPAN * bh)) \
+        & ~((w >= OUTLINE_FRAC * bw) & (h >= OUTLINE_FRAC * bh) & (a / np.maximum(1, w * h) < OUTLINE_DENS))
+    big = ok & (np.maximum(w, h) > GLYPH_MAX * max(f, 1.0))
+    return bool(a[big].sum() >= DOT_HIJACK * max(1, int(m[y1:y2, x1:x2].sum())))
+
+
+def joined_strokes(ink, glyph, own, fb, em, frame):
+    """手寫大字的筆畫連到對話框框線時，整個字和框線是同一個元件、被當成畫面留著（cw-shimmai-p23「えっ」）。
+    框線比字的筆畫細：量同一個元件在成員框外 JOIN_BAND px 內的半寬當框線粗細，成員框裡半寬比它多 JOIN_THICK 以上的
+    像素當種子、長回整條筆畫。只在填色範圍漏掉大半墨水（FILL_MISS）時用。
+    粗的不一定是筆畫：黑底白字時整片白底、伸進字框的黑色人影也比框線粗，塗掉就是一大塊黑或白。成員框裡最粗的地方超過
+    JOIN_MAX 字的元件整個不用（只濾掉粗的像素不夠：粗塊的邊緣照樣會當種子長回去）。frame（粗框線）也不是筆畫。
+    回視窗座標 bool；字和框線一樣粗、分不出來就回全 False。"""
+    empty = np.zeros(ink.shape, bool)
+    n, lab = cv2.connectedComponents(ink.astype(np.uint8), connectivity=8)
+    ids = np.unique(lab[own & ink & ~glyph & ~fb])
+    ids = ids[ids > 0]
+    if len(ids) == 0:
+        return empty
+    dt = cv2.distanceTransform(ink.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    thick = np.zeros(n, np.float32)
+    np.maximum.at(thick, lab[own & ~fb], dt[own & ~fb])
+    ids = ids[thick[ids] <= JOIN_MAX * em]
+    if len(ids) == 0:
+        return empty
+    comp = np.isin(lab, ids)
+    ridge = comp & (dt >= cv2.dilate(dt, np.ones((3, 3), np.uint8)) - 1e-6)
+    band = ridge & ~own & _dil(own, JOIN_BAND)
+    w = float(np.median(dt[band])) if band.any() else 1.0
+    usable = comp & own & ~fb & ~frame
+    seed = usable & (dt > w + JOIN_THICK)
+    if not seed.any():
+        return empty
+    return _dil(seed, int(math.ceil(w)) + 1) & usable
+
+
+def closed_plate(interior, base, sub):
+    """框外字其實在一個封閉的單色小框裡（人物名牌、頁邊廣告欄）：和字相連的底（interior）不碰視窗邊、
+    底色（base 的像素）標準差 < PLATE_SPREAD。框外一圈的墨水是小框的框線和外面的畫，字沒有壓在畫上。
+    回 (底色 uint8×3, 標準差, 像素 N×3) 或 None。"""
+    if not interior.any() or interior[0].any() or interior[-1].any() or interior[:, 0].any() or interior[:, -1].any():
+        return None
+    if int(base.sum()) < RING_MIN:
+        return None
+    px = sub[base]
+    spread = float(np.std(px.astype(np.float32), axis=0).max())
+    if spread >= PLATE_SPREAD:
+        return None
+    return np.round(np.median(px, axis=0)).astype(np.uint8), spread, px
+
+
+def plan_fill(rgb, gray, box, free=False, others=(), own=(), grow=PART_GROW, keep=(), framed=False, font=0):
     """一個成員框的填色判斷。box：整數框（原圖座標）。free＝kind 'free'（看框外一圈）。
     grow：找墨水前框四邊先外擴幾 px（產品的框收緊過，照試驗對貼字的 ctd 框的做法外擴 8；試驗的 ogkalu 框是 0）。
+    framed：這塊有偵測到對話框（只有這樣才分得開連到框線的筆畫：沒有框時字框常直接壓在框線上，會連框線一起擦破）。
+    font：這塊的字級（分塊量的）；和這裡量到的 f 取大的當「一個字」（筆畫連到框線時 f 只量到旁邊的小字），用來分筆畫、框線與畫。
     回 dict：win（視窗）、status 'fill'|'nofill'|'noglyph'、solid、spread、color（uint8×3 或 None）、ringPx（N×3，判底色的像素）、
     E（填色範圍，視窗座標 bool；已扣別塊字框）、dark（字比底亮）、glyph、inkpx（字的墨水像素 RGB，N×3）、f。"""
     H, W = gray.shape
@@ -304,7 +441,7 @@ def plan_fill(rgb, gray, box, free=False, others=(), own=(), grow=PART_GROW, kee
     shape = g.shape
     empty = np.zeros(shape, bool)
     plan = {'win': win, 'dark': bool(dark), 'f': f, 'glyph': glyph, 'solid': False, 'spread': None, 'color': None,
-            'ringPx': np.zeros((0, 3), np.uint8), 'E': empty, 'inkpx': sub[glyph & ink & ~fb], 'status': 'noglyph'}
+            'ringPx': np.zeros((0, 3), np.uint8), 'E': empty, 'inkpx': sub[glyph & ink & ~fb], 'status': 'noglyph', 'joined': False}
     if not glyph.any():
         return plan
     art_ink = art & ink
@@ -324,6 +461,25 @@ def plan_fill(rgb, gray, box, free=False, others=(), own=(), grow=PART_GROW, kee
     rectm[ry1:ry2, rx1:rx2] = True
     gd2 = _dil(glyph, 2)
     E = rectm & (interior | gd2) & ~art2 & ~fb
+    own_m = np.zeros(shape, bool)
+    own_m[max(0, box[1] - Y1):box[3] - Y1, max(0, box[0] - X1):box[2] - X1] = True
+    em = min(max(f, float(font)), box[2] - box[0], box[3] - box[1])
+    grown_m = np.zeros(shape, bool)
+    grown_m[lb[1]:lb[3], lb[0]:lb[2]] = True
+    frame, mass, inner = frame_and_mass(ink, glyph, interior, grown_m, fb, em)
+    own_ink = own_m & ink & ~fb
+    text_ink = own_ink & ~frame & ~mass
+    # 不是字的墨多到會讓下面判錯＝粗框整圈落在字框裡（框線可能連著框外的黑底，一起算進 mass）：這時才把框內交給排版。
+    # 細框線、框線離字遠的照舊；字的筆畫連到框線的（joined）也照舊：那是大對話框，框內要整個給排版
+    tight = (frame | mass).any() and (float((own_ink & ~E).sum()) >= FILL_MISS * int(own_ink.sum()) or dots_hijacked(line, lb, f))
+    miss = float((text_ink & ~E).sum()) / max(1, int(text_ink.sum()))
+    # 小框的框線常落在成員框最外緣（框收緊到墨跡時把框線也算進去）：判小框時不看成員框最外 PLATE_EDGE 個字那一圈
+    r_in = max(3, int(round(PLATE_EDGE * f)))
+    core_ink = np.zeros(shape, bool)
+    core_ink[box[1] - Y1 + r_in:max(0, box[3] - Y1 - r_in), box[0] - X1 + r_in:max(0, box[2] - X1 - r_in)] = True
+    core_ink &= own_ink
+    in_ink = core_ink if core_ink.any() else own_ink
+    miss_in = float((in_ink & ~E).sum()) / max(1, int(in_ink.sum()))
     e = max(3, int(round(0.5 * f)))
     ring_ink_pct = None
     if free:
@@ -351,7 +507,15 @@ def plan_fill(rgb, gray, box, free=False, others=(), own=(), grow=PART_GROW, kee
         solid = False
     if free and ring_ink_pct is not None and ring_ink_pct >= FREE_RING_INK:
         solid = False
-    if free and solid:
+    if not free and solid and dots_hijacked(line, lb, f, frame):
+        solid = False
+    plate = None
+    if free and not solid and miss_in <= PLATE_MISS:
+        plate = closed_plate(interior_raw, interior_raw & ~ink & ~ai2 & ~gd2 & ~fb, sub)
+        if plate is not None:
+            solid = True
+            color, spread, px = plate
+    if free and solid and plate is None:
         # 產品的框是收緊過的（四邊只留 3px），緊貼框外那一圈常落在字的白邊上、量不到底下的細網點；
         # 試驗量的是沒收緊的模型框。所以框外再隔 FREE_FAR_GAP 字量第二圈，兩圈都要是同一個單色才填。
         gap = max(3, int(round(FREE_FAR_GAP * f)))
@@ -370,10 +534,26 @@ def plan_fill(rgb, gray, box, free=False, others=(), own=(), grow=PART_GROW, kee
             if sf >= (MID_SPREAD if mid else SOLID_SPREAD) or \
                     int(np.abs(cf - color.astype(np.int16)).max()) > PART_COLOR_TOL:
                 solid = False
+    if solid and not free and framed and miss >= FILL_MISS:
+        js = joined_strokes(ink, glyph, own_m, fb, em, frame)
+        if js.any():
+            # 筆畫外擴 2px（反鋸齒）；框線本身（成員框外的同一個元件）不在裡面，相接的地方留 1px 以內的小缺口
+            E = E | (_dil(js, 2) & own_m & ~fb & ~(art & ink & ~_dil(js, 1)))
+            plan['inkpx'] = sub[(js | glyph) & ink & ~fb]
+            miss = float((text_ink & ~E).sum()) / max(1, int(text_ink.sum()))
+            plan['joined'] = True
+            # 分得開時，筆畫擦掉後剩下的小碎塊（筆畫轉角、飛白；整塊在成員框裡、緊鄰這些筆畫、不連框線）一起擦。
+            # 不算進 miss：分不開的字會碎成一段段，補擦這些只會讓「擦不乾淨」看起來像擦到了
+            rem = ink & ~E & ~fb
+            n_r, lab_r = cv2.connectedComponents(rem.astype(np.uint8), connectivity=8)
+            out_n = np.bincount(lab_r[rem & ~own_m], minlength=n_r)
+            near_n = np.bincount(lab_r[rem & _dil(js, 4)], minlength=n_r)
+            bits = rem & (out_n == 0)[lab_r] & (near_n > 0)[lab_r]
+            if miss < JOIN_MISS and bits.any():
+                E = E | (_dil(bits, 2) & own_m & ~fb & ~(art & ink & ~_dil(js | bits, 1)))
     ruby = empty
     if solid and not free:
-        own = np.zeros(shape, bool)
-        own[max(0, box[1] - Y1):box[3] - Y1, max(0, box[0] - X1):box[2] - X1] = True
+        own = own_m
         ruby = ruby_parts(ink, line, glyph, art, interior, own, f, np.abs(g.astype(np.int16) - int(round(bg))))
         if ruby.any():
             # 標音本身外擴 1px（不含畫面）＋標音外接框裡、貼著標音 1px 的畫面淡線（把標音和框線連起來的反鋸齒）；
@@ -387,7 +567,7 @@ def plan_fill(rgb, gray, box, free=False, others=(), own=(), grow=PART_GROW, kee
             add = ((r1 & ~art) | (r1 & art & ~ink & hull)) & ~_dil(art & ink, ART_GUARD) & ~fb & own
             E = E | add
     plan.update(solid=bool(solid), spread=spread, color=color, ringPx=px, E=E if solid else empty,
-                status='fill' if solid else 'nofill', ringInkPct=ring_ink_pct, ruby=ruby)
+                status='fill' if solid else 'nofill', ringInkPct=ring_ink_pct, ruby=ruby, miss=miss, missIn=miss_in, inner=inner if solid and tight and not plan['joined'] else None)
     return plan
 
 
@@ -596,6 +776,72 @@ def _small_complete(gray, dark_text, inbox, fb, kept, f):
     return ok[lab]
 
 
+def local_mean(gray, w, sig):
+    """灰階的加權平均（權重 w，高斯 σ＝sig）。σ 大時先等比縮小再模糊、放大回來：OpenCV 的 GaussianBlur 記憶體跟著 σ × 視窗長，
+    大字級（σ 上百）在整頁大的視窗會吃 10 GB 以上。縮小後 σ 仍有 INK2_BLOB_SIGMA px 以上，平均本來就很平滑，誤差不到 1 灰階；
+    縮不到 2 倍的小字級照原樣算。"""
+    k = int(sig / INK2_BLOB_SIGMA)
+    h, wd = gray.shape
+    if k < 2:
+        return cv2.GaussianBlur(gray * w, (0, 0), sig) / np.maximum(cv2.GaussianBlur(w, (0, 0), sig), 1e-3)
+    size = (max(1, int(round(wd / float(k)))), max(1, int(round(h / float(k)))))
+    a = cv2.resize(gray * w, size, interpolation=cv2.INTER_AREA)
+    b = cv2.resize(w, size, interpolation=cv2.INTER_AREA)
+    s = sig / float(k)
+    # 邊界用 REFLECT（對著格子邊緣反射）：縮小後一格是好幾個像素，照預設對著格子中心反射，靠邊的地方會整個偏半格
+    m = cv2.GaussianBlur(a, (0, 0), s, borderType=cv2.BORDER_REFLECT) / \
+        np.maximum(cv2.GaussianBlur(b, (0, 0), s, borderType=cv2.BORDER_REFLECT), 1e-3)
+    return cv2.resize(m, (wd, h), interpolation=cv2.INTER_LINEAR)
+
+
+def halo_blobs(g15, gray, core, grown, inbox, fb, taken, f, dark_text, r):
+    """白邊自己成一塊的字：筆畫細又淡（「三」「一」的橫畫，1px、和底差不多灰）時抓不到筆畫，但它的白邊看得到
+    （cw-sekai1-p05 #3 的「三」）。白邊和「附近的底」比（底是漸層時整個視窗的中位數不準）：附近的底＝字（core 外擴 r，grown）
+    以外的灰階、σ 1.5 字的加權平均。先看這一塊的字是不是真的有白邊（見 INK2_BLOB_HALO）、底是不是平的（INK2_BLOB_FLAT），不是就不找。
+    塊的條件：不在已選的遮罩（taken）裡、INK2_BLOB_IN 以上在框內、長邊 0.4～INK2_BLOB_MAX 字，而且塊裡（閉合後）比白邊
+    暗（白字黑邊時反過來）INK2_BLOB_GAP 以上的像素 ≥ INK2_BLOB_LINE 字長——純白的亮點裡沒有筆畫。回視窗座標 bool。"""
+    out = np.zeros(core.shape, bool)
+    w = (~_dil(grown, 2)).astype(np.float32)
+    local = local_mean(gray, w, 1.5 * f)
+    halo_like = (g15 >= local + np.maximum(18.0, 0.35 * (255.0 - local))) if dark_text \
+        else (g15 <= local - np.maximum(18.0, 0.35 * local))
+    # core 有時連白邊一起算進去（和底差很多的都收），白邊就不在 core 外圈、而在裡面：兩種都算有白邊
+    near = grown & ~fb
+    if halo_like[near].mean() < INK2_BLOB_HALO if near.any() else True:
+        dk = cv2.distanceTransform((~core).astype(np.uint8), cv2.DIST_L2, 3)
+        if not any(b.sum() >= 8 and halo_like[b].mean() >= INK2_HALO_FRAC
+                   for b in ((dk > d - 1) & (dk <= d) & ~fb for d in range(1, r + 3))):
+            return out
+    cand = halo_like & ~fb & ~taken
+    rest = ~_dil(grown | taken | cand, 3) & ~fb
+    if rest.sum() < RING_MIN or float(g15[rest].std()) >= INK2_BLOB_FLAT:
+        return out
+    n, lab, st, _ = cv2.connectedComponentsWithStats(cand.astype(np.uint8), connectivity=8)
+    if n <= 1:
+        return out
+    inb = np.bincount(lab[inbox].ravel(), minlength=n)
+    h0, w0 = cand.shape
+    for i in range(1, n):
+        x, y, w, h, a = (int(v) for v in st[i])
+        if x == 0 or y == 0 or x + w >= w0 or y + h >= h0 or max(w, h) > INK2_BLOB_MAX * f or max(w, h) < 0.4 * f:
+            continue
+        if inb[i] < INK2_BLOB_IN * a:
+            continue
+        sl = (slice(y, y + h), slice(x, x + w))
+        c = np.pad((lab[sl] == i).astype(np.uint8), 2)
+        # 筆畫夾在兩條白邊中間（兩端開口也算）：直向、橫向各閉合一次。不用方形閉合：圓的亮點會被補出四個角，角落的底被當成筆畫
+        k = max(3, int(round(0.25 * f)) | 1)
+        c = ((cv2.morphologyEx(c, cv2.MORPH_CLOSE, np.ones((k, 1), np.uint8)) |
+              cv2.morphologyEx(c, cv2.MORPH_CLOSE, np.ones((1, k), np.uint8))) > 0)[2:-2, 2:-2]
+        ring = float(np.median(gray[sl][lab[sl] == i]))
+        inner = (gray[sl] <= ring - INK2_BLOB_GAP) if dark_text else (gray[sl] >= ring + INK2_BLOB_GAP)
+        # 最外 1px 是白邊模糊出去的底，不算筆畫
+        core_c = cv2.erode(np.pad(c, 1).astype(np.uint8), np.ones((3, 3), np.uint8))[1:-1, 1:-1] > 0
+        if int((inner & core_c).sum()) >= INK2_BLOB_LINE * f:
+            out[sl] |= c
+    return out & ~fb
+
+
 def _geo_grow(seed, allowed, limit, steps):
     """從 seed 往 allowed 像素一格一格長（8 連通），最多 steps 次、不出 limit。"""
     k = np.ones((3, 3), np.uint8)
@@ -694,6 +940,7 @@ def ink2_mask(rgb, box, f, others=(), own=(), keep=()):
                 halo_w = -1            # 一直到最遠都像白邊：那是底，不是白邊
         if start is not None and halo_w > 0:
             M = _geo_grow(D, halo_like, (dk <= halo_w + 1) & valid, halo_w + r + 2)
+    M = M | halo_blobs(g15, gray, K2, D, inbox, fb, M, f, dark_text, r)
     M = _fill_holes(M, f)
     M = _dil(M, 1)
     for _ in range(2):
@@ -716,6 +963,22 @@ def _median_rgb(px, default):
     if px is None or len(px) == 0:
         return list(default)
     return [int(v) for v in np.round(np.median(px.reshape(-1, 3), axis=0))]
+
+
+def ink_color(px, default):
+    """字色：筆畫像素（N×3）的中位數；細字、小字的筆畫大半是反鋸齒的灰，中位數會比真正的墨淡很多（黑字變成 108～134，
+    cw-sekai1-p17 #6、cw-aoharu-p03 #9），所以另取離底色最遠的那一側 INK_TAIL% 的中位數，兩者差 INK_TAIL_GAP 以上就用它。
+    default 黑（0,0,0）＝字比底暗，取最暗的；白＝字比底亮，取最亮的。"""
+    if px is None or len(px) == 0:
+        return list(default)
+    px = px.reshape(-1, 3)
+    g = px.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
+    light = default[0] > 127
+    order = np.argsort(-g if light else g, kind='stable')
+    tail = order[:max(1, len(g) * INK_TAIL // 100)]
+    if abs(float(np.median(g[tail])) - float(np.median(g))) >= INK_TAIL_GAP:
+        px = px[tail]
+    return _median_rgb(px, default)
 
 
 def stroke_pixels(core, g, bgG):
@@ -768,8 +1031,10 @@ def probe(rgb, block, others, keep=None):
     free = block.get('kind') == 'free'
     font = float(block.get('font') or 0) or float(min(parts[0][2] - parts[0][0], parts[0][3] - parts[0][1]))
 
+    joined = False
+    missed = False       # 填色範圍沒蓋到字（字和框線一樣粗、連在一起，分不開）：draw 不畫這塊，原文留著
     # 1. 每個成員框試填色；全部單色、而且各框底色一致才算 solid
-    plans = [plan_fill(rgb, gray, p, free, oth, parts, keep=kp) for p in parts]
+    plans = [plan_fill(rgb, gray, p, free, oth, parts, keep=kp, framed=bool(block.get('bubble')), font=font) for p in parts]
     solid = all(pl['solid'] for pl in plans)
     bg = None
     if solid:
@@ -788,7 +1053,9 @@ def probe(rgb, block, others, keep=None):
         nd = sum(int(pl['glyph'].sum()) for pl in plans if pl['dark'])
         nl = sum(int(pl['glyph'].sum()) for pl in plans if not pl['dark'])
         light = nd > nl
-        ink = _median_rgb(inkpx, (255, 255, 255) if light else (0, 0, 0))
+        ink = ink_color(inkpx, (255, 255, 255) if light else (0, 0, 0))
+        joined = any(pl['joined'] for pl in plans)
+        missed = any(pl['miss'] >= (JOIN_MISS if pl['joined'] else FILL_MISS) for pl in plans)
     else:
         # 2. 不是單色：ink2 遮罩（不吃別塊字框）。原字顏色取筆畫像素（stroke_pixels：core 分暗亮兩群，取不貼外緣的那群）
         #    的中位數，亮暗也照它和底比。帶白邊（光暈）的深色字，core 常是白邊連著補起來的字，
@@ -824,7 +1091,17 @@ def probe(rgb, block, others, keep=None):
             nl = sum(int(pl['glyph'].sum()) for pl in plans if not pl['dark'])
             light = nd > nl
             inkpx = [pl['inkpx'] for pl in plans]
-        ink = _median_rgb(np.concatenate(inkpx, axis=0) if inkpx else None, (255, 255, 255) if light else (0, 0, 0))
+        ink = ink_color(np.concatenate(inkpx, axis=0) if inkpx else None, (255, 255, 255) if light else (0, 0, 0))
+    inner = None
+    if solid and any(pl['inner'] is not None for pl in plans):
+        # 各成員框的框內（沒有粗框的成員框＝它的視窗）聯集；往內縮 1px（凸包離框線 1px，反鋸齒再讓 1px）
+        iw = [min(pl['win'][0] for pl in plans), min(pl['win'][1] for pl in plans),
+              max(pl['win'][2] for pl in plans), max(pl['win'][3] for pl in plans)]
+        im = np.zeros((iw[3] - iw[1], iw[2] - iw[0]), np.uint8)
+        for pl in plans:
+            x0, y0, x1, y1 = pl['win']
+            im[y0 - iw[1]:y1 - iw[1], x0 - iw[0]:x1 - iw[0]] |= np.uint8(1) if pl['inner'] is None else pl['inner'].astype(np.uint8)
+        inner = {'win': iw, 'mask': cv2.erode(im, np.ones((3, 3), np.uint8)) > 0}
     # 合成一個視窗：所有成員遮罩的聯集，視窗收緊到遮罩的外接框（沒有遮罩就用塊的框、遮罩全 False）
     full_win = [min(w[0] for w, _ in masks), min(w[1] for w, _ in masks),
                 max(w[2] for w, _ in masks), max(w[3] for w, _ in masks)]
@@ -842,7 +1119,7 @@ def probe(rgb, block, others, keep=None):
         win = list(bb)
         U = np.zeros((bb[3] - bb[1], bb[2] - bb[0]), bool)
     return {'id': block.get('id'), 'solid': bool(solid), 'bg': bg, 'ink': ink, 'light': bool(light),
-            'win': win, 'mask': U}
+            'win': win, 'mask': U, 'missed': bool(missed), 'joined': bool(joined), 'inner': inner}
 
 
 def page_mask(shape, probes, solid=None):

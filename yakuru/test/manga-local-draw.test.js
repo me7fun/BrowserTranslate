@@ -195,6 +195,67 @@ test('規則 4：長英文整段轉 90 度沿欄往下排（墨跡細長、比�
   assert.ok(p.col.mid.gap >= Math.round(0.2 * qp.size), `兩個字之間有空白：${JSON.stringify(p.col.mid)}`);
 });
 
+test('規則 4：刪節號——「...」「。。。」「・・・」都畫成「…」（直排佔一格、三點一直行），「！ ？」之間的空白拿掉；數字的點、單一句號、英文不動', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  assert.deepEqual(o.tidy.map((x) => x[1]), ['我認為…', '這…', '可口的…！？', '啊……', '好……', '嗯…', '嗯…？', '3.5 公里。', '你好。我是', '真的！！！', '好 啊', '嗯…']);
+  assert.equal(o.tidyEn, 'Well... ok');
+  assert.equal(o.tidyH, '真的…！ ！', '橫排留著空白：拿掉就不能拆行');
+  for (const d of ['V', 'H']) {
+    const a = drawn(o.by[`dots${d}`]);
+    const b = drawn(o.by[`dotsRef${d}`]);
+    assert.deepEqual([a.mode, a.size, a.rect, a.lines], [b.mode, b.size, b.rect, b.lines], `${d}：和直接寫「…」畫得一樣`);
+  }
+  const v = drawn(o.by.dotsV);
+  assert.equal(v.rect[3] - v.rect[1], 3 * v.size, `直排「好…啊」三格長：${v.rect}／${v.size}`);
+  assert.deepEqual(v.lines, ['好︙啊']);
+});
+
+test('規則 5：對話框的底不是單色、和字色太近（深灰底黑字）→ 描白邊；淺灰底、淺底網點 → 不描', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  const a = drawn(o.by.dimBubble);
+  assert.ok(a.stroke >= 2, `描邊：${a.stroke}`);
+  assert.ok(o.by.dimBubble.newWhite > 200, `白邊：${o.by.dimBubble.newWhite}`);
+  assert.equal(drawn(o.by.paleBubble).stroke, 0);
+  assert.equal(drawn(o.by.dotBubble).stroke, 0, '網點看整體灰度，不是一顆顆黑點');
+});
+
+test('小對話框加了描邊就排不下：退回不描邊照畫；不描邊也放不下才算 tooLong', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  const c = drawn(o.by.tightDim);
+  assert.equal(c.stroke, 0);
+  assert.equal(o.by.tightDimLong.stats.tooLong, 1);
+});
+
+test('筆畫連到框線的手寫大字（probe.joined）：筆畫會被填掉，不當障礙——譯文至少原字八成大', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  const a = drawn(o.by.joinedRoom);
+  assert.ok(a.size >= 0.8 * a.orig, `字級 ${a.size}／原 ${a.orig}`);
+  assert.ok(drawn(o.by.joinedWall).size < a.size, '對照：沒標 joined 時照舊避開');
+});
+
+test('粗黑框的旁白（probe.inner）：譯文整塊在框線以內，對話框、框外字都一樣；沒給 inner 時照舊', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  for (const k of ['frameInBubble', 'frameInFree']) {
+    drawn(o.by[k]);
+    assert.equal(o.by[k].inFrame, true, `${k}：${JSON.stringify(o.by[k].info[0].rect)}`);
+  }
+  assert.equal(o.by.frameInNo.inFrame, false, '對照：這個案例不限制時會壓到框線');
+});
+
+test('原文擦不掉的塊（probe.missed）：不排、一個像素都不寫，算 unrenderable', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  const c = o.by.eraseMissed;
+  assert.equal(c.stats.unrenderable, 1);
+  assert.equal(c.stats.missed, 1);
+  assert.equal(c.changed, 0);
+});
+
 test('規則 3：不畫到別塊的字區（同一個對話框裡的另一塊連 2px 外圈都不碰），也不畫出框', { skip: SKIP, timeout: 300000 }, async (t) => {
   const o = await load(t);
   if (!o) return;

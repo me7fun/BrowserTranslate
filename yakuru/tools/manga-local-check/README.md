@@ -20,7 +20,7 @@ set SET=C:\Work\SideProject\yakuru-image-samples\manga-local
 %PY% -I -B detect_check.py equiv  --set %SET% [--pages id1,id2] [--raw p32-tiles2x2-cuda-v2]
 %PY% -I -B detect_check.py detect --set %SET% --device cuda [--overwrite]
 %PY% -I -B detect_check.py found  --set %SET% --runs p32-free-best,p35-detect [--ref-dir <資料夾>] [--out <名稱>]
-%PY% -I -B detect_check.py blocks --set %SET% [--ocr-run p33-mangaocr-best] [--draw id1,id2]
+%PY% -I -B detect_check.py blocks --set %SET% [--ocr-run p33-mangaocr-best] [--reader paddle|manga-ocr] [--blocks-out <名稱>] [--draw id1,id2]
 %PY% -I -B detect_check.py time   --set %SET% --device cuda|cpu [--pages …] [--repeat 3]
 ```
 

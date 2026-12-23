@@ -85,11 +85,11 @@ def blk(**kw):
     return b
 
 
-def run_classify(target, others=None, W=1000, H=1500):
+def run_classify(target, others=None, W=1000, H=1500, reader=None):
     """classify 一頁：target 加上幾塊普通台詞（字級 20）當頁面字級的基準。回 target 的 skip。"""
     base = others if others is not None else [blk(id=10 + k, box=[100 + 60 * k, 600, 130 + 60 * k, 700]) for k in range(4)]
     blocks = base + [target]
-    C.classify(blocks, W, H)
+    C.classify(blocks, W, H, reader)
     return target['skip']
 
 
@@ -513,6 +513,80 @@ def cls_sfx_tsu():
             'neg': run(['うそっ', 'やめてっ', 'だめっ', 'いやっ', 'ちょっ', 'まさかっ', 'だめっ！！', 'ガタガタッ'])}
 
 
+def _free(reader, **kw):
+    return run_classify(blk(kind='free', **kw), reader=reader)
+
+
+def cls_notext_faint():
+    # 框外、整頁那輪沒找到（分數 < 0.4）、讀字器也沒把握 → 沒有字（empty）；門檻分讀字器（數字照樣本量到的）
+    return {'pos': {'flower': _free('paddle', src='焼き', font=26, score=0.272, conf=0.383),
+                    'person': _free('paddle', src='あ', font=17, score=0.289, conf=0.182),
+                    'lines': _free('paddle', src='II', font=16, score=0.307, conf=0.354),
+                    'moSentence': _free('manga-ocr', src='いいのですが、', font=29, box=[400, 400, 634, 483], score=0.305, conf=0.327),
+                    'moShort': _free('manga-ocr', src='それは', font=14, box=[400, 400, 440, 440], score=0.252, conf=0.596)},
+            'neg': {'confEdge': _free('paddle', src='なんだあーっ', font=17, score=0.295, conf=0.423),
+                    'scoreEdge': _free('paddle', src='わたしたこ', font=25, box=[400, 400, 429, 471], score=0.421, conf=0.307),
+                    'sureReader': _free('paddle', src='だから', font=20, score=0.287, conf=0.987),
+                    'sureDetector': _free('paddle', src='田姊', font=22, score=0.928, conf=0.33),
+                    'moEdge': _free('manga-ocr', src='なんだありっ', font=17, score=0.295, conf=0.808),
+                    'paddleMid': _free('paddle', src='それは', font=20, score=0.3, conf=0.5),
+                    'dots': _free('manga-ocr', src='た．．．', font=20, score=0.284, conf=0.4),
+                    'unknownReader': _free(None, src='焼き', font=26, score=0.272, conf=0.383),
+                    'bubble': run_classify(blk(src='焼き', font=26, score=0.272, conf=0.383), reader='paddle'),
+                    'noConf': _free('paddle', src='焼き', font=26, score=0.272, conf=None)}}
+
+
+def cls_notext_crowded():
+    # 框外、分數 < 0.4、讀出的字用量到的字級塞不進框（面積要 > 4 倍）→ 沒有字；不看信心、不看是哪一句
+    trunk = dict(font=77, box=[624, 83, 715, 288], score=0.271, conf=0.705)
+    return {'pos': {'latin': _free('paddle', src='Loremipsumdolorsitametconsectetur', **trunk),
+                    'kana': _free('manga-ocr', src='おまえそんなことはないでしょうか？そうですか', font=16, box=[570, 480, 591, 538], score=0.376, conf=0.95),
+                    'anyReader': _free(None, src='Loremipsumdolorsitametconsectetur', **trunk)},
+            # 讀對的真字（cw-hon-p05「to drink -wine」，兩行斜排、字級量成 57，2.5 倍）不擋
+            'neg': {'sign': _free('paddle', src='todrink-wine', font=57, box=[400, 400, 524, 457], score=0.321, conf=0.75),
+                    'fits': _free('paddle', src='肉まん屋', font=40, box=[400, 400, 495, 444], score=0.251, conf=0.995),
+                    'shortLatin': _free('paddle', src='OPEN', **trunk),
+                    # 真字的字級常被估大（描邊、漸層底）：找字分數高就不套
+                    'sureDetector': _free('paddle', src='ただ一度の敗北も許されることのない史上最強の頂点', font=132,
+                                          box=[300, 300, 478, 517], score=0.945, conf=0.965),
+                    'bubble': run_classify(blk(src='Loremipsumdolorsitametconsectetur', **trunk), reader='paddle')}}
+
+
+def cls_notext_tiny():
+    # 框外、字級不到對話的 0.6 倍、讀字器沒把握 → 讀不出的小字（書背、雜誌封面的筆畫）；找字分數不限
+    spine = dict(font=10, box=[267, 229, 284, 402])
+    return {'pos': {'date': _free('paddle', src='2023年12月1日', score=0.455, conf=0.362, **spine),
+                    'edge': _free('paddle', src='あらこっおっちゃっ', score=0.455, conf=0.599, **spine),
+                    'mo': _free('manga-ocr', src='なんでねえではなんか', score=0.455, conf=0.353, **spine)},
+            'neg': {'sure': _free('paddle', src='小さい注釈', score=0.455, conf=0.9, **spine),
+                    'confEdge': _free('paddle', src='小さい注釈', score=0.455, conf=0.6, **spine),
+                    'fontEdge': _free('paddle', src='小さい注釈', font=12, box=[267, 229, 284, 402], score=0.455, conf=0.4),
+                    'handwritten': _free('paddle', src='おしリ打った…', font=14, box=[866, 600, 890, 681], score=0.729, conf=0.534),
+                    # 標題的粗黑大字筆畫斷成小塊，字級會量得很小（cw-kancolle4-p06「説」58×57、量到 8）
+                    'bigGlyph': _free('manga-ocr', src='許', font=8, box=[546, 152, 604, 209], score=0.668, conf=0.431),
+                    'dots': _free('manga-ocr', src='くそ．．．', score=0.455, conf=0.335, **spine),
+                    'bubble': run_classify(blk(src='2023年12月1日', score=0.455, conf=0.362, **spine), reader='paddle')}}
+
+
+def cls_notext_order():
+    # 這條排在頁碼、小註、擬聲後面，也不改它們用的字級中位數：同一頁其他塊的結果不變
+    noise = blk(id=2, kind='free', src='焼き', font=26, score=0.272, conf=0.383)
+    sfx = blk(id=3, kind='free', src='山はい', font=61, score=0.3, conf=0.231)
+    run_classify(sfx, others=[blk(id=10 + k) for k in range(4)] + [noise], reader='paddle')
+    return {'noise': noise['skip'], 'sfx': sfx['skip']}
+
+
+def font_by_text():
+    # 欄併成一段（字壓在畫上、振假名填滿欄距）時字級會量成整塊寬；讀完字後用「字數 × 字級² 不可能比框大很多」修正
+    f = B.font_by_text
+    return {'merged': f(122, [[66, 560, 188, 809]], 24.0), 'twoParts': f(154, [[560, 58, 723, 321], [563, 435, 734, 697]], 65.0),
+            'wide': f(158, [[0, 0, 171, 87]], 8.0),
+            'normal': f(24, [[0, 0, 60, 240]], 16.0),
+            # 大字旁邊有標音、讀字把標音也讀進來：字級是對的（56 頁實例「和」＋「なごむ」，1.52 倍），不改
+            'rubyBig': f(52, [[0, 0, 79, 59]], 4.0),
+            'one': f(58, [[0, 0, 58, 57]], 1.0), 'noText': f(40, [[0, 0, 50, 50]], 0.0)}
+
+
 CASES = {
     'merge_overlap_page': merge_overlap_page,
     'merge_contains_drop': merge_contains_drop,
@@ -557,6 +631,11 @@ CASES = {
     'cls_sfx_adverbs': cls_sfx_adverbs,
     'cls_sfx_tsu': cls_sfx_tsu,
     'cls_runaway_single': cls_runaway_single,
+    'cls_notext_faint': cls_notext_faint,
+    'cls_notext_crowded': cls_notext_crowded,
+    'cls_notext_tiny': cls_notext_tiny,
+    'cls_notext_order': cls_notext_order,
+    'font_by_text': font_by_text,
 }
 
 
