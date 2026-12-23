@@ -1,18 +1,6 @@
 'use strict';
 // PLaMo 譯文檢查的真模型把關（開發用；plans/imt-lite-plamo-quality.md「主對話審閱後的處置」：合入前用真的本機模型跑固定語料，
-// 被判壞的每一筆人工看過，沒有誤判才算過）。
 //
-// 用法：node tools/plamo-check-eval.js --corpus <語料.jsonl> --out <結果.json> [--mode check|context] [--size 2b|8b]
-//   語料：每行一筆 JSON { src, srcLang, tgtLang, kind }（另可帶 cat：分類標籤，原樣寫進結果）；tgtLang 是設定裡的目標語言（zh-TW、zh-CN、en、ja、ko）；
-//     kind＝live（直播字幕：套內建直播詞彙表、輸出上限 256、檢查帶 srcLang）或其他（網頁、反白等：不套內建詞彙表、
-//     輸出上限照原文長度、檢查不帶 srcLang——和伺服器各功能的呼叫一致）。
-//     --mode context 另要 seq（同一組連續句的組名）：同一組依序翻，比較「舊的取上下文法（最後 2 句、合計 ≤ 400 字）」與
-//     「pickContext（拿掉照抄與近似重複）」兩種提示下的譯文。兩種都照推論層的規則：帶上下文判壞就不帶上下文重翻一次，
-//     只有通過檢查的句子才進上下文。舊取法另跑第二次（control），量同一個提示因提示快取狀態不同而輸出不同的雜訊。
-//   --size：模型大小（預設 2b）。執行檔與模型照伺服器的預設位置找（live-plamo.js 的 resolvePlamoPaths；不讀使用者的 config.json）。
-// llama-server 由 live-plamo.js 的管理器啟動（同樣的啟動參數、127.0.0.1 的隨機空埠），提示與推論參數用同一份程式
-// （buildPlamoPrompt、completionBody、parseCompletion），檢查用 plamo-check.js。跑完（含出錯、Ctrl+C）一定關掉自己啟動的行程。
-// 結果檔含原文與譯文（給人工判讀用）；不進 git。主控台只印進度與統計。
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -54,7 +42,6 @@ function readCorpus(file) {
 
 const verdictOf = (c) => (c.ok ? (c.watch ? `watch:${c.watch}` : 'ok') : c.reason === 'garbage' ? `garbage:${c.detail}` : c.reason);
 
-// 一筆的推論參數（和伺服器各功能一致）
 function paramsOf(item) {
   const live = item.kind === 'live';
   return {
@@ -95,7 +82,6 @@ async function main(argv = process.argv.slice(2), out = console) {
       const r = await lp.requestJson({ port, method: 'POST', pathname: '/completion', timeoutMs: REQUEST_TIMEOUT_MS, body: lp.completionBody(prompt, nPredict) });
       return { ...lp.parseCompletion(r), ms: Date.now() - t0 };
     };
-    // 一筆＝推論層的一次 infer：判壞而且有帶上下文 → 不帶上下文再一次
     const infer = async (item, history) => {
       const p = paramsOf(item);
       const run = async (h) => {
@@ -128,7 +114,6 @@ async function main(argv = process.argv.slice(2), out = console) {
       for (const it of corpus) { const g = String(it.seq ?? ''); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(it); }
       const rows = [];
       for (const [seq, list] of groups) {
-        // control：舊取法再跑一次（同一個提示也可能因 llama-server 的提示快取狀態不同而輸出不同；拿它量這種雜訊）
         for (const variant of ['before', 'after', 'control']) {
           let recent = [];
           for (let k = 0; k < list.length; k++) {
@@ -151,7 +136,7 @@ async function main(argv = process.argv.slice(2), out = console) {
         different: rows.filter((x) => x.before !== x.after).length,
         filtered: rows.filter((x) => x.beforeHistory !== x.afterHistory).length,
         differentWhenFiltered: rows.filter((x) => x.beforeHistory !== x.afterHistory && x.before !== x.after).length,
-        noise: rows.filter((x) => x.before !== x.control).length,   // 舊取法跑兩次就不同的句數
+        noise: rows.filter((x) => x.before !== x.control).length,
       };
       out.log(`統計：${JSON.stringify(result.summary)}`);
     }

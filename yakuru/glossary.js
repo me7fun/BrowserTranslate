@@ -1,9 +1,4 @@
 'use strict';
-// 人名對照表：把一集字幕裡的說話者清單交給 claude，產生「原名 → 譯名」對照表（一次呼叫、可快取、同鍵進行中共用）。
-// 流程與 subtitles.js 的 translateSubtitles 同一個模式：驗證輸入 → 取一次設定 → 等隔離自檢 →
-// 接上同鍵進行中的工作或新開一份（查快取 → 排隊呼叫 claude → 驗證輸出 → 寫快取）。不寫 history。
-// log 只記數量與耗時，不記名字與作品名。
-// 只引用 subtitles.js（不反向引用），共用的上限與檢查都定義在那裡。
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -19,11 +14,10 @@ const {
 const TASK = 'subtitles-glossary';
 const PROMPT_VERSION = 'glossary-v1';
 const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
-const MAX_SPEAKERS = MAX_GLOSSARY_ENTRIES;          // 80（去重前檢查）
-const MAX_SPEAKER_LENGTH = MAX_GLOSSARY_SOURCE_LENGTH; // 60
+const MAX_SPEAKERS = MAX_GLOSSARY_ENTRIES;
+const MAX_SPEAKER_LENGTH = MAX_GLOSSARY_SOURCE_LENGTH;
 const MAX_SPEAKERS_CHARS = 3000;
-const GLOSSARY_MAX_TIMEOUT_MS = 30000; // 只是 claude 執行的上限；開播前整體等多久由腳本決定
-// 影片字幕選了本機 PLaMo（models.subtitles＝'plamo'）時，人名對照表仍要 Claude 產生（要理解上下文抽人名）：固定改用這個模型，
+const GLOSSARY_MAX_TIMEOUT_MS = 30000;
 // 快取鍵也用它（plans/imt-lite-plamo-all.md 修訂 2）
 const GLOSSARY_FALLBACK_MODEL = 'sonnet';
 
@@ -34,10 +28,8 @@ function loadSystemPrompt() {
 }
 
 const badRequest = (message) => new HttpError(400, 'INVALID_REQUEST', message);
-const byCodeUnit = (a, b) => (a < b ? -1 : a > b ? 1 : 0); // 不用 localeCompare：結果不隨執行環境改變
+const byCodeUnit = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
-// 驗證請求並正規化。回傳 { speakers（去頭尾空白、去重、排序）, title, targetLang }；不合法時丟 HttpError。
-// 錯誤訊息只講第幾項，不帶名字。
 function validateGlossaryRequest(body) {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) throw badRequest('請求內容必須是 JSON 物件');
   const { speakers } = body;
@@ -60,10 +52,6 @@ function validateGlossaryRequest(body) {
   return { speakers: [...new Set(cleaned)].sort(byCodeUnit), title, targetLang };
 }
 
-// 模型輸出必須與輸入的說話者一對一（不可缺、不可多、不可重複、source 逐字相同）；
-// target 去頭尾空白後非空、單行、不超過上限、不含任何全形或半形括號（之後要放進括號裡）。
-// 通過時回傳依 source 排序、只留 source／target 的陣列（不用以名字當鍵的物件，避開 __proto__ 之類的鍵名）。
-// 錯誤訊息會進重試提示與 HTTP 回應，所以只講第幾筆與數量，不帶名字。
 function makeGlossaryValidator(speakers) {
   const expected = new Set(speakers);
   return (data) => {
@@ -90,7 +78,6 @@ function makeGlossaryValidator(speakers) {
   };
 }
 
-// 說話者與作品名是不可信資料：只放在使用者訊息的 <input> 裡，用 safeJson 呈現。
 function buildGlossaryPrompt({ speakers, title, targetLang }) {
   return [
     `請為 <input> 中的說話者名稱產生「${LANG_NAMES[targetLang] || targetLang}」（targetLang = ${targetLang}）的譯名對照表，依照系統指示只輸出 JSON。`,
@@ -100,8 +87,6 @@ function buildGlossaryPrompt({ speakers, title, targetLang }) {
   ].join('\n');
 }
 
-// 同鍵進行中工作表：作用域是佇列（每個伺服器實例、每個測試各自一份），模組私有。
-// entry = { key, started, settled, waiters: Set<{ resolve, reject }>, job }
 const inflightByQueue = new WeakMap();
 function getInflightMap(queue) {
   let map = inflightByQueue.get(queue);
@@ -112,8 +97,6 @@ function getInflightMap(queue) {
   return map;
 }
 
-// 一個共用工作只跑一次：讀快取 →（沒命中且還有人在等）排隊呼叫 claude → 寫快取 → 結算。
-// 結果形狀 { entries, cached, retried, durationMs }。整段不丟出、不留未處理的拒絕。
 async function runSharedJob(entry, ctx) {
   const { req, key, model, timeoutMs, count, store, cache, queue, log, ensureIsolation, runClaude, claudeOptions, inflight } = ctx;
   const t0 = Date.now();
@@ -130,7 +113,6 @@ async function runSharedJob(entry, ctx) {
     if (hit) {
       try { cachedEntries = validate(hit.data); } catch { cachedEntries = null; }
     }
-    // 「還有沒有人在等」與「收掉 entry」在同一個同步區段
     if (entry.waiters.size === 0) {
       settleEntry(inflight, entry, true, null);
       return;
@@ -149,7 +131,7 @@ async function runSharedJob(entry, ctx) {
       const q = queue.getStats();
       log.info(`[yakuru] ${ts()} 對照表開始 model=${model} speakers=${count} active=${q.active} pending=${q.pending}`);
       try {
-        if (ensureIsolation) await ensureIsolation(); // 排隊期間自檢結果可能已改變
+        if (ensureIsolation) await ensureIsolation();
         const res = await runClaude({
           ...claudeOptions,
           prompt: buildGlossaryPrompt(req),
@@ -158,7 +140,6 @@ async function runSharedJob(entry, ctx) {
           config: store.get(),
           validate,
           systemPrompt: loadSystemPrompt(),
-          // 刻意不傳 jsonSchema（不加 --json-schema）：帶了 CLI 內部每次多跑一輪；格式由系統提示要求、makeGlossaryValidator 自驗
         });
         const durationMs = Date.now() - start;
         const entries = validate(res.data);
@@ -180,7 +161,7 @@ async function runSharedJob(entry, ctx) {
     if (err.code !== 'CANCELLED' && !ran) {
       try {
         log.info(`[yakuru] ${ts()} 對照表未執行 model=${model} speakers=${count} result=${err.code || 'ERROR'}`);
-      } catch { /* 記錄失敗也要結算 */ }
+      } catch { }
     }
     settleEntry(inflight, entry, false, err);
   } finally {
@@ -188,16 +169,12 @@ async function runSharedJob(entry, ctx) {
   }
 }
 
-// deps: { store, cache, queue, log, ensureIsolation, runClaude, claudeOptions }（history 不用）
-// 回傳 { promise, cancel }；promise 成功值為 { entries, cached, retried, durationMs }。
-// 輸入不合法時同步丟 HttpError。取消語意與 translateSubtitles 相同。
 function translateGlossary(body, deps) {
   const req = validateGlossaryRequest(body);
   const { store, cache, queue, ensureIsolation, claudeOptions = {} } = deps;
   const runClaude = deps.runClaude || runClaudeJson;
   const log = deps.log || { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
 
-  // 一筆請求只取一次設定
   const settings = store.get();
   const model = settings.models.subtitles === 'plamo' ? GLOSSARY_FALLBACK_MODEL : settings.models.subtitles;
   // 影片字幕選 Google 時 server.js 直接回空表、不會走到這裡（plans/yakuru-google-all-tasks.md 2.1）；防禦：不把 'google' 當 Claude 模型名
@@ -218,10 +195,9 @@ function translateGlossary(body, deps) {
 
   const promise = (async () => {
     try {
-      if (ensureIsolation) await ensureIsolation(); // 自檢不過連快取也不給
+      if (ensureIsolation) await ensureIsolation();
       if (cancelled) throw cancelledError();
 
-      // 同一個同步區段內：查表 → 接上既有工作，或登記新工作
       const waited = new Promise((resolve, reject) => { waiter = { resolve, reject }; });
       const existing = inflight.get(key);
       if (existing) {
