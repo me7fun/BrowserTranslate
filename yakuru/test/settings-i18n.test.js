@@ -2875,6 +2875,29 @@ test('找不到 Claude Code 時的文案（plans/yakuru-google-all-tasks.md 步�
     assert.match(I18N[lang]['claude.needLive'], /Google/, `${lang} claude.needLive`);
   }
   assert.match(I18N['zh-TW']['claude.needLive'], /PLaMo 3（本機）或 Google 翻譯。$/);
+  // 頂端提示另外寫明：直播字幕不能用 GPT、Gemini；寫作輔助不能用本機模型
+  const limits = {
+    'zh-TW': [/直播字幕不能用 GPT、Gemini/, /本機模型（[^）]*寫作輔助不行）/],
+    en: [/no GPT or Gemini for live captions/, /local model \([^)]*not for writing\)/],
+    ja: [/ライブ字幕は GPT・Gemini 不可/, /ローカルモデルも可（[^）]*文章作成は不可）/],
+  };
+  const after = { 'zh-TW': /裝好 Claude Code 後/, en: /After installing Claude Code,/, ja: /Claude Code の導入後は/ };
+  for (const lang of LANGS) for (const k of ['claude.envNotice', 'claude.envNoticeRecheck']) {
+    for (const re of [...limits[lang], after[lang]]) assert.match(I18N[lang][k], re, `${lang} ${k}`);
+  }
+  for (const k of ['claude.envNotice', 'claude.envNoticeRecheck']) assert.match(I18N['zh-TW'][k], /在下方安裝本機模型/, k);
+});
+
+test('功能頁的「找不到 Claude Code」提示叫人按「重新檢查」，不叫人重新啟動伺服器；日文「選んだ」等前後沒有多餘空格；繁中本機模型說明有逗號', () => {
+  const restart = { 'zh-TW': /重新啟動/, en: /restart/i, ja: /再起動/ };
+  for (const lang of LANGS) for (const k of ['claude.needPage', 'claude.needLive']) {
+    assert.ok(I18N[lang][k].includes(I18N[lang]['env.recheck']), `${lang} ${k} 提到「${I18N[lang]['env.recheck']}」`);
+    assert.doesNotMatch(I18N[lang][k], restart[lang], `${lang} ${k}`);
+  }
+  for (const k of ['sel.clickDesc', 'sel.hoverDesc', 'sel.directDesc', 'inp.enabledDesc', 'wrt.enabledDesc', 'cache.desc', 'live.desc']) {
+    assert.doesNotMatch(I18N.ja[k], /[\u3040-\u30ff\u4e00-\u9fff] [\u3040-\u30ff\u4e00-\u9fff]/, `ja ${k}`);
+  }
+  assert.match(I18N['zh-TW']['plamo.desc'], /改用別的模型，約 1 分鐘後/);
 });
 
 test('G3 模型選單由強到弱：伺服器的 ALLOWED_MODELS 與設定頁的 MODEL_LABELS 備援都是 Opus → Sonnet → Haiku；每個功能的模型下拉都照這個順序', () => {
