@@ -22,20 +22,11 @@
 // @updateURL    http://127.0.0.1:8787/userscript/translate.user.js
 // ==/UserScript==
 
-// Yakuru 瀏覽器腳本。檔內分純邏輯段（可在 Node require）與瀏覽器段（含載入器）；檔尾分流。診斷不印內文、通行碼、網址。
-
 'use strict';
 
-// ===========================================================================
 // 純邏輯段
-// ===========================================================================
 
 const VERSION = '0.15.79';
-// 這一版腳本至少要搭配第幾版外殼（安裝版那一層，SHELL_VERSION）才算正常。只有「沒有新外殼就做不到」時才調高；
-// 只改片段（frameProto／frameBootMain）或只改內層的版本不動它。伺服器從檔案讀這一行（/userscript/latest 的 shellNeeded），
-// 設定頁據此提示「請重新安裝腳本」；寫法固定（const SHELL_NEEDED = 數字;），不要換行或改名。
-// 目前是 3：第 3 版外殼在 YouTube（Trusted Types 擋 new Function）上也能執行下載版；舊外殼跑這一版在一般網站照常，
-// 只是 YouTube 仍只跑安裝版，所以請使用者重裝一次（第 2 版外殼的框架啟動片段當時沒調高，併在這次一起）
 const SHELL_NEEDED = 3;
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
@@ -44,7 +35,6 @@ const DEFAULT_SERVER_ORIGIN = 'http://127.0.0.1:8787';
 const TRANSLATE_TIMEOUT_MS = 10 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 30 * 1000;
 
-// 是不是字幕檔：https 且「路徑」符合 .ttml2（查詢字串裡出現 .ttml2 不算）
 function isSubtitleUrl(url) {
   if (typeof url !== 'string' || !/ttml2/i.test(url)) return false;
   let u;
@@ -52,7 +42,6 @@ function isSubtitleUrl(url) {
   return u.protocol === 'https:' && SUBTITLE_PATH_RE.test(u.pathname);
 }
 
-// fetch 的第一個參數可能是字串、URL 物件或 Request
 function requestUrlOf(input) {
   try {
     if (typeof input === 'string') return input;
@@ -64,7 +53,6 @@ function requestUrlOf(input) {
   }
 }
 
-// 網址去掉查詢字串與片段（字幕軌識別用；簽章通常在查詢字串）
 function stripQuery(url) {
   try {
     const u = new URL(url);
@@ -74,7 +62,6 @@ function stripQuery(url) {
   }
 }
 
-// 短雜湊：FNV-1a 32 位元，回 8 位十六進位（只用來比對是否相同，不是安全用途）
 function shortHash(str) {
   const s = String(str);
   let h = 0x811c9dc5;
@@ -89,14 +76,12 @@ function looksLikeTtml(text) {
   return typeof text === 'string' && /<(?:[\w-]+:)?tt[\s>]/.test(text);
 }
 
-// <p 後面接空白、> 或 / 才算（不把 <param 之類算進去）
 function countParagraphs(text) {
   if (typeof text !== 'string') return 0;
   const m = text.match(/<p(?=[\s>/])/g);
   return m ? m.length : 0;
 }
 
-// 取根元素 <tt …> 上的 xml:lang；沒有回 null
 function getXmlLang(text) {
   if (typeof text !== 'string') return null;
   const tt = text.match(/<(?:[\w-]+:)?tt(?=[\s>])[^>]*>/);
@@ -118,7 +103,6 @@ function decodeEntities(s) {
   });
 }
 
-// 第一個有文字的 <p> 的文字；都沒有回 ''
 function firstCueText(text) {
   if (typeof text !== 'string') return '';
   const re = /<p(?:\s[^>]*)?>([\s\S]*?)<\/p\s*>/g;
@@ -133,12 +117,10 @@ function firstCueText(text) {
   return '';
 }
 
-// 是否含中日韓文字（假名、漢字、諺文）
 function hasCjk(str) {
   return typeof str === 'string' && /[぀-ヿ㐀-䶿一-鿿豈-﫿가-힯]/.test(str);
 }
 
-// 從 GM_xmlhttpRequest 的 responseHeaders（原始字串）取某個標頭；沒有回 null
 function getHeader(rawHeaders, name) {
   if (typeof rawHeaders !== 'string') return null;
   const want = String(name).toLowerCase();
@@ -150,15 +132,7 @@ function getHeader(rawHeaders, name) {
 }
 
 // 送往本機伺服器的請求要真的並行（plans/imt-lite-speed.md 項目 A）：Tampermonkey 5.3.2 起，GM_xmlhttpRequest 帶
-// redirect:'manual' 才不會把同時送出的請求排成一筆一筆；但網址完全相同的請求仍會排隊（Edge＋Tampermonkey 5.5.1 實測），
-// 所以每筆再加一個不重複的 _r 查詢參數（含亂數：別的分頁同時送也不會撞到同一個網址）。伺服器路由只看路徑；_r 不影響結果（/api/settings 另外讀 claude=fresh，見 handleGetSettings）。
-// 本機伺服器不會轉址：萬一收到 3xx，照一般非 2xx 回應處理（不跟隨）。
-// 直接改呼叫端交來的那個選項物件（不複製）：呼叫端刻意用沒有原型的物件，複製成一般物件會失去這層保護。
-// 這裡也是腳本送往伺服器的所有請求的共用出口（各功能的 sendXhr 都是 makeParallelXhr(GM_xmlhttpRequest)；外殼查新版不經這裡），
 // 所以腳本相容下限（plans/imt-lite-dist-stage3.md 3a）也做在這裡：
-// - 每個請求帶 X-Imt-Script: <這一版的 VERSION>
-// - 功能請求（/translate/*、/write）收到 426 SCRIPT_TOO_OLD → gate.trip()；之後這一頁的功能請求不再送出，
-//   直接以同一個 426 回給呼叫端（各功能照錯誤碼顯示「腳本太舊」）。/api/*、/health、查新版照常送
 let parallelXhrSeq = 0;
 function makeParallelXhr(raw, gate = SCRIPT_GATE) {
   return function parallelXhr(details) {
@@ -175,7 +149,7 @@ function makeParallelXhr(raw, gate = SCRIPT_GATE) {
             const json = parseJsonSafe(r.responseText);
             if (errorCodeOf(json) === SCRIPT_TOO_OLD_CODE) gate.trip(json.error.minVersion);
           }
-        } catch (_) { /* 判斷失敗照常交給呼叫端 */ }
+        } catch (_) { }
         return onload.apply(this, arguments);
       };
     }
@@ -187,18 +161,15 @@ function makeParallelXhr(raw, gate = SCRIPT_GATE) {
   };
 }
 
-// ---- 腳本相容下限（伺服器 server.js 的 MIN_SCRIPT_VERSION／FEATURE_PATHS）----
 const SCRIPT_VERSION_HEADER = 'X-Imt-Script';
 const SCRIPT_TOO_OLD_CODE = 'SCRIPT_TOO_OLD';
 
-// 功能請求：路徑是 /translate/…或 /write（伺服器的 FEATURE_PATHS 全在這兩種底下）。網址解析失敗 → 不算
 function isFeatureRequestUrl(url) {
   let p;
   try { p = new URL(String(url)).pathname; } catch (_) { return false; }
   return p.indexOf('/translate/') === 0 || p === WRITE_PATH;
 }
 
-// 這一頁的「腳本太舊」狀態：一旦伺服器回過 SCRIPT_TOO_OLD 就一直是 tripped（重新整理這一頁才會重來）
 function createScriptGate() {
   let tripped = false;
   let minVersion = null;
@@ -214,8 +185,6 @@ function createScriptGate() {
 }
 const SCRIPT_GATE = createScriptGate();
 
-// 已經知道腳本太舊：不送，等呼叫端這一段同步程式跑完（微任務）再回一個 426 SCRIPT_TOO_OLD（和伺服器回的同一個格式）；
-// 在那之前 abort() 照常可以取消（改回 onabort）
 function blockedXhr(details, gate) {
   const min = gate.minVersion();
   const body = { error: { code: SCRIPT_TOO_OLD_CODE, message: 'script too old', ...(min ? { minVersion: min } : {}) } };
@@ -252,7 +221,6 @@ function isAllowedServerOrigin(origin) {
   return typeof origin === 'string' && /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(origin);
 }
 
-// 設定頁：路徑剛好是 /settings（@include 是前綴比對）
 function isSettingsPage(href) {
   try {
     const u = new URL(href);
@@ -262,8 +230,6 @@ function isSettingsPage(href) {
   }
 }
 
-// Prime Video 頁：和舊標頭的三條 @match 等價（primevideo.com、amazon.co.jp／amazon.com 路徑或查詢字串含 video）。
-// 寧寬勿窄（判窄了字幕功能會在原本有的頁面消失）：video 不分大小寫、不看連接埠。
 function isPrimeVideoPage(href) {
   let u;
   try { u = new URL(href); } catch (_) { return false; }
@@ -275,7 +241,6 @@ function isPrimeVideoPage(href) {
   return /video/i.test(u.pathname + u.search);
 }
 
-// 有界讀取：Content-Length 超過上限不讀；讀副本逐塊累計，超過就 cancel。clone() 在第一個 await 前呼叫，播放器讀原回應不受影響。
 async function readBodyBounded(response, maxBytes) {
   let reader = null;
   try {
@@ -291,7 +256,6 @@ async function readBodyBounded(response, maxBytes) {
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
-        // 不 await：clone() 是 tee，副本的 cancel 要等原分支（播放器那份）也結束才完成
         cancelQuietly(reader);
         return { ok: false, reason: 'too-large', bytes: total };
       }
@@ -311,31 +275,28 @@ function cancelQuietly(reader) {
   try {
     const p = reader.cancel();
     if (p && typeof p.catch === 'function') p.catch(() => {});
-  } catch (_) { /* 忽略 */ }
+  } catch (_) { }
 }
 
-// 包裝 fetch：照常呼叫原本的 fetch、回傳同一個 Promise；旁邊的觀察者出錯不影響回傳值。
-// 用方法簡寫建立：名稱是 fetch、沒有 prototype、length 為 1（和原生一樣）。onCall 的回傳值交給 inspect 的第三個參數。
 function createFetchWrapper(origFetch, inspect, onCall) {
   const holder = {
     fetch(input) {
       let tag;
-      try { if (typeof onCall === 'function') tag = onCall(input); } catch (_) { /* 忽略 */ }
+      try { if (typeof onCall === 'function') tag = onCall(input); } catch (_) { }
       const p = origFetch.apply(this, arguments);
       try {
         if (p && typeof p.then === 'function') {
           p.then((res) => {
-            try { inspect(res, input, tag); } catch (_) { /* 觀察失敗不影響播放器 */ }
-          }, () => { /* 原請求失敗由呼叫端自己處理；這裡只避免多出未處理的拒絕 */ });
+            try { inspect(res, input, tag); } catch (_) { }
+          }, () => { });
         }
-      } catch (_) { /* 忽略 */ }
+      } catch (_) { }
       return p;
     },
   };
   return holder.fetch;
 }
 
-// 解析腳本標頭（測試與之後的版本顯示用）：回 { key: [值…] }
 function parseUserscriptHeader(source) {
   const out = {};
   const m = String(source).match(/\/\/\s*==UserScript==([\s\S]*?)\/\/\s*==\/UserScript==/);
@@ -348,9 +309,6 @@ function parseUserscriptHeader(source) {
   return out;
 }
 
-// ---- 語言 ----
-
-// 主語言小寫（jp → ja）；不合法回 ''
 function normalizeLang(s) {
   if (typeof s !== 'string') return '';
   const primary = s.trim().split(/[-_]/)[0].toLowerCase();
@@ -358,7 +316,6 @@ function normalizeLang(s) {
   return primary === 'jp' ? 'ja' : primary;
 }
 
-// 開關開、字幕語言與目標語言的主語言相同 → 不翻
 function shouldSkipTranslation(subLang, targetLang, skipIfTargetLang) {
   if (!skipIfTargetLang) return false;
   const a = normalizeLang(subLang);
@@ -366,11 +323,9 @@ function shouldSkipTranslation(subLang, targetLang, skipIfTargetLang) {
   return a === normalizeLang(targetLang);
 }
 
-// ---- TTML2 解析（不依賴 DOM）：線性的小型標籤掃描器 ----
-
-const RUBY_DROP_ROLES = new Set(['text', 'textcontainer', 'delimiter']); // 注音本身與括號：連內容丟棄
-const XML_MAX_DEPTH = 256;        // <p> 內巢狀元素上限（超過的元素不再往下推，內容歸給上一層）
-const XML_CLOSE_SEARCH = 32;      // 結束標籤往上找配對的層數上限（避免惡意輸入變成平方時間）
+const RUBY_DROP_ROLES = new Set(['text', 'textcontainer', 'delimiter']);
+const XML_MAX_DEPTH = 256;
+const XML_CLOSE_SEARCH = 32;
 const BR_NODE = Object.freeze({ br: true });
 
 function isXmlSpace(c) { return c === 32 || c === 9 || c === 10 || c === 13; }
@@ -380,7 +335,6 @@ function localName(name) {
   return i === -1 ? name : name.slice(i + 1);
 }
 
-// 依「本地名稱」取屬性：先找完全相同的鍵，再找帶前綴的（xml:id、tts:ruby、ttp:frameRate…）
 function attrOf(attrs, local) {
   if (local in attrs) return attrs[local];
   for (const k in attrs) {
@@ -394,7 +348,6 @@ function splitIds(v) {
   return typeof v === 'string' ? v.split(/\s+/).filter(Boolean) : [];
 }
 
-// 讀開始標籤（j 指向 '<' 後）：名稱不合法回 null；在標籤中途結束回 'eof'
 function readStartTag(src, j) {
   const n = src.length;
   let k = j;
@@ -420,7 +373,7 @@ function readStartTag(src, j) {
     const a0 = k;
     while (k < n) {
       const d = src.charCodeAt(k);
-      if (d === 60) return null; // 標籤裡（引號外）出現 '<'：不是標籤，開頭的 '<' 當文字
+      if (d === 60) return null;
       if (isXmlSpace(d) || d === 61 || d === 62 || d === 47) break;
       k++;
     }
@@ -453,7 +406,6 @@ function readStartTag(src, j) {
   }
 }
 
-// 掃過整份文件呼叫 onOpen／onClose／onText；被截斷回 false。全程線性時間。
 function scanXml(src, onOpen, onClose, onText) {
   const n = src.length;
   let i = 0;
@@ -506,7 +458,6 @@ function scanXml(src, onOpen, onClose, onText) {
   return true;
 }
 
-// 文字節點：XML 空白（含原始換行）壓成一個空格；非 CDATA 才解實體
 function xmlText(raw, cdata) {
   const collapsed = raw.replace(/[ \t\r\n]+/g, ' ');
   return cdata ? collapsed : decodeEntities(collapsed);
@@ -526,7 +477,6 @@ function makeTiming(ttAttrs) {
 
 const OFFSET_UNIT_MS = { h: 3600000, m: 60000, s: 1000, ms: 1 };
 
-// TTML 時間運算式 → 毫秒整數；解析不了回 NaN
 function parseTimeExpr(v, timing) {
   if (typeof v !== 'string') return NaN;
   const s = v.trim();
@@ -554,7 +504,6 @@ function parseTimeExpr(v, timing) {
   return NaN;
 }
 
-// 樣式屬性解析（含樣式引用其他樣式；有環或過深就放棄）
 function makeStyleResolver(styles) {
   const memo = new Map();
   function get(id, prop, visiting) {
@@ -572,7 +521,6 @@ function makeStyleResolver(styles) {
   return (id, prop) => get(id, prop, new Set());
 }
 
-// 元素的 ruby 角色：元素自己的 tts:ruby 優先；否則看 style 引用的樣式（後面的覆蓋前面的）
 function rubyRoleOf(attrs, resolve) {
   const inline = attrOf(attrs, 'ruby');
   if (inline) return inline;
@@ -584,7 +532,6 @@ function rubyRoleOf(attrs, resolve) {
   return undefined;
 }
 
-// <p> 的樹 → 文字（不遞迴，用明確的堆疊）；順便找第一個帶 region 的 span
 function extractCueText(root, resolve) {
   const parts = [];
   let spanRegion;
@@ -608,14 +555,14 @@ function extractCueText(root, resolve) {
 }
 
 function parseTtmlInner(src) {
-  let tt = null;              // { attrs, timing }
+  let tt = null;
   let rootChecked = false;
   let notTtml = false;
-  const styles = new Map();   // 樣式 id → { ruby, writingMode, refs }
-  const regions = new Map();  // 區域 id → { writingMode, refs }
-  const scope = [];           // body／div 祖先：{ name, begin, region }
-  let openRegion = null;      // 目前在哪個 <region> 裡（子 <style> 的 writingMode 歸給它）
-  let cap = null;             // 擷取中的 <p>
+  const styles = new Map();
+  const regions = new Map();
+  const scope = [];
+  let openRegion = null;
+  let cap = null;
   const raws = [];
 
   const finishP = () => { raws.push(cap); cap = null; };
@@ -676,7 +623,7 @@ function parseTtmlInner(src) {
         if (cap.stack[k].name === ln) { cap.stack.length = k; return; }
       }
       if (ln !== 'div' && ln !== 'body' && ln !== 'tt') return;
-      finishP(); // <p> 沒關就遇到外層結束：當作 <p> 已結束
+      finishP();
     }
     if (ln === 'div' || ln === 'body') {
       const stop = Math.max(0, scope.length - XML_CLOSE_SEARCH);
@@ -691,7 +638,6 @@ function parseTtmlInner(src) {
   };
 
   scanXml(src, onOpen, onClose, onText);
-  // 被截斷時，最後一句沒有結束標籤，內容可能不完整 → 丟棄
   if (!tt) return null;
 
   const resolve = makeStyleResolver(styles);
@@ -723,11 +669,10 @@ function parseTtmlInner(src) {
     seq++;
     cues.push({ id: `c${seq}`, begin: p.base + b, end: p.base + e, text, vertical: isVertical(regionId) });
   }
-  cues.sort((x, y) => x.begin - y.begin); // Array#sort 是穩定排序
+  cues.sort((x, y) => x.begin - y.begin);
   return { lang: normalizeLang(attrOf(tt.attrs, 'lang') || ''), cues };
 }
 
-// 解析 TTML2 → { lang, cues:[{ id, begin, end, text, vertical }] }；任何輸入都不拋例外
 function parseTtml(text) {
   if (typeof text !== 'string' || text === '') return { lang: '', cues: [] };
   try {
@@ -737,28 +682,22 @@ function parseTtml(text) {
   }
 }
 
-// ---- 人名對照表（腳本端）：抽出說話者、檢查伺服器回來的對照表 ----
-
-const SPEAKER_MAX_CHARS = 40;          // 括號內（去頭尾空白後）最多幾個字元才算說話者
-const SPEAKERS_MAX_ITEMS = 60;         // 一集最多送幾個說話者（超過時留出現次數多的）
-const GLOSSARY_MAX_ENTRIES = 80;       // 以下三個與伺服器收 glossary 的限制相同（比它寬會讓之後每一段都被 400 拒絕）
+const SPEAKER_MAX_CHARS = 40;
+const SPEAKERS_MAX_ITEMS = 60;
+const GLOSSARY_MAX_ENTRIES = 80;
 const GLOSSARY_SOURCE_MAX_CHARS = 60;
 const GLOSSARY_TARGET_MAX_CHARS = 80;
-const GLOSSARY_TIMEOUT_MS = 30 * 1000; // 開播前等對照表的整體期限（從送出算起）；到期就不帶表開始翻
-// 行首的成對括號：全形（…）或半形 (…)，括號內不可再有任何全形或半形括號
+const GLOSSARY_TIMEOUT_MS = 30 * 1000;
 const SPEAKER_LABEL_RE = /^(?:（([^（）()]*)）|\(([^（）()]*)\))/;
 const GLOSSARY_BRACKET_RE = /[（）()]/;
-const LINE_BREAK_RE = /[\r\n\u2028\u2029]/;   // \u8207\u4f3a\u670d\u5668 subtitles.js \u7684 LINE_BREAK_RE \u76f8\u540c\uff08\u55ae\u884c\u5224\u5b9a\uff09
+const LINE_BREAK_RE = /[\r\n\u2028\u2029]/;
 
-// 一句字幕裡的說話者：行首成對括號、後面還有台詞。整句只有括號（音效）不收。
-// 已知誤收：音效獨佔第一行時會被當成說話者（對照表多一筆，無害）。
 function speakersInText(text, out) {
   const lines = text.split(/\r?\n/).map((l) => l.trim());
   for (let k = 0; k < lines.length; k++) {
     const m = SPEAKER_LABEL_RE.exec(lines[k]);
     if (!m) continue;
     const name = (m[1] !== undefined ? m[1] : m[2]).trim();
-    // 伺服器只收單行名字：含 \r、U+2028、U+2029 會讓整張表 400，跳過
     if (!name || name.length > SPEAKER_MAX_CHARS || LINE_BREAK_RE.test(name)) continue;
     let speaking = lines[k].slice(m[0].length).trim() !== '';
     for (let j = k + 1; !speaking && j < lines.length; j++) speaking = lines[j] !== '';
@@ -766,10 +705,9 @@ function speakersInText(text, out) {
   }
 }
 
-// 整集的說話者：去重、依首次出現；超過上限時依出現次數留前 60 個
 function extractSpeakers(cues) {
   if (!Array.isArray(cues)) return [];
-  const stats = new Map();     // 名字 → { count, first }（Map 保留插入順序＝首次出現順序）
+  const stats = new Map();
   const found = [];
   for (const c of cues) {
     if (!c || typeof c !== 'object' || typeof c.text !== 'string') continue;
@@ -800,7 +738,6 @@ function glossaryText(v, max, noBracket) {
   return s;
 }
 
-// 伺服器回來的對照表：與送出的說話者一對一、每筆合乎伺服器限制才用；任何一筆不合法 → null（整份不用）
 function validGlossaryEntries(entries, speakers) {
   if (!Array.isArray(entries) || !Array.isArray(speakers)) return null;
   if (entries.length === 0 || entries.length > GLOSSARY_MAX_ENTRIES || entries.length !== speakers.length) return null;
@@ -819,21 +756,17 @@ function validGlossaryEntries(entries, speakers) {
   return out;
 }
 
-// 對照表內容的短雜湊（與順序無關；驗收時確認用的是哪一份）
 function glossaryHash(entries) {
   const pairs = entries.map((e) => [e.source, e.target]);
   pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   return shortHash(JSON.stringify(pairs));
 }
 
-// ---- 分段、順序、錯誤分類（計畫 4.5）----
-
 const CHUNK_MAX_CUES = 30;
 const CHUNK_MAX_CHARS = 6000;
 const CUE_MAX_CHARS = 2000;
 const CONTEXT_MAX_CUES = 5;
 const CONTEXT_MAX_CHARS = 1000;
-// 首幾句搶先翻譯：目前段交件拿到號碼牌（沒命中快取）時，另送從播放位置起最多幾句的優先小段；小段自己的總期限
 const FIRST_LINES_MAX_CUES = 6;
 const FIRST_LINES_TIMEOUT_MS = 60 * 1000;
 const RETRY_DELAY_MS = 3000;
@@ -847,7 +780,6 @@ function cueTextOf(c) {
   return c.text == null ? '' : String(c.text);
 }
 
-// 前文：最近最多 5 句；合計超過 1,000 字元就從最舊的丟
 function buildContext(prevTexts) {
   const ctx = prevTexts.slice(-CONTEXT_MAX_CUES);
   let total = 0;
@@ -856,7 +788,6 @@ function buildContext(prevTexts) {
   return ctx.map((text) => ({ text }));
 }
 
-// 固定切段（同樣輸入一定同樣輸出）：段內 ≤ 30 句、≤ 6,000 字元；單句 > 2,000 字元進 skipped
 function chunkCues(cues) {
   const list = Array.isArray(cues) ? cues : [];
   const chunks = [];
@@ -891,7 +822,6 @@ function chunkCues(cues) {
   return { chunks, skipped };
 }
 
-// 播放位置所在的段（第一個 end > t 的段）
 function chunkIndexAt(chunks, tMs) {
   if (!Array.isArray(chunks) || chunks.length === 0) return -1;
   const t = Number(tMs);
@@ -902,8 +832,6 @@ function chunkIndexAt(chunks, tMs) {
   return chunks.length - 1;
 }
 
-// 首幾句小段：從段內第一句還沒播完（end > t）的句子起取最多 maxCues 句，前文照 chunkCues 的規則（前段留下的＋本段前面的句子）。
-// 不改段本身也不改切段；整段本來就不超過上限、或段內句子都播完了 → null（不另送）
 function buildFirstLinesChunk(cues, chunk, tMs, maxCues) {
   const limit = Number.isInteger(maxCues) && maxCues > 0 ? maxCues : FIRST_LINES_MAX_CUES;
   if (!chunk || !Array.isArray(chunk.cues) || chunk.cues.length <= limit) return null;
@@ -914,7 +842,6 @@ function buildFirstLinesChunk(cues, chunk, tMs, maxCues) {
     for (const c of Array.isArray(cues) ? cues : []) {
       if (c && typeof c === 'object' && !endOf.has(c.id)) endOf.set(c.id, c.end);
     }
-    // 沒有結束時間的句子當作還沒播完
     startIdx = chunk.cues.findIndex((c) => !(Number(endOf.get(c.id)) <= t));
     if (startIdx === -1) return null;
   }
@@ -932,7 +859,6 @@ function clampIndex(i, n) {
   return Math.min(Math.max(c, 0), n - 1);
 }
 
-// 送出順序：目前那段 → 往後到最後 → 回頭從第一段到目前之前
 function planOrder(chunkCount, currentChunk) {
   const n0 = Math.floor(Number(chunkCount));
   const n = Number.isFinite(n0) && n0 > 0 ? n0 : 0;
@@ -954,23 +880,18 @@ function errorParts(err) {
 }
 
 const STOP_REASON_BY_CODE = Object.freeze({
-  // 伺服器的腳本相容下限（426）：這一頁不再送功能請求（makeParallelXhr），停下並提示重新整理／更新腳本
   SCRIPT_TOO_OLD: 'scriptOld',
   ISOLATION_CHECK_FAILED: 'isolation',
   SPAWN_ERROR: 'isolation',
-  // Claude Code 沒登入／沒裝（伺服器只對認得它們的新版腳本回這兩個；網頁翻譯平常會先暫時改用 Google，只有改用也失敗才會收到）
   CLAUDE_NOT_LOGGED_IN: 'claudeLogin',
   CLAUDE_NOT_FOUND: 'claudeMissing',
   SHUTTING_DOWN: 'shutdown',
-  // 該功能選了本機 PLaMo 3、但本機模型無法使用：停下並提示，不自動重試
   PLAMO_MISSING: 'plamo',
   PLAMO_LOAD_FAILED: 'plamo',
   PLAMO_CRASHED: 'plamo',
-  // 網頁翻譯或影片字幕選了 Google 翻譯、但連不上或回應壞掉（伺服器已重試過 1 次）：停下並提示，不自動改用別的引擎
   GOOGLE_UNAVAILABLE: 'google',
   GOOGLE_BAD_RESPONSE: 'google',
 });
-// 反白、輸入框：這些錯誤碼顯示「本機模型無法使用」
 const PLAMO_UNAVAILABLE_CODES = Object.freeze(['PLAMO_MISSING', 'PLAMO_LOAD_FAILED', 'PLAMO_CRASHED', 'PLAMO_NOT_READY']);
 // 反白、輸入框、寫作輔助選了 Google 翻譯（plans/yakuru-google-all-tasks.md）：錯誤碼 → 提示鍵；其他回 null
 function googleIssueKey(code) {
@@ -986,20 +907,17 @@ function claudeIssueKey(codeOrReason) {
   return null;
 }
 
-// 回應的 fallback（Claude Code 無法使用、伺服器暫時改用的引擎）→ 'google'｜'plamo'；沒有或不認得回 ''
 function fallbackEngineOf(v) {
   const f = isObj(v) ? v.fallback : null;
   return f === 'google' || f === 'plamo' ? f : '';
 }
 
-// fallback 引擎 → 「暫時用…」的提示鍵；沒有回 null
 function fallbackNoteKey(engine) {
   if (engine === 'google') return 'fallbackGoogle';
   if (engine === 'plamo') return 'fallbackPlamo';
   return null;
 }
 
-// stop 類錯誤的原因：'auth'|'unreachable'|'isolation'|'claudeLogin'|'claudeMissing'|'shutdown'|'plamo'|'google'|'scriptOld'；不是 stop 類回 null
 function stopReasonOf(err) {
   const { kind, status, code } = errorParts(err);
   if (kind === 'timeout' || kind === 'abort') return null;
@@ -1008,18 +926,15 @@ function stopReasonOf(err) {
   return Object.prototype.hasOwnProperty.call(STOP_REASON_BY_CODE, code) ? STOP_REASON_BY_CODE[code] : null;
 }
 
-// 先看 kind，再看錯誤代碼，最後才看 HTTP 狀態（同一個狀態碼對應多種代碼）。SCHEMA_MISMATCH／INVALID_MODEL_JSON
-// 伺服器已重試過，腳本不再重試（否則一段最壞跑 4 次 claude）；只有伺服器的翻譯逾時可重試 1 次。
 function classifyError(err) {
   const { kind, status, code } = errorParts(err);
   if (kind === 'timeout' || kind === 'abort') return 'fail';
   if (stopReasonOf(err)) return 'stop';
-  if (code === 'QUEUE_FULL' || code === 'GOOGLE_RATE_LIMITED') return 'backoff';   // Google 限流：同樣等一會兒再送
+  if (code === 'QUEUE_FULL' || code === 'GOOGLE_RATE_LIMITED') return 'backoff';
   if (status === 504 || code === 'TIMEOUT') return 'retry';
   return 'fail';
 }
 
-// QUEUE_FULL 第 attempt 次（1 起）的等待毫秒；第 7 次起回 null（放棄）
 function backoffDelay(attempt, random) {
   const a = Math.floor(Number(attempt));
   if (!(a >= 1) || a > BACKOFF_BASE_MS.length) return null;
@@ -1029,7 +944,6 @@ function backoffDelay(attempt, random) {
   return Math.round(BACKOFF_BASE_MS[a - 1] * (1 + BACKOFF_JITTER * r));
 }
 
-// 伺服器回的譯文要與送出的逐句對應（數量、順序、id）；不符回 null
 function matchTranslated(chunk, res) {
   const sent = chunk && Array.isArray(chunk.cues) ? chunk.cues : [];
   if (!res || !Array.isArray(res.cues) || res.cues.length !== sent.length) return null;
@@ -1042,7 +956,6 @@ function matchTranslated(chunk, res) {
   return out;
 }
 
-// 排程器：傳輸與計時器由外部注入；chunkIndex 是 start() 收到的陣列位置
 function createScheduler(deps) {
   const d = deps || {};
   const send = d.send;
@@ -1056,16 +969,16 @@ function createScheduler(deps) {
   let halted = false;
   let stopReason = null;
   let chunks = [];
-  let info = [];   // 每段：{ status:'pending'|'inflight'|'waiting'|'done'|'failed', retryUsed, backoffs, req, wait }
+  let info = [];
   let queue = [];
   let current = 0;
   let inFlight = 0;
   let sendSeq = 0;
-  let urgentIndex = -1;   // seek() 的目標段：只有它送出時帶 { urgent: true }（seek 結束就清掉，不殘留）
+  let urgentIndex = -1;
 
   function report(e) {
     if (typeof d.onError !== 'function') return;
-    try { d.onError(e); } catch (_) { /* 忽略 */ }
+    try { d.onError(e); } catch (_) { }
   }
   function call(fn, a, b) {
     if (typeof fn !== 'function') return;
@@ -1091,7 +1004,6 @@ function createScheduler(deps) {
   }
   function emit() { call(d.onStatus, status()); }
 
-  // 清計時器、abort 在飛的請求，退回 pending。呼叫前世代要先加一。
   function cancelAll() {
     for (const x of info) {
       if (x.wait) {
@@ -1129,13 +1041,12 @@ function createScheduler(deps) {
     const urgent = i === urgentIndex;
     if (urgent) urgentIndex = -1;
     try { handle = send(chunks[i], { urgent }); } catch (e) { report(e); }
-    if (myGen !== gen) return; // send 裡面呼叫了 stop／start
+    if (myGen !== gen) return;
     if (!handle || !handle.promise || typeof handle.promise.then !== 'function') {
       x.status = 'failed';
       call(d.onChunk, i, { ok: false, reason: 'send-error' });
       return;
     }
-    // seq：交給傳輸層的先後（seek 用）；promote：把在飛的目標段升為優先
     const req = { abort: handle.abort, promote: handle.promote, seq: ++sendSeq };
     x.status = 'inflight';
     x.req = req;
@@ -1176,7 +1087,7 @@ function createScheduler(deps) {
       if (myGen !== gen || halted || x.wait !== w) return;
       x.wait = null;
       x.status = 'pending';
-      queue.unshift(i); // 回到佇列最前面，照樣經過 pump（不突破在飛上限）
+      queue.unshift(i);
       pump();
       emit();
     }, ms);
@@ -1202,7 +1113,7 @@ function createScheduler(deps) {
   }
 
   function settle(i, myGen, req, ok, payload) {
-    if (myGen !== gen || halted) return; // 舊世代或已停止：丟棄
+    if (myGen !== gen || halted) return;
     const x = info[i];
     if (!x || x.req !== req) return;
     x.req = null;
@@ -1218,7 +1129,7 @@ function createScheduler(deps) {
     } else {
       handleError(i, payload);
     }
-    if (myGen !== gen || halted) return; // 回呼裡停止了，或 stop 類錯誤（halt 已發過狀態）
+    if (myGen !== gen || halted) return;
     pump();
     emit();
   }
@@ -1227,7 +1138,6 @@ function createScheduler(deps) {
     return { status: 'pending', retryUsed: false, backoffs: 0, req: null, wait: null };
   }
 
-  // opts.done：已經有譯文、不用再送的段（陣列或 Set）
   function start(list, currentChunk, opts) {
     gen++;
     cancelAll();
@@ -1247,7 +1157,6 @@ function createScheduler(deps) {
     if (myGen === gen) emit();
   }
 
-  // 跳轉：依新位置重排，取消擋在目前段前面的在飛請求（退回 pending，不算失敗）
   function seek(currentChunk) {
     if (!started || halted || chunks.length === 0) return;
     const myGen = gen;
@@ -1256,22 +1165,19 @@ function createScheduler(deps) {
     const st = target && target.status;
     if (st === 'pending' || st === 'inflight') {
       const before = st === 'inflight' && target.req ? target.req.seq : Infinity;
-      // 先全部解除綁定再 abort：abort 可能同步觸發回呼或重入（stop／start／seek）
       const olds = [];
       info.forEach((x, i) => {
         if (i === current || x.status !== 'inflight') return;
-        if (x.req && !(x.req.seq < before)) return;   // 比目標段晚交出去的：保留
+        if (x.req && !(x.req.seq < before)) return;
         if (x.req) olds.push(x.req);
         x.req = null;
         x.status = 'pending';
         inFlight--;
       });
-      // 中途重入也要全部 abort 完（已解除綁定的 cancelAll 看不到）
       for (const r of olds) {
         try { if (typeof r.abort === 'function') r.abort(); } catch (e) { report(e); }
       }
       if (myGen !== gen || halted) return;
-      // 目標段已在飛：請傳輸層把它升為優先（號碼牌模式才有 promote）
       const tr = st === 'inflight' ? target.req : null;
       if (tr && typeof tr.promote === 'function') {
         try { tr.promote(); } catch (e) { report(e); }
@@ -1281,10 +1187,9 @@ function createScheduler(deps) {
     urgentIndex = current;
     requeue();
     pump();
-    urgentIndex = -1;   // 目標段這次沒送出（done／waiting／failed）→ 不留到之後
+    urgentIndex = -1;
   }
 
-  // 失敗的段重新排入（停止狀態下＝恢復）；currentChunk：先依它重排（斷線恢復時用）
   function retryFailed(currentChunk) {
     if (!started) return 0;
     let n = 0;
@@ -1331,19 +1236,16 @@ function createScheduler(deps) {
   return { start, seek, retryFailed, stop, getState };
 }
 
-// ---- 號碼牌傳輸層（計畫 imt-lite-ticket 第 4 節）：瀏覽器對本機一次只放行一筆，所以自己排隊；
-// 交件優先，手上有號碼牌時每 2 筆交件插一筆取件。伺服器回 404 → { kind: 'unsupported' } ----
-
 const TICKET_SUBMIT_PATH = '/translate/subtitles/submit';
 const TICKET_POLL_PATH = '/translate/subtitles/poll';
 const TICKET_SUBMIT_TIMEOUT_MS = 10 * 1000;
-const TICKET_POLL_EXTRA_MS = 8 * 1000;          // 取件逾時＝waitMs＋這個
-const TICKET_POLL_WAIT_MS = 1000;               // 交件回應沒給 pollWaitMs 時用
+const TICKET_POLL_EXTRA_MS = 8 * 1000;
+const TICKET_POLL_WAIT_MS = 1000;
 const TICKET_POLL_WAIT_MIN_MS = 200;
-const TICKET_POLL_WAIT_MAX_MS = 3000;           // 與伺服器 waitMs 的上限相同
-const TICKET_LIST_MAX = 16;                     // tickets／drop／urgent 每筆各最多幾個（與伺服器相同）
-const TICKET_SUBMITS_PER_POLL = 2;              // 手上有號碼牌時，連續幾筆交件後必須插一筆取件
-const TICKET_POLL_TIMEOUTS_MAX = 2;             // 取件連續逾時幾次就當成連不上
+const TICKET_POLL_WAIT_MAX_MS = 3000;
+const TICKET_LIST_MAX = 16;
+const TICKET_SUBMITS_PER_POLL = 2;
+const TICKET_POLL_TIMEOUTS_MAX = 2;
 const TICKET_ID_RE = /^[0-9a-f]{24}$/;
 
 function clampPollWait(v) {
@@ -1351,26 +1253,17 @@ function clampPollWait(v) {
   return Math.round(Math.min(Math.max(v, TICKET_POLL_WAIT_MIN_MS), TICKET_POLL_WAIT_MAX_MS));
 }
 
-// 路徑參數：要是 / 開頭、不含空白的字串，否則用預設值
 function ticketPathOr(v, def) {
   return typeof v === 'string' && /^\/[^\s?#]*$/.test(v) ? v : def;
 }
 
-// 重新交件時嘗試編號的偏移（伺服器的嘗試編號每張號碼牌從 1 數、實際最多 2）
 const TICKET_ATTEMPT_STRIDE = 1000;
 
-// 取件回應裡的進度：{ attempt: 1 以上整數, version: 1 以上整數, items: [{ id, text }] }
 function isValidPartial(p) {
   return isObj(p) && Number.isInteger(p.attempt) && p.attempt >= 1 && Number.isInteger(p.version) && p.version >= 1 &&
     Array.isArray(p.items) && p.items.every((it) => isObj(it) && typeof it.id === 'string' && typeof it.text === 'string');
 }
 
-// request(path, body, timeoutMs, cb) 回可 abort() 的控制柄。對外：send(body, { urgent, deadlineMs, onProgress, onPending }) → { promise, abort, promote }。
-// onProgress（選填，網頁翻譯「翻好一段先顯示」）：取件時帶 seen，還在等的號碼牌有更新的進度就呼叫 onProgress({ attempt, version, items })；
-// 沒有任何一筆帶 onProgress 時取件內容和以前逐字相同
-// onPending（選填，影片字幕「首幾句搶先翻譯」）：交件第一次收到 202 拿到號碼牌時同步呼叫一次（命中快取、錯誤、已放棄都不呼叫）
-// 選填：submitPath／pollPath／resultField（不傳＝字幕）、validResult（預設 Array.isArray）、
-// flushDrops（圖片：沒號碼牌可取件時也送出待丟的、reset 不清掉）
 function createTicketTransport(deps) {
   const d = deps || {};
   const flushDrops = d.flushDrops === true;
@@ -1383,8 +1276,6 @@ function createTicketTransport(deps) {
   const submitPath = ticketPathOr(d.submitPath, TICKET_SUBMIT_PATH);
   const pollPath = ticketPathOr(d.pollPath, TICKET_POLL_PATH);
   const resultField = typeof d.resultField === 'string' && /^[A-Za-z][A-Za-z0-9_]*$/.test(d.resultField) ? d.resultField : 'cues';
-  // from：那一筆回應（交件當場結束＝整個回應、取件＝那一張號碼牌的結果）；帶 noInline:true（網頁翻譯：不收行內重排）才多這個鍵；
-  // 帶 fallback（Claude Code 無法使用、伺服器暫時改用的引擎）才多 fallback；帶認得的 engine（這次實際用的引擎）才多 engine
   const resultOf = (arr, cached, from) => {
     const o = { [resultField]: arr, cached };
     if (isObj(from) && from.noInline === true) o.noInline = true;
@@ -1398,24 +1289,23 @@ function createTicketTransport(deps) {
 
   let gen = 0;
   let supportedState = null;
-  const active = new Set();   // 還沒有結果的 send（Set 保留建立順序）
-  let queue = [];             // 待交件（urgent 在前）
-  const held = new Map();     // 號碼牌 → send
-  let dropList = [];          // 要請伺服器丟掉的號碼牌（送達才移除）
-  let urgentList = [];        // 要請伺服器升級的號碼牌（只隨取件帶出；送達才移除）
-  let busy = null;            // 在飛的那一筆 { gen, done, handle }
+  const active = new Set();
+  let queue = [];
+  const held = new Map();
+  let dropList = [];
+  let urgentList = [];
+  let busy = null;
   let submitsSincePoll = 0;
   let pollTimeouts = 0;
 
   function diag(data) {
     if (typeof d.onDiag !== 'function') return;
-    try { d.onDiag('ticket', data); } catch (_) { /* 診斷失敗不影響傳輸 */ }
+    try { d.onDiag('ticket', data); } catch (_) { }
   }
 
   function addUnique(list, id) { if (list.indexOf(id) === -1) list.push(id); }
   function without(list, ids) { return list.filter((x) => ids.indexOf(x) === -1); }
 
-  // urgent 排在所有一般交件前面；front＝排在同一類的最前面（unknown 重新交件用）
   function enqueue(job, front) {
     const firstNormal = queue.findIndex((j) => !j.urgent);
     const normalAt = firstNormal === -1 ? queue.length : firstNormal;
@@ -1425,7 +1315,6 @@ function createTicketTransport(deps) {
     queue.splice(k, 0, job);
   }
 
-  // 結束一筆（只結束一次）：清總期限計時器、從待發與手上的號碼牌移除
   function finish(job, ok, value) {
     if (job.settled) return;
     job.settled = true;
@@ -1433,7 +1322,7 @@ function createTicketTransport(deps) {
     if (job.timer !== null) {
       const t = job.timer;
       job.timer = null;
-      try { clearTimer(t); } catch (_) { /* 忽略 */ }
+      try { clearTimer(t); } catch (_) { }
     }
     const qi = queue.indexOf(job);
     if (qi !== -1) queue.splice(qi, 1);
@@ -1442,7 +1331,6 @@ function createTicketTransport(deps) {
     else job.reject(value);
   }
 
-  // 放棄（abort）或總期限到：已有號碼牌 → 進 drop；交件在飛 → 晚到的 202 會進 drop
   function abandon(job, err) {
     if (job.settled) return;
     if (job.state === 'held') addUnique(dropList, job.ticket);
@@ -1463,7 +1351,6 @@ function createTicketTransport(deps) {
     }
   }
 
-  // 和同步送法相同形狀的錯誤
   function errorOf(r) {
     if (r.failure) return { kind: String(r.failure) };
     const e = { kind: 'http', status: Number(r.status) || 0, code: errorCodeOf(r.json) || '' };
@@ -1481,7 +1368,7 @@ function createTicketTransport(deps) {
     held.clear();
     dropList = [];
     urgentList = [];
-    for (const job of [...active]) finish(job, false, { kind: 'unsupported' });   // 照 send 的先後
+    for (const job of [...active]) finish(job, false, { kind: 'unsupported' });
   }
 
   function dispatch(op, path, body, timeoutMs, onReply) {
@@ -1491,7 +1378,7 @@ function createTicketTransport(deps) {
     const cb = (raw) => {
       if (req.done) return;
       req.done = true;
-      if (req.gen !== gen) return;   // reset 之前的請求：丟棄
+      if (req.gen !== gen) return;
       if (busy === req) busy = null;
       const r = raw && typeof raw === 'object' ? raw : { status: 0, failure: 'network' };
       onReply(r);
@@ -1519,15 +1406,14 @@ function createTicketTransport(deps) {
       if (json && r.status === 202 && json.status === 'pending' && typeof json.ticket === 'string' && TICKET_ID_RE.test(json.ticket)) {
         supportedState = true;
         pollWaitMs = clampPollWait(json.pollWaitMs);
-        if (job.settled) { addUnique(dropList, json.ticket); return; }   // 交件在飛時被放棄
+        if (job.settled) { addUnique(dropList, json.ticket); return; }
         job.state = 'held';
         job.ticket = json.ticket;
         held.set(json.ticket, job);
         if (job.promoteLate) addUnique(urgentList, json.ticket);
-        // 選填 onPending：這筆第一次拿到號碼牌（沒命中快取）的當下通知一次；重新交件再拿到不重複通知
         if (job.onPending && !job.pendingNotified) {
           job.pendingNotified = true;
-          try { job.onPending(); } catch (_) { /* 不影響傳輸 */ }
+          try { job.onPending(); } catch (_) { }
         }
         return;
       }
@@ -1536,7 +1422,7 @@ function createTicketTransport(deps) {
         finish(job, true, resultOf(json[resultField], r.xCache === 'HIT', json));
         return;
       }
-      finish(job, false, errorOf(r));   // 已放棄的不會再 reject 一次
+      finish(job, false, errorOf(r));
     });
   }
 
@@ -1557,7 +1443,7 @@ function createTicketTransport(deps) {
     if (seen) body.seen = seen;
     dispatch('poll', pollPath, body, waitMs + TICKET_POLL_EXTRA_MS, (r) => {
       if (r.failure) {
-        if (r.failure === 'timeout' && ++pollTimeouts < TICKET_POLL_TIMEOUTS_MAX) return;   // pump 會再取件
+        if (r.failure === 'timeout' && ++pollTimeouts < TICKET_POLL_TIMEOUTS_MAX) return;
         pollTimeouts = 0;
         failHeld({ kind: 'network' });
         return;
@@ -1565,14 +1451,14 @@ function createTicketTransport(deps) {
       if (r.status === 404) { markUnsupported(); return; }
       pollTimeouts = 0;
       const results = r.status === 200 && isObj(r.json) && Array.isArray(r.json.results) ? r.json.results : null;
-      if (!results) { failHeld(errorOf(r)); return; }   // 401／403／其他非 200／內容不對：全部結束（不空轉）
+      if (!results) { failHeld(errorOf(r)); return; }
       supportedState = true;
       dropList = without(dropList, drop);
       urgentList = without(urgentList, urgent);
       for (const x of results) {
         if (!isObj(x) || typeof x.ticket !== 'string') continue;
         const job = held.get(x.ticket);
-        if (!job) continue;   // 已放棄或已結束
+        if (!job) continue;
         if (x.status === 'done') {
           if (validResult(x[resultField])) finish(job, true, resultOf(x[resultField], x.cached === true, x));
           else finish(job, false, { kind: 'http', status: 200, code: '' });
@@ -1584,13 +1470,12 @@ function createTicketTransport(deps) {
           if (job.reissued) {
             finish(job, false, { kind: 'http', status: 410, code: 'TICKET_UNKNOWN' });
           } else {
-            job.reissued = true;   // 每筆 send 只重新交件一次
+            job.reissued = true;
             job.ticket = null;
-            job.seenV = 0;         // 新號碼牌的進度版本從頭算
+            job.seenV = 0;
             if (job.onProgress) {
-              // 換了號碼牌＝換了嘗試：交一份新嘗試、沒有段落的進度（顯示端留著舊的，新號碼牌寫到同一段才換）
               job.attemptBase += TICKET_ATTEMPT_STRIDE;
-              try { job.onProgress({ attempt: job.attemptBase, version: 0, items: [] }); } catch (_) { /* 顯示失敗不影響傳輸 */ }
+              try { job.onProgress({ attempt: job.attemptBase, version: 0, items: [] }); } catch (_) { }
             }
             job.state = 'queued';
             enqueue(job, true);
@@ -1598,16 +1483,13 @@ function createTicketTransport(deps) {
         }
         else if (x.status === 'pending' && job.onProgress && isValidPartial(x.partial) && x.partial.version > job.seenV) {
           job.seenV = x.partial.version;
-          // 嘗試編號加上這筆 send 第幾張號碼牌的偏移：重新交件後新號碼牌的嘗試從 1 數，也不會和舊號碼牌的混在一起
           const p = { attempt: job.attemptBase + x.partial.attempt, version: x.partial.version, items: x.partial.items };
-          try { job.onProgress(p); } catch (_) { /* 顯示失敗不影響傳輸 */ }
+          try { job.onProgress(p); } catch (_) { }
         }
-        // pending：繼續等
       }
     });
   }
 
-  // 沒有在飛的請求才發下一筆：交件優先，有號碼牌才取件
   function pump() {
     if (busy) return;
     const haveTickets = held.size > 0;
@@ -1617,7 +1499,6 @@ function createTicketTransport(deps) {
     }
     if (haveTickets) sendPoll(queue.length ? 0 : pollWaitMs);
     else if (flushDrops && dropList.length) {
-      // 取件至少要一張號碼牌：問的就是要丟的（先丟再問）；只送一次
       const drop = dropList.slice(0, TICKET_LIST_MAX);
       dropList = without(dropList, drop);
       dispatch('poll', pollPath, { tickets: drop, waitMs: 0, drop }, TICKET_POLL_EXTRA_MS, () => {});
@@ -1664,7 +1545,7 @@ function createTicketTransport(deps) {
       if (job.timer !== null) {
         const t = job.timer;
         job.timer = null;
-        try { clearTimer(t); } catch (_) { /* 忽略 */ }
+        try { clearTimer(t); } catch (_) { }
       }
     }
     active.clear();
@@ -1676,7 +1557,7 @@ function createTicketTransport(deps) {
     submitsSincePoll = 0;
     pollTimeouts = 0;
     if (b && b.handle && typeof b.handle.abort === 'function') {
-      try { b.handle.abort(); } catch (_) { /* 忽略 */ }
+      try { b.handle.abort(); } catch (_) { }
     }
     if (flushDrops) pump();
   }
@@ -1684,9 +1565,6 @@ function createTicketTransport(deps) {
   return { send, supported: () => supportedState, reset };
 }
 
-// ---- 找句子、畫面鍵、字幕軌識別、作品名（計畫 4.6、4.10）----
-
-// 索引：依 begin 排序（同 begin 保持輸入順序）＋ maxEnd 前綴最大值
 function buildCueIndex(cues) {
   const list = [];
   (Array.isArray(cues) ? cues : []).forEach((c, pos) => {
@@ -1704,7 +1582,6 @@ function buildCueIndex(cues) {
   return { cues: sorted, pos, maxEnd };
 }
 
-// 目前該顯示的句子（begin ≤ t < end），依輸入順序回傳
 function activeCues(index, tMs) {
   if (!index || !Array.isArray(index.cues) || index.cues.length === 0) return [];
   const t = Number(tMs);
@@ -1733,7 +1610,6 @@ function hasTranslation(translations, id) {
   return Object.prototype.hasOwnProperty.call(translations, id) && typeof translations[id] === 'string';
 }
 
-// 畫面鍵：句子 id＋每句有沒有譯文＋設定版本；鍵變了才重畫
 function renderKey(active, translations, settingsVersion) {
   const list = Array.isArray(active) ? active : [];
   return JSON.stringify([
@@ -1742,7 +1618,6 @@ function renderKey(active, translations, settingsVersion) {
   ]);
 }
 
-// 字幕軌識別：網址去掉查詢字串與 # ＋ 內容長度 ＋ 內容雜湊
 function trackKey(url, text) {
   const s = typeof text === 'string' ? text : (text == null ? '' : String(text));
   let base = '';
@@ -1750,7 +1625,6 @@ function trackKey(url, text) {
   return `${base}|${s.length}|${shortHash(s)}`;
 }
 
-// 作品名：先 h1 再播放器標題；壓空白、最長 200 字元（不切斷代理對）
 function pickTitle(src) {
   const o = src && typeof src === 'object' ? src : {};
   for (const v of [o.h1, o.playerTitle]) {
@@ -1768,7 +1642,6 @@ function pickTitle(src) {
   return '';
 }
 
-// 播放器字幕開關（計畫 4.10）：看得到原生字幕 → on；在播、有台詞超過 1 秒卻看不到或暫停中判定 → off
 function nativeCaptionsNext(prev, obs) {
   const o = obs && typeof obs === 'object' ? obs : {};
   if (o.nativePresent) return 'on';
@@ -1777,8 +1650,6 @@ function nativeCaptionsNext(prev, obs) {
   return prev === 'off' ? 'off' : 'on';
 }
 
-// 「有台詞卻沒有原生字幕節點」的累計與暫停中的判定（計畫 4.10），全用影片時間。看到節點才歸零、空檔凍結；
-// 跳轉前留下的節點不記（播放器換句時會短暫沒有節點）。
 function nativeMissingStep(prev, o) {
   const p = o && typeof o === 'object' ? o : {};
   const q = prev && typeof prev === 'object' ? prev : {};
@@ -1807,30 +1678,27 @@ function nativeMissingStep(prev, o) {
 }
 
 // ---- 自動對齊、手動微調、狀態標籤（plans/imt-lite-subtitle-sync.md 步驟 1–4、修訂 1–8）----
-// 有廣告的片：播放時間含廣告、字幕檔只有正片時間。拿播放器自己的原生字幕（藏著仍在 DOM）出現的那一刻比對字幕檔，
-// 偏移＝播放時間 − 該句開始。真機：原生字幕比台詞晚 0.2–0.95 秒才出現（不會早），所以取一群樣本的最小值。
-const ALIGN_CONFIRM_N = 3;            // 新的偏移：順序一致的連續 3 句同意才採用（修訂 2）
-const ALIGN_AGREE_MS = 1200;          // 同一個偏移的樣本彼此差多少以內算一致
-const ALIGN_BIG_MS = 1000;            // 和目前偏移差超過 1 秒才算新的偏移（步驟 1）
-const ALIGN_REFINE_MS = 250;          // 和目前一致的樣本，下緣差這麼多才微調
-const ALIGN_WINDOW = 8;               // 微調看最近幾句
-const ALIGN_MAX_CANDIDATES = 64;      // 重複台詞最多留幾個候選
+const ALIGN_CONFIRM_N = 3;
+const ALIGN_AGREE_MS = 1200;
+const ALIGN_BIG_MS = 1000;
+const ALIGN_REFINE_MS = 250;
+const ALIGN_WINDOW = 8;
+const ALIGN_MAX_CANDIDATES = 64;
 const ALIGN_MAX_ABS_MS = 4 * 3600 * 1000;
-const ALIGN_PENDING_MS = 20000;       // 廣告結束後最多等多久重新確認（期間不判原生字幕關閉）
-const AD_PROVISIONAL_MAX_MS = 10 * 60 * 1000;   // 片中廣告最長算多久（含連播）；超過就不拿廣告長度當暫定偏移
-const MANUAL_STEP_MS = 500;           // 微調鍵每按一次
-const MANUAL_MAX_MS = 10000;          // ±10 秒（和設定頁 offsetMs 範圍相同）
-const OFFSET_STORE_KEY = 'subOffsets';   // GM 儲存：{ "作品ID|字幕軌雜湊": { ms, at } }
+const ALIGN_PENDING_MS = 20000;
+const AD_PROVISIONAL_MAX_MS = 10 * 60 * 1000;
+const MANUAL_STEP_MS = 500;
+const MANUAL_MAX_MS = 10000;
+const OFFSET_STORE_KEY = 'subOffsets';
 const OFFSET_STORE_MAX = 200;
-const SKIP_NOTICE_MS = 5000;          // 「字幕已是…」顯示多久
-const ENGINE_HINT_MS = 5000;          // 「字幕：Google 翻譯」這類引擎提示顯示多久（Prime Video、直播字幕共用；從真的出現在畫面上起算）
-const OFFSET_HINT_MS = 2000;          // 「字幕提早 0.5 秒」提示顯示多久
+const SKIP_NOTICE_MS = 5000;
+const ENGINE_HINT_MS = 5000;
+const OFFSET_HINT_MS = 2000;
 
 function normCaptionText(s) {
   return typeof s === 'string' ? s.replace(/\s+/g, '') : '';
 }
 
-// 字幕檔文字（去空白）→ 在索引裡的位置（index.cues 依開始時間排序）
 function buildTextLookup(index) {
   const map = new Map();
   const cues = index && Array.isArray(index.cues) ? index.cues : [];
@@ -1844,7 +1712,6 @@ function buildTextLookup(index) {
   return map;
 }
 
-// 一句新出現的原生字幕 → 候選 [{ idx, off }]；重複台詞每個位置都是候選（太多時留離 expectOff 近的）
 function alignCandidates(lookup, index, text, rawMs, expectOff) {
   const k = normCaptionText(text);
   const list = k && lookup && typeof lookup.get === 'function' ? lookup.get(k) : null;
@@ -1863,9 +1730,6 @@ function alignCandidates(lookup, index, text, rawMs, expectOff) {
   return out;
 }
 
-// 最近 3 筆樣本（舊→新）裡有沒有一組句子位置遞增、偏移彼此差 ≤ ALIGN_AGREE_MS 的；有 → { off：三筆最小值, spread }
-// 重複的一串台詞（副歌、同樣三句在兩處）會有好幾組都成立、偏移卻差很多：有一組和目前偏移 cur 一致就回那一組（不換）；
-// 都不一致就回 null（分不出是哪一處，等之後的樣本）。
 function alignConfirm(samples, cur) {
   if (!Array.isArray(samples) || samples.length < ALIGN_CONFIRM_N) return null;
   const [a, b, c] = samples.slice(-ALIGN_CONFIRM_N).map((s) => (s && Array.isArray(s.cands) ? s.cands : []));
@@ -1893,9 +1757,6 @@ function alignConfirm(samples, cur) {
   return near;
 }
 
-// 收一筆樣本（cands）後的狀態。大變化（> 1 秒）要 3 句確認；和目前一致的樣本只往下微調
-// （原生字幕只會晚出現，樣本下緣比目前低才代表目前偏移取得太大；重複台詞的樣本不拿來微調）。
-// 回 { samples, autoMs, changed, confirmed（目前偏移已被樣本確認）, why }
 function alignStep(st, cands) {
   const s = isObj(st) ? st : {};
   const prev = Number.isFinite(s.autoMs) ? s.autoMs : null;
@@ -1922,13 +1783,6 @@ function alignStep(st, cands) {
 }
 
 // 廣告結束時能不能先用「舊偏移＋這段廣告實際播了多久」當暫定偏移（plans/imt-lite-subtitle-ad-offset.md）。
-// 播放時間把廣告算進去（片中、片頭都是；真機：片頭廣告後正片從廣告長度那裡開始），所以：
-// - 基準 confirmed／provisional：舊偏移＋廣告長；'none'（這支影片還沒有任何偏移，例如片頭廣告）：從 0 起算＝廣告長。
-// - 'untrusted' 或其他：no-baseline（不串接）。跳轉過、長度不合理、結果超出範圍 → 不採用。
-// 呼叫端只在基準是 confirmed／provisional 而不採用時藏譯文；base 'none' 不採用時照舊行為。
-// o：{ startMs, endMs（廣告開始／結束時的播放時間）, baseAuto, baseState, seeked }
-// 回 { ok, autoMs（ok 時）, durMs（算不出是 null）, base：'confirmed'｜'provisional'｜'none'｜null（沒有基準）,
-//      reason：applied｜no-baseline｜seeked｜bad-duration｜out-of-range }
 function adProvisionalOffset(o) {
   const p = isObj(o) ? o : {};
   const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -1953,17 +1807,12 @@ function adProvisionalOffset(o) {
 }
 
 // 片中廣告期間跳轉過（adProvisionalOffset 回 seeked）時的偏移窗口（plans/yakuru-prime-ad-anchor.md）：
-// 廣告前後的播放時間差 durMs＝廣告長＋這段期間的跳轉，只要沒退回廣告開始點之前，正確偏移就在 [舊偏移, 舊偏移＋durMs]；兩端放寬樣本一致容差。
-// baseAuto：廣告開始時已確認／暫定的偏移。沒有基準、長度不合理 → null
 function adAnchorWindow(baseAuto, durMs) {
   if (typeof baseAuto !== 'number' || !Number.isFinite(baseAuto)) return null;
   if (typeof durMs !== 'number' || !Number.isFinite(durMs) || durMs <= 0 || durMs > AD_PROVISIONAL_MAX_MS) return null;
   return { base: baseAuto, lo: baseAuto - ALIGN_AGREE_MS, hi: baseAuto + durMs + ALIGN_AGREE_MS };
 }
 
-// 一句原生字幕的候選 cands（alignCandidates）能不能拿來暫定：這句在整份字幕檔的每一處都落在窗口內、且彼此差 ≤ ALIGN_AGREE_MS
-// 才回最小值（和 alignConfirm 取下緣一致）；有一處在窗口外（重複台詞、Prime 往回跳時對的那處在外面）、窗口內分不出、沒有候選 → null。
-// total：這句在字幕檔裡一共幾處（給了而和 cands 數量不同＝有候選被截掉或丟掉，看不到全部 → null）
 function adAnchorPick(cands, win, total) {
   if (!Array.isArray(cands) || cands.length === 0 || !isObj(win)) return null;
   if (total !== undefined && total !== cands.length) return null;
@@ -1978,13 +1827,11 @@ function adAnchorPick(cands, win, total) {
   return max - min <= ALIGN_AGREE_MS ? min : null;
 }
 
-// 作品 ID：網址的 /detail/<ID> 或 /dp/<ID>（含 /gp/video/detail/）；認不出回 ''（只存在這次）
 function workIdOf(pathname) {
   const m = /\/(?:detail|dp)\/([A-Za-z0-9]{8,64})(?:[/?#]|$)/.exec(typeof pathname === 'string' ? pathname : '');
   return m ? m[1] : '';
 }
 
-// 逐作品微調的儲存鍵：作品 ID ＋ 字幕檔網址路徑的雜湊（不含主機、查詢字串與簽名）
 function offsetKeyOf(workId, url) {
   if (typeof workId !== 'string' || !workId || typeof url !== 'string' || !url) return '';
   let path = '';
@@ -2007,7 +1854,6 @@ function readStoredOffset(raw, key) {
   return isObj(e) && validOffsetMs(e.ms) ? e.ms : null;
 }
 
-// 寫一筆並回新的 JSON；超過上限丟最舊的（at 最小）
 function writeStoredOffset(raw, key, ms, now) {
   const o = parseOffsetStore(raw);
   const out = {};
@@ -2021,7 +1867,6 @@ function writeStoredOffset(raw, key, ms, now) {
   return JSON.stringify(out);
 }
 
-// dir：-1＝提早、+1＝延後
 function stepManualOffset(ms, dir) {
   const cur = Number.isFinite(ms) ? ms : 0;
   const want = cur + (dir < 0 ? -MANUAL_STEP_MS : MANUAL_STEP_MS);
@@ -2034,8 +1879,6 @@ function formatOffsetSec(ms) {
   return `${ms < 0 ? '−' : '+'}${(Math.abs(ms) / 1000).toFixed(1)}`;
 }
 
-// 鍵盤事件 → 'earlier'（Alt＋逗號）｜'later'（Alt＋句點）｜null。用實體鍵（e.code）認，Shift 有沒有按都算。
-// 可編輯元素、輸入法選字、沒按 Alt、帶 Ctrl／Meta（AltGr 是 Ctrl＋Alt）都略過；單按 < > 不歸我們，留給播放器調播放速度
 function offsetKeyAction(e, editable) {
   if (!e || typeof e !== 'object' || editable) return null;
   if (e.isComposing || e.keyCode === 229) return null;
@@ -2045,8 +1888,6 @@ function offsetKeyAction(e, editable) {
   return null;
 }
 
-// 狀態標籤：固定優先順序，第一個成立的就是；null＝收起（修訂 7、8）。
-// 「翻譯中 n/m」＝這次播放還沒跳轉過；跳轉到還沒翻好的段之後＝「這段翻譯中…」
 function statusLabel(o) {
   const p = isObj(o) ? o : {};
   if (p.dead || !p.playerOpen || p.feature === 'off') return null;
@@ -2058,7 +1899,6 @@ function statusLabel(o) {
   if (p.skippedLang) return p.skipNoticeDone ? null : { key: 'alreadyTarget' };
   if (p.native === 'off') return { key: 'needSubtitles' };
   if (p.stopKey) return { key: p.stopKey };
-  // 目前段翻好、不在對齊中：這條字幕軌的引擎提示（只顯示一陣子，見 updateStatus）排在最後，其他狀態都優先
   if (p.currentReady) return p.aligning ? { key: 'aligning' } : p.engineHint ? { key: 'engHintSubs' } : null;
   if (p.schedState === 'translating') {
     return p.seeked ? { key: 'translatingHere' } : { key: 'translating', params: { done: p.done, total: p.total } };
@@ -2067,21 +1907,17 @@ function statusLabel(o) {
   return { key: 'preparing' };
 }
 
-// 目標語言 → 語言名稱的提示鍵（「字幕已是中文」）
 function langNameKey(lang) {
   const base = typeof lang === 'string' ? lang.toLowerCase().split('-')[0] : '';
   return { zh: 'langZh', en: 'langEn', ja: 'langJa', ko: 'langKo' }[base] || '';
 }
 
-// ---- 生命週期：guard／teardown（計畫 4.10）----
-
-// guard 包的函式丟例外 → 記錄＋teardown('error')，不往外丟；teardown 只執行第一次
 function createLifecycle(opts) {
   const o = opts && typeof opts === 'object' ? opts : {};
   let dead = false;
   function log(label, err) {
     if (typeof o.log !== 'function') return;
-    try { o.log(label, err); } catch (_) { /* 忽略 */ }
+    try { o.log(label, err); } catch (_) { }
   }
   function teardown(reason) {
     if (dead) return false;
@@ -2114,8 +1950,6 @@ function createLifecycle(opts) {
   }
   return { guard, teardown, isDead: () => dead, reset: () => { dead = false; } };
 }
-
-// ---- 提示文字（計畫 4.7）----
 
 const MESSAGES = Object.freeze({
   'zh-TW': Object.freeze({
@@ -2151,7 +1985,6 @@ const MESSAGES = Object.freeze({
     setTokenPrompt: '請貼上設定頁顯示的通行碼',
     tokenSaved: '通行碼已儲存',
     tokenInvalid: '通行碼格式不對，沒有儲存',
-    // Prime Video 狀態標籤與字幕時間微調
     loadingSettings: '讀取設定中…',
     waitingSubtitles: '等待字幕（請打開播放器字幕）',
     preparing: '準備翻譯…',
@@ -2166,18 +1999,15 @@ const MESSAGES = Object.freeze({
     langEn: '英文',
     langJa: '日文',
     langKo: '韓文',
-    // 網頁文字翻譯（懸浮球提示與選單）
     webTranslating: '翻譯中…',
     webTranslated: '已翻譯',
     webShowOriginal: '顯示原文',
     serverOutdated: '本機伺服器需要更新（請重新啟動伺服器）',
-    // 伺服器回 426 SCRIPT_TOO_OLD（這一版腳本低於伺服器的相容下限）：這一頁不再送功能請求
     scriptTooOld: '腳本太舊，請重新整理這一頁；還是一樣就到設定頁更新腳本',
     webBudgetPaused: '這一頁已翻很多內容，再點一下繼續',
     webFramePartial: '部分內嵌區塊沒翻完',
     menuTranslatePage: '翻譯這一頁',
     menuShowOriginal: '顯示原文',
-    // 懸浮球小面板（用字照設定頁）
     webBallTitle: '網頁翻譯（點一下開啟面板）',
     webPanelLang: '預設目標語言',
     webPanelMode: '閱讀方式',
@@ -2198,7 +2028,6 @@ const MESSAGES = Object.freeze({
     webAutoBlocked: '這個網站在「停用的網站」裡，自動翻譯不會生效',
     webAutoNoHost: '這個網址不是一般的網域名稱，無法加入',
     webSaveFailed: '沒有存成功，請稍後再試',
-    // 反白翻譯（選取處旁的小圖示與浮層）
     selTranslate: '翻譯選取的文字',
     selLoading: '翻譯中…',
     selCopy: '複製譯文',
@@ -2207,7 +2036,6 @@ const MESSAGES = Object.freeze({
     selBusy: '翻譯伺服器忙碌中，請稍後再試',
     selTimeout: '翻譯逾時，請稍後再試',
     selFailed: '翻譯失敗，請稍後再試',
-    // 輸入框翻譯（輸入框旁的小提示）
     inpLoading: '翻譯中…',
     inpDone: '已翻譯，按 Ctrl+Z 復原',
     inpDoneUndo: '已翻譯',
@@ -2221,7 +2049,6 @@ const MESSAGES = Object.freeze({
     inpFailed: '翻譯失敗，原文沒有更改',
     inpTooLongForField: '譯文比這個欄位的長度上限長，沒有寫入',
     inpRewritten: '這個欄位改了譯文的內容，按 Ctrl+Z 可以復原',
-    // 寫作輔助（快速鍵叫出的面板）
     wrtTitle: '寫作輔助',
     wrtRefLabel: '參考內容（要回覆的訊息、原文，選填）',
     wrtRefPlaceholder: '可以貼上對方的訊息或參考資料',
@@ -2276,7 +2103,6 @@ const MESSAGES = Object.freeze({
     wrtTimeout: '產生逾時，請稍後再試',
     wrtFailed: '產生失敗，請稍後再試',
     wrtTooLong: '內容太長，伺服器沒有收（草稿最多 4000 字、參考內容最多 6000 字）',
-    // 圖片翻譯（圖片角落的按鈕與提示）
     imgTranslate: '翻譯這張圖片',
     imgOriginal: '顯示原圖',
     imgFetch: '抓不到這張圖',
@@ -2290,10 +2116,8 @@ const MESSAGES = Object.freeze({
     imgBlocked: '這個網站不允許顯示譯圖',
     imgRenderOff: '無法產生譯圖：伺服器那台電腦需要 Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv，含 opencv 與 pillow）',
     imgRenderFail: '產生譯圖失敗',
-    // 翻譯畫面這一頁（Alt+P、選單、懸浮球面板）
     imgPageUnreadable: '這個網站把畫面保護起來，讀不到內容',
     imgPageNone: '畫面上沒有找到可以翻的圖',
-    // 讀不到畫面的閱讀器改請瀏覽器分享這個分頁
     imgTabAsk: '請在瀏覽器跳出的視窗按「允許」，讓 Yakuru 讀這個分頁的畫面',
     imgTabDenied: '沒有取得分享畫面的許可，這一頁沒有翻譯',
     imgTabWrong: '分享的不是這個分頁，請再按一次 Alt+P 並選這個分頁',
@@ -2730,7 +2554,6 @@ const MESSAGES = Object.freeze({
 
 const DEFAULT_UI_LANG = 'zh-TW';
 
-// 取提示文字：缺鍵退回繁中、再退回鍵名；{name} 換成 params.name
 function t(key, lang, params) {
   const own = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
   const dict = own(MESSAGES, lang) ? MESSAGES[lang] : null;
@@ -2741,7 +2564,6 @@ function t(key, lang, params) {
   return s.replace(/\{([A-Za-z0-9_]+)\}/g, (all, name) => (own(params, name) ? String(params[name]) : all));
 }
 
-// 介面語言：設定是合法值就用；否則看瀏覽器語言（ja* → ja、en* → en、其餘繁中）
 function pickUiLang(uiLang, navigatorLanguage) {
   if (typeof uiLang === 'string' && Object.prototype.hasOwnProperty.call(MESSAGES, uiLang)) return uiLang;
   const nav = typeof navigatorLanguage === 'string' ? navigatorLanguage.trim().toLowerCase() : '';
@@ -2750,13 +2572,11 @@ function pickUiLang(uiLang, navigatorLanguage) {
   return DEFAULT_UI_LANG;
 }
 
-// ---- 給瀏覽器段用的判斷（純函式；計畫 4.3–4.10）----
-
-const BASE_FONT_RATIO = 0.026;          // 字級 100% ＝ 畫面寬 × 2.6%（與設定頁預覽相同）
-const LINE_GAP_PX = 4;                  // 兩行之間（與預覽相同）
-const CONTROLS_GAP_PX = 24;             // 控制列顯示時，字幕區塊下緣距進度條把手上緣
-const CONTROLS_FALLBACK_RATIO = 0.3;    // 找不到把手時抬到畫面高 30%
-const STACK_MAX_RATIO = 0.8;            // 下緣距離最多到畫面高 80%（避免整塊被推出畫面）
+const BASE_FONT_RATIO = 0.026;
+const LINE_GAP_PX = 4;
+const CONTROLS_GAP_PX = 24;
+const CONTROLS_FALLBACK_RATIO = 0.3;
+const STACK_MAX_RATIO = 0.8;
 const HEALTH_POLL_MS = 15000;
 const SETTINGS_RETRY_MS = 15000;
 const TOAST_MS = 5000;
@@ -2785,21 +2605,18 @@ function finiteOr(v, d) {
 }
 function intIn(v, min, max, d) { return Number.isInteger(v) && v >= min && v <= max ? v : d; }
 
-// object-fit:contain 時畫面所在範圍（影片尺寸未知時回整個元素）
 function pictureRect(elW, elH, videoW, videoH) {
   const w = Math.max(0, finiteOr(elW, 0));
   const h = Math.max(0, finiteOr(elH, 0));
   const vw = finiteOr(videoW, 0);
   const vh = finiteOr(videoH, 0);
   if (!(vw > 0 && vh > 0 && w > 0 && h > 0)) return { left: 0, top: 0, width: w, height: h };
-  // 寬受限時寬度就是元素寬（不經過比例相乘，避免浮點誤差）；高受限同理
   const widthLimited = w * vh <= h * vw;
   const width = widthLimited ? w : (vw * h) / vh;
   const height = widthLimited ? (vh * w) / vw : h;
   return { left: (w - width) / 2, top: (h - height) / 2, width, height };
 }
 
-// 字幕層在容器裡的位置（containerBox 已扣掉邊框）
 function layerRect(videoBox, containerBox, videoW, videoH) {
   const vb = isObj(videoBox) ? videoBox : {};
   const cb = isObj(containerBox) ? containerBox : {};
@@ -2812,7 +2629,6 @@ function layerRect(videoBox, containerBox, videoW, videoH) {
   };
 }
 
-// 控制列顯示時字幕下緣至少要抬到多高（距畫面底的像素）：進度條把手上緣＋24px，沒有把手抬 30%，最多 80%；控制列沒顯示回 0
 function controlsLiftPx(o) {
   const p = isObj(o) ? o : {};
   if (!p.controlsVisible) return 0;
@@ -2825,7 +2641,6 @@ function controlsLiftPx(o) {
   return Math.min(lift, ph * STACK_MAX_RATIO);
 }
 
-// 字幕下緣距畫面底的像素：控制列顯示時與「抬到進度條上方」取較大者（沒有把手時抬 30%）
 function stackBottomPx(o) {
   const p = isObj(o) ? o : {};
   const ph = Math.max(0, finiteOr(p.pictureH, 0));
@@ -2836,27 +2651,21 @@ function stackBottomPx(o) {
 }
 
 // ---- 字幕位置可拖曳（plans/imt-lite-subtitle-drag.md；修訂 1 的 R3：比例一律相對「可停留範圍」）----
-// 座標都以字幕層為準：cx＝字幕區塊水平中心距字幕層左緣、bottom＝字幕區塊底邊距字幕層底緣（像素）。
-// 可停留範圍 area 也用字幕層座標表示（直播＝字幕層本身；Prime Video＝播放器容器，含黑邊，可以比字幕層大）。
-const SUB_POS_STORE_KEY = 'subPos';     // GM 儲存：{"v":1,"sites":{"live|主機":{"x":0.5,"b":0.31,"at":毫秒}}}
+const SUB_POS_STORE_KEY = 'subPos';
 const SUB_POS_SCHEMA = 1;
-const SUB_POS_MAX = 20;                 // 最多記 20 個網站，超過丟 at 最舊的（支援的主機不到 10 個，只是「不會無限長大」的保險）
-const SUB_POS_EDGE_PX = 4;              // 字幕框整個留在可停留範圍內、離邊至少 4px（不允許露一部分：範圍外是視窗外或會裁切的播放器外，看不到）
-const SUB_POS_SCALE = 10000;            // 比例取到小數 4 位：萬分之一的播放器大小在 4K 全螢幕也不到 1px
-const LIVE_SAFE_BOTTOM_PX = 56;         // 播放器底往上這麼高、播放器寬的一條帶子是 YouTube／Twitch 的控制列與進度條（暫定，真機量）
-// 直播（live|）存的比例相對影片可見矩形，可以在影片外（影片上方 b>1、下方 b<0、左右 x<0 或 x>1）。這個上限只用來擋壞值、不是位置限制：
-// 位置限制只有放開當下「框在可停留範圍（視窗）內」的像素夾限。比例超過它＝影片可見矩形小到只剩幾個像素，這次不存
+const SUB_POS_MAX = 20;
+const SUB_POS_EDGE_PX = 4;
+const SUB_POS_SCALE = 10000;
+const LIVE_SAFE_BOTTOM_PX = 56;
 const LIVE_POS_RATIO_MAX = 100;
 const SUB_POS_KEY_RE = /^(?:live|pv)\|[a-z0-9.-]{1,253}$/;
 
-// 儲存鍵：live｜pv＋主機名稱（小寫）；不合格式回 ''
 function subPosKeyOf(kind, hostname) {
   if (kind !== 'live' && kind !== 'pv') return '';
   const key = `${kind}|${typeof hostname === 'string' ? hostname.toLowerCase() : ''}`;
   return SUB_POS_KEY_RE.test(key) ? key : '';
 }
 
-// 一筆位置，都要是有限數字：Prime Video（pv|）x ∈ [0, 1]、b ∈ [-1, 1]；直播（live|）絕對值 ≤ LIVE_POS_RATIO_MAX。不合格回 null
 function subPosOf(e, key) {
   if (!isObj(e)) return null;
   const live = typeof key === 'string' && key.startsWith('live|');
@@ -2865,7 +2674,6 @@ function subPosOf(e, key) {
   return (live ? ok(e.x, -M, M) && ok(e.b, -M, M) : ok(e.x, 0, 1) && ok(e.b, -1, 1)) ? { x: e.x, b: e.b } : null;
 }
 
-// 整份的 sites（版本不對、壞掉回 null＝全部預設）
 function subPosSites(raw) {
   const o = storedObjectOf(raw);
   return o && o.v === SUB_POS_SCHEMA && isObj(o.sites) ? o.sites : null;
@@ -2877,7 +2685,6 @@ function readSubPos(raw, key) {
   return subPosOf(sites[key], key);
 }
 
-// 寫一筆（pos 是 null＝刪掉）並回新的 JSON；壞掉的舊筆數順手丟掉，超過上限丟 at 最舊的
 function writeSubPos(raw, key, pos, now) {
   const sites = subPosSites(raw) || {};
   const out = Object.create(null);
@@ -2898,7 +2705,6 @@ function writeSubPos(raw, key, pos, now) {
   return JSON.stringify({ v: SUB_POS_SCHEMA, sites: out });
 }
 
-// 字幕層大小與可停留範圍（沒給 area＝整個字幕層）；量不到（不是正數）回 null
 function subPosFrame(o) {
   const p = isObj(o) ? o : {};
   const W = finiteOr(p.W, NaN);
@@ -2911,8 +2717,6 @@ function subPosFrame(o) {
   return aw > 0 && ah > 0 ? { W, H, area, aw, ah } : null;
 }
 
-// 夾限：字幕框整個留在可停留範圍內、離邊 4px；底邊另有下限 minBottom（距字幕層底；沒給＝沒有）。
-// 框比範圍寬 → 水平正中；框比範圍高 → 用底邊下限。量不到回 null
 function subPosClamp(o) {
   const f = subPosFrame(o);
   if (!f) return null;
@@ -2930,7 +2734,6 @@ function subPosClamp(o) {
   return { cx, bottom };
 }
 
-// 像素 → 要存的比例（相對可停留範圍；小數 4 位、夾在 0–1）；量不到回 null
 function subPosRatio(cx, bottom, o) {
   const f = subPosFrame(o);
   if (!f || !Number.isFinite(cx) || !Number.isFinite(bottom)) return null;
@@ -2938,7 +2741,6 @@ function subPosRatio(cx, bottom, o) {
   return { x: r((cx - f.area.left) / f.aw), b: r((bottom - (f.H - f.area.bottom)) / f.ah) };
 }
 
-// 存的比例 → 像素（還沒夾限）；量不到或比例不合格回 null
 function subPosPixels(pos, o) {
   const f = subPosFrame(o);
   const p = subPosOf(pos);
@@ -2947,9 +2749,7 @@ function subPosPixels(pos, o) {
 }
 
 // ---- 語音字幕拖出影片範圍（plans/imt-lite-live-caption-ux.md 設計 A）：比例相對錨點（字幕層＝影片可見矩形），可停留範圍可以大很多 ----
-// 錨點和 v1 直播的「可停留範圍＝字幕層」相同，所以舊的直播位置換出來的像素不變。
 
-// 像素 → 要存的比例（相對字幕層；小數 4 位、不夾在 0–1）；量不到、比例超過 LIVE_POS_RATIO_MAX（壞值）回 null
 function subPosAnchorRatio(cx, bottom, o) {
   const f = subPosFrame(o);
   if (!f || !Number.isFinite(cx) || !Number.isFinite(bottom)) return null;
@@ -2959,7 +2759,6 @@ function subPosAnchorRatio(cx, bottom, o) {
   return Math.abs(x) <= LIVE_POS_RATIO_MAX && Math.abs(b) <= LIVE_POS_RATIO_MAX ? { x, b } : null;
 }
 
-// 存的比例（相對字幕層）→ 像素（還沒夾限）；量不到或比例不合格回 null
 function subPosAnchorPixels(pos, o) {
   const f = subPosFrame(o);
   const p = subPosOf(pos, 'live|');
@@ -2967,7 +2766,6 @@ function subPosAnchorPixels(pos, o) {
   return { cx: p.x * f.W, bottom: p.b * f.H };
 }
 
-// 框在可停留範圍裡放得下（只看上下，離邊 4px）。直播的預設位置用它判斷要不要臨時夾回視窗內
 function subPosFitsY(o) {
   const f = subPosFrame(o);
   if (!f) return false;
@@ -2976,10 +2774,8 @@ function subPosFitsY(o) {
   return Number.isFinite(b) && b >= f.H - f.area.bottom + SUB_POS_EDGE_PX && b + bh <= f.H - f.area.top - SUB_POS_EDGE_PX;
 }
 
-// 預設版面的 .stack 寬（LAYER_CSS 的 left:4%;right:4%）；拖過的位置也用它當最寬（換行點不受字幕拖到哪裡影響）
 const SUB_STACK_WIDTH_PCT = 92;
 
-// 框整個在可停留範圍裡放得下（上下左右，離邊 4px）。直播的預設位置用它判斷要不要臨時夾回視窗內
 function subPosFits(o) {
   const f = subPosFrame(o);
   if (!f || !subPosFitsY(o)) return false;
@@ -2988,9 +2784,6 @@ function subPosFits(o) {
   return Number.isFinite(cx) && cx - bw / 2 >= f.area.left + SUB_POS_EDGE_PX && cx + bw / 2 <= f.area.right - SUB_POS_EDGE_PX;
 }
 
-// 控制列帶避開：band＝播放器盒子在字幕層座標的 { left, right, bottom }（bottom 往下為正；有黑邊時比字幕層底低）。
-// 帶子＝播放器底往上 LIVE_SAFE_BOTTOM_PX、播放器寬。字幕框和帶子左右、上下都重疊 → 放到較近的一邊：帶子上方（底邊＝帶子上緣），
-// 或整個在播放器下方（框頂＝播放器底下 4px）；只用整個放得進可停留範圍的那邊，兩邊都放不進就不移（看得到字幕優先於不擋控制列）
 function subPosAvoidBand(o) {
   const cx = finiteOr(o && o.cx, NaN);
   const bottom = finiteOr(o && o.bottom, NaN);
@@ -3000,7 +2793,7 @@ function subPosAvoidBand(o) {
   if (!f || !band || !Number.isFinite(cx) || !Number.isFinite(bottom)) return same;
   const bw = Math.max(0, finiteOr(o.boxW, 0));
   const bh = Math.max(0, finiteOr(o.boxH, 0));
-  const lo = f.H - finiteOr(band.bottom, NaN);   // 帶子底（＝播放器底）距字幕層底
+  const lo = f.H - finiteOr(band.bottom, NaN);
   const hi = lo + LIVE_SAFE_BOTTOM_PX;
   const l = finiteOr(band.left, NaN);
   const r = finiteOr(band.right, NaN);
@@ -3012,7 +2805,6 @@ function subPosAvoidBand(o) {
   return { cx, bottom: picks[0] };
 }
 
-// 畫面上的位置：先夾在可停留範圍內 → 避開控制列帶（有給 band）→ 最後再夾一次（避開之後一定還在範圍內）。量不到回 null
 function subPosPlace(o) {
   const c = subPosClamp(o);
   if (!c) return null;
@@ -3020,7 +2812,6 @@ function subPosPlace(o) {
   return subPosClamp({ ...o, cx: a.cx, bottom: a.bottom });
 }
 
-// 字級像素（取到 0.1px）：畫面寬 × 2.6% × fontPercent/100
 function subtitleFontPx(pictureW, fontPercent) {
   const w = Math.max(0, finiteOr(pictureW, 0));
   const pct = finiteOr(fontPercent, 100);
@@ -3032,7 +2823,6 @@ function bgColorOf(bgOpacity) {
   return `rgba(0, 0, 0, ${op / 100})`;
 }
 
-// 停用網站清單的一筆（設定頁原樣存的網址或網域）→ 主機名
 function siteHostOf(entry) {
   if (typeof entry !== 'string') return '';
   let s = entry.trim().toLowerCase();
@@ -3045,7 +2835,6 @@ function siteHostOf(entry) {
   return /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/.test(s) ? s : '';
 }
 
-// 主機名相同或是清單網域的子網域
 function siteDisabled(hostname, disabledSites) {
   const host = siteHostOf(hostname);
   if (!host || !Array.isArray(disabledSites)) return false;
@@ -3065,7 +2854,6 @@ function styleView(o, d) {
   };
 }
 
-// /api/settings → 腳本要的欄位（逐欄驗證）；不複製通行碼
 function settingsView(settings) {
   const s = isObj(settings) ? settings : {};
   const g = isObj(s.general) ? s.general : {};
@@ -3082,12 +2870,10 @@ function settingsView(settings) {
     bottomPercent: intIn(sub.bottomPercent, 0, 40, 10),
     translation: styleView(sub.translation, DEFAULT_TRANSLATION_STYLE),
     source: styleView(sub.source, DEFAULT_SOURCE_STYLE),
-    // 號碼牌模式下排程器的在飛上限：伺服器接受 1–16，腳本最多用 4
     concurrency: Math.min(intIn(s.concurrency, 1, 16, 2), 4),
   };
 }
 
-// 功能狀態：'on'｜'off'｜'unknown'（設定還沒讀到）
 function featureDecision(o) {
   const p = isObj(o) ? o : {};
   if (p.userEnabled === false) return { state: 'off', reason: 'user-off' };
@@ -3097,7 +2883,6 @@ function featureDecision(o) {
   return { state: 'on', reason: 'enabled' };
 }
 
-// 字幕區塊要不要顯示（顯示時才藏原生字幕）；第一個不符的就是原因
 function overlayDecision(o) {
   const p = isObj(o) ? o : {};
   if (p.dead) return { show: false, reason: 'error' };
@@ -3106,7 +2891,6 @@ function overlayDecision(o) {
   if (p.ad) return { show: false, reason: 'ad' };
   if (!p.hasCues) return { show: false, reason: 'no-subtitles' };
   if (p.skipped) return { show: false, reason: 'skipped' };
-  // 片中廣告後偏移不可信（跳轉、廣告長度不合理）：樣本重新確認前不顯示譯文、露出原生字幕
   if (p.alignHold) return { show: false, reason: 'align-unconfirmed' };
   if (p.native === 'off') return { show: false, reason: 'native-off' };
   if (p.schedState === 'stopped' && !p.hasAnyTranslation) return { show: false, reason: 'stopped' };
@@ -3133,7 +2917,6 @@ function cueLines(cue, translated, view, sourceLang) {
   return v.translationOrder === 'source-first' ? [src, tr] : [tr, src];
 }
 
-// 目前顯示的句子中，最早開始的那句已經開始多久（毫秒）；沒有句子回 null
 function cueActiveMsOf(active, tMs) {
   const t = Number(tMs);
   if (!Array.isArray(active) || active.length === 0 || !Number.isFinite(t)) return null;
@@ -3146,7 +2929,6 @@ function cueActiveMsOf(active, tMs) {
   return best;
 }
 
-// 排程狀態 → 提示鍵（null＝不提示）
 function toastKeyForStatus(st) {
   const s = isObj(st) ? st : {};
   if (s.state === 'stopped') {
@@ -3154,7 +2936,7 @@ function toastKeyForStatus(st) {
     if (s.stopReason === 'isolation') return 'isolationFailed';
     if (s.stopReason === 'claudeLogin' || s.stopReason === 'claudeMissing') return claudeIssueKey(s.stopReason);
     if (s.stopReason === 'plamo') return 'plamoUnavailable';
-    if (s.stopReason === 'google') return 'googleUnavailable';   // 影片字幕選了 Google 而 Google 掛掉（以前停下卻不提示）
+    if (s.stopReason === 'google') return 'googleUnavailable';
     if (s.stopReason === 'scriptOld') return 'scriptTooOld';
     if (s.stopReason === 'unreachable' || s.stopReason === 'shutdown') return 'serverDown';
     return null;
@@ -3164,7 +2946,6 @@ function toastKeyForStatus(st) {
   return null;
 }
 
-// /api/settings 的結果：{ ok:true } 或 { ok:false, issue, retry:'poll'（15 秒再讀）|'credential'（等通行碼變了）}
 function settingsOutcome(o) {
   const p = isObj(o) ? o : {};
   if (!p.hasCredential) return { ok: false, issue: 'notPaired', retry: 'credential' };
@@ -3174,7 +2955,6 @@ function settingsOutcome(o) {
   return { ok: false, issue: 'serverDown', retry: 'poll' };
 }
 
-// 手動貼上的通行碼：16–512 個可見 ASCII 字元（config.js 要求至少 16）
 function isPlausibleToken(s) {
   return typeof s === 'string' && /^[\x21-\x7e]{16,512}$/.test(s);
 }
@@ -3186,21 +2966,19 @@ const WEB_SUBMIT_PATH = '/translate/webpage/submit';
 const WEB_POLL_PATH = '/translate/webpage/poll';
 const WEB_RESULT_FIELD = 'items';
 // 每批大小（plans/imt-lite-speed.md 項目 C）：一批的時間和輸出長度成正比（實測 8 段約 1.9 秒、20 段約 3.3 秒），
-// 批小一點第一批就早一點出來；瀏覽器端已能並行送（makeParallelXhr），批數變多不會排隊。
-// 帶標記的段落另外限每批標記總數：批越大，標記越容易對錯位置（主詞跑進冠詞那格），而「每格非空」的檢查擋不住這種錯。
-const WEB_BATCH_MAX_ITEMS = 8;            // 每批最多幾段（逐節點退路一段送多筆：照筆數算）
-const WEB_BATCH_MAX_CHARS = 1600;         // 每批合計最多幾個字元；超過的單段自己一批
-const WEB_BATCH_MAX_MARKS = 24;           // 每批帶標記段落的標記（文字節點）總數上限；單段超過的自己一批
-const WEB_ITEM_MAX_CHARS = 4000;          // 單段上限（與伺服器 MAX_ITEM_CHARS 相同）；超過的段落略過
-const WEB_BATCH_ITEMS_LIMIT = 60;         // maxItems 參數的上限＝伺服器 MAX_ITEMS
-const WEB_BATCH_CHARS_LIMIT = 20000;      // maxChars 參數的上限＝伺服器 MAX_TOTAL_CHARS
-const WEB_ACTIVE_UNTIL_MS = 2 * 60 * 60 * 1000;    // 連續翻譯：最後一次翻譯後多久失效（每次翻譯往後延）
-const WEB_ACTIVE_HARD_MS = 12 * 60 * 60 * 1000;    // 連續翻譯：親手啟動後最多多久（不延）
-const WEB_ACTIVE_MAX = 50;                // 連續翻譯清單最多幾筆
-const WEB_PAGE_BUDGET_CHARS = 100000;     // 每頁累計送出超過這個字元數就暫停
-const BALL_DRAG_THRESHOLD_PX = 5;         // 位移超過這個才算拖曳（否則是點擊）
-const BALL_EDGE_MARGIN_PX = 8;            // 球離視窗上下緣至少留這麼多
-const BALL_DEFAULT_TOP_PERCENT = 50;      // 沒存過位置（或存的值不對）時球的上緣在視窗高度的 50%
+const WEB_BATCH_MAX_ITEMS = 8;
+const WEB_BATCH_MAX_CHARS = 1600;
+const WEB_BATCH_MAX_MARKS = 24;
+const WEB_ITEM_MAX_CHARS = 4000;
+const WEB_BATCH_ITEMS_LIMIT = 60;
+const WEB_BATCH_CHARS_LIMIT = 20000;
+const WEB_ACTIVE_UNTIL_MS = 2 * 60 * 60 * 1000;
+const WEB_ACTIVE_HARD_MS = 12 * 60 * 60 * 1000;
+const WEB_ACTIVE_MAX = 50;
+const WEB_PAGE_BUDGET_CHARS = 100000;
+const BALL_DRAG_THRESHOLD_PX = 5;
+const BALL_EDGE_MARGIN_PX = 8;
+const BALL_DEFAULT_TOP_PERCENT = 50;
 const SETTINGS_CACHE_SCHEMA = 1;
 const WEB_SCOPES = Object.freeze(['main', 'main-and-sidebar', 'all']);
 const DEFAULT_WEBPAGE = Object.freeze({
@@ -3208,12 +2986,10 @@ const DEFAULT_WEBPAGE = Object.freeze({
 });
 const DEFAULT_FLOATING_BALL = Object.freeze({ enabled: true, side: 'right', opacity: 85, hiddenSites: Object.freeze([]) });
 
-// 空白壓縮：擷取段落與比對「有沒有被網頁改掉」都用這一個，才不會因空白不同誤判
 function normalizeWebText(s) {
   return typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '';
 }
 
-// 字元分佈：漢字、假名、諺文逐字計，拉丁等字母一個詞算一個（中文夾英文識別字時仍以漢字為主）
 const KANA_CLASS = '\\p{Script=Hiragana}\\p{Script=Katakana}\\u30fc\\uff70';
 const SCRIPT_RUN_RE = new RegExp(
   `(\\p{Script=Han})|([${KANA_CLASS}])|(\\p{Script=Hangul})|(\\p{Script=Latin}+)`
@@ -3233,7 +3009,6 @@ function scriptStats(text) {
   return st;
 }
 
-// 不是拉丁字母的語言：標記成這些語言的頁面上出現的英文段落，仍照文字本身判斷
 const NON_LATIN_LANGS = new Set(['zh', 'ja', 'ko', 'ru', 'uk', 'be', 'bg', 'sr', 'mk', 'el', 'ar', 'fa', 'ur', 'he', 'yi',
   'hi', 'mr', 'ne', 'bn', 'pa', 'gu', 'ta', 'te', 'kn', 'ml', 'si', 'th', 'lo', 'km', 'my', 'ka', 'hy', 'am', 'mn']);
 
@@ -3241,7 +3016,6 @@ function primaryLangOf(tag) {
   return typeof tag === 'string' ? tag.trim().toLowerCase().split(/[-_]/)[0] : '';
 }
 
-// 已經是目標語言 → 不翻。langHint 是 ja* 時漢字句當日文；標成其他拉丁語言的當那個語言
 function isTargetLanguageText(text, targetLang, langHint) {
   const st = scriptStats(text);
   if (st.units === 0) return false;
@@ -3263,10 +3037,8 @@ function isTargetLanguageText(text, targetLang, langHint) {
 const URL_ONLY_RE = /^https?:\/\/\S+$/i;
 const MENTION_ONLY_RE = /^@[\p{L}\p{N}_.-]+$/u;
 const HAS_LETTER_RE = /\p{L}/u;
-// 表情符號序列的組成字元：判斷「有沒有字母」前先拿掉（「ℹ️」的 U+2139 屬字母類）
 const EMOJI_PARTS_RE = /[\p{Extended_Pictographic}\uFE0E\uFE0F\u200D\u{1F3FB}-\u{1F3FF}\u20E3\u{1F1E6}-\u{1F1FF}]/gu;
 
-// 一段文字要不要略過（設計第 4 節）：回原因 empty｜short｜url｜mention｜no-letters｜target-lang，要翻回 null
 function webTextSkipReason(text, opts) {
   const o = isObj(opts) ? opts : {};
   const s = normalizeWebText(text);
@@ -3281,17 +3053,10 @@ function webTextSkipReason(text, opts) {
 }
 
 // ---- 頁面標題（plans/imt-lite-web-page-title-context.md，A121＝a）----
-// 最上層頁送網頁翻譯時另送分頁標題 pageTitle：Claude 引擎的短段落用來判斷主題、分辨同音詞（い＝胃）。
-// 伺服器只對「短、沒帶 kind、純文字」的段落用它（webpage.js titleApplies），快取分頁面存；Google、PLaMo 不送。
-// 送出上限（和字幕作品名 TITLE_MAX_CHARS 同值，但分開命名、不互相牽動）；伺服器收到 500 為止
 const WEB_PAGE_TITLE_MAX_CHARS = 200;
-// 「短段落」的門檻：壓空白、去頭尾後以 code point 計 ≤ 20 才帶標題（和伺服器 TITLE_CONTEXT_MAX_CHARS 同值，測試把關兩邊一致）
 const WEB_TITLE_CONTEXT_MAX_CHARS = 20;
 const WEB_TITLE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
-const WEB_TITLE_UNREAD_RE = /^(?:[(（]\s*\d{1,3}\+?\s*[)）]\s*)+/;   // 開頭連著好幾個未讀數一起去（冪等，同伺服器）
-// 分頁標題 → 要送的字串（可能是空字串）：和伺服器 normalizePageTitle 同一套（控制字元換空白、壓連續空白、去頭尾、
-// 去開頭的未讀數「(3) 」，連著的一起去、冪等），最後超過 WEB_PAGE_TITLE_MAX_CHARS 就截斷（不切斷代理對）。
-// 也拿來判斷「標題變了沒」：聊天、社群網站的「(3) → (4)」不算變
+const WEB_TITLE_UNREAD_RE = /^(?:[(（]\s*\d{1,3}\+?\s*[)）]\s*)+/;
 function webPageTitleOf(raw) {
   if (typeof raw !== 'string') return '';
   let s = raw.replace(WEB_TITLE_CTRL_RE, ' ').replace(/\s+/g, ' ').trim().replace(WEB_TITLE_UNREAD_RE, '').trim();
@@ -3303,25 +3068,17 @@ function webPageTitleOf(raw) {
   }
   return s;
 }
-// 送出的一筆 item 適不適合帶標題（和伺服器 titleApplies 同一套）：純文字（沒有 marks、units、frag）、沒有 kind、
-// 壓空白後 1 到 WEB_TITLE_CONTEXT_MAX_CHARS 個 code point
 function webTitleApplies(it) {
   if (!isObj(it) || typeof it.text !== 'string' || it.marks || it.units || it.frag === true || it.kind) return false;
   const n = Array.from(it.text.replace(/\s+/g, ' ').trim()).length;
   return n >= 1 && n <= WEB_TITLE_CONTEXT_MAX_CHARS;
 }
 
-// 一段的長度：給了 chars 就用，否則 UTF-16 長度（同伺服器）
 function webItemChars(it) {
   if (typeof it.chars === 'number' && Number.isFinite(it.chars) && it.chars >= 0) return it.chars;
   return typeof it.text === 'string' ? it.text.length : 0;
 }
 
-// 分批（設計第 5 節）：urgent 另成批在前；每批 ≤ maxItems 筆、≤ maxChars 字元、≤ maxMarks 個標記；單段超過 4000 略過。
-// it.n：這一段實際送幾筆（僅譯文模式的逐節點退路一段送多筆；沒給＝1），算進每批筆數；超過每批筆數上限的自成一批
-// it.marks：這一段送出的標記總數（帶標記的送法才有；沒給＝0）；超過每批標記上限的自成一批
-// it.units：行內重排的單位數（帶 units 的送法才有；沒給＝0），同樣算進每批標記總數。
-// 帶 marks 與帶 units 的段落不放同一批（伺服器兩種各用各的系統提示，混在一起回 400）；兩種都不帶的可以和任一種同批
 function planWebBatches(items, opts) {
   const o = isObj(opts) ? opts : {};
   const maxItems = intIn(o.maxItems, 1, WEB_BATCH_ITEMS_LIMIT, WEB_BATCH_MAX_ITEMS);
@@ -3344,7 +3101,7 @@ function planWebBatches(items, opts) {
     let cur = null;
     let count = 0;
     let marks = 0;
-    let fmt = '';   // 這一批已有的標記種類（'m'＝帶 marks、'u'＝帶 units）
+    let fmt = '';
     const close = () => {
       if (cur) batches.push(cur);
       cur = null;
@@ -3371,7 +3128,6 @@ function planWebBatches(items, opts) {
   return { batches, skipped };
 }
 
-// 譯文要與送出的逐段對應（數量、順序、id），不符回 null
 function matchWebItems(sent, res) {
   const list = Array.isArray(sent) ? sent : [];
   if (!Array.isArray(res) || res.length !== list.length) return null;
@@ -3380,8 +3136,6 @@ function matchWebItems(sent, res) {
     const r = res[k];
     const s = list[k];
     if (!isObj(r) || !isObj(s) || String(r.id) !== String(s.id) || typeof r.text !== 'string') return null;
-    // fallback:true＝伺服器（本機 PLaMo）翻不出來、退回原文：呼叫端不記進對照表、不當完成
-    // inline:true＝帶 units 的段落、譯文的標記合格（行內重排）；沒有這個記號的回應是不認得 units 的舊伺服器翻的
     const o = r.fallback === true ? { id: s.id, text: r.text, fallback: true } : { id: s.id, text: r.text };
     if (r.inline === true && r.fallback !== true) o.inline = true;
     out.push(o);
@@ -3389,8 +3143,6 @@ function matchWebItems(sent, res) {
   return out;
 }
 
-// 同步端點的回應 → { ok, items, cached } 或 { ok:false, error }。404＝舊伺服器沒有網頁翻譯 → { kind: 'outdated' }
-// （提示要更新、不重試）；其他錯誤與傳輸層同形狀
 function webSyncOutcome(raw) {
   const r = isObj(raw) ? raw : { status: 0, failure: 'network' };
   if (r.failure) return { ok: false, error: { kind: String(r.failure) } };
@@ -3398,8 +3150,8 @@ function webSyncOutcome(raw) {
   if (status === 404) return { ok: false, error: { kind: 'outdated' } };
   if (status === 200 && isObj(r.json) && Array.isArray(r.json.items)) {
     const out = { ok: true, items: r.json.items, cached: r.xCache === 'HIT' };
-    if (r.json.noInline === true) out.noInline = true;   // 這次的引擎或設定不收行內重排（只有這時才有這個鍵）
-    if (fallbackEngineOf(r.json)) out.fallback = fallbackEngineOf(r.json);   // 暫時改用的引擎（只有這時才有這個鍵）
+    if (r.json.noInline === true) out.noInline = true;
+    if (fallbackEngineOf(r.json)) out.fallback = fallbackEngineOf(r.json);
     return out;
   }
   const e = { kind: 'http', status, code: errorCodeOf(r.json) || '' };
@@ -3407,7 +3159,6 @@ function webSyncOutcome(raw) {
   return { ok: false, error: e };
 }
 
-// 'outdated' → 停止；其餘照字幕的 stopReasonOf
 function webStopReasonOf(err) {
   return errorParts(err).kind === 'outdated' ? 'outdated' : stopReasonOf(err);
 }
@@ -3416,30 +3167,23 @@ function classifyWebError(err) {
   return errorParts(err).kind === 'outdated' ? 'stop' : classifyError(err);
 }
 
-// 整批 INVALID_MODEL_JSON 且多於 1 段：拆成單段各送一次
 function shouldSplitWebBatch(err, itemCount) {
   return typeof itemCount === 'number' && itemCount > 1 && errorParts(err).code === 'INVALID_MODEL_JSON';
 }
 
-// 譯文和送翻的原文去頭尾空白後完全相同（品牌名、縮寫）：不顯示譯文、不換字
 function isSameWebTranslation(src, tr) {
   return typeof src === 'string' && typeof tr === 'string' && src.trim() === tr.trim();
 }
 
 // ---- 僅譯文模式的原地換字：行內標記（plans/imt-lite-web-redesign.md 核心 2、修訂 2、3）----
-// 一段有多個文字節點時，每個節點一對 ⟦i⟧…⟦/i⟧（i 從 1 起、依 DOM 順序），送出時帶 marks＝節點數；只有一個節點送純文字。
-// 譯文回來依標記寫回各自的節點；標記不合格 → 逐節點各自翻（短文字、無標記）。規則與伺服器 webpage.js 的 splitMarked 相同。
-const WEB_MARK_MAX = 60;   // 一段最多幾個文字節點（＝伺服器 MAX_MARKS 與每批上限：逐節點退路一次送得完）
+const WEB_MARK_MAX = 60;
 // 行內單位裡又夾格式、整個當一個可翻單位時（plans/yakuru-inline-nested-unit.md），PLaMo 的單位文字最多幾個字：
-// 整個 <a i=k>…</a> 在伺服器切片時不可切（HTML_ATOM_RE），取伺服器 plamo-translate.js 的 CALLER_LIMITS.webpage.maxChunkChars（400）的一半
 const WEB_PLAMO_UNIT_MAX = 200;
 const WEB_MARK_TOKEN_RE = /⟦(\/?)(\d{1,3})⟧/g;
 const WEB_MARK_CHAR_RE = /[⟦⟧]/;
 const WEB_MARK_ESC_RE = /[〚〛]/;
 const WEB_LETTER_RE = /\p{L}/u;
 
-// tmpl：文字節點的序號與空白（' '）依 DOM 順序；segs：各節點的文字（已壓空白）。
-// 回 { text, marks, esc }（marks 0＝一個節點、純文字）；原文的 ⟦⟧ 先換成 〚〛（esc），同段也有 〚〛 換不回來 → null
 function webMarkEncode(tmpl, segs) {
   const list = Array.isArray(segs) ? segs.map((s) => String(s)) : [];
   if (list.length <= 1) return { text: list.length ? list[0] : '', marks: 0, esc: false };
@@ -3460,11 +3204,6 @@ function webMarkEncode(tmpl, segs) {
   return { text: out.join(''), marks: list.length, esc };
 }
 
-// 譯文 → 各節點的譯文（和 segs 一樣多段）；不合格回 null。一個節點：整段去頭尾空白（空的不合格）。
-// 多個：標記依 1..n 成對、依序、不巢狀，不得殘留 ⟦⟧；標記之間的非空白文字併進前一段（第一對之前的併進第一段）；
-// 原本有字母的段不可變空（連結、按鈕不能沒有字）。esc：換回 ⟦⟧。
-// must（陣列，可省略）：給了就只有 must[i] 為真的段不可變空（行內元素裡的字），其餘可以空（虛詞在譯文裡沒有對應的字），
-// 但有字母的段不能全空；沒給＝有字母的段都不可空
 function webMarkDecode(out, segs, esc, must) {
   const src = Array.isArray(segs) ? segs : [];
   const n = src.length;
@@ -3519,8 +3258,6 @@ function webMarkDecode(out, segs, esc, must) {
   return res;
 }
 
-// 原地換字的節點交界：英文原文留在節點頭尾的詞間空白，換成中日文後是多的（「全電動汽車 ，針對」）。
-// a＝交界前的文字、b＝交界後的文字：任一側是全形標點、或兩側都是中日文字 → true（不留空白）；有一側是英數字就留
 const WEB_CJK_CHAR_RE = /[⺀-⿟぀-ヿ㐀-䶿一-鿿豈-﫿]/;
 const WEB_CJK_PUNCT_RE = /[　-〿！-／：-＠［-｀｛-･]/;
 function webTightEdge(a, b) {
@@ -3530,8 +3267,6 @@ function webTightEdge(a, b) {
   return WEB_CJK_PUNCT_RE.test(x) || WEB_CJK_PUNCT_RE.test(y) || (WEB_CJK_CHAR_RE.test(x) && WEB_CJK_CHAR_RE.test(y));
 }
 
-// 這個文字節點的譯文可不可以是空的：只有短的虛詞片段可以（An、of the、released after the；中日文 6 個字以內）。
-// 有句尾標點、超過 4 個詞或 30 個字的是實質內容（警語、整句），不可以空（Codex：整句被清空）
 const WEB_DROP_MAX_CHARS = 30;
 const WEB_DROP_MAX_WORDS = 4;
 const WEB_DROP_MAX_CJK = 6;
@@ -3543,7 +3278,6 @@ function webMayDrop(text) {
   return n <= WEB_DROP_MAX_CHARS && s.split(' ').length <= WEB_DROP_MAX_WORDS;
 }
 
-// 各節點的譯文依 tmpl 的空白接回一整段（雙語模式、切換顯示方式用）
 function webMarkJoin(tmpl, segs) {
   const list = Array.isArray(segs) ? segs : [];
   const out = [];
@@ -3552,7 +3286,7 @@ function webMarkJoin(tmpl, segs) {
     if (typeof tok !== 'number') { gap = true; continue; }
     const v = String(list[tok] === undefined ? '' : list[tok]);
     if (v === '') continue;
-    if (gap && out.length && !webTightEdge(out[out.length - 1], v)) out.push(' ');   // 兩側都是中日文（或有全形標點）就不留空白
+    if (gap && out.length && !webTightEdge(out[out.length - 1], v)) out.push(' ');
     gap = false;
     out.push(v);
   }
@@ -3560,14 +3294,8 @@ function webMarkJoin(tmpl, segs) {
 }
 
 // ---- 行內元素重排（plans/imt-lite-web-inline-reorder.md；伺服器 webpage.js 的 splitInline／inlineOk）----
-// 只標「行內元素單位」（連結、粗體、引用編號），單位之間的字不標、讓模型自由寫；譯文回來照標記出現的先後搬元素。
-// 送出時 item 帶 units＝單位數（和 marks／keep／frag 互斥；同一批不可同時有帶 marks 與帶 units 的段落）。
-// 有原樣單位（程式碼、按鍵、引用編號：畫面上照原文、不採用譯文）時另帶 asIs＝那些單位的編號（1 起算、由小到大；
 // plans/imt-lite-web-inline-keep.md）：Google 路徑的伺服器照它送 translate="no"、用和 webInlineDecode 同一套規則驗；
-// Claude、PLaMo 路徑收下不用；舊伺服器收下忽略（不回 400）。
 
-// 引用標記：<sup> 裡的字合起來是「[＋最多 20 個字＋數字＋]」（[注釈 1]、[note 2]、[nb 3]）。只在這個元素有好幾個文字節點時問
-// （inlineEligible）：是 → 整個當原樣單位（不翻、跟著搬）。[citation needed] 這種沒有編號的說明不算（它要翻）
 const WEB_CITE_MARK_RE = /^\[[^[\]]{0,20}\d{1,4}\]$/;
 function webCiteMark(tag, texts) {
   if (String(tag).toUpperCase() !== 'SUP' || !Array.isArray(texts)) return false;
@@ -3575,17 +3303,6 @@ function webCiteMark(tag, texts) {
 }
 
 // 公式樣的行內單位（plans/yakuru-formula-units.md）：O₂、N_A、10²³ mol⁻¹、¹²C、L^p、字母註腳 [a]。
-// 這種單位合併成一格會把 10⁶ 壓成 106（nestedHost 因此不收），一格一格照順序填（舊格式）又常被模型照中文語序搬亂；
-// 當原樣單位（不翻、不寫、整個跟著搬）上下標就留在原位。nodes＝單位裡每個文字節點的 { text, code, script }（照網頁上的先後；
-// script＝'sup'／'sub'（在 SUP／SUB 底下，巢狀時看最近的那一層）或 false；節點前面有空白時 text 以空白開頭）。全部成立才算：
-// 2 個以上節點、沒有程式碼；有上下標節點或「沒字母但有數字」的節點；沒有上下標節點、單位裡又有空白時，字母串都只能是 1 個字母（n = 1、p ≠ 2 可以，Buy 1 Get 2、May 1 不行；40|20|Ca 沒有空白照下面的規則）；
-// 去空白後最多 WEB_FORMULA_MAX 個字；字母都是拉丁或希臘字母（µ 算希臘字母）；
-// 連續字母（跨節點相連的算同一串，上下標節點與一般節點之間不相連）：超過 3 個不算；2～3 個的在上下標裡可以；不在上下標裡的：
-// 全小寫 → 要在 WEB_FORMULA_WORDS（單位／函數名）裡而且後面緊接上下標節點（mol⁻¹、sin²；the¹、bar¹ 不行）；
-// 3 個字母含大寫 → 一律不算（元素符號最多兩個字母；ATP、USA、BUY¹、MeV 不行）；
-// 2 個字母含大寫／希臘字母 → 可以（CO、pH、eV、µM），但後面緊接內容是純整數的上標（註腳數字）、前面又沒緊貼上下標或數字時不算
-// （UK¹、NO¹、TV² 不行；CO₂、Ca²⁺、OH⁻、⁴⁰Ca 可以）
-// ——擋掉一般短詞與帶註腳數字的短詞（判錯的代價是那個單位留原文）
 const WEB_FORMULA_MAX = 48;
 const WEB_FORMULA_WORDS = new Set(['mol', 'kg', 'cm', 'mm', 'nm', 'km', 'pm', 'ms', 'ns',
   'sin', 'cos', 'tan', 'cot', 'csc', 'log', 'ln', 'lg', 'exp', 'lim', 'rad', 'gcd', 'lcm', 'ker']);
@@ -3600,15 +3317,14 @@ function webFormulaUnit(nodes) {
     size += Array.from(t.replace(/\s+/g, '')).length;
   }
   if (!marked || size > WEB_FORMULA_MAX) return false;
-  const single = !nodes.some((n) => n.script) && nodes.some((n) => /\s/.test(String(n.text)));   // 只准單一字母
-  // 攤成一串字元，記每個字在哪個節點
+  const single = !nodes.some((n) => n.script) && nodes.some((n) => /\s/.test(String(n.text)));
   const chars = [];
   nodes.forEach((n, k) => { for (const ch of Array.from(String(n.text))) chars.push({ ch, k, script: n.script || false }); });
   let i = 0;
   while (i < chars.length) {
     if (!/\p{L}/u.test(chars[i].ch)) { i++; continue; }
     let j = i;
-    while (j + 1 < chars.length && /\p{L}/u.test(chars[j + 1].ch) && !chars[j + 1].script === !chars[i].script) j++;   // 上標與下標彼此相連（照種類以前的行為）
+    while (j + 1 < chars.length && /\p{L}/u.test(chars[j + 1].ch) && !chars[j + 1].script === !chars[i].script) j++;
     const run = chars.slice(i, j + 1);
     if (run.some((c) => !/[\p{Script=Latin}\p{Script=Greek}\u00B5]/u.test(c.ch))) return false;
     if (run.length > 3 || (single && run.length > 1)) return false;
@@ -3617,13 +3333,11 @@ function webFormulaUnit(nodes) {
       const prev = chars[i - 1];
       const next = chars[j + 1];
       if (big === 0) {
-        // 全小寫：名單裡的字，而且緊接著下一個節點的開頭、那個節點在上下標底下
         const word = run.map((c) => c.ch).join('');
         if (!WEB_FORMULA_WORDS.has(word) || !next || !next.script || next.k === chars[j].k || /\s/.test(next.ch)) return false;
       } else if (run.length === 3) {
-        return false;   // 3 個字母含大寫：不算符號
+        return false;
       } else {
-        // 2 個字母含大寫／希臘字母：後面緊接註腳數字（內容是純整數的上標）、前面又沒緊貼上下標或數字 → 不算
         const tight = !!prev && !/\s/.test(prev.ch) && (prev.script || /\p{N}/u.test(prev.ch));
         const note = !!next && next.script === 'sup' && /^\d{1,3}$/.test(String(nodes[next.k].text).replace(/\s+/g, ''));
         if (note && !tight) return false;
@@ -3635,7 +3349,6 @@ function webFormulaUnit(nodes) {
 }
 
 // ---- 句段（plans/yakuru-web-sentence-split.md）：僅譯文模式下文字節點超過 WEB_MARK_MAX 的段落，照句尾切成幾段各自送 ----
-// 縮寫表：伺服器 plamo-translate.js 的 G_ABBR 的複本（測試比對兩份相同）
 const WEB_SENT_ABBR = new Set(['dr', 'mr', 'mrs', 'ms', 'prof', 'st', 'no', 'vs', 'etc', 'inc', 'ltd', 'co', 'jr', 'sr', 'fig', 'al', 'cf',
   'approx', 'mt', 'gen', 'col', 'lt', 'sgt', 'capt', 'rev', 'vol', 'pp', 'ed', 'eds', 'est', 'ca',
   'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec', 'gov', 'sen', 'rep', 'pres', 'maj', 'cmdr',
@@ -3645,15 +3358,12 @@ const WEB_SENT_ABBR = new Set(['dr', 'mr', 'mrs', 'ms', 'prof', 'st', 'no', 'vs'
   'им', 'ул', 'пл', 'проф', 'акад', 'св', 'см', 'др', 'тыс']);
 const WEB_SENT_END_RE = /([.!?。！？]+)(["'”’)\]」』）]*)$/;
 
-// 縮寫（同伺服器 googleAbbr）：一個字母；在表裡；或大寫開頭而且不超過 4 個字母（Gov.、Capt.；代價是 IBM. 這種少切）
 function webSentAbbr(word) {
   const len = Array.from(word).length;
   if (len === 0) return false;
   return len === 1 || WEB_SENT_ABBR.has(word.toLowerCase()) || (/^\p{Lu}/u.test(word) && len <= 4);
 }
 
-// 節點的字 text 以句末結束、而且可以當句尾（next＝下一個不是引用編號的節點的字；gap＝中間有空白）。
-// 中日文的 。！？ 一律算；. ! ? 要有空白、下一個字不是小寫或數字開頭；句點前的詞是縮寫、帶點的短詞（i.e、U.S）、1～2 位數字不算
 function webSentEnd(text, next, gap) {
   const t = String(text).replace(/\s+$/, '');
   const m = WEB_SENT_END_RE.exec(t);
@@ -3667,12 +3377,6 @@ function webSentEnd(text, next, gap) {
   return !webSentAbbr(w.split('.').pop());
 }
 
-// 切句段。texts＝各文字節點壓過空白的字；tmpl 同 webMarkEncode；info[i]＝{ top（在第幾個直屬子節點）, cite（屬於引用編號）}。
-// 回 [[s, e], …]（節點範圍、左閉右開，接起來蓋滿 0..n、至少 2 段、每段 1～WEB_MARK_MAX 個節點）；切不出來回 null。
-// 切點 k（下一段從節點 k 起）只落在直屬子節點之間、而且 k 不是引用編號（引用編號跟著前一句）：每個句尾都切；
-// 超過 WEB_MARK_MAX 的一句再取範圍內最後一個逗號類（, ; : ， ； ：）切點，沒有再取空白切點，再沒有 → null。
-// 沒有字母的段（只有引用編號、數字、符號）併進前一段（第一段併進下一段），併了會超過上限就留著。
-// 每句一段、不把相鄰的句子併起來：併句會讓帶上下標的句子拖累同段的其他句子不能用新格式，真機量起來更慢、舊格式失敗更多
 // （plans/yakuru-web-sentence-split.md「使用者意見後的調整」）。stat（可省略）填 { soft, gap }：用到逗號類、空白切點的次數
 function webSentencePieces(texts, tmpl, info, stat0) {
   const stat = isObj(stat0) ? stat0 : {};
@@ -3680,7 +3384,7 @@ function webSentencePieces(texts, tmpl, info, stat0) {
   stat.gap = 0;
   const n = Array.isArray(texts) ? texts.length : 0;
   if (n < 2 || !Array.isArray(info) || info.length !== n || !Array.isArray(tmpl)) return null;
-  const gapAfter = new Array(n).fill(false);   // 節點 i 和下一個節點之間有空白
+  const gapAfter = new Array(n).fill(false);
   let last = -1;
   for (const tok of tmpl) {
     if (typeof tok === 'number') last = tok;
@@ -3717,7 +3421,6 @@ function webSentencePieces(texts, tmpl, info, stat0) {
     }
     segs.push([s, e]);
   }
-  // 沒有字母的段：併進前一段（第一段併進下一段）；併了超過上限就留著
   const wordy = ([s, e]) => { for (let i = s; i < e; i++) if (!info[i].cite && WEB_LETTER_RE.test(String(texts[i]))) return true; return false; };
   const out = [];
   for (const sg of segs) {
@@ -3727,7 +3430,6 @@ function webSentencePieces(texts, tmpl, info, stat0) {
   }
   if (out.length >= 2 && !wordy(out[0]) && out[1][1] - out[0][0] <= WEB_MARK_MAX) out.splice(0, 2, [out[0][0], out[1][1]]);
   segs = out;
-  // 整份再驗一次
   if (segs.length < 2) return null;
   let at = 0;
   for (const [s, e] of segs) {
@@ -3737,9 +3439,6 @@ function webSentencePieces(texts, tmpl, info, stat0) {
   return at === n ? segs : null;
 }
 
-// tmpl／segs 同 webMarkEncode；unitOf[i]＝第 i 個文字節點屬於第幾個單位（0 起算、依網頁上的先後；段落直屬的文字是 -1）。
-// 同一個單位的多個文字節點合成一段（引用編號 [17] 實際是三個文字節點）。空白照 tmpl：節點之間有空白才放一個，
-// 單位頭尾的空白放在標記外面。回 { text, units, esc }；原文的 ⟦⟧ 先換成 〚〛（esc），同段也有 〚〛 換不回來 → null
 function webInlineEncode(tmpl, segs, unitOf) {
   const list = Array.isArray(segs) ? segs.map((s) => String(s)) : [];
   const of = Array.isArray(unitOf) ? unitOf : [];
@@ -3750,7 +3449,7 @@ function webInlineEncode(tmpl, segs, unitOf) {
   }
   let out = '';
   let gap = false;
-  let open = -1;   // 目前開著的單位
+  let open = -1;
   let units = 0;
   for (const tok of Array.isArray(tmpl) ? tmpl : []) {
     if (typeof tok !== 'number') { gap = true; continue; }
@@ -3759,7 +3458,7 @@ function webInlineEncode(tmpl, segs, unitOf) {
     if (gap && out) out += ' ';
     gap = false;
     if (u !== -1 && open === -1) {
-      if (u !== units) return null;   // 單位要依序、連續出現
+      if (u !== units) return null;
       out += `⟦${u + 1}⟧`;
       open = u;
       units++;
@@ -3770,9 +3469,6 @@ function webInlineEncode(tmpl, segs, unitOf) {
   return { text: out, units, esc };
 }
 
-// 帶 units 的文字 → { units: string[n]（各單位標記裡的字，原樣）, free: string[n+1]（標記之間與頭尾的字）, order: number[n]（出現的先後，1 起算）}；
-// 不合格回 null。規則同伺服器 splitInline：每個編號 1..n 恰好一次、成對、不巢狀、標記外不得殘留 ⟦⟧、編號不補零；
-// strict（送出的原文）：編號由小到大、每個單位去空白後非空
 function webInlineSplit(text, n, strict) {
   const s = String(text);
   if (!Number.isInteger(n) || n < 1) return null;
@@ -3810,18 +3506,13 @@ function webInlineSplit(text, n, strict) {
   return { units, free, order };
 }
 
-// 原樣單位（不採用模型寫的字）的標記裡找原文——不管空白（fetch () 也算找到）。回 [起點, 長度]；找不到回 null
-const WEB_INLINE_PROSE_RE = /[\p{L}\p{N}\p{Sm}]/u;   // 有實質內容的字：字母、數字、數學符號（伺服器 inlinePieceOk 同一套）
+const WEB_INLINE_PROSE_RE = /[\p{L}\p{N}\p{Sm}]/u;
 function webInlineFindOwn(own, raw) {
   const chars = Array.from(String(own).replace(/\s+/g, ''));
   if (!chars.length) return null;
   const m = new RegExp(chars.map((c) => c.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('\\s*'), 'u').exec(String(raw));
   return m ? [m.index, m[0].length] : null;
 }
-// 原樣單位的標記裡找不到原文、模型卻寫了帶字母的字 → 分不出是單純改寫（body → 正文）還是把旁邊的句子寫進來了
-// （長度看不出來：識別字越長、能吞的字越多），用原文蓋掉就可能丟字 → 不合格、改用舊格式。照收的改寫只有兩種：
-// 只有標點／數字的（[27] → 〔27〕）；原文和輸出都是一對括號包著的短標記（[note 1] → [註 1]、[17] → 〔十七〕：改寫的是標記自己）。
-// 伺服器 inlineSwallowed 同一套（請求帶 asIs 時 Google 路徑也驗那些單位；其他情況只驗「原文沒有字母」的單位）
 const WEB_INLINE_BRACKETED_RE = /^[[(（［〔【][^[\]()（）［］〔〕【】。．！？!?]{1,24}[\])）］〕】]$/u;
 function webInlineSwallowed(own, raw) {
   if (webInlineFindOwn(own, raw)) return false;
@@ -3830,15 +3521,6 @@ function webInlineSwallowed(own, raw) {
   return !(WEB_INLINE_BRACKETED_RE.test(String(own).trim()) && WEB_INLINE_BRACKETED_RE.test(r));
 }
 
-// 帶 units 的譯文 → { flow, units, text }；不合格回 null（合不合格和伺服器 inlineOk 同一套，兩邊一致由測試把關：
-// Google 路徑伺服器收下的這裡也收下。keep 指定的原樣單位，伺服器只有 Google 路徑照請求的 asIs 驗；Claude、PLaMo 路徑只有這裡驗）。
-// out＝模型的輸出；src＝送出的那份編碼後原文整段（「原文標記外有實質內容時，輸出標記外不可全空」要看原文才判得出來）。
-// - flow：輸出裡由左到右的順序，{ u: k }＝第 k 個單位（0 起算）、{ s: '字' }＝標記外的一段字（不會是空字串，可以只有一個空白）。
-// - units[k]：第 k 個單位要顯示的字——原文有字母 → 譯文（去頭尾空白）；原文沒有字母（[17]、數字）→ 原文，不採用模型寫的。
-//   keep[k] 為真（網頁上是原樣單位：程式碼、縮寫等，planInline 不會寫它）→ 也一律用原文，雙語模式的整段譯文才不會出現被模型改寫的識別字。
-// - text：整段接起來的字（雙語模式用）。
-// 空白：單位內容的頭尾空白先移到相鄰的標記外文字（⟦1⟧Hello ⟦/1⟧⟦2⟧world⟦/2⟧ 才不會黏成 Helloworld），再把連續空白壓成一個；
-// 整段頭尾的空白不要；交界兩側都是中日文（或有全形標點）時不留空白（webTightEdge）。esc：換回 ⟦⟧
 function webInlineDecode(out, src, esc, keep) {
   const o = String(out === undefined || out === null ? '' : out);
   const from = String(src === undefined || src === null ? '' : src);
@@ -3851,14 +3533,12 @@ function webInlineDecode(out, src, esc, keep) {
   const un =(x) => (esc ? x.replace(/〚/g, '⟦').replace(/〛/g, '⟧') : x);
   const free = b.free.slice();
   const units = new Array(n);
-  const shown = [];   // 依輸出的先後：各單位顯示的字
+  const shown = [];
   let swallowed = false;
   b.order.forEach((num, j) => {
     const raw = b.units[num - 1];
     const own = a.units[num - 1].trim();
     const asIs = !WEB_LETTER_RE.test(own) || !!(keep && keep[num - 1]);
-    // 原樣單位顯示原文、標記裡模型寫的字不用——模型把旁邊的句子寫進這對標記裡時（⟦1⟧fetch() 函式會拒絕⟦/1⟧），那些字會跟著不見：
-    // 標記裡找得到原文 → 前後多出來的字移到相鄰的標記外；找不到而且寫了帶字母的字（webInlineSwallowed）→ 整段不合格
     const hit = asIs ? webInlineFindOwn(own, raw) : null;
     if (hit) {
       free[j] += raw.slice(0, hit[0]);
@@ -3874,8 +3554,6 @@ function webInlineDecode(out, src, esc, keep) {
     shown.push(units[num - 1]);
   });
   if (swallowed) return null;
-  // 原文標記外有實質內容 → 輸出標記外不可全空；只剩標點也算全空（整句被寫進連結裡、外面只留一個句號）。
-  // 在上面把原樣單位裡多出來的字移出來之後才看（伺服器 Google 路徑對 asIs 的單位同樣先移再看；其他情況看的是移之前的，比這裡嚴）
   if (a.free.some((f) => WEB_LETTER_RE.test(f) && !webMayDrop(f)) && !WEB_INLINE_PROSE_RE.test(free.join(''))) return null;
   const flow = [];
   let text = '';
@@ -3891,28 +3569,19 @@ function webInlineDecode(out, src, esc, keep) {
   return { flow, units, text };
 }
 
-// ---- 短字串的位置類別（伺服器 webpage.js 的 ITEM_KINDS、提示詞 webpage-v3）----
-// 很短的介面文字（麵包屑的「ホーム」、表單的「数量」）單獨送去翻沒有上下文，容易翻錯；送出時附上這段字在網頁上的位置
-// kind＝nav｜button｜label｜heading，其餘（一般內文、較長的段落）不帶。只送類別字樣：標籤、role、class、aria-label
-// 只在瀏覽器裡用來判斷，不送出。
-const WEB_KIND_MAX_CHARS = 30;   // 壓過空白後超過這個字數的段落不帶 kind
-const WEB_KIND_LEVELS = 12;      // 從帶字的元素往上最多看幾層
+const WEB_KIND_MAX_CHARS = 30;
+const WEB_KIND_LEVELS = 12;
 const WEB_KIND_BUTTON_TAGS = new Set(['BUTTON', 'SUMMARY']);
 const WEB_KIND_LABEL_TAGS = new Set(['LABEL', 'LEGEND', 'TH', 'DT', 'CAPTION', 'OPTION']);
 const WEB_KIND_HEADING_TAGS = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
 const WEB_KIND_NAV_TAGS = new Set(['NAV', 'HEADER', 'FOOTER']);
 const WEB_KIND_BREADCRUMB_RE = /breadcrumb/i;
 
-// 夠短才帶 kind（壓過空白後 1～WEB_KIND_MAX_CHARS 個字；帶標記的段落量不含標記的文字）
 function webKindShort(text) {
   const s = normalizeWebText(text);
   return s !== '' && Array.from(s).length <= WEB_KIND_MAX_CHARS;
 }
 
-// info：{ text, chain }。chain[0]＝包住這段所有字的最內層元素，之後依序是它的祖先（到 body 之前；只看前 WEB_KIND_LEVELS 層），
-// 每一層 { tag, role, cls（class 屬性）, label（aria-label）, link（是 a[href]）}。
-// 整條鏈上有按鈕 → 'button'；否則有標籤類 → 'label'；否則有標題 → 'heading'；否則在導覽區、麵包屑或連結裡 → 'nav'；
-// 都沒有、或文字太長 → undefined
 function webKindOf(info) {
   const o = isObj(info) ? info : {};
   if (!webKindShort(o.text)) return undefined;
@@ -3935,13 +3604,9 @@ function webKindOf(info) {
 }
 
 // ---- 輸入框的提示字（placeholder；plans/imt-lite-web-embedded.md 第 2 項）----
-// 畫不出提示字、或不該碰的 input 類型（password、hidden 之外的是沒有文字框的類型）
 const WEB_PH_SKIP_TYPES = new Set(['password', 'hidden', 'checkbox', 'radio', 'file', 'submit', 'button', 'reset', 'image', 'range', 'color',
   'date', 'datetime-local', 'month', 'week', 'time']);
 
-// 這個欄位的提示字要不要翻。meta：{ tag, type（屬性）, typeProp（.type）, name, id, placeholder, ariaLabel, autocomplete }。
-// 只收 <input>／<textarea>、提示字不是空的；密碼、隱藏欄位不收；名稱像敏感欄位（looksSensitiveName：name／id／placeholder／aria-label）
-// 或 autocomplete 是密碼、信用卡、一次性驗證碼的也不收（連提示字都不送）
 function webPlaceholderWanted(meta) {
   if (!isObj(meta)) return false;
   const tag = String(meta.tag || '').toUpperCase();
@@ -3959,31 +3624,26 @@ function webPlaceholderWanted(meta) {
   return true;
 }
 
-// ---- 圖示字型的連字：<i class="material-icons">search</i> 的字是圖示名稱，畫出來是一個圖示；翻掉（或換字）圖示就壞了 ----
 const WEB_ICON_TEXT_MAX = 40;
-const WEB_ICON_CLASS_RE = /^material-(?:icons|symbols)(?:-[a-z0-9-]+)?$/;   // material-icons、material-symbols-outlined／-rounded／-sharp…
+const WEB_ICON_CLASS_RE = /^material-(?:icons|symbols)(?:-[a-z0-9-]+)?$/;
 const WEB_ICON_FAMILY_RE = /^(?:material icons|material symbols|font ?awesome|icomoon|ionicons|glyphicons|bootstrap-icons|dashicons|octicons|remixicon|themify|fontello|typicons|linearicons|simple-line-icons|swiper-icons)(?![a-z])/;
 
-// class 裡有圖示字型的類別
 function webIconClass(cls) {
   const s = String(cls == null ? '' : cls).toLowerCase();
   if (s.indexOf('material-') === -1) return false;
   return s.split(/\s+/).some((c) => WEB_ICON_CLASS_RE.test(c));
 }
 
-// 計算後的 font-family 第一個字族是已知的圖示字型（排在後面當備援的不算）
 function webIconFamily(fontFamily) {
   const first = String(fontFamily == null ? '' : fontFamily).split(',')[0].trim().replace(/^["']+|["']+$/g, '').trim().toLowerCase();
   return first !== '' && WEB_ICON_FAMILY_RE.test(first);
 }
 
-// 字的樣子可能是圖示名稱：很短、只有英數、底線、連字號與空白（量 font-family 有成本，先用這個篩；不拿它單獨當判斷）
 function webIconTextShape(text) {
   const s = String(text == null ? '' : text).trim();
   return s.length > 0 && s.length <= WEB_ICON_TEXT_MAX && /^[A-Za-z0-9_\- ]+$/.test(s);
 }
 
-// 完全透明：transparent、斜線後 alpha 是 0／0%、rgba／hsla 第四個值是 0（沒有 alpha 的不算）
 function isTransparentColor(c) {
   const s = String(c || '').trim().toLowerCase();
   if (s === 'transparent') return true;
@@ -3997,10 +3657,8 @@ function isTransparentColor(c) {
   return parts.length === 4 && isZero(parts[3]);
 }
 
-// 原文字色對譯文底色的對比低於這個值就算看不清楚
 const WEB_TR_MIN_CONTRAST = 3;
 
-// 計算後的顏色 → [r, g, b, a]；只認 rgb()／rgba()／color(srgb …)，其餘 null
 function webColorRgba(c) {
   const s = String(c || '').trim().toLowerCase();
   const alpha = (x) => (x === undefined ? 1 : (/%$/.test(x) ? parseFloat(x) / 100 : parseFloat(x)));
@@ -4016,13 +3674,11 @@ function webColorRgba(c) {
   return v && v.length === 4 && v.every(Number.isFinite) ? v : null;
 }
 
-// 計算後的顏色 → [r, g, b]（alpha 不看）；讀不懂回 null
 function webColorRgb(c) {
   const v = webColorRgba(c);
   return v ? v.slice(0, 3) : null;
 }
 
-// 兩個顏色的對比比值（1–21）；任一讀不懂回 null
 function webContrastRatio(a, b) {
   const lum = (rgb) => {
     const [r, g, bl] = rgb.map((x) => {
@@ -4038,7 +3694,6 @@ function webContrastRatio(a, b) {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-// 譯文要不要沿用原文字色：底色不知道時自己有背景就不帶；對比不夠時看沿用的字色
 function shouldCopyTrColor(src, bg, inherited, ownBg) {
   if (!src || isTransparentColor(src)) return false;
   const c = bg === null ? null : webContrastRatio(src, bg);
@@ -4048,7 +3703,6 @@ function shouldCopyTrColor(src, bg, inherited, ownBg) {
   return !(ci !== null && ci >= WEB_TR_MIN_CONTRAST);
 }
 
-// 停止原因 → 提示鍵（null＝沒有對應的提示）
 function webStopMessageKey(reason) {
   if (reason === 'outdated') return 'serverOutdated';
   if (reason === 'auth') return 'badToken';
@@ -4061,9 +3715,6 @@ function webStopMessageKey(reason) {
   return null;
 }
 
-// 網頁翻譯的送出：交件／取件；交件端點 404 → 同一個控制柄改走同步端點，同步也 404 → { kind: 'outdated' }。
-// send(body, { urgent, onProgress })：onProgress 交給號碼牌送法（同步送法沒有部分結果）
-// abort() 後立刻以 { kind: 'abort' } reject
 function createWebSender(deps) {
   const d = deps || {};
   const transport = isObj(d.transport) ? d.transport : null;
@@ -4103,7 +3754,6 @@ function createWebSender(deps) {
       };
       const viaSync = () => { inner = sendSync(body, (out) => done(out, 'sync')); };
       if (!transport || transport.supported() === false) { viaSync(); return; }
-      // onProgress（翻好一段先顯示）只有號碼牌送法有；被作廢（dead）之後不再往上交
       const onProgress = opts && typeof opts.onProgress === 'function' ? opts.onProgress : null;
       const tk = transport.send(body, onProgress
         ? { urgent: !!(opts && opts.urgent), onProgress: (p) => { if (!dead) onProgress(p); } }
@@ -4122,13 +3772,13 @@ function createWebSender(deps) {
       promise,
       abort: () => {
         if (dead) return;
-        dead = true;   // 先作廢再 abort：底層 abort 可能同步回呼
+        dead = true;
         rejectNow({ kind: 'abort' });
-        try { if (inner && typeof inner.abort === 'function') inner.abort(); } catch (_) { /* 忽略 */ }
+        try { if (inner && typeof inner.abort === 'function') inner.abort(); } catch (_) { }
       },
       promote: () => {
         if (dead) return;
-        try { if (inner && typeof inner.promote === 'function') inner.promote(); } catch (_) { /* 忽略 */ }
+        try { if (inner && typeof inner.promote === 'function') inner.promote(); } catch (_) { }
       },
     };
   }
@@ -4136,21 +3786,17 @@ function createWebSender(deps) {
   return { send };
 }
 
-// ---- 連續翻譯清單 web.activeSites（設計第 8 節）：origin 完整比對，兩個期限都還沒到才有效；不改傳入的值 ----
-
 const WEB_ORIGIN_RE = /^https?:\/\/[^\s/?#@\\]+$/;
 
 function isWebOrigin(o) {
   return typeof o === 'string' && o.length <= 300 && WEB_ORIGIN_RE.test(o);
 }
 
-// GM 儲存的原值 → 物件（字串就當 JSON 解析）；不是物件回 null
 function storedObjectOf(raw) {
   const v = typeof raw === 'string' ? (raw === '' ? null : parseJsonSafe(raw)) : raw;
   return isObj(v) ? v : null;
 }
 
-// 超過 50 筆時留 until 最晚的（最近有在翻的）
 function capActiveSites(entries) {
   const kept = entries.length > WEB_ACTIVE_MAX
     ? entries.slice().sort((a, b) => b[1].until - a[1].until).slice(0, WEB_ACTIVE_MAX)
@@ -4160,7 +3806,6 @@ function capActiveSites(entries) {
   return out;
 }
 
-// 讀清單：origin 不合法、欄位不是有限數字的筆略過
 function parseActiveSites(raw) {
   const src = storedObjectOf(raw);
   const entries = [];
@@ -4186,7 +3831,6 @@ function activeSitesHas(raw, origin, now) {
   return hasOwnKey(sites, origin) && activeEntryValid(sites[origin], now);
 }
 
-// 清掉過期的筆
 function activeSitesPrune(raw, now) {
   const sites = parseActiveSites(raw);
   if (typeof now !== 'number' || !Number.isFinite(now)) return sites;
@@ -4195,7 +3839,6 @@ function activeSitesPrune(raw, now) {
   return out;
 }
 
-// 加入／延長：還有效只延 until（hardUntil 不動）；沒有或過期 → 新的一筆（2／12 小時）。超過 50 筆丟最早的
 function activeSitesAdd(raw, origin, now) {
   const sites = activeSitesPrune(raw, now);
   if (!isWebOrigin(origin) || typeof now !== 'number' || !Number.isFinite(now)) return sites;
@@ -4206,14 +3849,12 @@ function activeSitesAdd(raw, origin, now) {
   return capActiveSites(Object.entries(sites));
 }
 
-// 移除（使用者親手還原原文時）
 function activeSitesRemove(raw, origin) {
   const sites = parseActiveSites(raw);
   if (typeof origin === 'string' && hasOwnKey(sites, origin)) delete sites[origin];
   return sites;
 }
 
-// ---- 每頁用量上限（設計第 8 節）：一頁累計送出超過 limit 字元就暫停；親手再點或換頁 → resume() ----
 function createPageBudget(opts) {
   const o = isObj(opts) ? opts : {};
   const limit = Number.isInteger(o.limit) && o.limit > 0 ? o.limit : WEB_PAGE_BUDGET_CHARS;
@@ -4236,50 +3877,32 @@ function createPageBudget(opts) {
 }
 
 // ---- 框架（iframe）裡的網頁翻譯（plans/imt-lite-web-embedded.md 第 4 項、修訂 2、3、5）----
-// 每個分頁（最上層）一個工作階段。sid 只是位址，用 postMessage 交給框架；要不要翻、怎麼顯示一律看 GM 儲存的紀錄
-// （只有腳本寫得到，網頁偽造不了）。訊息只帶 sid 與框架序號，不帶通行碼、內文、網址。
-// 握手雙方都要一致的常數與工具寫在 frameProto 裡（自足，原始碼會發佈成框架啟動片段），這裡解構取用同一份：
-//   FRAME_SESS_PREFIX＝'webFrameSess:'（＋sid → JSON { origin, on, mode, seq, ts }，最上層寫）
-//   FRAME_MAX＝一個工作階段最多幾個框架；FRAME_MIN_PX＝寬高都要有這麼大（追蹤用的 0×0、1×1 框架不啟動）
-//   FRAME_STALE_MS＝ts 這麼久沒更新＝最上層不在了，框架自己還原
-//   FRAME_RESIZE_MS＝框架視窗變大後等多久補打招呼（連續 resize 只打一次）
 const {
   FRAME_SESS_PREFIX, FRAME_MAX, FRAME_MIN_PX, FRAME_STALE_MS, FRAME_RESIZE_MS, FRAME_SID_RE, FRAME_CAPS,
   FRAME_LARGE_RATIO, FRAME_NULL_SID,
   isFrameSid, isFrameSlot, frameSessKey, frameSizeOk, frameAreaOk, frameCapsOf, frameCapsHas, frameMsg, frameMsgOf,
   parseFrameSession, frameSessionLive, frameTopOrigin,
 } = frameProto();
-const FRAME_STAT_PREFIX = 'webFrameStat:';     // ＋sid＋':'＋序號 → JSON { id, st, code, used, ts }（框架寫；最上層只清）
-const FRAME_INDEX_KEY = 'webFrameIdx';         // JSON [{ sid, ts }]：清舊紀錄用（沒有「列出所有鍵」的權限）
-const FRAME_BUDGET_CHARS = 20000;              // 每個框架序號、每次開始翻譯累計最多送幾個字元
-const FRAME_POLL_MS = 1000;                    // 框架讀紀錄的間隔（只有跟著某個工作階段時才讀）
-const FRAME_BEAT_MS = 30 * 1000;               // 最上層更新 ts 的間隔
-const FRAME_LATE_MS = FRAME_STALE_MS / 2;      // 最上層兩次寫 ts 隔了這麼久＝心跳中斷過（計時器被延遲）：框架可能已經自己還原，請它們再打一次招呼
-const FRAME_SID_RESEND_MS = [400, 1500, 4000];  // 交出 sid 後隔這麼久各再送一次（框架那邊讀到剛寫的紀錄可能慢一拍）
-const FRAME_STAT_POLL_MS = 5000;               // 最上層看框架狀態的間隔
-const FRAME_OLD_MS = 24 * 60 * 60 * 1000;      // 超過這麼久的舊紀錄：開新工作階段時順手清掉
+const FRAME_STAT_PREFIX = 'webFrameStat:';
+const FRAME_INDEX_KEY = 'webFrameIdx';
+const FRAME_BUDGET_CHARS = 20000;
+const FRAME_POLL_MS = 1000;
+const FRAME_BEAT_MS = 30 * 1000;
+const FRAME_LATE_MS = FRAME_STALE_MS / 2;
+const FRAME_SID_RESEND_MS = [400, 1500, 4000];
+const FRAME_STAT_POLL_MS = 5000;
+const FRAME_OLD_MS = 24 * 60 * 60 * 1000;
 const FRAME_INDEX_MAX = 40;
 const FRAME_STATES = ['on', 'paused', 'halted', 'error', 'off'];
 
 function frameStatKey(sid, n) { return `${FRAME_STAT_PREFIX}${sid}:${n}`; }
 
 // ---- 同源大框架裡按 Alt+A（A126；plans/yakuru-frame-features.md「Codex 計畫審查後的修訂」2）----
-// 焦點在框架裡時按鍵到不了最上層：框架用 frame-toggle 訊息轉給最上層，最上層照自己的 Alt+A 開始／還原整頁翻譯
-// （框架再照既有的 sid 流程跟著翻）。訊息網頁也發得出來，所以另外要一張網頁偽造不了的憑證：
-//   最上層啟動時產生 topId（只在最上層腳本的記憶體裡），有同源框架來打招呼時才寫到 <html> 的 FRAME_TOP_ATTR 給框架讀（只是識別、不是祕密；
-//   沒有這個標記＝最上層是舊版或沒在聽，框架就不攔 Alt+A）。框架按下時把 { nonce, topId, frameHref } 寫到 GM 儲存的
-//   FRAME_TOGGLE_PREFIX＋topId（只有腳本寫得到），再把 nonce 送給最上層。最上層核對：topId 是自己記憶體裡的、nonce 相同、
-//   frameHref 是送訊息那個框架現在的網址、nonce 沒用過、憑證是重讀窗口（FRAME_TOGGLE_FRESH_MS）內寫的；通過就清掉這筆並切換。
-//   過期的憑證（GM 同步比重讀窗口還慢才傳到、留在儲存裡）一律不認並清掉——不靠「收過的號碼」清單的容量擋重放。別的分頁的框架寫的 topId 不同，一律不認；
-//   網頁把 <html> 的標記改成別的 id，框架就寫到別的鍵，最上層照自己記憶體裡的讀不到，也不認
-const FRAME_TOGGLE_PREFIX = 'webFrameToggle:';  // ＋topId → JSON { nonce, topId, frameHref, ts }（框架寫；最上層讀、用過就清）
-const FRAME_TOP_ATTR = 'data-yakuru-top';        // 最上層 <html> 上的 topId
-const FRAME_TOGGLE_SEEN_MAX = 32;                // 最上層記住最近幾個收過的 nonce（重放的一律不認）
-// 憑證多久內寫的才算數＝最上層等憑證的請求過期的時間點（FRAME_SID_RESEND_MS 是從收到訊息起算的時間點，最後一個就是放棄的時候；
-// 不另訂時間）。「請求過期」和「憑證不再算數」是同一個時間點：請求放棄之後才傳到的憑證，配上重放的號碼也永遠不認
+const FRAME_TOGGLE_PREFIX = 'webFrameToggle:';
+const FRAME_TOP_ATTR = 'data-yakuru-top';
+const FRAME_TOGGLE_SEEN_MAX = 32;
 const FRAME_TOGGLE_FRESH_MS = Math.max(...FRAME_SID_RESEND_MS);
 
-// 框架憑證（GM 儲存的原值）→ { nonce, topId, frameHref, ts }；格式不對（含被清成空字串、沒有 ts）回 null
 function parseFrameToggle(raw) {
   const o = storedObjectOf(raw);
   if (!o || !isFrameSid(o.nonce) || !isFrameSid(o.topId) || typeof o.frameHref !== 'string' || o.frameHref === '') return null;
@@ -4287,23 +3910,11 @@ function parseFrameToggle(raw) {
   return { nonce: o.nonce, topId: o.topId, frameHref: o.frameHref, ts: o.ts };
 }
 
-// 憑證現在還算不算數：寫入時間在 now 之前、FRAME_TOGGLE_FRESH_MS 以內（未來的時間也不算）
 function frameToggleFresh(proof, now) {
   return !!proof && now - proof.ts >= 0 && now - proof.ts <= FRAME_TOGGLE_FRESH_MS;
 }
 
-// ---- 框架握手協定（frameProto）----
-// 這個函式完全自足：函式裡不引用外面的任何名字（常數、工具都寫在裡面）。它的原始碼會連同 frameBootMain 原樣發佈成
-// 「框架啟動片段」（frameBootSource；安裝版的外殼在框架裡驗過簽章後執行，見載入器的 bootFrame），所以改這裡不用重裝腳本。
-// 腳本自己也用同一份（上面解構取用），不另外寫一套。測試會在乾淨環境執行它，並檢查裡面沒有直接掛事件／計時器的寫法。
 //
-// 協定相容（片段是各分頁共用的：新舊版的最上層與框架會互相遇到，兩個方向都要通）：
-//   1. 基線＝hello／ping／sid 三種訊息與現有欄位（imtLite、v、sid、n）。單靠基線就要能完成握手；
-//      任何一方都不可以「沒收到新欄位就不啟動」。
-//   2. v 永遠是 1。舊版的 frameMsgOf 對 v !== 1 一律丟棄，拿 v 升號會讓舊的一方把整個握手丟掉。
-//   3. 新能力一律選配，名稱放進 caps（字串陣列）。送出的每則訊息都帶自己的 caps（FRAME_CAPS）；
-//      只有已經收過對方帶某項能力的訊息之後才使用那項能力（frameCapsHas），沒收過就當對方只會基線。
-//      舊解析器只看 imtLite／v／sid／n，多出來的 caps 會被忽略。
 function frameProto() {
   const FRAME_SESS_PREFIX = 'webFrameSess:';
   const FRAME_MAX = 6;
@@ -4311,14 +3922,8 @@ function frameProto() {
   const FRAME_STALE_MS = 2 * 60 * 1000;
   const FRAME_RESIZE_MS = 250;
   const FRAME_SID_RE = /^[0-9a-f]{32}$/;
-  // 這一版會的選配能力。'caps'＝看得懂 caps 欄位本身；'toggle'＝看得懂 frame-toggle（同源大框架裡按 Alt+A 轉給最上層）。
-  // 之後的新能力加在這裡
   const FRAME_CAPS = ['caps', 'toggle'];
-  // 同源而且佔最上層視窗面積這麼大以上的框架（fancybox 這類詳細頁）：不必等最上層翻譯就啟動，反白、圖片、輸入框、寫作、Alt+A 都能用。
-  // 一半＝使用者定的產品規則（A126，2026-12-11），不是調出來的數字
   const FRAME_LARGE_RATIO = 0.5;
-  // 大框架不帶工作階段啟動時交給內層的 sid：格式合格（舊版內層照樣收），但最上層不會產生、儲存裡也不會有這筆紀錄，
-  // 內層跟著它只會讀到「沒開」而待命，之後照常收最上層送來的真 sid
   const FRAME_NULL_SID = '0'.repeat(32);
   const FRAME_CAP_RE = /^[a-z0-9-]{1,24}$/;
   const FRAME_CAPS_MAX = 16;
@@ -4326,7 +3931,6 @@ function frameProto() {
 
   function isObj(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
   function isWebOrigin(o) { return typeof o === 'string' && o.length <= 300 && ORIGIN_RE.test(o); }
-  // 儲存的原值 → 物件（字串就當 JSON 解析）；不是物件回 null
   function storedObj(raw) {
     let v = raw;
     if (typeof raw === 'string') {
@@ -4340,14 +3944,12 @@ function frameProto() {
   function isFrameSlot(n) { return Number.isInteger(n) && n >= 1 && n <= FRAME_MAX; }
   function frameSessKey(sid) { return FRAME_SESS_PREFIX + sid; }
   function frameSizeOk(w, h) { return Number(w) >= FRAME_MIN_PX && Number(h) >= FRAME_MIN_PX; }
-  // 框架視窗（fw×fh）佔最上層視窗（tw×th）的面積達 FRAME_LARGE_RATIO：寬高各自先夾到最上層的大小（又窄又長的側欄不會因為很長就算大）
   function frameAreaOk(fw, fh, tw, th) {
     const v = [fw, fh, tw, th].map(Number);
     if (!v.every((x) => Number.isFinite(x) && x > 0) || !frameSizeOk(v[0], v[1])) return false;
     return Math.min(v[0], v[2]) * Math.min(v[1], v[3]) >= v[2] * v[3] * FRAME_LARGE_RATIO;
   }
 
-  // 對方宣告的選配能力 → 乾淨的字串陣列（最多 16 項、每項 1–24 個小寫英數或連字號、不重複）；格式不對的略過
   function frameCapsOf(v) {
     const out = [];
     if (!Array.isArray(v)) return out;
@@ -4357,11 +3959,8 @@ function frameProto() {
     }
     return out;
   }
-  // 對方有沒有宣告過這項能力（list＝目前為止從對方訊息收到的 caps）
   function frameCapsHas(list, name) { return Array.isArray(list) && list.indexOf(name) !== -1; }
 
-  // 要送的訊息：type＝'hello'（框架 → 最上層）｜'ping'（最上層 → 框架：請再打一次招呼）｜'sid'（最上層 → 框架）｜
-  // 'toggle'（同源大框架 → 最上層：使用者在框架裡按了 Alt+A；第二個參數是這次的一次性號碼，憑證另外寫在 GM 儲存）
   function frameMsg(type, sid, n) {
     const m = { imtLite: `frame-${type}`, v: 1 };
     if (type === 'sid') { m.sid = sid; m.n = n; }
@@ -4370,8 +3969,6 @@ function frameProto() {
     return m;
   }
 
-  // 收到的訊息內容 → { type: 'hello' | 'ping', caps }、{ type: 'sid', sid, n, caps } 或 { type: 'toggle', nonce, caps }；不是我們的格式回 null。
-  // caps 沒帶（舊版）或格式不對＝空陣列，照樣算合格的訊息
   function frameMsgOf(data) {
     if (!isObj(data) || data.v !== 1) return null;
     const tag = data.imtLite;
@@ -4383,7 +3980,6 @@ function frameProto() {
     return null;
   }
 
-  // 工作階段紀錄（儲存的原值）→ { origin, on, mode, seq, ts }；格式不對回 null
   function parseFrameSession(raw) {
     const o = storedObj(raw);
     if (!o || !isWebOrigin(o.origin) || typeof o.on !== 'boolean') return null;
@@ -4391,13 +3987,11 @@ function frameProto() {
     return { origin: o.origin, on: o.on, mode: o.mode === 'translation' ? 'translation' : 'dual', seq: o.seq, ts: o.ts };
   }
 
-  // 這筆紀錄現在算不算開著：on、來源就是這個框架的最上層、ts 在 2 分鐘內（比現在晚太多的也不算）
   function frameSessionLive(sess, topOrigin, now) {
     return !!sess && sess.on === true && typeof topOrigin === 'string' && topOrigin !== '' && sess.origin === topOrigin
       && now - sess.ts <= FRAME_STALE_MS && sess.ts - now <= FRAME_STALE_MS;
   }
 
-  // 框架認定的最上層來源＝帶 sid 那則訊息的 origin；瀏覽器有 ancestorOrigins 時要和它的最後一項相同（不同回 ''）
   function frameTopOrigin(ancestors, msgOrigin) {
     if (!isWebOrigin(msgOrigin)) return '';
     let last = null;
@@ -4414,7 +4008,6 @@ function frameProto() {
 }
 
 
-// 框架狀態（GM 儲存的原值）→ { id, st, code, used, ts }；格式不對（含被清成空字串）回 null
 function parseFrameStat(raw) {
   const o = storedObjectOf(raw);
   if (!o || typeof o.id !== 'string' || o.id === '' || FRAME_STATES.indexOf(o.st) === -1) return null;
@@ -4424,7 +4017,6 @@ function parseFrameStat(raw) {
   };
 }
 
-// 工作階段索引（GM 儲存的原值）→ { keep: [{ sid, ts }]（新的在前、最多 40 筆）, drop: [sid]（超過 1 天或擠出去的）}
 function frameIndexSplit(raw, now) {
   const v = typeof raw === 'string' ? parseJsonSafe(raw) : raw;
   const seen = new Set();
@@ -4444,8 +4036,6 @@ function frameIndexSplit(raw, now) {
   return { keep, drop };
 }
 
-// ---- 懸浮球位置（設計第 7 節）：存「球上緣在視窗高度的 %」，畫的時候夾在上下留邊的範圍內 ----
-
 function clampBallPercent(pct) {
   return typeof pct === 'number' && Number.isFinite(pct) ? Math.min(Math.max(pct, 0), 100) : BALL_DEFAULT_TOP_PERCENT;
 }
@@ -4464,13 +4054,11 @@ function ballBox(viewH, ballH, margin) {
   };
 }
 
-// 百分比 → 球上緣的像素（整數）
 function ballTopPx(pct, viewH, ballH, margin) {
   const { h, b, m } = ballBox(viewH, ballH, margin);
   return Math.round(ballClampPx((clampBallPercent(pct) / 100) * h, h, b, m));
 }
 
-// 拖曳放開 → 要存的百分比（視窗高度不明回預設）
 function ballPercentOf(topPx, viewH, ballH, margin) {
   const { h, b, m } = ballBox(viewH, ballH, margin);
   if (!(h > 0)) return BALL_DEFAULT_TOP_PERCENT;
@@ -4478,12 +4066,9 @@ function ballPercentOf(topPx, viewH, ballH, margin) {
   return clampBallPercent(Math.round((top / h) * 10000) / 100);
 }
 
-// 按下到現在的位移超過 5px 才算拖曳（剛好 5px 仍是點擊）
 function isBallDrag(dx, dy) {
   return Math.hypot(finiteOr(dx, 0), finiteOr(dy, 0)) > BALL_DRAG_THRESHOLD_PX;
 }
-
-// ---- 網頁翻譯的設定與設定快照（設計第 9、10 節） ----
 
 function boolOr(v, d) { return typeof v === 'boolean' ? v : d; }
 
@@ -4491,9 +4076,7 @@ function siteListOf(v) {
   return Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice(0, 500) : [];
 }
 
-// 網頁翻譯可以選的模型（懸浮球面板的下拉只認這幾個；伺服器的 meta.webpageModels 決定實際能選哪些）
 const WEB_MODEL_LIST = ['opus', 'sonnet', 'haiku', 'plamo', 'google'];
-// 顯示名稱：Claude 三個模型三語同名（不放進 MESSAGES）；PLaMo 與 Google 照設定頁的用字
 const WEB_MODEL_NAMES = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' };
 const WEB_MODEL_KEYS = { plamo: 'webModelPlamo', google: 'webModelGoogle' };
 
@@ -4503,7 +4086,6 @@ function engineNameOf(v) {
   return typeof e === 'string' && WEB_MODEL_LIST.indexOf(e) !== -1 ? e : '';
 }
 
-// 引擎 → 提示裡的名稱：Claude（Haiku）／本機模型（PLaMo）／Google 翻譯；不認得回 ''
 function engineLabel(engine, lang) {
   if (Object.prototype.hasOwnProperty.call(WEB_MODEL_NAMES, engine)) return t('engClaude', lang, { model: WEB_MODEL_NAMES[engine] });
   if (engine === 'plamo') return t('engPlamo', lang);
@@ -4511,7 +4093,6 @@ function engineLabel(engine, lang) {
   return '';
 }
 
-// meta.webpageModels → 已知值、去重；舊伺服器沒有這個鍵 → null（面板只顯示、不能切換）
 function webModelsOf(meta) {
   if (!isObj(meta) || !Array.isArray(meta.webpageModels)) return null;
   const out = [];
@@ -4519,15 +4100,12 @@ function webModelsOf(meta) {
   return out;
 }
 
-// meta.webpageEngine（網頁翻譯現在實際會用的引擎：設定值，或 Claude Code 沒裝／沒登入時暫時改用的 Google）→
-// { model（同一份回應裡設定的模型）, engine }；舊伺服器沒有這個鍵、值不認得 → null（腳本照設定的模型）
 function webEngineSeenOf(settings, meta) {
   if (!isObj(meta) || WEB_MODEL_LIST.indexOf(meta.webpageEngine) === -1) return null;
   const wm = isObj(settings) && isObj(settings.models) ? settings.models.webpage : null;
   return { model: WEB_MODEL_LIST.indexOf(wm) !== -1 ? wm : null, engine: meta.webpageEngine };
 }
 
-// 網頁翻譯要用的設定欄位（逐欄驗證、不複製通行碼）；settingsView 的形狀不動（字幕在用），共用欄位取它的結果
 function webSettingsView(settings) {
   const s = isObj(settings) ? settings : {};
   const base = settingsView(s);
@@ -4542,7 +4120,7 @@ function webSettingsView(settings) {
     displayMode: base.displayMode,
     disabledSites: base.disabledSites,
     concurrency: base.concurrency,
-    webpageModel: WEB_MODEL_LIST.indexOf(wm) !== -1 ? wm : null,   // 不認得、舊快照沒有 → null
+    webpageModel: WEB_MODEL_LIST.indexOf(wm) !== -1 ? wm : null,
     webpage: {
       scope: WEB_SCOPES.indexOf(w.scope) !== -1 ? w.scope : D.scope,
       continuous: boolOr(w.continuous, D.continuous),
@@ -4551,7 +4129,6 @@ function webSettingsView(settings) {
       minChars: intIn(w.minChars, 1, 200, D.minChars),
       immediateChars: intIn(w.immediateChars, 0, 50000, D.immediateChars),
       translateToBottom: boolOr(w.translateToBottom, D.translateToBottom),
-      // 行內重排的總開關（設定頁不顯示，只在 config.json／PUT /api/settings）：明確關著才不用；舊伺服器沒有這個鍵 → 照預設開
       inlineReorder: boolOr(w.inlineReorder, true),
     },
     floatingBall: {
@@ -4564,29 +4141,25 @@ function webSettingsView(settings) {
 }
 
 // 快照的 input 區塊：拿掉三下空白之後固定補 triggerSpaces:false——同一份快照還開著的 0.9.5 分頁也在讀，
-// 少了這個鍵它會當成 true（攔第三下空白）。只在寫快照時補；這一版自己讀回時 inputBlockOf 照樣丟掉。所有分頁都換新版後可拿掉
 function inputCacheBlock(settings) {
   const blk = inputBlockOf(settings);
   if (blk) blk.triggerSpaces = false;
   return blk;
 }
 
-// 由伺服器的設定回應更新設定快照時，介面語言也寫進 GM 'uiLang'：Tampermonkey 選單（含外殼的那一項）只讀它。
 // 介面語言跟著預設目標語言時，在懸浮球面板改了目標語言，選單下次載入也要換（plans/yakuru-ui-lang-follow.md D3）。
-// 回傳要寫的語言；回應裡沒有認得的語言、或和已存的相同 → ''（不寫）
 function uiLangToStore(settings, stored) {
   const ui = settingsView(settings).uiLang;
   return ui && ui !== stored ? ui : '';
 }
 
-// 設定快照（GM 儲存的 settingsCache）：逐欄白名單重組，所以不會有通行碼。用 settingsCacheView 讀回
 function settingsCacheFrom(settings) {
   const v = webSettingsView(settings);
   return {
     schema: SETTINGS_CACHE_SCHEMA,
     general: { targetLang: v.targetLang, uiLang: v.uiLang, displayMode: v.displayMode, disabledSites: v.disabledSites.slice() },
     concurrency: v.concurrency,
-    models: { webpage: v.webpageModel, write: writeModelOf(settings) },   // write：寫作面板選 Google 時停用潤飾、照要點寫（舊分頁讀快照會忽略）
+    models: { webpage: v.webpageModel, write: writeModelOf(settings) },
     webpage: {
       scope: v.webpage.scope,
       continuous: v.webpage.continuous,
@@ -4604,20 +4177,18 @@ function settingsCacheFrom(settings) {
       hiddenSites: v.floatingBall.hiddenSites.slice(),
     },
     selection: selectionBlockOf(settings),
-    input: inputCacheBlock(settings),   // 伺服器沒有 input 區塊 → null（讀回時當成「不知道」）
-    write: writeBlockOf(settings),   // 伺服器沒有 write 區塊 → null（同上）
-    image: imageBlockOf(settings),   // 同上
+    input: inputCacheBlock(settings),
+    write: writeBlockOf(settings),
+    image: imageBlockOf(settings),
     live: liveBlockOf(settings),
   };
 }
 
-// 讀設定快照：沒有、壞資料、schema 不對 → 內建預設值
 function settingsCacheView(raw) {
   const v = storedObjectOf(raw);
   return webSettingsView(v && v.schema === SETTINGS_CACHE_SCHEMA ? v : null);
 }
 
-// 停用網站 → 完全不做；球關閉或在不顯示球的網站 → 不掛球、快捷鍵仍有效
 function webSiteDecision(hostname, view) {
   const v = isObj(view) ? view : webSettingsView(null);
   if (siteDisabled(hostname, v.disabledSites)) return { active: false, showBall: false, reason: 'site-disabled' };
@@ -4627,17 +4198,15 @@ function webSiteDecision(hostname, view) {
   return { active: true, showBall: true, reason: 'enabled' };
 }
 
-// 全域開關開著，或這個網站在 autoTranslateSites（上層網域涵蓋子網域）
 function webAutoWanted(hostname, w) {
   return isObj(w) && (w.autoTranslate === true || siteDisabled(hostname, w.autoTranslateSites));
 }
 
 // ---- 懸浮球小面板（plans/imt-lite-ball-panel.md「審查後修訂」B） ----
-const QUICK_SETTINGS_PATH = '/api/settings/quick';   // 面板唯一的寫設定通道
+const QUICK_SETTINGS_PATH = '/api/settings/quick';
 const PANEL_W_PX = 264;
 const PANEL_GAP_PX = 8;
 
-// 面板放在球的另一側、對齊中線，夾在畫面內
 function ballPanelPos(ball, side, viewW, viewH, panelW, panelH) {
   const m = BALL_EDGE_MARGIN_PX;
   const b = isObj(ball) ? ball : {};
@@ -4651,7 +4220,6 @@ function ballPanelPos(ball, side, viewW, viewH, panelW, panelH) {
   return { left: fit(x, vw - width), top: fit(y, vh - height), width: Math.round(width), height: Math.round(height) };
 }
 
-// 「這個網站總是翻譯」開關的狀態（計畫 B9）：parent＝只被上層網域涵蓋（說明直接顯示、按了不送）
 function webAutoSiteState(hostname, view) {
   const v = isObj(view) ? view : webSettingsView(null);
   const host = siteHostOf(hostname);
@@ -4671,8 +4239,8 @@ const SELECTION_MAX_CHARS = 2000;
 const SELECTION_CONTEXT_MAX_CHARS = 600;
 const SELECTION_MAX_SENSES = 3;
 const SELECTION_TRIGGERS = Object.freeze(['click', 'hover', 'direct']);
-const SELECTION_DEFAULT_TIMEOUT_SEC = 30;      // 與伺服器 timeouts.selection 的預設相同
-const SELECTION_TIMEOUT_EXTRA_MS = 15000;      // 伺服器期限（含重試）之外留給排隊與隔離檢查
+const SELECTION_DEFAULT_TIMEOUT_SEC = 30;
+const SELECTION_TIMEOUT_EXTRA_MS = 15000;
 const DEFAULT_SELECTION = Object.freeze({ enabled: true, trigger: 'click', blockedSites: Object.freeze([]), translateSameLang: false });
 
 function selectionBlockOf(settings) {
@@ -4687,7 +4255,6 @@ function selectionBlockOf(settings) {
   };
 }
 
-// 反白翻譯要用的設定欄位；timeoutMs＝timeouts.selection＋15 秒（快照沒有 timeouts → 預設）
 function selectionSettingsView(settings) {
   const s = isObj(settings) ? settings : {};
   const base = settingsView(s);
@@ -4702,13 +4269,11 @@ function selectionSettingsView(settings) {
   };
 }
 
-// 讀設定快照；舊快照沒有 selection 區塊 → 預設
 function selectionCacheView(raw) {
   const v = storedObjectOf(raw);
   return selectionSettingsView(v && v.schema === SETTINGS_CACHE_SCHEMA ? v : null);
 }
 
-// 能不能用：'off'｜'site-disabled'（general.disabledSites）｜'site-blocked'（selection.blockedSites）｜null
 function selectionSiteReason(hostname, view) {
   const v = isObj(view) ? view : selectionSettingsView(null);
   if (v.enabled === false) return 'off';
@@ -4717,7 +4282,6 @@ function selectionSiteReason(hostname, view) {
   return null;
 }
 
-// 點圖示是明確的動作一律准；hover／direct 要設定是那一種
 function selectionTriggerAllowed(mode, source) {
   if (source === 'click') return true;
   if (source === 'hover') return mode === 'hover';
@@ -4725,16 +4289,12 @@ function selectionTriggerAllowed(mode, source) {
   return false;
 }
 
-// 保留換行（模型照原本分行翻）、壓縮行內空白、連續空行最多留一行
 function normalizeSelectionText(s) {
   if (typeof s !== 'string') return '';
   return s.replace(/\r\n?/g, '\n').replace(/[^\S\n]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 // 已經是目標語言（反白專用；審查後修訂第 6 條，比例照 plans/yakuru-backlog-batch2.md B12 改成和整頁翻譯 isTargetLanguageText 相同）：
-// zh-* 含漢字、不含假名諺文（langHint 是 ja* 時當日文），而且漢字不少於其他文字（拉丁詞一個算一個；相等算目標語言）；
-// ja 含假名，而且假名＋漢字不少於其他文字。其他語言一律不是（單一個詞判斷不出語言）。
-// 判錯往「多出圖示」的方向：英文段落夾幾個漢字要能翻；代價是 hover／direct 觸發時，中文夾很多英文術語的句子也會出圖示／直接送
 function isSelectionTargetLang(text, targetLang, langHint) {
   const st = scriptStats(text);
   if (targetLang === 'zh-TW' || targetLang === 'zh-CN') {
@@ -4746,7 +4306,6 @@ function isSelectionTargetLang(text, targetLang, langHint) {
   return false;
 }
 
-// 要略過回原因（empty｜too-long｜url｜mention｜no-letters｜target-lang），否則 null；text 已正規化
 function selectionSkipReason(text, opts) {
   const o = isObj(opts) ? opts : {};
   const s = typeof text === 'string' ? text : '';
@@ -4761,7 +4320,6 @@ function selectionSkipReason(text, opts) {
   return null;
 }
 
-// 選取起點在原始段落裡的位移 → 正規化後段落裡的位置；算不準回 -1
 function selectionIndexAt(rawPara, para, sel, rawOffset) {
   if (typeof rawPara !== 'string' || !Number.isInteger(rawOffset) || rawOffset < 0 || rawOffset > rawPara.length) return -1;
   const base = normalizeWebText(rawPara.slice(0, rawOffset)).length;
@@ -4769,7 +4327,6 @@ function selectionIndexAt(rawPara, para, sel, rawOffset) {
   return -1;
 }
 
-// 所在段落 → 上下文（最多 maxChars，以選取處為中心；審查後修訂第 2 條）。rawOffset 對不上 → 不送（不可送錯段）
 function buildSelectionContext(paraText, selectedText, maxChars, rawOffset) {
   const max = Number.isInteger(maxChars) && maxChars > 0 ? maxChars : SELECTION_CONTEXT_MAX_CHARS;
   const para = normalizeWebText(paraText);
@@ -4789,7 +4346,6 @@ function buildSelectionContext(paraText, selectedText, maxChars, rawOffset) {
   return out && out !== sel ? out : null;
 }
 
-// 回應 → 只取白名單字串欄位的新物件（word 的 senses 最多 3 筆）；形狀不對回 null
 function validateSelectionResult(json) {
   if (!isObj(json)) return null;
   const str = (v) => typeof v === 'string';
@@ -4806,7 +4362,6 @@ function validateSelectionResult(json) {
   return { kind: 'word', translation: json.translation, reading, senses };
 }
 
-// 結果 → { ok:true, result, cached } 或 { ok:false, key（null＝被中止）, status, code }
 function selectionOutcome(raw) {
   const r = isObj(raw) ? raw : { status: 0, failure: 'network' };
   const fail = (key, status, code) => ({ ok: false, key, status: status || 0, code: code || '' });
@@ -4818,7 +4373,6 @@ function selectionOutcome(raw) {
   if (status === 200) {
     const result = validateSelectionResult(r.json);
     if (!result) return fail('selFailed', status, 'BAD_SHAPE');
-    // fallback：同步回應在結果裡、邊翻邊顯示的完成回應在結果外（selectionStreamStep 另外帶上）；有才多這個鍵
     const fb = fallbackEngineOf(r) || fallbackEngineOf(r.json);
     return fb ? { ok: true, result, cached: r.xCache === 'HIT', fallback: fb } : { ok: true, result, cached: r.xCache === 'HIT' };
   }
@@ -4839,13 +4393,11 @@ function selectionOutcome(raw) {
 const SELECTION_START_PATH = '/translate/selection/start';
 const SELECTION_POLL_PATH = '/translate/selection/poll';
 const SELECTION_CANCEL_PATH = '/translate/selection/cancel';
-const SEL_POLL_TIMEOUT_MS = 5000;   // 每一筆取件自己的逾時
-const SEL_POLL_IDLE_MS = 150;       // 內容沒變（或取件失敗一次）時，下一筆前等一下
-const SEL_POLL_MAX_FAILS = 2;       // 連續幾筆取件失敗（網路錯誤或逾時）才算失敗
+const SEL_POLL_TIMEOUT_MS = 5000;
+const SEL_POLL_IDLE_MS = 150;
+const SEL_POLL_MAX_FAILS = 2;
 const SEL_STREAM_ID_RE = /^[0-9a-f]{32}$/;
 
-// 交件／取件的回應 → 下一步：legacy（交件 404／405＝舊伺服器）｜id｜partial（半截譯文）｜retry（網路錯誤）｜end。
-// 完成的 result 走 selectionOutcome 同一套驗證
 function selectionStreamStep(raw, phase) {
   const r = isObj(raw) ? raw : { status: 0, failure: 'network' };
   const status = Number(r.status) || 0;
@@ -4869,7 +4421,6 @@ function selectionStreamStep(raw, phase) {
   return end(r);
 }
 
-// 圖示／浮層位置：放 rect 下方，放不下而上面放得下就放上面，最後夾在可視範圍內
 function selectionAnchorPos(rect, viewW, viewH, boxW, boxH, opts) {
   const o = isObj(opts) ? opts : {};
   const gap = Math.max(0, finiteOr(o.gap, 6));
@@ -4900,22 +4451,19 @@ function selectionAnchorPos(rect, viewW, viewH, boxW, boxH, opts) {
 
 const INPUT_PATH = '/translate/input';
 const INPUT_MAX_CHARS = 2000;
-const INPUT_SHORTCUTS = Object.freeze(['Alt+I', 'Alt+K', 'Alt+U', 'Alt+Shift+I', 'Ctrl+Shift+I', 'off']);   // 與 config.js 相同
-const INPUT_DEFAULT_TIMEOUT_SEC = 30;          // 與伺服器 timeouts.input 的預設相同
-const INPUT_TIMEOUT_EXTRA_MS = 15000;          // 伺服器期限（含重試）之外留給排隊與隔離檢查（同反白翻譯）
+const INPUT_SHORTCUTS = Object.freeze(['Alt+I', 'Alt+K', 'Alt+U', 'Alt+Shift+I', 'Ctrl+Shift+I', 'off']);
+const INPUT_DEFAULT_TIMEOUT_SEC = 30;
+const INPUT_TIMEOUT_EXTRA_MS = 15000;
 const DEFAULT_INPUT = Object.freeze({ enabled: true, targetLang: 'en', shortcut: 'Alt+I', blockedSites: Object.freeze([]) });
-// 臨時目標語言代碼（不分大小寫；不收中文名稱）
 const INPUT_LANG_CODES = Object.freeze({
   en: 'en', ja: 'ja', jp: 'ja', ko: 'ko', kr: 'ko',
   zh: 'zh-TW', 'zh-tw': 'zh-TW', tw: 'zh-TW', 'zh-cn': 'zh-CN', cn: 'zh-CN',
 });
-const INPUT_SEG_SCAN_MAX = INPUT_MAX_CHARS + 16;   // 要處理的那一段（去頭尾空白後）超過這個長度 → 直接 too-long，不往下解析
-// 敏感欄位的名稱字樣（name／id／placeholder／aria-label 的前 100 字、轉小寫後含其中之一就不碰）；'pin' 另外要求是完整的字
+const INPUT_SEG_SCAN_MAX = INPUT_MAX_CHARS + 16;
 const INPUT_SENSITIVE_WORDS = Object.freeze(['pass', 'pwd', '密碼', '密码', 'パスワード', '暗証', 'otp', '2fa', 'secret', 'token', 'cvv', 'cvc',
   'api key', 'apikey', 'api_key', 'api-key', '驗證碼', '验证码', '認証コード', '金鑰', '密钥', '信用卡', 'card number', 'cardnumber']);
 const INPUT_NAME_SCAN_MAX = 100;
 
-// 設定的 input 區塊（逐欄驗證，不合法用預設）。伺服器（或設定快照）沒有 input 區塊 → null（不補預設：要分得出「沒有這個功能」）。
 function inputBlockOf(settings) {
   const s = isObj(settings) ? settings : {};
   if (!isObj(s.input)) return null;
@@ -4929,9 +4477,6 @@ function inputBlockOf(settings) {
   };
 }
 
-// /api/settings 的 settings（或設定快照）→ 輸入框翻譯要用的欄位。不複製通行碼與其他欄位。
-// known：有 input 區塊（false＝伺服器太舊，或快照是舊版腳本寫的／從沒寫過；這時其餘欄位是預設值，只拿來認觸發鍵）。
-// timeoutMs＝timeouts.input 秒數＋15 秒（沒有或不合法時用預設 30 秒）；設定快照沒有 timeouts，一律是預設。
 function inputSettingsView(settings) {
   const s = isObj(settings) ? settings : {};
   const base = settingsView(s);
@@ -4951,13 +4496,11 @@ function inputSettingsView(settings) {
   };
 }
 
-// 讀設定快照；舊快照沒有 input 區塊 → known:false
 function inputCacheView(raw) {
   const v = storedObjectOf(raw);
   return inputSettingsView(v && v.schema === SETTINGS_CACHE_SCHEMA ? v : null);
 }
 
-// 能不能用：'off'｜'site-disabled'｜'site-blocked'（input.blockedSites）｜'trigger-off'｜null
 function inputSiteReason(hostname, view) {
   const v = isObj(view) ? view : inputSettingsView(null);
   if (v.enabled === false) return 'off';
@@ -4967,20 +4510,17 @@ function inputSiteReason(hostname, view) {
   return null;
 }
 
-// ---- 逐字元掃描（輸入框的值是網頁上的任意文字：一律線性時間，不用會回溯的正規表示式）----
-function isInputSpace(c) { return c === ' ' || c === '\t' || c === '\u3000'; }          // 半形空白、Tab、全形空白
-function isInputSpaceNl(c) { return isInputSpace(c) || c === '\r' || c === '\n'; }      // 再加換行（規則 B 代碼後面）
+function isInputSpace(c) { return c === ' ' || c === '\t' || c === '\u3000'; }
+function isInputSpaceNl(c) { return isInputSpace(c) || c === '\r' || c === '\n'; }
 function isAsciiLetter(c) { const x = String(c).charCodeAt(0); return (x >= 65 && x <= 90) || (x >= 97 && x <= 122); }
 function isWhiteChar(c) { return c !== '' && /\s/.test(c); }
 
-// 去掉尾端空白（逐字元往前數：/…+$/ 遇到中間很長的空白串是平方時間）
 function stripInputTrail(s) {
   let e = s.length;
   while (e > 0 && isInputSpace(s.charAt(e - 1))) e--;
   return e === s.length ? s : s.slice(0, e);
 }
 
-// 這個 '//' 能不能當分割符號（修訂 13）：前面是開頭或空白、後面不是 '/'、後面那一段不是「全 ASCII 且含 .」（沒寫 https: 的網址）
 function isInputSplitAt(s, pos) {
   if (pos > 0 && !isWhiteChar(s.charAt(pos - 1))) return false;
   if (s.charAt(pos + 2) === '/') return false;
@@ -4997,7 +4537,6 @@ function isInputSplitAt(s, pos) {
   return !(i > pos + 2 && dot && ascii);
 }
 
-// 語言代碼的樣子：xx 或 xx-xx（ASCII 字母）
 function isLangCodeShape(code) {
   if (code.length !== 2 && code.length !== 5) return false;
   if (!isAsciiLetter(code.charAt(0)) || !isAsciiLetter(code.charAt(1))) return false;
@@ -5009,7 +4548,6 @@ function inputLangOf(code) {
   return Object.prototype.hasOwnProperty.call(INPUT_LANG_CODES, k) ? INPUT_LANG_CODES[k] : null;
 }
 
-// 規則 A「文字 /ja」：最後一個 '/' 後整段是白名單代碼、前面是空白且還有字
 function inputLangTail(seg) {
   const k = seg.lastIndexOf('/');
   if (k < 2) return null;
@@ -5019,7 +4557,6 @@ function inputLangTail(seg) {
   return lang ? { lang, text: seg.slice(0, k - 1) } : null;
 }
 
-// 規則 B「/ja 文字」：開頭是 '/' 加白名單代碼、接一個空白、後面還有字
 function inputLangHead(seg) {
   let i = 0;
   while (i < seg.length && isWhiteChar(seg.charAt(i))) i++;
@@ -5029,14 +4566,12 @@ function inputLangHead(seg) {
   if (isLangCodeShape(t.slice(0, 5)) && isInputSpaceNl(t.charAt(5))) n = 5;
   else if (isLangCodeShape(t.slice(0, 2)) && isInputSpaceNl(t.charAt(2))) n = 2;
   if (!n) return null;
-  const rest = seg.slice(i + 1 + n);   // 第一個字是空白；後面至少還要有一個字
+  const rest = seg.slice(i + 1 + n);
   if (rest.length < 2) return null;
   const lang = inputLangOf(t.slice(0, n));
   return lang ? { lang, text: rest } : null;
 }
 
-// 輸入框的值 → 要送的文字與寫回範圍：最後一個合格的 '//' 之後才翻；「文字 /ja」「/ja 文字」指定這一次的語言。
-// 在 keydown 裡跑，全程線性。
 function parseInputText(raw, defaultTargetLang) {
   const s = stripInputTrail(typeof raw === 'string' ? raw : '');
   if (!s.trim()) return { ok: false, reason: 'empty' };
@@ -5057,7 +4592,6 @@ function parseInputText(raw, defaultTargetLang) {
   return { ok: true, prefix: s.slice(0, replaceStart), replaceStart, text, targetLang: lang || def, langFromCode: !!lang };
 }
 
-// 快捷鍵比對看 code（不受鍵盤配置與 macOS Option 死鍵影響）加四個修飾鍵完全相同（AltGr 不算 Alt）
 function matchInputShortcut(ev, shortcut) {
   if (!isObj(ev) || typeof shortcut !== 'string' || INPUT_SHORTCUTS.indexOf(shortcut) === -1 || shortcut === 'off') return false;
   const parts = shortcut.split('+');
@@ -5069,7 +4603,6 @@ function matchInputShortcut(ev, shortcut) {
     && ev.metaKey !== true;
 }
 
-// 名稱像敏感欄位：只看前 100 字；'pin' 前後不能是英文字母（pinyin、shipping 不算）
 function looksSensitiveName(v) {
   if (v === null || v === undefined) return false;
   const s = String(v).slice(0, INPUT_NAME_SCAN_MAX).toLowerCase();
@@ -5081,7 +4614,6 @@ function looksSensitiveName(v) {
   return false;
 }
 
-// 欄位能不能翻：只收原生 <input>（沒有 type、text、search）與 <textarea>，contenteditable 不收；名稱像敏感欄位、同表單有同名密碼欄也不收
 function isEligibleInputMeta(meta) {
   if (!isObj(meta)) return false;
   const tag = String(meta.tag || '').toUpperCase();
@@ -5100,14 +4632,12 @@ function isEligibleInputMeta(meta) {
   return true;
 }
 
-// 伺服器回應（200 的 JSON）→ { translation, sameLang }；形狀不對回 null
 function validateInputResult(json) {
   if (!isObj(json) || typeof json.sameLang !== 'boolean') return null;
   if (typeof json.translation !== 'string' || json.translation.trim() === '') return null;
   return { translation: json.translation, sameLang: json.sameLang };
 }
 
-// 結果 → { ok:true, result } 或 { ok:false, key（null＝被中止）, status, code }
 function inputOutcome(raw) {
   const r = isObj(raw) ? raw : { status: 0, failure: 'network' };
   const fail = (key, status, code) => ({ ok: false, key, status: status || 0, code: code || '' });
@@ -5119,7 +4649,7 @@ function inputOutcome(raw) {
   if (status === 200) {
     const result = validateInputResult(r.json);
     if (!result) return fail('inpFailed', status, 'BAD_SHAPE');
-    const fb = fallbackEngineOf(r.json);   // 暫時改用的引擎：有才多這個鍵
+    const fb = fallbackEngineOf(r.json);
     return fb ? { ok: true, result, fallback: fb } : { ok: true, result };
   }
   if (code === 'SCRIPT_TOO_OLD') return fail('scriptTooOld', status, code);
@@ -5141,15 +4671,14 @@ function inputOutcome(raw) {
 const WRITE_PATH = '/write';
 const WRITE_MAX_CHARS = 4000;
 const WRITE_REFERENCE_MAX_CHARS = 6000;
-const WRITE_SHORTCUTS = Object.freeze(['Alt+W', 'Alt+J', 'Alt+Shift+W', 'off']);   // 與 config.js 相同
-const WRITE_ACTIONS = Object.freeze(['polish', 'compose', 'translate']);            // 與 write.js 相同
-const WRITE_TARGET_LANGS = Object.freeze(['auto', ...TARGET_LANG_LIST]);           // 與 config.js 相同
-const WRITE_TONES = Object.freeze(['neutral', 'formal', 'casual']);                 // 與 config.js 相同
-const WRITE_DEFAULT_TIMEOUT_SEC = 60;          // 與伺服器 timeouts.write 的預設相同
-const WRITE_TIMEOUT_EXTRA_MS = 15000;          // 伺服器期限（含重試）之外留給排隊與隔離檢查（同輸入框翻譯）
+const WRITE_SHORTCUTS = Object.freeze(['Alt+W', 'Alt+J', 'Alt+Shift+W', 'off']);
+const WRITE_ACTIONS = Object.freeze(['polish', 'compose', 'translate']);
+const WRITE_TARGET_LANGS = Object.freeze(['auto', ...TARGET_LANG_LIST]);
+const WRITE_TONES = Object.freeze(['neutral', 'formal', 'casual']);
+const WRITE_DEFAULT_TIMEOUT_SEC = 60;
+const WRITE_TIMEOUT_EXTRA_MS = 15000;
 const DEFAULT_WRITE = Object.freeze({ enabled: true, shortcut: 'Alt+W', targetLang: 'auto', tone: 'neutral', blockedSites: Object.freeze([]) });
 
-// 設定的 write 區塊；伺服器或快照沒有 → null（分得出「沒有這個功能」）。思考開關只有伺服器用，不進快照
 function writeBlockOf(settings) {
   const s = isObj(settings) ? settings : {};
   if (!isObj(s.write)) return null;
@@ -5164,13 +4693,11 @@ function writeBlockOf(settings) {
   };
 }
 
-// models.write（寫作輔助的引擎）：Claude 模型名或 'google'；沒有或不認得回 ''（面板照 Claude 的樣子）
 const writeModelOf = (settings) => {
   const m = isObj(settings) && isObj(settings.models) ? settings.models.write : '';
   return typeof m === 'string' && /^[a-z0-9-]{1,32}$/.test(m) ? m : '';
 };
 
-// 寫作面板要用的設定欄位。known:false（舊伺服器或舊快照）時其餘是預設值，只拿來認快速鍵；timeoutMs＝timeouts.write＋15 秒；
 // model＝models.write（'google' 時面板只能用「翻譯」，plans/yakuru-google-all-tasks.md）
 function writeSettingsView(settings) {
   const s = isObj(settings) ? settings : {};
@@ -5193,13 +4720,11 @@ function writeSettingsView(settings) {
   };
 }
 
-// 讀設定快照；舊快照沒有 write 區塊 → known:false
 function writeCacheView(raw) {
   const v = storedObjectOf(raw);
   return writeSettingsView(v && v.schema === SETTINGS_CACHE_SCHEMA ? v : null);
 }
 
-// 能不能叫出面板：'off'｜'site-disabled'｜'site-blocked'（write.blockedSites）｜'trigger-off'｜null
 function writeSiteReason(hostname, view) {
   const v = isObj(view) ? view : writeSettingsView(null);
   if (v.enabled === false) return 'off';
@@ -5209,7 +4734,6 @@ function writeSiteReason(hostname, view) {
   return null;
 }
 
-// 快速鍵比對看 code 加四個修飾鍵完全相同（同輸入框翻譯）
 function matchWriteShortcut(ev, shortcut) {
   if (!isObj(ev) || typeof shortcut !== 'string' || WRITE_SHORTCUTS.indexOf(shortcut) === -1 || shortcut === 'off') return false;
   const parts = shortcut.split('+');
@@ -5221,7 +4745,6 @@ function matchWriteShortcut(ev, shortcut) {
     && ev.metaKey !== true;
 }
 
-// 參考內容超過上限 → 只留前面（不切在代理對中間）。回 { text, trimmed }
 function trimWriteReference(s, maxChars) {
   const str = typeof s === 'string' ? s : '';
   const max = Number.isInteger(maxChars) && maxChars > 0 ? maxChars : WRITE_REFERENCE_MAX_CHARS;
@@ -5232,13 +4755,11 @@ function trimWriteReference(s, maxChars) {
   return { text: str.slice(0, end), trimmed: true };
 }
 
-// 伺服器回應（200 的 JSON）→ { text }；形狀不對回 null
 function validateWriteResult(json) {
   if (!isObj(json) || typeof json.text !== 'string' || json.text.trim() === '') return null;
   return { text: json.text };
 }
 
-// 結果 → { ok:true, result } 或 { ok:false, key, status, code }。FEATURE_DISABLED 也是 403：要先於通行碼判斷
 function writeOutcome(raw) {
   const r = isObj(raw) ? raw : { status: 0, failure: 'network' };
   const fail = (key, status, code) => ({ ok: false, key, status: status || 0, code: code || '' });
@@ -5252,7 +4773,6 @@ function writeOutcome(raw) {
     return result ? { ok: true, result } : fail('wrtFailed', status, 'BAD_SHAPE');
   }
   if (code === 'FEATURE_DISABLED') return fail('wrtDisabled', status, code);
-  // 選了 Google 翻譯時按了潤飾或照要點寫（面板沒拿到最新設定時才會送出去）
   if (code === 'WRITE_ACTION_NEEDS_CLAUDE') return fail('wrtGoogleOnlyTranslate', status, code);
   if (code === 'SCRIPT_TOO_OLD') return fail('scriptTooOld', status, code);
   if (status === 401 || status === 403) return fail('badToken', status, code);
@@ -5260,7 +4780,7 @@ function writeOutcome(raw) {
   if (status === 413 || code === 'PAYLOAD_TOO_LARGE') return fail('wrtTooLong', status, code);
   if (code === 'QUEUE_FULL') return fail('wrtBusy', status, code);
   if (code === 'ISOLATION_CHECK_FAILED') return fail('isolationFailed', status, code);
-  if (claudeIssueKey(code)) return fail(claudeIssueKey(code), status, code);   // 寫作輔助沒有替代引擎
+  if (claudeIssueKey(code)) return fail(claudeIssueKey(code), status, code);
   if (googleIssueKey(code)) return fail(googleIssueKey(code), status, code);
   if (code === 'SHUTTING_DOWN') return fail('serverDown', status, code);
   if (status === 504 || code === 'TIMEOUT') return fail('wrtTimeout', status, code);
@@ -5272,14 +4792,12 @@ function writeOutcome(raw) {
 const IMAGE_SUBMIT_PATH = '/translate/image/submit';
 const IMAGE_POLL_PATH = '/translate/image/poll';
 
-// 設定的 image 區塊（腳本只用開關、最小尺寸與翻頁後自動翻譯）；沒有 → null。
 // follow：只有明寫 false 才關（舊伺服器沒有這個鍵＝開；plans/yakuru-page-follow.md D）
 function imageBlockOf(settings) {
   const x = isObj(settings) && isObj(settings.image) ? settings.image : null;
   return x && { enabled: boolOr(x.enabled, true), minSize: intIn(x.minSize, 32, 1000, 100), follow: x.follow !== false };
 }
 
-// known:false（舊伺服器或舊快照）→ 預設值，按下去讀到的為準；timeoutMs＝timeouts.image＋30 秒（下載與排隊）
 function imageSettingsView(settings) {
   const s = isObj(settings) ? settings : {};
   const base = settingsView(s);
@@ -5300,24 +4818,19 @@ function isEligibleImageUrl(url) {
   return typeof url === 'string' && url.length <= 4096 && /^https?:\/\/[^/?#]/i.test(url) && !/\.svg(?:$|[?#])/i.test(url);
 }
 
-// X：只有 pbs.twimg.com/media/ 且 name 是 small／medium 才換成 large（修訂 4、12）
 function imageRequestUrl(url) {
   const s = String(url || '');
   return /^https:\/\/pbs\.twimg\.com\/media\/[^?#]+\?[^#]*$/.test(s) ? s.replace(/([?&]name=)(?:small|medium)(?=&|$)/, '$1large') : s;
 }
 
-// background-image 是不是同一張圖（比網址最後一段，至少 4 個字元）
 function sameImageFile(bg, url) {
   const name = String(url || '').split(/[?#]/)[0].split('/').pop();
   return typeof bg === 'string' && name.length >= 4 && bg.indexOf(name) !== -1;
 }
 
-const IMAGE_RENDERED_MAX = 12 * 1024 * 1024;   // 譯圖 base64 上限（同伺服器）
-const IMAGE_MAX_BLOCKS = 200;                  // 一張圖最多幾塊（同伺服器 image.js 的 MAX_BLOCKS；交件時宣告，舊腳本是 80）
+const IMAGE_RENDERED_MAX = 12 * 1024 * 1024;
+const IMAGE_MAX_BLOCKS = 200;
 
-// 伺服器的 result → { width, height, blocks:[{ box, dir, dst }], rendered:{ mediaType, base64 } | null, partial?: true }；
-// 任何一塊不對、譯圖格式不對就整份不收（null）。rendered 是 null＝沒有文字或舊伺服器（沒有譯圖），由呼叫端分辨。
-// partial：字太多、有些塊沒翻（伺服器照常給譯圖）
 function validateImageResult(r) {
   if (!isObj(r) || !Array.isArray(r.blocks) || r.blocks.length > IMAGE_MAX_BLOCKS) return null;
   const { width: W, height: H } = r;
@@ -5336,28 +4849,22 @@ function validateImageResult(r) {
   return out;
 }
 
-// 換圖時 srcset 的密度描述：檔案寬（伺服器回的）÷ 圖的 naturalWidth（瀏覽器已依原本的密度換算過），
-// 接近 1 回 1（不用 srcset），其餘取到小數 3 位——換成譯圖後顯示大小不變
 function imageDensity(fileW, naturalW) {
   const d = finiteOr(fileW, 0) / finiteOr(naturalW, 0);
   return d > 0 && Number.isFinite(d) && Math.abs(d - 1) >= 0.01 ? Math.round(d * 1000) / 1000 : 1;
 }
 
-// CSS 的 url("…")（跳脫 \ 與 " 與換行）
 function cssUrlOf(u) {
   return `url("${String(u).replace(/[\\"]/g, '\\$&').replace(/[\n\r\f]/g, '')}")`;
 }
 
 // ---- 換圖被擋時的 canvas 疊層（plans/yakuru-image-canvas-fallback.md）----
 
-// 縮放倍率：正的有限數才算，其餘當 1
 function scaleOr(k) {
   const v = finiteOr(k, 1);
   return v > 0 ? v : 1;
 }
 
-// 圖的 content-box：外框扣掉 border 與 padding（計算後的樣式都是 px；讀不到當 0）→ { left, top, right, bottom }。
-// kx／ky：transform 的縮放倍率（畫面上的大小 ÷ 版面上的大小）——計算後的 padding／border 是縮放前的值，要乘倍率再扣
 function imageContentBox(rect, cs, kx, ky) {
   const s = cs || {};
   const [x, y] = [scaleOr(kx), scaleOr(ky)];
@@ -5370,7 +4877,6 @@ function imageContentBox(rect, cs, kx, ky) {
   };
 }
 
-// object-position 的一軸 → { pct, px }（位移＝pct% × 剩餘空間＋px）；認百分比、px、關鍵字與 calc(P% ± Lpx) 這類一次式；認不得回 null
 function objectPosAxis(tok) {
   const k = { left: 0, top: 0, center: 50, right: 100, bottom: 100 };
   if (hasOwnKey(k, tok)) return { pct: k[tok], px: 0 };
@@ -5385,12 +4891,10 @@ function objectPosAxis(tok) {
   return out;
 }
 
-// object-position → [x 軸, y 軸]（各是 { pct, px }）；一個值時另一軸置中；寫反了（top left）照關鍵字對調；認不得整個退回置中
 function parseObjectPos(pos) {
   return objectPosAxes(pos) || [{ pct: 50, px: 0 }, { pct: 50, px: 0 }];
 }
 
-// parseObjectPos 的解析本體：認不得（三、四個值、不認得的單位）回 null。背景圖候選用它判斷「位置算得出來」（不猜位置）
 function objectPosAxes(pos) {
   const toks = String(pos || '').trim().match(/calc\([^)]*\)|[^\s]+/g) || [];
   if (!toks.length || toks.length > 2) return null;
@@ -5401,10 +4905,6 @@ function objectPosAxes(pos) {
   return x && y ? [x, y] : null;
 }
 
-// 譯圖在 canvas 上怎麼畫：content 是圖的 content-box、clip 是裁切後的可見框（都是 { left, top, right, bottom }）、natW／natH 是圖的
-// 原始大小（CSS 像素）、fit／pos 是 object-fit／object-position、kx／ky 是 transform 的縮放倍率（原始大小與 object-position 的 px
-// 都是縮放前的值，乘倍率換成畫面上的；沒給當 1）。canvas 只蓋「content ∩ 裁切 ∩ 視窗 ∩ 畫出來的圖」；
-// 回 { left, top, width, height（canvas 的位置）, dx, dy, dw, dh（譯圖相對 canvas 左上角畫在哪）}，看不到回 null
 function imageCanvasLayout(content, clip, viewW, viewH, natW, natH, fit, pos, kx, ky) {
   const [x, y] = [scaleOr(kx), scaleOr(ky)];
   const cw = content.right - content.left;
@@ -5436,11 +4936,9 @@ const IMAGE_ERROR_KEYS = Object.freeze({
   IMAGE_TOO_LARGE: 'imgTooLarge', IMAGE_UNSUPPORTED: 'imgFormat', QUEUE_FULL: 'selBusy', ISOLATION_CHECK_FAILED: 'isolationFailed',
   SHUTTING_DOWN: 'serverDown', TIMEOUT: 'selTimeout', IMAGE_RENDER_UNAVAILABLE: 'imgRenderOff', IMAGE_RENDER_FAILED: 'imgRenderFail',
   SCRIPT_TOO_OLD: 'scriptTooOld',
-  // Claude Code 沒登入／沒裝：圖片翻譯沒有替代引擎
   CLAUDE_NOT_LOGGED_IN: 'claudeNotLoggedIn', CLAUDE_NOT_FOUND: 'claudeMissing',
 });
 
-// 傳輸層的錯誤 → 提示鍵（null＝被中止）。FEATURE_DISABLED 也是 403，要先於通行碼判斷
 function imageOutcome(err) {
   const e = isObj(err) ? err : {};
   if (e.kind === 'abort') return null;
@@ -5451,37 +4949,26 @@ function imageOutcome(err) {
 }
 
 // ---- 翻譯畫面這一頁（純邏輯；plans/yakuru-page-capture.md）：漫畫閱讀器的 canvas、blob: 圖、blob: 背景圖由瀏覽器讀像素，
-// 重新編碼後直接交給伺服器（伺服器 meta.imageContent）----
 
-const IMAGE_CONTENT_KEY = 'imageContent';   // GM 儲存：伺服器收不收圖片內容（'1'／'0'；沒有＝還沒讀過設定，先當收）
-const PAGE_GRID = 5;                 // 挑元素的格點：視窗切 5×5、取每格中心（兩頁並排、上下兩張都至少中好幾點）
-const PAGE_MIN_VIEW = 0.1;           // 候選在視窗裡看得到的面積至少要視窗的 10%（排除角落的小圖、廣告、縮圖列）
-const PAGE_MAX_ITEMS = 4;            // 一次最多翻 4 張（並排兩頁＋上下各露一部分；伺服器同時最多 8 筆圖片工作）
-const PAGE_SIG_MS = 500;             // canvas 有疊層或請求進行中時多久取樣一次（翻頁後半秒內拿掉譯圖；32×32 一秒兩次的成本可以忽略）
-const PAGE_SIG_SIDE = 32;            // 來源簽章：整張縮成 32×32 的灰階
-// 兩份簽章的平均灰階差（0–255）超過這個值才算換頁。同一張重畫只差縮放取樣與 GPU 的誤差（個位數以下）；
-// 換成另一頁的漫畫整體的黑白分布不同、差得遠多於此（估計值，Edge 驗收時看實際翻頁的反應）
+const IMAGE_CONTENT_KEY = 'imageContent';
+const PAGE_GRID = 5;
+const PAGE_MIN_VIEW = 0.1;
+const PAGE_MAX_ITEMS = 4;
+const PAGE_SIG_MS = 500;
+const PAGE_SIG_SIDE = 32;
 const PAGE_SIG_TOL = 8;
-// 平均差看不出局部大改（一個對話框、一格分鏡換了：30 格由白變黑平均只差 7.5）：另外數「差很大的格子」。
-// 一格差超過 PAGE_SIG_CELL_TOL（灰階的四分之一）才算差很大——同一張重畫的誤差是個位數，碰不到；
-// 這種格子達到 PAGE_SIG_CELLS 個（1024 格的約 1.5%，約一個 4×4 格的方塊＝畫面寬高各八分之一）就算換頁——
-// 頁碼、載入圈這類小元件在 32×32 裡只佔一兩格，不會誤判
 const PAGE_SIG_CELL_TOL = 64;
 const PAGE_SIG_CELLS = 16;
-const PAGE_FLAT_TOL = 4;             // 32×32 灰階的最大減最小不超過這個值＝一片同色（還沒畫、畫完即清的 WebGL、空白頁）
-const PAGE_MAX_SIDE = 4096;          // 送出前縮到伺服器 render 收得下的範圍：同 image-render.js 的 MAX_RENDER_SIDE
-const PAGE_MAX_PIXELS = 12000000;    // 同 image-render.js 的 MAX_RENDER_PIXELS
-const PAGE_MAX_BYTES = 3.5 * 1024 * 1024;   // 編碼後的上限：同伺服器圖片的下載上限（DEFAULT_MAX_BYTES，3.5 MB）
-const PAGE_JPEG_QUALITY = Object.freeze([0.92, 0.8]);   // 先 0.92；超過上限降到 0.8 再試一次；仍超過＝圖片太大
+const PAGE_FLAT_TOL = 4;
+const PAGE_MAX_SIDE = 4096;
+const PAGE_MAX_PIXELS = 12000000;
+const PAGE_MAX_BYTES = 3.5 * 1024 * 1024;
+const PAGE_JPEG_QUALITY = Object.freeze([0.92, 0.8]);
 
 function isBlobImageUrl(url) {
   return typeof url === 'string' && url.length <= 4096 && /^blob:https?:\/\/[^/?#]/i.test(url);
 }
 
-// 元素的背景圖能不能當成一張頁面：只有一層 blob: 圖、no-repeat、scroll、大小是 contain／cover／100% 100%、四邊 padding 與
-// border 都是 0（背景的定位區、繪製區、內容區是同一個方框，background-origin／clip 取哪個值都一樣）、
-// background-position 是 object-position 解得出來的寫法（譯圖疊層用同一個解析擺位置；三、四個值的寫法不收）。
-// 回 { url, fit（對應成 object-fit）, pos（background-position，當 object-position 用）}；任何一條不符回 null（不猜位置）
 function pageBgSource(cs) {
   const s = isObj(cs) ? cs : {};
   const m = /^url\((?:"([^"\\]*)"|'([^'\\]*)'|([^"'()\s]*))\)$/.exec(String(s.backgroundImage || '').trim());
@@ -5499,7 +4986,6 @@ function pageBgSource(cs) {
   return { url, fit, pos };
 }
 
-// getImageData 的 RGBA → 灰階（疊在白底上：全透明＝白）
 function pageSigOf(rgba) {
   const n = Math.floor((rgba ? rgba.length : 0) / 4);
   const out = new Uint8Array(n);
@@ -5511,7 +4997,6 @@ function pageSigOf(rgba) {
   return out;
 }
 
-// 兩份簽章的平均灰階差；長度不同或缺一份＝Infinity（當成不同）
 function pageSigDiff(a, b) {
   if (!a || !b || a.length !== b.length || !a.length) return Infinity;
   let sum = 0;
@@ -5519,7 +5004,6 @@ function pageSigDiff(a, b) {
   return sum / a.length;
 }
 
-// 換頁了沒：平均差超過 PAGE_SIG_TOL，或差很大的格子達到 PAGE_SIG_CELLS 個；長度不同或缺一份＝換了
 function pageSigChanged(a, b) {
   const d = pageSigDiff(a, b);
   if (d > PAGE_SIG_TOL) return true;
@@ -5535,7 +5019,6 @@ function pageSigFlat(sig) {
   return !sig.length || hi - lo <= PAGE_FLAT_TOL;
 }
 
-// 送出前的尺寸：單邊 ≤ PAGE_MAX_SIDE、總像素 ≤ PAGE_MAX_PIXELS，等比例縮、不放大；尺寸不明回 null
 function pageScaleDims(w, h) {
   const W = finiteOr(w, 0);
   const H = finiteOr(h, 0);
@@ -5544,11 +5027,6 @@ function pageScaleDims(w, h) {
   return { w: Math.max(1, Math.floor(W * k)), h: Math.max(1, Math.floor(H * k)) };
 }
 
-// 方框在視窗裡看得到的面積
-// 計算樣式（定位以外）讓元素成為 absolute／fixed 後代的包含塊：transform、filter、contain 含 paint／layout／strict／content（以上原有），
-// 以及 perspective、backdrop-filter、translate／rotate／scale 不是 none、
-// will-change 含 transform／perspective／filter／backdrop-filter／translate／rotate／scale（CSS 規格；沒給的屬性當成預設值）。
-// container-type 不建立 absolute／fixed 的包含塊（Edge 實測：inline-size、size 都不裁 absolute 的子元素）
 function pageContainingBlock(s) {
   if (!isObj(s)) return false;
   const set = (k) => !!s[k] && s[k] !== 'none';
@@ -5563,15 +5041,12 @@ function pageVisibleArea(r, vw, vh) {
   return w > 0 && h > 0 ? w * h : 0;
 }
 
-// 視窗切 PAGE_GRID×PAGE_GRID，回每格中心（由左上往右下）
 function pageGridPoints(vw, vh) {
   const out = [];
   for (let j = 0; j < PAGE_GRID; j++) for (let i = 0; i < PAGE_GRID; i++) out.push({ x: (vw * (i + 0.5)) / PAGE_GRID, y: (vh * (j + 0.5)) / PAGE_GRID });
   return out;
 }
 
-// 候選（{ rect, view?, … }）→ 寬高（rect）都到最小尺寸、看得到的面積至少視窗的 PAGE_MIN_VIEW；照看得到的面積由大到小取前 limit 個（各帶 area）。
-// 看得到的面積：有 view（祖先 overflow 裁切後的可見框）就用它，沒有用 rect；都再和視窗相交
 function pagePick(cands, vw, vh, minSize, limit = PAGE_MAX_ITEMS) {
   const min = PAGE_MIN_VIEW * vw * vh;
   return cands.map((c) => Object.assign({}, c, { area: pageVisibleArea(c.view || c.rect, vw, vh) }))
@@ -5581,22 +5056,16 @@ function pagePick(cands, vw, vh, minSize, limit = PAGE_MAX_ITEMS) {
 }
 
 // ---- 跟讀（plans/yakuru-page-follow.md）：按一次 Alt+P 之後，畫面上的圖一換、新的一頁穩定了就自動翻 ----
-const FOLLOW_MISS_MAX = 20;          // 連續幾次取樣都沒有候選（20 × 500 ms＝10 秒）之後放慢取樣
-const FOLLOW_IDLE_MS = 2000;         // 放慢之後的取樣間隔；一有候選就回到 PAGE_SIG_MS
-const FOLLOW_HOLD_MS = 3000;         // 分享分頁：使用者動了之後疊層藏著等換頁，畫面一直和原頁相同滿這麼久才顯示回來
-const FOLLOW_PEEKS = Object.freeze([2000, 5000, 10000]);   // 顯示回來之後第幾毫秒各補看一次（網站晚一點才換頁）
-// 閱讀區空出來（看得到的 anchors 蓋不到它的一半：翻好的頁被拿走、換成新元素）時，新的候選至少要有這個比例落在閱讀區裡、
-// 而且至少蓋住閱讀區的這個比例，才算這一輪的（單頁封面 → 跨頁：兩張各約一半；只沾到邊的廣告兩個比例都很小）
+const FOLLOW_MISS_MAX = 20;
+const FOLLOW_IDLE_MS = 2000;
+const FOLLOW_HOLD_MS = 3000;
+const FOLLOW_PEEKS = Object.freeze([2000, 5000, 10000]);
 const FOLLOW_FILL = 0.25;
-// 跨頁的另一半（單頁開始、之後翻到跨頁，另一半落在閱讀區外）：和屬於這一輪的頁「並排的同款」才算——看得到的寬、高、上緣
-// 各差 FOLLOW_PAIR_PX 或 FOLLOW_PAIR_TOL（比例）取大者以內，左右相對的兩條邊（縫隙或重疊）差寬的 FOLLOW_PAIR_GAP 以內
 const FOLLOW_PAIR_PX = 2;
 const FOLLOW_PAIR_TOL = 0.01;
 const FOLLOW_PAIR_GAP = 0.02;
-// 閱讀區已經有那一頁的這個倍數寬（已經是跨頁）→ 不再配對（並排三張以上的同款圖不會一張接一張併進來）
 const FOLLOW_PAIR_SPAN = 1.5;
 
-// 方框（{ left, top, right, bottom }）的外接聯集；沒有任何非空的方框回 null
 function followUnion(boxes) {
   let out = null;
   for (const b of boxes || []) {
@@ -5607,7 +5076,6 @@ function followUnion(boxes) {
   return out;
 }
 
-// box 有多少比例（0–1）落在 range 裡；box 是空的或沒有 range 回 0
 function followShare(box, range) {
   if (!box || !range) return 0;
   const a = (box.right - box.left) * (box.bottom - box.top);
@@ -5617,8 +5085,6 @@ function followShare(box, range) {
   return w > 0 && h > 0 ? (w * h) / a : 0;
 }
 
-// 兩個方框是左右並排的同一款（跨頁的兩半）：寬、高相同、上緣對齊（各差 FOLLOW_PAIR_PX 或 FOLLOW_PAIR_TOL 取大者以內），
-// 左右緊鄰（a 的右緣對 b 的左緣、或 b 的右緣對 a 的左緣，差寬的 FOLLOW_PAIR_GAP 以內：縫隙、重疊都只容許這麼多）。上下相疊不算
 function followBeside(a, b) {
   if (!a || !b) return false;
   const aw = a.right - a.left;
@@ -5633,44 +5099,30 @@ function followBeside(a, b) {
   return Math.abs(b.left - a.right) <= gap || Math.abs(a.left - b.right) <= gap;
 }
 
-// 位元組 → base64（分段轉字串，避免一次展開太多參數）
 function bytesToBase64(bytes) {
   let s = '';
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
   return btoa(s);
 }
 
-// 「翻譯畫面這一頁」的快速鍵：Alt+P（固定，不做成設定；Mac 的 Option+P 字元會變，看 code）
 function pageKeyMatch(e) {
   return !!e && e.altKey === true && !e.ctrlKey && !e.metaKey && !e.shiftKey
     && (e.code === 'KeyP' || String(e.key || '').toLowerCase() === 'p');
 }
 
 // ---- 讀不到畫面的閱讀器改請瀏覽器分享這個分頁（純邏輯；plans/yakuru-tab-capture.md）：被跨來源圖污染的 canvas 讀不到像素，
-// 改向瀏覽器要這個分頁的畫面（getDisplayMedia，使用者親手按允許），照候選的方框裁出來交件 ----
 
-// 「整張都看得到」：可見框（裁切 ∩ 視窗）和元素方框各邊最多差這麼多 px（小數像素的捨入與 1 px 的邊線不算看不到；
-// 擷取到的是螢幕上看得到的部分，整張都在畫面裡才能一對一蓋回去）。方框大小變了沒（換頁的訊號之一）也用同一個容許
 const TAB_FULL_TOL = 2;
-// 校準標記的邊長（CSS px）：視窗四角各一個；縮成分頁畫面後中心仍有整塊同色可讀（色度取樣以 2×2 為單位），又小到不擋內容
 const TAB_MARK_PX = 8;
-// 讀回的標記顏色每個色頻最多差多少：分頁畫面經過 RGB→YUV→RGB 的轉換，誤差約十幾；標記一律是飽和色（最大與最小色頻差至少
-// TAB_MARK_SPREAD），灰階的漫畫頁不可能同時落在三個色頻的容許內，四個角同時誤中的機率可以忽略
 const TAB_MARK_TOL = 40;
 const TAB_MARK_SPREAD = 120;
-// 等版面穩定最多幾格動畫幀（約半秒）：開始分享後瀏覽器多一條「正在分享」的列，一兩格就推完；頁面有動畫時不無限等，照當下的方框做
 const TAB_SETTLE_FRAMES = 30;
-// 等一格新的分頁畫面最多多久（用動畫幀比時間）：分頁畫面一般每秒 30 格，畫面不動時瀏覽器少送，但標記一出現或拿掉就會送新的一格
 const TAB_FRAME_MS = 1000;
-// 影片畫面兩軸的倍率最多差多少（2%）：分享的是這個分頁時，影片寬高÷視窗寬高兩軸相同（只有捨入誤差，遠小於此）
 const TAB_RATIO_TOL = 0.02;
-// 只用實測過的參數，加上瀏覽器不認得就會略過的字典成員（不帶 cursor 限制；失敗不換參數重試）
 const TAB_ASK_OPTIONS = Object.freeze({ video: Object.freeze({ displaySurface: 'browser' }), audio: false, preferCurrentTab: true,
   selfBrowserSurface: 'include', surfaceSwitching: 'exclude', monitorTypeSurfaces: 'exclude' });
-// 單獨按下時不算「使用者動了」的修飾鍵
 const TAB_MOD_KEYS = Object.freeze(['Alt', 'AltGraph', 'Control', 'Shift', 'Meta', 'OS', 'Fn', 'CapsLock']);
 
-// 候選整張都看得到：box＝元素方框、clip＝可見框（clipBoxOf，還沒和視窗相交）
 function tabFullyVisible(box, clip, vw, vh) {
   if (!box || !clip) return false;
   const v = [Math.max(clip.left, 0), Math.max(clip.top, 0), Math.min(clip.right, finiteOr(vw, 0)), Math.min(clip.bottom, finiteOr(vh, 0))];
@@ -5679,7 +5131,6 @@ function tabFullyVisible(box, clip, vw, vh) {
   return b.every((x, i) => Number.isFinite(x) && Math.abs(v[i] - x) <= TAB_FULL_TOL);
 }
 
-// 影片畫面 → 視窗的倍率 { sx, sy }：尺寸不明或兩軸差超過 TAB_RATIO_TOL（不是這個分頁、或畫面還沒跟上版面）回 null
 function tabScale(videoW, videoH, viewW, viewH) {
   const [w, h, vw, vh] = [finiteOr(videoW, 0), finiteOr(videoH, 0), finiteOr(viewW, 0), finiteOr(viewH, 0)];
   if (!(w > 0 && h > 0 && vw > 0 && vh > 0)) return null;
@@ -5688,8 +5139,6 @@ function tabScale(videoW, videoH, viewW, viewH) {
   return Math.abs(sx - sy) / Math.max(sx, sy) <= TAB_RATIO_TOL ? { sx, sy } : null;
 }
 
-// CSS 方框（視窗座標）→ 影片畫面上的裁切區 { x, y, w, h }（整數像素、限在畫面內）；空的回 null。
-// origin：影片畫面左上角在視窗裡的位置（只拍閱讀器容器時是容器看得到的那塊的左上角；不給＝整個分頁，(0,0)）
 function tabCropRect(box, scale, videoW, videoH, origin) {
   if (!box || !scale) return null;
   const o = origin || { left: 0, top: 0 };
@@ -5703,18 +5152,14 @@ function tabCropRect(box, scale, videoW, videoH, origin) {
 }
 
 // ---- 只拍閱讀器容器（Element Capture；plans/yakuru-tab-element-capture.md）：跟讀開著時把分享中的串流限制成只拍閱讀器容器，
-// Yakuru 的疊層、按鈕、懸浮球都在容器外、拍不進去，擷取與跟讀取樣不必再藏東西、放標記 ----
-const TAB_LIM_TRIES = 5;             // 一條串流最多失敗幾次（計次的理由）就不再試、整條走舊路
-const TAB_ISO_READD = 3;             // 一段限制裡網站拿掉 isolation（或堆疊環境消失）最多補寫幾次，再一次就退回
-const TAB_PING_MS = 100;             // 製造重畫之後這麼久沒拍到新的一格（或那一格不合用）就換色再 ping 一次
-const TAB_MOVE_MAX = 3 * FOLLOW_HOLD_MS;   // 版面連續在動超過這麼久就退回（這個頁面的版面不會停下來）
-const TAB_PART_MIN = 0.4;            // 元素看得到的部分至少佔方框這個比例才算「看得到」（看得到卻不在容器裡＝選錯容器）
-// 單一格動畫幀和上一格隔超過這麼久＝頁面這段時間沒在畫（分頁切到背景、視窗最小化、鎖定螢幕）：限制的等待與看門狗都不算這一格、
-// 從這一格重新起算（不因此退回、計次或停分享）。看得見的頁面動畫幀至少每秒 2 格
+const TAB_LIM_TRIES = 5;
+const TAB_ISO_READD = 3;
+const TAB_PING_MS = 100;
+const TAB_MOVE_MAX = 3 * FOLLOW_HOLD_MS;
+const TAB_PART_MIN = 0.4;
 const TAB_STALL_MS = 500;
-const TAB_REF_KEEP = 4;              // 最多留幾張 tab 紀錄的基準圖（只露出一部分時比「基準圖的同一截」用；一個見開 2 張，留一倍餘量）
+const TAB_REF_KEEP = 4;
 
-// 限制後裁出來的大小：縮回建立當下的整頁倍率（k0），只縮不放——送伺服器的圖和舊路同尺寸。rw／rh＝裁切區的影片像素、k＝這一格的倍率
 function tabLimDims(rw, rh, k, k0) {
   const K = finiteOr(k, 0);
   const K0 = finiteOr(k0, 0);
@@ -5722,7 +5167,6 @@ function tabLimDims(rw, rh, k, k0) {
   return pageScaleDims(Math.round(finiteOr(rw, 0) * s), Math.round(finiteOr(rh, 0) * s));
 }
 
-// 四個校準標記：視窗四角（左上、右上、左下、右下）各一個，回 CSS 的錨點與讀色的中心點（視窗座標）。cw／ch＝視窗內容區的寬高（不含捲軸）
 function tabMarkSpots(cw, ch) {
   const half = TAB_MARK_PX / 2;
   return [[0, 0], [1, 0], [0, 1], [1, 1]].map(([r, b]) => ({
@@ -5730,8 +5174,6 @@ function tabMarkSpots(cw, ch) {
   }));
 }
 
-// 這一次的四個標記顏色（rand：回 [0,1) 的亂數）：每個都是飽和色——一個色頻高、一個低、一個隨意，順序隨機，
-// 都避開 0 與 255 附近（轉換時會被截掉）
 function tabMarkColors(rand) {
   const r = typeof rand === 'function' ? rand : () => 0.5;
   const pick = (lo, hi) => lo + Math.floor(Math.min(0.999999, Math.max(0, r())) * (hi - lo + 1));
@@ -5748,15 +5190,12 @@ function tabMarkColors(rand) {
   return out;
 }
 
-// 讀回的 RGBA 是不是這個標記的顏色（每個色頻差不超過 TAB_MARK_TOL）
 function tabColorMatch(rgba, color) {
   if (!rgba || !color || rgba.length < 3) return false;
   for (let i = 0; i < 3; i++) if (!(Math.abs(rgba[i] - color[i]) <= TAB_MARK_TOL)) return false;
   return true;
 }
 
-// 使用者親手的 keydown（不含單獨的修飾鍵與觸發用的 Alt+P）、pointerdown、wheel，而且事件目標不在 Yakuru 自己的宿主裡
-// ＝「使用者動了」：分頁畫面擷取的譯圖看不到底下有沒有換頁，用這個代替（游標移動不算）
 function tabUserAct(e) {
   if (!isObj(e) || e.isTrusted !== true) return false;
   if (e.type === 'keydown') {
@@ -5774,37 +5213,27 @@ const LIVE_START_PATH = '/translate/live/start';
 const LIVE_CHUNK_PATH = '/translate/live/chunk';
 const LIVE_POLL_PATH = '/translate/live/poll';
 const LIVE_STOP_PATH = '/translate/live/stop';
-const LIVE_SHORTCUTS = Object.freeze(['Alt+L', 'Alt+Shift+L', 'off']);   // 與 config.js 相同
+const LIVE_SHORTCUTS = Object.freeze(['Alt+L', 'Alt+Shift+L', 'off']);
 const LIVE_RATE = 16000;
-const LIVE_CHUNK_SAMPLES = 8000;   // 送伺服器的一塊（16 kHz 下 0.5 秒）
-// 原文要不要顯示看全域「閱讀方式」（general.displayMode）；伺服器的 live.bilingual 只為相容保留、腳本不讀
-// 語音字幕的外觀（字級、字色、底色）和影片字幕共用 subtitles.translation／source（A132）；伺服器的 live.fontPercent 只為舊腳本相容保留、這裡不讀
+const LIVE_CHUNK_SAMPLES = 8000;
 const DEFAULT_LIVE = Object.freeze({ enabled: true, displayLines: 3, shortcut: 'Alt+L' });
 const TWITCH_RESERVED_RE = /^(?:directory|videos|settings|subscriptions|inventory|drops|wallet|search|downloads|jobs|turbo|moderator|popout|friends|messages|payments|prime|store|p)$/i;
 const LIVE_ERROR_KEYS = Object.freeze({
   WHISPER_PYTHON_NOT_FOUND: 'livePython', WHISPER_DEPS_MISSING: 'livePython', WHISPER_MODEL_MISSING: 'livePython', WHISPER_LOAD_FAILED: 'liveLoadFail', ISOLATION_CHECK_FAILED: 'isolationFailed',
   SHUTTING_DOWN: 'serverDown', FEATURE_DISABLED: 'liveOff', SESSION_REPLACED: 'liveReplaced',
-  // 快速模式（本機 PLaMo）：載入失敗、崩潰、缺檔、目標語言不支援＝停止並提示改回 Claude（伺服器不自動改用 Claude）
   PLAMO_MISSING: 'livePlamo', PLAMO_LOAD_FAILED: 'livePlamo', PLAMO_CRASHED: 'livePlamo', PLAMO_LANG_UNSUPPORTED: 'livePlamo',
-  // 辨識引擎選了 Haas（使用者自己開著的 speech serve）：服務沒開、連續失敗、找不到模型＝停止並提示（伺服器不自動改用 Whisper，
-  // 也不會在同一個會話裡自己重試——不列為終止的話會一直顯示「稍後自動重試」）。再開一次字幕（距上次至少 5 秒）伺服器才重試
   HAAS_UNAVAILABLE: 'liveHaas', HAAS_MODEL_MISSING: 'liveHaasModel',
-  // 伺服器的腳本相容下限（426）：停止並提示重新整理／更新腳本
   SCRIPT_TOO_OLD: 'scriptTooOld',
-  // Claude Code 沒登入／沒裝、本機模型又不能接手（會話開始時判斷）；會話中途 Claude 才回報沒登入也以這個錯誤碼結束會話
   CLAUDE_NOT_LOGGED_IN: 'claudeNotLoggedIn', CLAUDE_NOT_FOUND: 'claudeMissing',
-  // 直播選了 Google 翻譯：連續失敗或被限流，伺服器結束會話（不改用別的引擎）＝停止並提示，不自動重開
   GOOGLE_UNAVAILABLE: 'liveGoogle', GOOGLE_RATE_LIMITED: 'liveGoogle', GOOGLE_BAD_RESPONSE: 'liveGoogle',
 });
 
-// Twitch 直播頁的頻道（小寫）；不是回 ''
 function twitchChannelOf(href) {
   const m = /^https:\/\/(?:www\.|m\.)?twitch\.tv\/(\w{2,25})\/?(?:[?#]|$)/.exec(String(href || ''));
   return m && !TWITCH_RESERVED_RE.test(m[1]) ? m[1].toLowerCase() : '';
 }
 
 // Twitch 頁面的路由（plans/yakuru-twitch-vod.md 包 1）：channel＝頻道頁（id 同 twitchChannelOf）、video＝錄影 /videos/<數字>、
-// clip＝精華片段 /<頻道>/clip/<slug> 或 clips.twitch.tv/<slug>（後者實際會轉址到前者；slug 保留大小寫）；其他回 null
 function twitchRouteOf(href) {
   const s = String(href || '');
   const ch = twitchChannelOf(s);
@@ -5818,18 +5247,14 @@ function twitchRouteOf(href) {
   return null;
 }
 
-// 主播放器在直播（修訂 12；以真機為準）：有直播標記、已載入、沒結束，duration 不是有限值或大到不像錄影
 function twitchIsLive(o) {
   const p = isObj(o) ? o : {};
   const d = Number(p.duration);
   return p.badge === true && p.ready === true && p.ended !== true && (!Number.isFinite(d) || d > 1e6);
 }
 
-// YouTube 網址第一段的保留字（不是頻道）：/<這些>/live 不當頻道直播頁
 const YT_RESERVED_RE = /^(?:feed|results|shorts|watch|live|embed|playlist|channel|c|user|account|premium|gaming|music|kids|hashtag|post|signin|logout|redirect|about|t|s|v|e|youtubei|api|upload|studio|attribution_link|source|storefront|new|ads|creators|jobs|trends|howyoutubeworks|podcasts|movies|courses|learning|sports|fashion|news)$/i;
 
-// YouTube 直播頁（只認 www.youtube.com）→ { id }；/watch?v=、/live/<id> 的 id 是網址的；頻道直播頁（/@handle/live，
-// 以及會被改寫成的 /<handle>/live、/c/<名稱>/live、/user/<名稱>/live、/channel/<id>/live）的 id 是 ''（以播放器為準）；不是回 null
 function youtubeRouteOf(href) {
   const s = String(href || '');
   const m = /^https:\/\/www\.youtube\.com\/(?:watch\?(?:[^#]*&)?v=([\w-]{11})(?![\w-])|live\/([\w-]{11})(?![\w-]))/.exec(s);
@@ -5838,8 +5263,6 @@ function youtubeRouteOf(href) {
   return c && !(c[1] && c[1][0] !== '@' && YT_RESERVED_RE.test(c[1])) ? { id: '' } : null;
 }
 
-// YouTube 會話身分＝影片 ID（m8-youtube 修訂 2）：網址有 ID 就以它為準，開始時播放器回報別支（換片途中）回 ''；
-// 已綁定的會話（bound）只看網址（廣告前後播放器可能回報廣告的 ID）。@handle/live 用播放器的、再用頁面標記的；廣告中不看播放器
 function youtubeIdOf(route, player, page, ad, bound) {
   const ok = (v) => (typeof v === 'string' && /^[\w-]{11}$/.test(v) ? v : '');
   const p = ad ? '' : ok(player);
@@ -5848,14 +5271,12 @@ function youtubeIdOf(route, player, page, ad, bound) {
   return p || ok(page);
 }
 
-// 影片矩形與裁切它的祖先矩形的交集（Twitch 用 aspect-ratio 撐高再由外層裁切）；空的回 null
 function liveClipRect(r, clips) {
   const o = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
   for (const c of clips) for (const k in o) o[k] = (k === 'left' || k === 'top' ? Math.max : Math.min)(o[k], c[k]);
   return o.right > o.left && o.bottom > o.top ? o : null;
 }
 
-// 影片矩形（視窗座標）至少有一部分在視窗（vw×vh）裡；寬高是 0、量不到都算不在（語音字幕跟著藏起來）
 function liveRectVisible(r, vw, vh) {
   if (!isObj(r)) return false;
   const v = [r.left, r.top, r.right, r.bottom].map((n) => finiteOr(n, NaN));
@@ -5864,12 +5285,8 @@ function liveRectVisible(r, vw, vh) {
   return right > left && bottom > top && right > 0 && left < vw && bottom > 0 && top < vh;
 }
 
-// page 模式：影片看得到的部分不到錨點的這個比例（面積）就把語音字幕藏起來——影片大半被捲走時字幕不再懸在頁面內容上
-// （字幕拖到影片外時，只看「還有沒有一點看得到」會留在畫面上）；使用者 2026-12-12 指定的行為
 const LIVE_MIN_VISIBLE_RATIO = 0.25;
 
-// 影片看得到的部分（seen：已和裁切祖先取交集，這裡再和視窗 vw×vh 取交集）占錨點 a 面積的比例（0–1）；
-// seen 不在視窗裡（同 liveRectVisible）、錨點寬高是 0、量不到都回 0
 function liveVisibleRatio(seen, a, vw, vh) {
   if (!liveRectVisible(seen, vw, vh) || !isObj(a)) return 0;
   const [left, top, right, bottom] = [seen.left, seen.top, seen.right, seen.bottom].map((n) => finiteOr(n, NaN));
@@ -5891,7 +5308,6 @@ function liveBlockOf(settings) {
 function liveSettingsView(settings) {
   const b = settingsView(settings);
   const blk = liveBlockOf(settings);
-  // translation／source＝影片字幕分頁的外觀（settingsView 已逐欄驗證；伺服器沒有 subtitles 時是預設值＝原本的直播外觀）
   return { known: !!blk, targetLang: b.targetLang, uiLang: b.uiLang, displayMode: b.displayMode, disabledSites: b.disabledSites,
     translation: b.translation, source: b.source, ...(blk || DEFAULT_LIVE) };
 }
@@ -5907,46 +5323,34 @@ function matchLiveShortcut(e, s) {
 }
 
 // ---- YouTube 一般影片的語音字幕（plans/imt-lite-vod-speech.md）：具名常數，各自代表的狀態條件 ----
-// 擷取延遲 L：onaudioprocess 拿到的最後一個樣本，大約是影片 currentTime − L 秒的聲音（captureStream → ScriptProcessor 的管線延遲）。
-//   還沒量：先用 0。量法：開一部有 YouTube 字幕的一般影片，回看已辨識的段落，比對同一句的 YouTube 字幕與我們的字幕出現時間，
-//   兩者固定差多少就是 L（全部字幕一起早或晚）；量到穩定的值再改這裡。
 const VOD_CAPTURE_LAG_S = 0;
-const VOD_JOIN_GAP_S = 0.25;        // 「已送過」的兩段之間縫小於半塊（0.5 秒塊的一半）＝相連：那是每塊 t0 估算（currentTime 抖動）的誤差
-const VOD_EDGE_S = 0.05;            // 回呼的開頭離「已送過」範圍的結尾不到「一個回呼＋這麼多」＝已經播到盡頭：不切去照時間顯示，直接接著擷取
-                                    //   （暫停後原地恢復播放不會清掉字幕；重送的重疊最多約一個回呼）
-const VOD_BUFFER_READY = 3;         // video.readyState 低於這個（HAVE_FUTURE_DATA）＝卡在緩衝：影片時間不走，不送音
-const VOD_SELF_MARGIN_S = 0.01;     // 擷取中判斷「播進別段已送過的範圍」時，從這一段已擷取到的結尾再往後這麼多開始看（自己這一段的範圍不算）
-const VOD_CUE_HOLD_S = 2;           // 照影片時間顯示時，句尾後再留這麼久（短句讀得完）
-const VOD_STORE_MAX = 5000;         // 字幕庫最多幾句（約 3–4 小時的對話）；超過淘汰最早加入的，範圍同步撤回（修訂 1 的 R4）
-const VOD_MIN_CHUNK_SAMPLES = 160;  // drain() 交出短塊的下限（10 ms，同伺服器的 MIN_CHUNK_BYTES）；更短的尾巴丟掉
-const VOD_IDLE_WAIT_MS = 1500;      // 沒在擷取（暫停、照時間顯示、廣告、結束）時取件用長輪詢等這麼久（＝伺服器 maxPollWaitMs）
-const VOD_FAST_RATE = 1.5;          // 倍速超過這個值：照常辨識，每部影片提示一次「倍速較快，辨識可能不準」（D2 a）
-const VOD_NOTICE_MS = 4000;         // 一次性提示（倍速、辨識跟不上）顯示多久
-const LIVE_FALLBACK_NOTICE_MS = 8000;   // 「Claude Code 無法使用、暫時用本機模型」在就緒後顯示多久（直播、一般影片共用）
+const VOD_JOIN_GAP_S = 0.25;
+const VOD_EDGE_S = 0.05;
+const VOD_BUFFER_READY = 3;
+const VOD_SELF_MARGIN_S = 0.01;
+const VOD_CUE_HOLD_S = 2;
+const VOD_STORE_MAX = 5000;
+const VOD_MIN_CHUNK_SAMPLES = 160;
+const VOD_IDLE_WAIT_MS = 1500;
+const VOD_FAST_RATE = 1.5;
+const VOD_NOTICE_MS = 4000;
+const LIVE_FALLBACK_NOTICE_MS = 8000;
 // 其他網站（通用介面，plans/yakuru-asr-any-site.md）：影片在畫面上至少這麼大才算（160×90；避開 0×0 的小影片與縮圖預覽）
 const LIVE_GEN_MIN_AREA = 160 * 90;
-// AudioContext 開起來是 suspended、叫 resume() 之後等這麼久還是 suspended＝瀏覽器還不准這一頁出聲（不准時 resume() 的 Promise 可能一直不回）
 const LIVE_WAKE_MS = 1500;
-// 通用介面的一般影片：影片長度改變至少一塊聲音的長度＝換了內容（同一個 MediaSource 裡換內容不會發 emptied／loadedmetadata）；
-// 差不到一塊的是播放器收尾修正，字幕時間軸差不到一塊
 const LIVE_GEN_DUR_JUMP_S = LIVE_CHUNK_SAMPLES / LIVE_RATE;
-const VOD_CHUNK_LOG_MAX = 2400;     // 每塊的影片時間紀錄最多留幾塊（約 20 分鐘；結果幾秒內就回來，更舊的對不回影片時間就只能丟）
+const VOD_CHUNK_LOG_MAX = 2400;
 
-// 音訊 → 每 8000 樣本一塊 { pcmBase64, gain }：區間平均降到 16 kHz（餘數留到下一次）；
-// 增益＝0.9 ÷ 最近 3 秒（6 塊）峰值、最多 20 倍（播放器調小聲或靜音也抓得到）
-// 一般影片：push(x, { end, rate }) 帶「這個回呼最後一個樣本的影片時間」與倍速 → 每塊多 t0（第一個樣本的影片時間）、rate、t1
-// （往前依樣本數×倍速推；跨回呼的塊用前一個回呼推得的時間）。沒帶時間＝塊和以前一模一樣。
-// drain()：把累積到一半的樣本（至少 VOD_MIN_CHUNK_SAMPLES）當成一塊短塊交出（收尾用），不到就丟掉、回 null；reset()：丟掉殘留與時間
 function createLiveChunker(rate) {
   const R = finiteOr(rate, LIVE_RATE);
   const r = Math.max(1, R / LIVE_RATE);
   const acc = new Float32Array(LIVE_CHUNK_SAMPLES);
   const peaks = [];
   let carry = new Float32Array(0);
-  let carryT = null;    // carry[0] 的影片時間（沒有時間＝null）
+  let carryT = null;
   let carryRate = 1;
   let n = 0;
-  let t0 = null;        // 累積中的這一塊第一個樣本的影片時間
+  let t0 = null;
   let tRate = 1;
   function encode() {
     let pk = 0;
@@ -6004,7 +5408,6 @@ function createLiveChunker(rate) {
   };
 }
 
-// span（伺服器回的這句在音訊裡的位置）＋每塊的紀錄 { [seq]: { t0, rate } } → { start, end }（影片秒數）；塊不在紀錄裡回 null
 function vodSpanToMedia(span, log) {
   const a = isObj(span) && isObj(log) ? log[span.startSeq] : null;
   const b = a ? log[span.endSeq] : null;
@@ -6012,7 +5415,6 @@ function vodSpanToMedia(span, log) {
   return { start: a.t0 + (span.startMs / 1000) * a.rate, end: b.t0 + (span.endMs / 1000) * b.rate };
 }
 
-// 區間集合（排序、不重疊的 [a, b]；影片秒數）：加入時縫不大於 gap 的併成一段
 function vodRangesAdd(ranges, a, b, gap = VOD_JOIN_GAP_S) {
   if (!(b > a)) return ranges.slice();
   const out = [];
@@ -6037,15 +5439,10 @@ function vodRangesRemove(ranges, a, b) {
 const vodRangeAt = (ranges, t) => ranges.find(([x, y]) => x <= t && t < y) || null;
 const vodRangesHas = (ranges, t) => !!vodRangeAt(ranges, t);
 
-// 照影片時間顯示：start ≤ t < end＋VOD_CUE_HOLD_S 的句子，依開始時間排序，最多 max 句（留最晚開始的）
 function vodCuesAt(cues, t, max) {
   return cues.filter((c) => c.start <= t && t < c.end + VOD_CUE_HOLD_S).sort((a, b) => a.start - b.start).slice(-Math.max(1, max));
 }
 
-// 「等結果」的塊（依 seq 排序的 { seq, t0, t1, rate }）＋伺服器的 settled 位置 { seq, ms } → { chunks（還在等的）, moved（要搬到已定案的範圍）}
-// （修訂 1 的 R2）：位置之前的整塊搬走；位置落在一塊中間 → 搬前半、留後半。
-// 塊內毫秒一律以整塊的起點 t0 換算（t0 不改寫）；已定案到哪另記在 done（影片秒數，沒有＝t0）——伺服器在翻譯回來前會一直回
-// 同一個位置，重複收到、或較舊的位置晚到都不會多定案（冪等、不倒退）。不改動輸入
 function vodSettle(chunks, pos) {
   const moved = [];
   const rest = [];
@@ -6064,9 +5461,6 @@ function vodSettle(chunks, pos) {
   return { chunks: rest, moved };
 }
 
-// 字幕庫（同一部影片、同一個目標語言；頁面存活期間在記憶體）{ cues: [{ start, end, src, dst, lang, k }], done（已定案範圍）, n（加入次數）}
-// 加一句：和舊句大半重疊（同一段重新辨識）→ 取代；超過 max 淘汰最早加入的，done 同步扣掉「它的起點到同一段裡下一句還留著的句子的
-// 起點（沒有下一句就到那段的結尾）」（修訂 1 的 R4；被淘汰的地方之後播到會重新辨識）
 function vodStoreAdd(store, cue, max = VOD_STORE_MAX) {
   const overlap = (a, b) => Math.min(a.end, b.end) - Math.max(a.start, b.start);
   const half = (a, b) => Math.min(a.end - a.start, b.end - b.start) / 2;
@@ -6085,11 +5479,8 @@ function vodStoreAdd(store, cue, max = VOD_STORE_MAX) {
   return { cues, done, n: store.n + 1 };
 }
 
-// /poll 的回應 → { state, errorCode, cursor, items }（伺服器說這次沒有實例 → 多帶 noInstance: true）；形狀不對回 null
 // 暫定字幕（plans/imt-lite-live-interim.md）：伺服器有帶整數的 interimRev（這個會話啟用了暫定）才多帶 interimRev 與 interim
-// （null，或 { uttId, src, dst, lang, audioMs, whisperMs, firstSentAt }；形狀不對當 null）；項目的 uttId、firstSentAt、lastSentAt 有才帶
 // 一般影片（plans/imt-lite-vod-speech.md）：項目的 span（四個非負整數；不合法只丟這個欄位，不讓整份回應作廢）、settled（{ seq, ms }）、
-// flushed（非負整數）、暫定的 startSeq，合法才帶（舊伺服器、直播會話沒有這些鍵）
 function livePollView(j) {
   if (!isObj(j) || typeof j.state !== 'string' || !Number.isInteger(j.cursor) || !Array.isArray(j.items)) return null;
   const str = (v) => (typeof v === 'string' ? v : '');
@@ -6100,7 +5491,7 @@ function livePollView(j) {
     if (!isObj(it) || !Number.isInteger(it.id)) return null;
     const o = { id: it.id, src: str(it.src), dst: str(it.dst), lang: str(it.lang), skipped: it.skipped === true, error: str(it.error), reason: str(it.reason) };
     if (Number.isInteger(it.uttId)) o.uttId = it.uttId;
-    const en = engineNameOf(it);   // 這句實際用的引擎（新版伺服器、真的翻出來的句子才有）
+    const en = engineNameOf(it);
     if (en) o.engine = en;
     for (const k of ['firstSentAt', 'lastSentAt']) if (num(it[k]) !== null) o[k] = it[k];
     const sp = it.span;
@@ -6119,15 +5510,11 @@ function livePollView(j) {
   }
   if (isObj(j.settled) && idx(j.settled.seq) && idx(j.settled.ms)) out.settled = { seq: j.settled.seq, ms: j.settled.ms };
   if (idx(j.flushed)) out.flushed = j.flushed;
-  if (idx(j.resetSeq)) out.resetSeq = j.resetSeq;   // 辨識程式重啟過：這之前送出的塊都不可靠
+  if (idx(j.resetSeq)) out.resetSeq = j.resetSeq;
   return out;
 }
 
-const LIVE_INTERIM_MAX_AGE_MS = 8000;   // 暫定這麼久沒有更新（伺服器那邊卡住、沒有定稿來取代）就自己清掉
-// 暫定的狀態 { rev, it（目前的暫定或 null）, at（這份內容第一次被採用的時間）, dead?（已過期的版本）} ＋這次的 /poll（livePollView）→ 下一個狀態。
-// 舊伺服器（沒有 interimRev）不動；interimRev 比手上舊（亂序的舊快照）整份不採用；同一次回來的定稿編號 ≥ 暫定的編號 → 清掉；
-// 內容沒變不更新 at（重複收到同一份快照不重設年齡）；maxAgeMs 沒變就清掉並記下過期的版本——之後同一個版本的快照
-// （伺服器那邊還沒動，每次取件都會再回同一份）不再復活，版本變大（新的暫定或同一句更新）才再顯示
+const LIVE_INTERIM_MAX_AGE_MS = 8000;
 function liveInterimNext(prev, v, now, maxAgeMs = LIVE_INTERIM_MAX_AGE_MS) {
   let s = prev;
   if (isObj(v) && Number.isInteger(v.interimRev) && !(prev && (v.interimRev < prev.rev || v.interimRev === prev.dead))) {
@@ -6141,27 +5528,24 @@ function liveInterimNext(prev, v, now, maxAgeMs = LIVE_INTERIM_MAX_AGE_MS) {
   return s;
 }
 
-// 設定裡開了暫定字幕（live.interim）→ /start 才宣告支援（沒開時請求和以前逐字相同）
 function liveWantsInterim(settings) {
   return isObj(settings) && isObj(settings.live) && settings.live.interim === true;
 }
 
-// 暫定只佔一列（字幕框高度不跟著跳）：太長就只留結尾（最新講的部分）、前面補 …。字寬估計：全形（中日韓、全形符號）＝1 個字寬，其他＝0.55
 function liveTailFit(text, emBudget) {
   const s = [...String(text)];
   const w = (c) => (/[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/.test(c) ? 1 : 0.55);
   let total = 0;
   for (const c of s) total += w(c);
   if (total <= emBudget) return s.join('');
-  let used = 1;   // 「…」
+  let used = 1;
   let i = s.length;
   while (i > 0 && used + w(s[i - 1]) <= emBudget) { used += w(s[i - 1]); i -= 1; }
   return `…${s.slice(i).join('')}`;
 }
 
-// 暫定那一列的樣式（只放在直播字幕層的 <style>，不動 Prime Video 共用的 LAYER_CSS）：半透明、斜體、固定一列
 const LIVE_INTERIM_CSS = '.cue.interim{opacity:.78;}.cue.interim .line{white-space:nowrap;overflow:hidden;}.cue.interim .line>span{font-style:italic;}';
-const LIVE_INTERIM_FONT_PCT = 90;   // 暫定字級＝影片字幕譯文字級的 90%（比定稿小一點，也和定稿區分）
+const LIVE_INTERIM_FONT_PCT = 90;
 
 // 頻道標籤文字 → Whisper 語言代碼（plans/imt-lite-live-lang.md 步驟 1）：認不出的忽略、去重、最多 3 個
 const LIVE_TAG_LANGS = { zh: /^(?:中文|chinese|華語|华语|國語|国语|普通話|普通话|漢語|汉语|(?:繁體|繁体|簡體|简体)中文|中文\((?:繁體|繁体|簡體|简体)\))$/,
@@ -6176,9 +5560,6 @@ function liveLangsOf(tags) {
   return out;
 }
 
-// 近似重複（修訂 2；a、b 已去掉標點與空白，ra、rb 是原字串）：數字表達（阿拉伯／全形／中文數字含廿卅卌、小數點、正負號，
-// 在原字串上抽；單獨一個「一」如「一直」不算，後面接量詞如「一天」「一半」才算）與否定字數都相同、較短一邊至少 4 字、
-// 相似度（1 − 編輯距離／較長者）≥ 0.8
 function liveNearSame(a, b, ra = a, rb = b) {
   const x = [...a];
   const y = [...b];
@@ -6196,21 +5577,15 @@ function liveNearSame(a, b, ra = a, rb = b) {
   return 1 - p[y.length] / Math.max(x.length, y.length) >= 0.8;
 }
 
-// 畫面上的句子：加上有譯文的新句、去掉超過 15 秒的、最多 max 句（最新在後）。
-// 原文已是目標語言的略過（reason target-lang）顯示一行原文；譯文和原文去掉空白與標點後相同也只顯示一行譯文；
-// 原文是 zh、目標也是中文（target）時，近似重複（liveNearSame）也只顯示一行譯文；其他略過（雜訊）不顯示
 function liveLinesAfter(lines, items, max, now, target) {
   const add = [];
   for (const it of items) { const l = liveLineOf(it, target); if (l) add.push({ ...l, at: now }); }
   return lines.concat(add).filter((l) => now - l.at <= 15000).slice(-max);
 }
 
-// 一句（livePollView 的項目）→ 畫面上的一行 { src（小字原文，'' ＝不畫）, dst, lang }；不顯示（錯誤、雜訊略過、沒有譯文）回 null。
-// 規則見 liveLinesAfter（一般影片的字幕庫也用同一套）
 function liveLineOf(it, target) {
   if (it.error || !(it.skipped ? it.reason === 'target-lang' && it.src.trim() : it.dst.trim())) return null;
   if (it.skipped) return { src: '', dst: it.src, lang: it.lang };
-  // 比對用：去掉空白與句首句尾、詞之間的標點；夾在英數之間的（2.5、1,000、let's）保留
   const bare = (s) => s.replace(/(?<![A-Za-z0-9])\p{P}+|\p{P}+(?![A-Za-z0-9])/gu, '').replace(/\s+/g, '');
   const a = bare(it.src);
   const b = bare(it.dst);
@@ -6219,7 +5594,6 @@ function liveLineOf(it, target) {
 }
 
 // 引擎提示（plans/yakuru-engine-hint.md H2）：這批要上畫面的項目裡，第一句「真的有譯文」的句子用的引擎；沒有回 ''。
-// 略過的句子（語氣詞、已是目標語言）、失敗的句子、沒有譯文的句子、伺服器沒標引擎的句子（退回原文、舊伺服器）都不算
 function liveEngineHintOf(items) {
   for (const it of Array.isArray(items) ? items : []) {
     if (!isObj(it) || it.error || it.skipped || typeof it.dst !== 'string' || !it.dst.trim()) continue;
@@ -6229,8 +5603,6 @@ function liveEngineHintOf(items) {
   return '';
 }
 
-// 伺服器狀態 → { key（null＝正常出字）, fatal（停止、不自動重開）}
-// noInstance：伺服器這次沒有實例、不啟動語音辨識（errorCode 仍是 WHISPER_LOAD_FAILED 等，舊伺服器不帶這個欄位）→ 專屬提示並停止
 function liveStatusOf(state, code, noInstance) {
   if (state === 'ready') return { key: null, fatal: false };
   if (state !== 'error') return { key: 'liveLoading', fatal: false };
@@ -6238,7 +5610,6 @@ function liveStatusOf(state, code, noInstance) {
   return hasOwnKey(LIVE_ERROR_KEYS, code) ? { key: LIVE_ERROR_KEYS[code], fatal: true } : { key: 'liveRetry', fatal: false };
 }
 
-// 請求結果 → null（成功）或 { key, act: retry｜restart｜stop, code }；FEATURE_DISABLED（403）先於通行碼判斷
 function liveIssueOf(r) {
   const x = isObj(r) ? r : {};
   const status = finiteOr(x.status, 0);
@@ -6252,22 +5623,14 @@ function liveIssueOf(r) {
 }
 
 // [shell-begin] 外殼範圍（共三段，都用這一對標記）：只有重裝才換得掉、新版換不掉的程式——分流、選版本、驗證、執行與隔離、
-// 查新版、bootFrame、交給覆蓋版／片段的 host 介面。這裡面的程式有改，SHELL_VERSION 就要加一，並在
-// test/fixtures/shell-hash.json 加一筆（測試比對標記範圍的雜湊）。frameProto／frameBootMain、查新版的間隔與逾時不算外殼。
 
-// ---- 載入器（純邏輯）：覆蓋版＝伺服器 GET /userscript/latest 提供的同一個檔的新版。啟動時要同步驗簽
-// （不能用非同步的 crypto.subtle），所以 SHA-256 是純 JS 的同步實作 ----
-
-// 外殼自己是第幾版（交給覆蓋版與片段的 host.shell；沒有這一欄的舊外殼＝1）。2＝有 bootFrame（框架啟動片段）、host.configure；
-// 3＝共用編譯函式 compileLoaderFn（YouTube 的 Trusted Types 擋 new Function 時改用具名政策＋eval）、loader-status 診斷行；
-// 4＝改名 Yakuru：具名政策改叫 yakuru-loader（行為不變；改了 @namespace 本來就要重裝，所以 SHELL_NEEDED 不必跟著調高）
 const SHELL_VERSION = 4;
 
-const LOADER_MAX_CODE_BYTES = 2 * 1024 * 1024;   // 與伺服器端點的上限相同
+const LOADER_MAX_CODE_BYTES = 2 * 1024 * 1024;
 const LOADER_SCHEMA = 1;
 const HEX64_RE = /^[0-9a-f]{64}$/;
-const LOADER_BAD_MAX = 8;                   // loader.bad 最多記幾個被隔離的版本
-const FRAME_BOOT_MAX_BYTES = 64 * 1024;     // 框架啟動片段（loader.frameBoot）的大小上限
+const LOADER_BAD_MAX = 8;
+const FRAME_BOOT_MAX_BYTES = 64 * 1024;
 
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -6280,7 +5643,6 @@ const SHA256_K = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
-// SHA-256：Uint8Array → 32 位元組的 Uint8Array（FIPS 180-4；加法都用 |0 取 32 位元）
 function sha256Bytes(bytes) {
   const len = bytes.length;
   const total = Math.ceil((len + 9) / 64) * 64;
@@ -6288,8 +5650,8 @@ function sha256Bytes(bytes) {
   buf.set(bytes);
   buf[len] = 0x80;
   const dv = new DataView(buf.buffer);
-  dv.setUint32(total - 8, Math.floor(len / 0x20000000));   // 位元長度的高 32 位
-  dv.setUint32(total - 4, (len * 8) >>> 0);                 // 低 32 位
+  dv.setUint32(total - 8, Math.floor(len / 0x20000000));
+  dv.setUint32(total - 4, (len * 8) >>> 0);
   const H = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
   const W = new Uint32Array(64);
   for (let off = 0; off < total; off += 64) {
@@ -6319,7 +5681,6 @@ function sha256Bytes(bytes) {
   return out;
 }
 
-// HMAC-SHA256（RFC 2104）：金鑰與資料都是 Uint8Array
 function hmacSha256Bytes(key, data) {
   const k = key.length > 64 ? sha256Bytes(key) : key;
   const inner = new Uint8Array(64 + data.length);
@@ -6340,13 +5701,11 @@ function bytesToHex(u8) {
   return s;
 }
 
-// 字串版：金鑰（通行碼）與資料都以 UTF-8 編碼；回 64 位小寫十六進位
 function hmacSha256Hex(keyStr, dataStr) {
   const enc = new TextEncoder();
   return bytesToHex(hmacSha256Bytes(enc.encode(String(keyStr)), enc.encode(String(dataStr))));
 }
 
-// 固定長度比較（不因第一個不同的字元提早結束）
 function equalHex(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
   let diff = 0;
@@ -6354,14 +5713,12 @@ function equalHex(a, b) {
   return diff === 0;
 }
 
-// 嚴格 x.y.z（總長 ≤ 20）→ 字串陣列（避免超過安全整數）；不合法回 null
 function parseSemver(v) {
   if (typeof v !== 'string' || v.length > 20) return null;
   const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(v);
   return m ? [m[1], m[2], m[3]] : null;
 }
 
-// a 比 b 新回 1、相同 0、舊 -1；不合法回 null
 function compareVersions(a, b) {
   const pa = parseSemver(a);
   const pb = parseSemver(b);
@@ -6385,7 +5742,6 @@ function parseLoaderJson(raw) {
   }
 }
 
-// 已隔離的版本 loader.bad：最多 LOADER_BAD_MAX 筆、新的在前；舊格式單一物件當一筆，壞資料當空清單
 function parseBadList(raw) {
   let v;
   try { v = typeof raw === 'string' && raw !== '' ? JSON.parse(raw) : null; } catch (_) { return []; }
@@ -6394,12 +5750,10 @@ function parseBadList(raw) {
   return okEntry(v) ? [v] : [];
 }
 
-// 加一筆放最前面（同一個簽章不重複），超過上限丟最舊的
 function addBadEntry(raw, entry) {
   return [entry, ...parseBadList(raw).filter((e) => e.signature !== entry.signature)].slice(0, LOADER_BAD_MAX);
 }
 
-// 程式本身的檢查：非空、位元組數不超限、標頭 @version 等於宣稱的版本。通過回 { bytes }（HMAC 直接用）
 function checkLoaderCode(code, version, maxBytes) {
   if (typeof code !== 'string' || code === '') return { reason: 'bad-code' };
   const bytes = new TextEncoder().encode(code);
@@ -6413,8 +5767,6 @@ function signatureMatches(token, bytes, signature) {
   return HEX64_RE.test(signature) && equalHex(bytesToHex(hmacSha256Bytes(new TextEncoder().encode(token), bytes)), signature);
 }
 
-// 已存的覆蓋版紀錄。失敗時 keep：只有「還沒配對」（可能只是讀不到）保留，其餘清除；
-// 和通行碼無關的檢查排在前面（壞掉的紀錄不論配對與否都清掉）
 function validateOverrideRecord(raw, opts) {
   const o = isObj(opts) ? opts : {};
   const fail = (reason, keep) => ({ ok: false, reason, keep: keep === true });
@@ -6431,13 +5783,10 @@ function validateOverrideRecord(raw, opts) {
   return { ok: true, version: rec.version, code: rec.code, signature: rec.signature };
 }
 
-// 框架啟動片段的簽章：HMAC-SHA256(通行碼, 版本 + 換行 + 程式)
 function frameBootSignature(token, version, code) {
   return hmacSha256Hex(token, `${version}\n${code}`);
 }
 
-// 已存的框架啟動片段 loader.frameBoot（{ schema, version, code, signature, origin, savedAt }）。
-// 失敗時 keep：版本不比安裝版新（留著無妨）與「還沒配對」（可能只是讀不到）保留，其餘清除
 function validateFrameBoot(raw, opts) {
   const o = isObj(opts) ? opts : {};
   const fail = (reason, keep) => ({ ok: false, reason, keep: keep === true });
@@ -6455,7 +5804,6 @@ function validateFrameBoot(raw, opts) {
   return { ok: true, version: rec.version, code: rec.code, signature: rec.signature };
 }
 
-// GET /userscript/latest 的回應。storedOverrideVersion＝寫入當下儲存裡的覆蓋版版本
 function validateUpdateResponse(json, opts) {
   const o = isObj(opts) ? opts : {};
   const fail = (reason) => ({ ok: false, reason });
@@ -6472,7 +5820,6 @@ function validateUpdateResponse(json, opts) {
   return { ok: true, version: json.version, code: json.code, signature: json.signature };
 }
 
-// 啟動決策（計畫「啟動流程」第 2–5 步）；能不能動態執行（第 6 步）由外層另外判斷
 function decideBoot(input) {
   const p = isObj(input) ? input : {};
   const hasRecord = typeof p.record === 'string' && p.record !== '';
@@ -7119,28 +6466,25 @@ function frameBootSource() {
 // 載入器（外層啟動器）
 // [shell-begin]
 
-const LOADER_KEY_OVERRIDE = 'loader.override';   // { schema, version, code, signature, origin, savedAt }；清除＝寫空字串
-const LOADER_KEY_DISABLED = 'loader.disabled';   // 布林：true＝不執行覆蓋版、不背景下載
-const LOADER_KEY_FAIL = 'loader.fail';           // { signature, count }：執行中崩潰的次數（只是計數）
-const LOADER_KEY_BAD = 'loader.bad';             // [{ signature, version, reason, at }]：已隔離的版本（覆蓋版與框架啟動片段共用），最多 8 筆、新的在前（parseBadList）
-const LOADER_KEY_LAST_CHECK = 'loader.lastCheckAt'; // 數字：上一次背景檢查送出的時間（各分頁共用 10 分鐘間隔）
-const LOADER_KEY_FRAME_BOOT = 'loader.frameBoot'; // { schema, version, code, signature, origin, savedAt }：框架啟動片段（新版在最上層啟動後發佈，publishFrameBoot）
-const LOADER_KEY_SERVER_OFF = 'loader.serverOff'; // 布林：true＝伺服器回報自動更新已關閉（片段不再發佈、不再執行）；下一次查新版回 200 才解除
-const LOADER_CHECK_GAP_MS = 10 * 60 * 1000;      // 兩次背景檢查至少相隔（預設；新版可經 host.configure 調整）
-const LOADER_TIMEOUT_MS = 10 * 1000;             // 查新版的逾時（預設；同上）
-// host.configure 的安全範圍
+const LOADER_KEY_OVERRIDE = 'loader.override';
+const LOADER_KEY_DISABLED = 'loader.disabled';
+const LOADER_KEY_FAIL = 'loader.fail';
+const LOADER_KEY_BAD = 'loader.bad';
+const LOADER_KEY_LAST_CHECK = 'loader.lastCheckAt';
+const LOADER_KEY_FRAME_BOOT = 'loader.frameBoot';
+const LOADER_KEY_SERVER_OFF = 'loader.serverOff';
+const LOADER_CHECK_GAP_MS = 10 * 60 * 1000;
+const LOADER_TIMEOUT_MS = 10 * 1000;
 const LOADER_GAP_MIN_MS = 60 * 1000;
 const LOADER_GAP_MAX_MS = 24 * 60 * 60 * 1000;
 const LOADER_TIMEOUT_MIN_MS = 3 * 1000;
 const LOADER_TIMEOUT_MAX_MS = 30 * 1000;
-// 這些在 Tampermonkey 裡是閉包變數，覆蓋版拿不到，一律當參數傳入；順序＝loaderArgs
 const LOADER_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
-// compileLoaderFn 核對原文用：外殼一開始（document-start，頁面的程式還沒跑）先存下原生的，頁面之後換掉也不受影響
 const LOADER_FN_TO_STRING = Function.prototype.toString;
 const LOADER_REFLECT_APPLY = Reflect.apply;
 const LOADER_TT_POLICY_NAME = 'yakuru-loader';
-let loaderTtPolicy = null;     // getTtPolicy 建好的政策（只建一次）
-let loaderTtTried = false;     // 建過了（不論成敗都不再建）
+let loaderTtPolicy = null;
+let loaderTtTried = false;
 
 function loaderArgs(host) {
   return [
@@ -7154,7 +6498,6 @@ function loaderArgs(host) {
   ];
 }
 
-// 執行環境資訊（原本啟動探針的兩個欄位；evalOk 由外層量）
 function runtimeInfo() {
   const out = { sandboxMode: null, willUpdate: null };
   try {
@@ -7162,16 +6505,14 @@ function runtimeInfo() {
       out.sandboxMode = String(GM_info.sandboxMode || '').slice(0, 20) || null;
       if (typeof GM_info.scriptWillUpdate === 'boolean') out.willUpdate = GM_info.scriptWillUpdate;
     }
-  } catch (_) { /* 忽略 */ }
+  } catch (_) { }
   return out;
 }
 
-// 例外只記型別名稱：訊息可能夾帶程式或簽章片段
 function errName(e) {
   return String((e && e.name) || 'Error').slice(0, 40);
 }
 
-// 這頁准不准動態執行（設定頁、X 等網站的 CSP 不准；YouTube 首頁是 Trusted Types 不准）。只是探測、沒有副作用
 function canEval() {
   try {
     new Function('');
@@ -7190,7 +6531,6 @@ function isTtHost(hostname) {
   return /(?:^|\.)youtube\.com$/i.test(String(hostname || ''));
 }
 
-// 這頁能不能改走 Trusted Types＋eval：只判斷、不建政策（沒有副作用）
 function ttEligible() {
   try {
     return isTtHost(location.hostname) && typeof trustedTypes !== 'undefined' && !!trustedTypes
@@ -7200,22 +6540,16 @@ function ttEligible() {
   }
 }
 
-// 真的要編譯時才建具名政策（原樣放行字串），建一次後快取；建不起來回 null（當成被擋，之後也不再試）
 function getTtPolicy() {
   if (loaderTtTried) return loaderTtPolicy;
   loaderTtTried = true;
   try {
     const p = trustedTypes.createPolicy(LOADER_TT_POLICY_NAME, { createScript: (s) => s });
     if (p && typeof p.createScript === 'function') loaderTtPolicy = p;
-  } catch (_) { /* 頁面的政策不准建：當成被擋 */ }
+  } catch (_) { }
   return loaderTtPolicy;
 }
 
-// 編譯「已驗過簽章、不在隔離清單」的那一份（覆蓋版與框架啟動片段共用；探測不用它）。
-// 回 { ok: true, fn, via: 'function'|'tt-eval' } 或 { ok: false, kind: 'syntax'|'blocked', via, why, name }（name＝例外型別）。
-// 先用 new Function；被擋（不是語法錯誤）而且是 YouTube 才改用 Trusted Types 政策＋間接 eval。
-// 拼字串再 eval 沒有 new Function「本體跳不出函式」的保證：回傳的必須是函式、原生 toString 取到的原文和包裝一字不差，
-// 不符當內容有問題（隔離、不呼叫）。eval 丟 EvalError、建不了政策＝環境不准（不隔離）；丟其他例外＝本體跳出包裝執行了別的東西（隔離）
 function compileLoaderFn(params, code) {
   try {
     return { ok: true, fn: new Function(...params, code), via: 'function' };
@@ -7251,7 +6585,6 @@ function compileLoaderFn(params, code) {
   return { ok: true, fn, via: 'tt-eval' };
 }
 
-// 寫 GM 儲存：失敗只記一行
 function loaderWrite(diag, k, v) {
   try {
     GM_setValue(k, v);
@@ -7267,15 +6600,12 @@ function bootLoader() {
   bootFrame();
 }
 
-// 框架裡：握手流程（frameBootMain）有兩種來源——GM 儲存裡驗過的「框架啟動片段」（較新的版本在最上層啟動後發佈的），
-// 或外殼內建的同一段流程（退路）。兩種都只透過這裡給的 host 做事；握手成功後 host.boot 才接著跑 bootLoaderMain。
-// 片段是可信程式（和覆蓋版同一把簽章），不是沙箱；事件與計時器經 host 是為了出錯時解除得乾淨。
 function bootFrame() {
   if (!/^https?:$/.test(String(location.protocol)) || isSettingsPage(location.href)) return;
   const diag = makeDiag();
-  let realTop = null;   // 腳本沙箱裡的 window 可能是包過一層的；動態編出來的片段拿不到 unsafeWindow，由這裡先取好
+  let realTop = null;
   try { realTop = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow.top : null; } catch (_) { realTop = null; }
-  let bootDone = false;          // boot 整個框架只生效一次（片段與內建退路共用）
+  let bootDone = false;
   let builtinStarted = false;
   let builtinFailNoted = false;
   let snippetEntered = false;
@@ -7290,8 +6620,6 @@ function bootFrame() {
     }
   };
 
-  // 一次執行（片段或內建退路）用的 host：記下它掛的每個事件與計時器，回呼包一層（丟例外 → onThrow）；
-  // stop() 之後全部解除、之後的回呼都不再執行
   function makeScope(onThrow) {
     let dead = false;
     const regs = [];
@@ -7313,11 +6641,10 @@ function bootFrame() {
       on(target, type, fn, opts) {
         if (dead || typeof fn !== 'function') return;
         const wrapped = guard(fn);
-        // 頁面環境不給掛（不是片段的錯）：略過
         try {
           target.addEventListener(type, wrapped, opts);
           regs.push({ target, type, wrapped, opts });
-        } catch (_) { /* 忽略 */ }
+        } catch (_) { }
       },
       timer(fn, ms) {
         if (dead || typeof fn !== 'function') return null;
@@ -7336,23 +6663,22 @@ function bootFrame() {
       },
       clearTimer(id) {
         if (!timers.delete(id)) return;
-        try { clearTimeout(id); } catch (_) { /* 忽略 */ }
+        try { clearTimeout(id); } catch (_) { }
       },
     };
     const stop = () => {
       dead = true;
       for (const r of regs.splice(0)) {
-        try { r.target.removeEventListener(r.type, r.wrapped, r.opts); } catch (_) { /* 忽略 */ }
+        try { r.target.removeEventListener(r.type, r.wrapped, r.opts); } catch (_) { }
       }
       for (const id of timers) {
-        try { clearTimeout(id); } catch (_) { /* 忽略 */ }
+        try { clearTimeout(id); } catch (_) { }
       }
       timers.clear();
     };
     return { host, stop };
   }
 
-  // 內建退路：外殼自己帶的同一段流程。出錯和以前一樣不影響頁面、其餘回呼照常；只記第一次
   function runBuiltin(reason, why = null) {
     if (builtinStarted) return;
     builtinStarted = true;
@@ -7370,8 +6696,6 @@ function bootFrame() {
     }
   }
 
-  // 隔離片段：記進 loader.bad（之後不執行、同一份也不再發佈）；重讀儲存，仍是失敗的那一份才清
-  // （別的分頁可能剛換成更新的版本，不可清掉人家的）
   function quarantine(rec, reason) {
     const entry = { signature: rec.signature, version: rec.version, reason, at: Date.now() };
     loaderWrite(diag, LOADER_KEY_BAD, JSON.stringify(addBadEntry(safeGet(LOADER_KEY_BAD, ''), entry)));
@@ -7382,12 +6706,10 @@ function bootFrame() {
   function runSnippet(rec) {
     const c = compileLoaderFn(['host'], rec.code);
     if (!c.ok && c.kind === 'blocked') {
-      // 這個頁面不准動態執行：不清除、不隔離（換到准的頁面照用）
       runBuiltin('eval-blocked', c.why);
       return;
     }
     if (!c.ok) {
-      // 編不過（語法錯誤、包裝核對不符）：還沒交出 host，隔離後改跑內建退路
       quarantine(rec, 'frame-compile');
       diag('loader-frame-fail', { mode: 'snippet', phase: 'compile', name: c.name, why: c.why });
       runBuiltin('compile-error', c.why);
@@ -7396,8 +6718,6 @@ function bootFrame() {
     const fn = c.fn;
     let failed = false;
     let scope = null;
-    // 初始化到一半、或之後某個事件／計時器回呼丟例外：這份片段失效（回呼不再執行）、解除它掛的全部、隔離；
-    // boot 還沒生效過才改跑內建退路（退路自己重新掛、重新打招呼；最上層本來就容忍重複的招呼）
     const fail = (phase, e) => {
       if (failed) return;
       failed = true;
@@ -7416,17 +6736,14 @@ function bootFrame() {
     }
   }
 
-  // 要不要用片段：任何一項不過就跑內建退路。通行碼只在儲存裡有「比安裝版新」的片段要驗簽時才讀（讀了只用來算簽章，不送出）
   function pickSnippet() {
     const raw = safeGet(LOADER_KEY_FRAME_BOOT, '');
     if (typeof raw !== 'string' || raw === '') return { reason: 'none' };
     if (safeGet(LOADER_KEY_DISABLED, false) === true) return { reason: 'disabled' };
     if (safeGet(LOADER_KEY_SERVER_OFF, false) === true) return { reason: 'server-off' };
-    // 版本不比安裝版新就沒有意義（剛重裝完會是這一種）
     const peek = parseLoaderJson(raw);
     if (peek && parseSemver(peek.version) && compareVersions(peek.version, VERSION) !== 1) return { reason: 'not-newer' };
     const v = validateFrameBoot(raw, { builtinVersion: VERSION, token: readCredential(), origin: pairedOrigin(), maxBytes: FRAME_BOOT_MAX_BYTES });
-    // 清紀錄前重讀：儲存裡仍是同一份才清
     const clear = () => {
       if (safeGet(LOADER_KEY_FRAME_BOOT, '') === raw) loaderWrite(diag, LOADER_KEY_FRAME_BOOT, '');
     };
@@ -7438,7 +6755,6 @@ function bootFrame() {
       clear();
       return { reason: 'quarantined' };
     }
-    // 這個頁面不准動態執行、也不能改走 Trusted Types（只有 YouTube 能）：不清除、不隔離（換到准的頁面照用）
     if (!canEval() && !ttEligible()) return { reason: 'eval-blocked' };
     return { rec: { version: v.version, code: v.code, signature: v.signature } };
   }
@@ -7458,30 +6774,25 @@ function bootFrame() {
   if (!builtinStarted && !snippetEntered) runBuiltin('loader-error');
 }
 
-// frame：null＝最上層；框架裡是 { sid, n, origin, … }（握手流程經 host.boot 給的，見 bootFrame），原樣交給內層。
-// 框架裡不註冊選單、不查新版，只用已存的版本
 function bootLoaderMain(frame) {
   const diag = makeDiag();
   const write = (k, v) => loaderWrite(diag, k, v);
-  // 這頁准不准動態執行（設定頁的 CSP 不准）：只量一次
   const evalOk = canEval();
   const info = { evalOk, ...runtimeInfo() };
   let builtinStarted = false;
   let overrideEntered = false;
-  let running = null;        // 執行中的覆蓋版 { signature, version }（執行中崩潰時核對）
-  let booting = false;       // 正在同步呼叫覆蓋版
-  let confirmed = false;     // 覆蓋版在啟動期間同步呼叫過 bootOk
-  let checking = false;      // 背景檢查：同時只有一筆
+  let running = null;
+  let booting = false;
+  let confirmed = false;
+  let checking = false;
   let lastCheck = -Infinity;
-  let checkGapMs = LOADER_CHECK_GAP_MS;   // 查新版的間隔與逾時：新版啟動時可經 host.configure 調整一次
+  let checkGapMs = LOADER_CHECK_GAP_MS;
   let timeoutMs = LOADER_TIMEOUT_MS;
   let configured = false;
-  // 這一次載入的結果（最上層 load 之後印成 loader-status）
   let status = { mode: 'none', active: null, via: 'builtin', reason: 'loader-error', why: null };
 
   const notifyPlayerOpen = () => { if (!frame) scheduleCheck(); };
 
-  // host.configure({ checkGapMs, timeoutMs })：只收第一次；值夾在安全範圍內，不是有限數字的那一項維持預設
   const clampMs = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.round(v)));
   const configure = (opts) => {
     if (configured || !isObj(opts)) return;
@@ -7498,10 +6809,9 @@ function bootLoaderMain(frame) {
     diag('loader-boot', { mode: 'builtin', active: VERSION, builtin: VERSION, reason, via: 'builtin', why, ...info });
     try {
       startBrowser({ isOverride: false, bootOk() {}, onRuntimeTeardown() {}, notifyPlayerOpen, frame, shell: SHELL_VERSION, configure });
-    } catch (_) { /* startBrowser 自己會記錄 */ }
+    } catch (_) { }
   }
 
-  // 隔離：重讀後再加（別的分頁可能剛寫過）；儲存裡仍是同一個簽章才清
   function quarantine(signature, version, reason) {
     write(LOADER_KEY_BAD, JSON.stringify(addBadEntry(safeGet(LOADER_KEY_BAD, ''), { signature, version, reason, at: Date.now() })));
     const cur = parseLoaderJson(safeGet(LOADER_KEY_OVERRIDE, ''));
@@ -7511,13 +6821,11 @@ function bootLoaderMain(frame) {
   function runOverride(rec) {
     const c = compileLoaderFn(LOADER_PARAMS, rec.code);
     if (!c.ok && c.kind === 'blocked') {
-      // 這個頁面不准動態執行：不清除、不隔離（換到准的頁面照用）
       diag('loader-fallback', { reason: 'eval-blocked', thisPage: 'builtin' });
       runBuiltin('eval-blocked', c.why);
       return;
     }
     if (!c.ok) {
-      // 編不過（語法錯誤、包裝核對不符）：還沒交出 GM 函式，隔離後同一次載入改跑內建版
       quarantine(rec.signature, rec.version, 'compile-error');
       diag('loader-fallback', { reason: 'compile-error', thisPage: 'builtin' });
       runBuiltin('compile-error', c.why);
@@ -7548,7 +6856,6 @@ function bootLoaderMain(frame) {
       diag('loader-boot', { mode: 'override', active: rec.version, builtin: VERSION, reason: 'valid', via: c.via, why: null, ...info });
       return;
     }
-    // 啟動丟例外或沒回報成功：隔離；這一次載入不再啟動內建版
     const reason = threw ? 'boot-threw' : 'no-boot-ok';
     status = { mode: 'none', active: null, via: c.via, reason, why: null };
     running = null;
@@ -7556,11 +6863,10 @@ function bootLoaderMain(frame) {
     diag('loader-fallback', { reason, thisPage: 'no-script' });
   }
 
-  // 覆蓋版執行中崩潰：同一個簽章累計 2 次才隔離（啟動期間的失敗由 runOverride 處理）
   function onRuntimeTeardown(reason) {
     if (reason !== 'error' || booting || !running) return;
     const cur = parseLoaderJson(safeGet(LOADER_KEY_OVERRIDE, ''));
-    if (!cur || cur.signature !== running.signature) return;   // 已被換成別的版本：不動它
+    if (!cur || cur.signature !== running.signature) return;
     const prev = parseLoaderJson(safeGet(LOADER_KEY_FAIL, ''));
     const base = prev && prev.signature === running.signature && Number.isInteger(prev.count) && prev.count > 0 ? prev.count : 0;
     const count = base + 1;
@@ -7580,13 +6886,11 @@ function bootLoaderMain(frame) {
   }
   const storedOverrideSig = () => storedSig(LOADER_KEY_OVERRIDE);
 
-  // 各分頁共用的上次檢查時間；比現在還晚（時鐘被調過）當沒查過
   function sharedLastCheck(now) {
     const v = safeGet(LOADER_KEY_LAST_CHECK, 0);
     return typeof v === 'number' && Number.isFinite(v) && v <= now ? v : -Infinity;
   }
 
-  // 背景更新：同時只有一筆、兩次至少隔 10 分鐘（這頁與各分頁共用的都看；間隔可經 host.configure 調整）
   function scheduleCheck() {
     try {
       const now = Date.now();
@@ -7599,8 +6903,8 @@ function bootLoaderMain(frame) {
       checking = true;
       lastCheck = now;
       write(LOADER_KEY_LAST_CHECK, now);
-      const sentSig = storedOverrideSig();   // 送出時儲存裡覆蓋版的簽章：403 停用時只清這一份
-      const sentFrameSig = storedSig(LOADER_KEY_FRAME_BOOT);   // 框架啟動片段也一樣
+      const sentSig = storedOverrideSig();
+      const sentFrameSig = storedSig(LOADER_KEY_FRAME_BOOT);
       const failed = (reason) => {
         checking = false;
         diag('loader-update', { ok: false, reason });
@@ -7625,9 +6929,6 @@ function bootLoaderMain(frame) {
     }
   }
 
-  // 伺服器把更新關掉（403 USERSCRIPT_UPDATE_DISABLED）：清掉覆蓋版與計數（不是隔離）；先重讀確認仍是送出時那一份。
-  // 框架啟動片段也跟著停：記下 loader.serverOff（之後不再發佈、框架不再執行片段，下一次查新版回 200 才解除），
-  // 並清掉已存的片段（同樣先重讀確認仍是送出時那一份）
   function clearForServerOff(sentOrigin, sentSig, sentFrameSig) {
     if (pairedOrigin() !== sentOrigin || safeGet(LOADER_KEY_DISABLED, false) === true) return false;
     if (safeGet(LOADER_KEY_SERVER_OFF, false) !== true) write(LOADER_KEY_SERVER_OFF, true);
@@ -7637,7 +6938,6 @@ function bootLoaderMain(frame) {
     return safeGet(LOADER_KEY_OVERRIDE, '') !== '' && write(LOADER_KEY_OVERRIDE, '');
   }
 
-  // 寫入前全部重讀：伺服器、停用、隔離、當下的覆蓋版版本（新版必須更大）
   function onLatest(r, sentOrigin, sentSig, sentFrameSig) {
     try {
       const status = r && r.status;
@@ -7646,7 +6946,6 @@ function bootLoaderMain(frame) {
         return;
       }
       if (status !== 200) {
-        // 其他 403（Host 檢查不過、錯誤碼不同、不是 JSON）／401／404／其他：不動已存的覆蓋版
         diag('loader-update', { ok: false, status, reason: status === 404 ? 'server-missing' : 'http-status' });
         return;
       }
@@ -7654,7 +6953,6 @@ function bootLoaderMain(frame) {
         diag('loader-update', { ok: false, reason: 'origin-changed' });
         return;
       }
-      // 查新版回 200＝伺服器的自動更新開著：解除「伺服器已關閉」的記號（片段恢復發佈與執行）
       if (safeGet(LOADER_KEY_SERVER_OFF, false) === true) write(LOADER_KEY_SERVER_OFF, false);
       if (safeGet(LOADER_KEY_DISABLED, false) === true) {
         diag('loader-update', { ok: false, reason: 'disabled' });
@@ -7677,14 +6975,13 @@ function bootLoaderMain(frame) {
         diag('loader-update', { ok: false, reason: 'write-failed' });
         return;
       }
-      write(LOADER_KEY_FAIL, '');   // 新的一版重新計數
+      write(LOADER_KEY_FAIL, '');
       diag('loader-update', { ok: true, version: v.version });
     } catch (e) {
       diag('loader-error', { where: 'update', name: errName(e) });
     }
   }
 
-  // 選單（外層註冊）：停用並清除／重新啟用。選單文字註冊後改不了，所以照註冊當下的狀態決定做什麼
   function registerLoaderMenu() {
     const off = safeGet(LOADER_KEY_DISABLED, false) === true;
     const lang = pickUiLang(safeGet('uiLang', ''), navigatorLang());
@@ -7699,8 +6996,6 @@ function bootLoaderMain(frame) {
     });
   }
 
-  // 設定頁的 <html data-imt-loader>：off／none／已存覆蓋版的版本（不是 x.y.z 寫 invalid）；
-  // <html data-imt-shell>：外殼版本（設定頁據此提示「外殼較舊，請重新安裝」；沒有這個屬性的舊安裝版＝第 1 版）
   function markSettingsPage(disabled, record) {
     let mark = 'none';
     if (disabled) mark = 'off';
@@ -7709,13 +7004,11 @@ function bootLoaderMain(frame) {
       mark = rec && parseSemver(rec.version) ? rec.version : 'invalid';
     }
     whenDocumentElement((el) => {
-      try { el.setAttribute('data-imt-loader', mark); } catch (_) { /* 忽略 */ }
-      try { el.setAttribute('data-imt-shell', String(SHELL_VERSION)); } catch (_) { /* 忽略 */ }
+      try { el.setAttribute('data-imt-loader', mark); } catch (_) { }
+      try { el.setAttribute('data-imt-shell', String(SHELL_VERSION)); } catch (_) { }
     });
   }
 
-  // 決策與執行（計畫「啟動流程」第 2–8 步）：任何意外都退回內建版，除非覆蓋版已經進場。
-  // 只有真的要核對覆蓋版簽章時才讀通行碼（一般網站的常態完全不讀；網頁翻譯計畫設計第 10 節）
   try {
     const isSettings = isSettingsPage(location.href);
     const disabled = safeGet(LOADER_KEY_DISABLED, false) === true;
@@ -7730,7 +7023,6 @@ function bootLoaderMain(frame) {
     if (d.run !== 'override') {
       runBuiltin(d.reason);
     } else if (!evalOk && !ttEligible()) {
-      // 這個頁面不准動態執行、也不能改走 Trusted Types（只有 YouTube 能）：不清除、不隔離（換到准的頁面照用）
       diag('loader-fallback', { reason: 'eval-blocked', thisPage: 'builtin' });
       runBuiltin('eval-blocked');
     } else {
@@ -7747,7 +7039,6 @@ function bootLoaderMain(frame) {
   } catch (e) {
     diag('loader-error', { where: 'menu', name: errName(e) });
   }
-  // 這一次載入跑的是哪一版、怎麼編的：載入完印一行（document-start 那一刻的訊息瀏覽器工具抓不到）；不排計時器
   try {
     const printStatus = () => {
       diag('loader-status', { mode: status.mode, active: status.active, builtin: VERSION, shell: SHELL_VERSION, via: status.via, reason: status.reason, why: status.why });
@@ -7757,8 +7048,6 @@ function bootLoaderMain(frame) {
   } catch (e) {
     diag('loader-error', { where: 'status', name: errName(e) });
   }
-  // 載入完就查新版：只在設定頁與 Prime Video 頁（一般網站不然每開一頁就帶通行碼連一次本機）；
-  // 其他頁由內層在使用者觸發時經 notifyPlayerOpen 通知（內外層的約定名稱，不能改）
   try {
     if (isSettingsPage(location.href) || isPrimeVideoPage(location.href)) {
       if (document.readyState === 'complete') setTimeout(scheduleCheck, 0);
@@ -21879,13 +21168,12 @@ function startInput(diag, loaderHost) {
 
 // [shell-begin]
 // 分流：Node（測試）只匯出純邏輯；被載入器當覆蓋版執行 → 直接啟動；其餘（Tampermonkey 裝的那一份）→ 外層啟動器
-// ===========================================================================
 
 if (typeof module === 'object' && module.exports) {
   module.exports = pure;
 } else if (typeof __IMT_LOADER__ !== 'undefined' && __IMT_LOADER__ !== null && __IMT_LOADER__.isOverride === true) {
-  startBrowser(__IMT_LOADER__);   // 不包 try：例外要讓外層看到（外層會隔離這一版）
+  startBrowser(__IMT_LOADER__);
 } else {
-  try { bootLoader(); } catch (_) { /* 腳本自己出錯不影響頁面 */ }
+  try { bootLoader(); } catch (_) { }
 }
 // [shell-end]
