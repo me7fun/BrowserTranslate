@@ -1732,6 +1732,7 @@
                 <div class="imt-row-title" id="lbl-ai" data-i18n="ai.pick"></div>
                 <div class="imt-row-desc" id="ai-state" role="status" hidden></div>
                 <div class="imt-row-desc imt-row-warn" id="ai-billing" data-i18n="ai.keyBilling" hidden></div>
+                <div class="imt-row-desc" id="ai-gemini-note" data-i18n="ai.geminiNote" hidden></div>
               </div>
               <div class="imt-row-ctl">
                 <button type="button" class="imt-btn" id="ai-recheck" data-i18n="ai.recheck" hidden></button>
@@ -2871,6 +2872,7 @@
       "ai.imageNote": "圖片翻譯只能用 Claude。",
       "ai.liveNote": "直播字幕不能用 GPT、Gemini，可選 PLaMo 或 Google。",
       "ai.thinkingNA": "GPT、Gemini 不適用思考開關。",
+      "ai.geminiNote": "不會自動查作品譯名。",
       "ai.tagged": "{model}：{tag}",
       "ai.tagFast": "快，較準",
       "ai.tagFastNames": "快，人名偶爾錯",
@@ -3960,6 +3962,7 @@
       "ai.imageNote": "Image translation only works with Claude.",
       "ai.liveNote": "Live captions can't use GPT or Gemini; choose PLaMo or Google.",
       "ai.thinkingNA": "The thinking switch doesn't apply to GPT or Gemini.",
+      "ai.geminiNote": "Doesn't look up title-specific names.",
       "ai.tagged": "{model}: {tag}",
       "ai.tagFast": "fast, accurate",
       "ai.tagFastNames": "fast, name slips",
@@ -5049,6 +5052,7 @@
       "ai.imageNote": "画像翻訳は Claude だけで使えます。",
       "ai.liveNote": "ライブ字幕では GPT・Gemini を使えません。PLaMo か Google を選べます。",
       "ai.thinkingNA": "GPT・Gemini では思考のスイッチは使われません。",
+      "ai.geminiNote": "作品の訳名は自動で調べません。",
       "ai.tagged": "{model}：{tag}",
       "ai.tagFast": "速い・より正確",
       "ai.tagFastNames": "速い・人名ミスあり",
@@ -8757,6 +8761,7 @@
     $('m-ai-help').hidden = !ai;
     $('m-ai-image').hidden = !other;
     $('m-ai-live').hidden = !other;
+    $('ai-gemini-note').hidden = !(other && ai.provider === 'gemini');
     $('models-desc').hidden = other;
     if (!ai) { closeAiDialog(); return; }
     var p = ai.provider;

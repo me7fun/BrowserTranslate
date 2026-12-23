@@ -311,3 +311,11 @@ test('代號、短標、文案：和伺服器的清單一致；中日短標 10 �
   const ids = [...block().matchAll(/\$\('([\w-]+)'\)/g)].map((m) => m[1]);
   for (const id of ids) assert.equal(HTML.split(` id="${id}"`).length, 2, id);
 });
+
+test('只有目前的 AI 是 Gemini 才寫「不會自動查作品譯名」', async () => {
+  const on = { ...VIEW, provider: 'gemini', accepted: { gpt: false, gemini: true } };
+  assert.equal((await opened({ view: on })).$('ai-gemini-note').hidden, false);
+  for (const o of [{}, { view: GPT_ON }, { old: true }]) assert.equal((await opened(o)).$('ai-gemini-note').hidden, true);
+  assert.match(HTML, /id="ai-gemini-note" data-i18n="ai\.geminiNote" hidden/);
+  assert.deepEqual(['zh-TW', 'en', 'ja'].map((l) => I18N[l]['ai.geminiNote']), ['不會自動查作品譯名。', "Doesn't look up title-specific names.", '作品の訳名は自動で調べません。']);
+});

@@ -53,3 +53,10 @@ test('各功能的設定帶自己的模型', () => {
   assert.equal(us.selectionSettingsView({}).model, '');
   assert.deepEqual(['gpt-luna', 'gemini-neon', 'haiku', 'gpt', null].map(us.aiOfModel), ['gpt', 'gemini', '', '', '']);
 });
+
+test('隔離檢查沒過的提示不指名 Claude（GPT、Gemini 也會遇到）', () => {
+  for (const lang of ['zh-TW', 'en', 'ja']) {
+    assert.match(us.MESSAGES[lang].isolationFailed, /AI/);
+    assert.doesNotMatch(us.MESSAGES[lang].isolationFailed, /Claude/);
+  }
+});
