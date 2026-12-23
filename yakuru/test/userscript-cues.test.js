@@ -1,5 +1,4 @@
 'use strict';
-// 瀏覽器腳本純邏輯：找句子、畫面鍵、字幕軌識別、作品名、略過判斷、原生字幕開關推斷、生命週期、提示文字。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -9,7 +8,6 @@ const cue = (id, begin, end) => ({ id, begin, end, text: id, vertical: false });
 const ids = (list) => list.map((c) => c.id);
 
 // ---------------------------------------------------------------------------
-// activeCues
 // ---------------------------------------------------------------------------
 
 test('activeCues：剛好等於 begin 算、等於 end 不算；兩句之間沒有句子；第一句之前；空索引', () => {
@@ -32,7 +30,6 @@ test('activeCues：重疊兩句都回傳，依輸入順序', () => {
   const idx = us.buildCueIndex([cue('a', 1000, 5000), cue('b', 2000, 3000), cue('c', 6000, 7000)]);
   assert.deepEqual(ids(us.activeCues(idx, 2500)), ['a', 'b']);
   assert.deepEqual(ids(us.activeCues(idx, 3500)), ['a']);
-  // 輸入沒依 begin 排：仍依輸入順序回傳
   const rev = us.buildCueIndex([cue('late', 2000, 3000), cue('early', 1000, 5000)]);
   assert.deepEqual(ids(us.activeCues(rev, 2500)), ['late', 'early']);
 });
@@ -64,7 +61,6 @@ test('activeCues：與暴力解比對（隨機資料）', () => {
 });
 
 // ---------------------------------------------------------------------------
-// renderKey／trackKey／pickTitle
 // ---------------------------------------------------------------------------
 
 test('renderKey：譯文到達前後不同；設定版本不同就不同；同樣句子與狀態則相同；Map 與物件都可', () => {
@@ -79,7 +75,6 @@ test('renderKey：譯文到達前後不同；設定版本不同就不同；同�
   assert.notEqual(us.renderKey([cue('c1', 0, 1)], {}, 1), us.renderKey([cue('c2', 0, 1)], {}, 1));
   assert.notEqual(us.renderKey([], {}, 1), us.renderKey([cue('c1', 0, 1)], {}, 1));
   assert.equal(us.renderKey([cue('toString', 0, 1)], {}, 1), us.renderKey([cue('toString', 0, 1)], null, 1), '原型上的鍵不算譯文');
-  // id 裡有分隔字元也不會撞鍵
   assert.notEqual(us.renderKey([cue('a,b', 0, 1)], {}, 1), us.renderKey([cue('a', 0, 1), cue('b', 0, 1)], {}, 1));
 });
 
@@ -110,13 +105,11 @@ test('pickTitle：先 h1 再播放器標題；壓空白；最長 200 字元；�
   const long = us.pickTitle({ h1: 'あ'.repeat(300) });
   assert.equal(long.length, 200);
   assert.equal(us.TITLE_MAX_CHARS, 200);
-  // 截斷點落在代理對中間 → 不切壞字元
   const emoji = us.pickTitle({ h1: `${'a'.repeat(199)}😀😀` });
   assert.equal(emoji, 'a'.repeat(199));
 });
 
 // ---------------------------------------------------------------------------
-// shouldSkipTranslation／nativeCaptionsNext
 // ---------------------------------------------------------------------------
 
 test('shouldSkipTranslation：開關、主語言比對、字幕語言空', () => {
@@ -134,31 +127,22 @@ test('shouldSkipTranslation：開關、主語言比對、字幕語言空', () =>
 test('nativeCaptionsNext：每個分支', () => {
   assert.equal(us.NATIVE_OFF_AFTER_MS, 1000);
   const N = (prev, o) => us.nativeCaptionsNext(prev, o);
-  // 看得到原生節點 → on（不論其他條件）
   assert.equal(N('off', { nativePresent: true, playing: false, cueActiveMs: null }), 'on');
   assert.equal(N('on', { nativePresent: true, playing: true, cueActiveMs: 5000 }), 'on');
-  // 在播、有台詞、超過 1 秒、看不到 → off
   assert.equal(N('on', { nativePresent: false, playing: true, cueActiveMs: 1001 }), 'off');
-  // 剛好 1 秒不算
   assert.equal(N('on', { nativePresent: false, playing: true, cueActiveMs: 1000 }), 'on');
-  // 沒在播 → 維持
   assert.equal(N('on', { nativePresent: false, playing: false, cueActiveMs: 5000 }), 'on');
   assert.equal(N('off', { nativePresent: false, playing: false, cueActiveMs: 5000 }), 'off');
-  // 沒有台詞 → 維持
   assert.equal(N('on', { nativePresent: false, playing: true, cueActiveMs: null }), 'on');
   assert.equal(N('off', { nativePresent: false, playing: true, cueActiveMs: null }), 'off');
-  // 台詞剛開始 → 維持
   assert.equal(N('off', { nativePresent: false, playing: true, cueActiveMs: 200 }), 'off');
-  // 暫停中的狀態判定（pausedOff）→ off；看得到節點仍優先 on
   assert.equal(N('on', { nativePresent: false, playing: false, cueActiveMs: null, pausedOff: true }), 'off');
   assert.equal(N('off', { nativePresent: true, playing: false, pausedOff: true }), 'on');
-  // 壞輸入 → 維持（初始 on）
   assert.equal(N('on', undefined), 'on');
   assert.equal(N(undefined, {}), 'on');
 });
 
 // ---------------------------------------------------------------------------
-// createLifecycle
 // ---------------------------------------------------------------------------
 
 test('createLifecycle：teardown 只執行一次；guard 接住例外並 teardown；之後被包的函式不執行；onTeardown 丟例外不外洩；reset', async () => {
@@ -191,7 +175,6 @@ test('createLifecycle：teardown 只執行一次；guard 接住例外並 teardow
   assert.equal(lc.teardown('user'), true);
   assert.deepEqual(torn, ['error', 'user']);
 
-  // 非同步函式的拒絕也接得住
   lc.reset();
   const asyncBad = lc.guard(async () => { throw new Error('非同步壞了'); }, 'async');
   const p = asyncBad();
@@ -213,7 +196,6 @@ test('createLifecycle：onTeardown 自己丟例外 → 記 log、不外洩；log
   assert.doesNotThrow(() => g());
   assert.equal(lc2.isDead(), true);
 
-  // 沒給任何選項也能用
   const lc3 = us.createLifecycle();
   assert.doesNotThrow(() => lc3.guard(() => { throw new Error('q'); })());
   assert.equal(lc3.isDead(), true);
@@ -229,7 +211,6 @@ test('createLifecycle：guard 的回呼裡 teardown 執行收尾（模擬：插�
 });
 
 // ---------------------------------------------------------------------------
-// 提示文字
 // ---------------------------------------------------------------------------
 
 const REQUIRED_KEYS = ['needSubtitles', 'serverDown', 'badToken', 'notPaired', 'isolationFailed', 'translating', 'partialFailed',
@@ -249,7 +230,6 @@ test('MESSAGES：三語鍵一致、必備鍵都在、佔位符一致、沒有空
     }
   }
   assert.deepEqual(ph(us.MESSAGES['zh-TW'].translating), ['{done}', '{total}']);
-  // 英文不該混進中日文字；日文不可直接沿用繁中字串
   for (const k of base) {
     assert.ok(!us.hasCjk(us.MESSAGES.en[k]), `en.${k}`);
     assert.notEqual(us.MESSAGES.ja[k], us.MESSAGES['zh-TW'][k], `ja.${k} 和繁中一樣`);
@@ -271,7 +251,6 @@ test('連不到伺服器（serverDown）三語最後多一句「已經移除 Yak
     const others = Object.keys(us.MESSAGES[lang]).filter((k) => k !== 'serverDown' && /Tampermonkey/.test(us.MESSAGES[lang][k]));
     assert.deepEqual(others, [], `${lang} 只有連不到伺服器那一句提 Tampermonkey`);
   }
-  // 逾時、通行碼錯、忙碌這幾類各自是別的鍵，不會借用 serverDown
   for (const k of ['badToken', 'selTimeout', 'selBusy', 'serverOutdated', 'scriptTooOld']) assert.ok(us.MESSAGES['zh-TW'][k], k);
 });
 

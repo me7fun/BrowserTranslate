@@ -1,9 +1,5 @@
 'use strict';
 // PLaMo 同時翻幾段（plamo.parallel＝llama-server 的格數；plans/imt-lite-speed.md G）：
-// 啟動參數、排程容量跟著行程的格數、直播會話開著時留一格、取消與崩潰、啟動後的 /props 檢查、載入失敗退回 1 格、
-// 常駐中改設定就重新載入、設定驗證與 HTTP、設定頁下拉與三語。
-// llama-server 一律用假替身（test-fixtures/fake-llama-server.js）：它照 -np 限制同時在算的筆數，
-// 每筆回應時記 { kind:'done', text, startedAt, endedAt, active }（active＝開始算時連自己同時在算幾筆）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -38,7 +34,7 @@ async function until(cond, label, timeoutMs = 10000) {
 async function fastKill(child) {
   if (child.exitCode === null && child.signalCode === null) {
     const closed = new Promise((r) => child.once('close', r));
-    try { child.kill(); } catch { /* ignore */ }
+    try { child.kill(); } catch { }
     await Promise.race([closed, sleep(3000)]);
   }
   return { clean: true };
@@ -48,8 +44,6 @@ const infer = (lane, text, extra = {}) => lane.infer({ text, lang: 'zh-hant', ..
 const withParallel = (n, patch = {}) => deepMerge(deepMerge(defaultConfig(), patch), { plamo: { parallel: n } });
 const argAfter = (argv, name) => argv[argv.indexOf(name) + 1];
 const readRows = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
-// 假替身的命令列：np 沒給＝舊的寫法（不帶 -np、不回 np）。--fake-width 8：替身自己最多讓 8 筆同時算（比任何設定的格數都多），
-// 所以測試量到的「同時在算幾筆」是排程層決定的，不是替身擋下來的（/props 仍回報 -np 的格數）
 const fakeCommand = (port, np) => ({
   command: process.execPath,
   args: [FAKE, ...(np ? ['-np', String(np), '-c', String(4096 * np)] : []), '--fake-width', '8', '--host', '127.0.0.1', '--port', String(port)],
@@ -57,7 +51,6 @@ const fakeCommand = (port, np) => ({
   ...(np ? { np } : {}),
 });
 
-// 管理器＋假 llama-server（np 格）。回傳的 done()＝每筆推論的 { text, startedAt, endedAt, active }
 async function setup(t, { np, env = {}, limits = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'm-'));
   const logFile = path.join(dir, 'fake.log');
@@ -88,7 +81,6 @@ async function setup(t, { np, env = {}, limits = {} } = {}) {
 const overlap = (a, b) => a.startedAt < b.endedAt && b.startedAt < a.endedAt;
 
 // ---------------------------------------------------------------------------
-// 啟動參數
 // ---------------------------------------------------------------------------
 
 test('啟動參數：-np＝plamo.parallel、-c＝4096×格數（每格仍是 4096）；沒有這一欄或不合法 → 1 格；opts.np 強制格數；回傳帶 np', () => {
@@ -112,7 +104,6 @@ test('啟動參數：-np＝plamo.parallel、-c＝4096×格數（每格仍是 409
 });
 
 // ---------------------------------------------------------------------------
-// 排程容量
 // ---------------------------------------------------------------------------
 
 test('1 格（命令沒帶 np）：同時只送一筆，和以前相同；queueStats 的容量是 1', async (t) => {
@@ -175,7 +166,6 @@ test('多格時優先權照舊：兩格都忙時進來的直播 > 反白 > 字�
   const w2 = s.m.openLane({ caller: 'webpage' });
   const sub = s.m.openLane({ caller: 'subtitles' });
   const sel = s.m.openLane({ caller: 'selection' });
-  // 兩格錯開 80 毫秒佔住 → 之後一次空出一格，補上的順序看得出四種的先後
   const first = [infer(w1, 'QZSLOW佔一')];
   await until(() => s.received() === 1, '第一格忙');
   await sleep(80);
@@ -191,7 +181,6 @@ test('多格時優先權照舊：兩格都忙時進來的直播 > 反白 > 字�
 });
 
 // ---------------------------------------------------------------------------
-// 直播會話開著：留一格給直播
 // ---------------------------------------------------------------------------
 
 test('直播會話開著（2 格）：直播以外同時只用 1 格；直播句不用等網頁那一段；會話結束後等著的馬上補上、用滿 2 格', async (t) => {
@@ -206,13 +195,11 @@ test('直播會話開著（2 格）：直播以外同時只用 1 格；直播句
   assert.equal(live.dst, '譯:直播一句');
   assert.equal(s.row('QZSLOW甲'), undefined, '直播句回來時網頁那一段還在算（沒有等它）');
   assert.equal(s.row('直播一句').active, 2, '直播句和網頁那一段同時在算');
-  // 會話結束：不用等甲做完，乙馬上補上
   s.m.setLiveActive(false);
   await until(() => s.received() === 3, '乙補上');
   assert.equal(s.row('QZSLOW甲'), undefined, '甲還沒做完乙就送出了');
   await Promise.all(jobs);
   assert.ok(overlap(s.row('QZSLOW甲'), s.row('QZSLOW乙')));
-  // 沒有直播會話：用滿 2 格
   const more = [infer(lanes[0], 'QZSLOW丙'), infer(lanes[1], 'QZSLOW丁')];
   await Promise.all(more);
   assert.ok(overlap(s.row('QZSLOW丙'), s.row('QZSLOW丁')), '會話結束後兩格都給其他功能');
@@ -228,7 +215,6 @@ test('直播會話開著（3 格）：直播以外最多 2 格；1 格時不留�
   await until(() => s.received() === 2, '送出兩批');
   await sleep(60);
   assert.deepEqual([s.received(), s.m.queueStats().waiting], [2, 2]);
-  // 等待列裡有兩筆網頁在等名額，直播句照樣馬上送
   const live = await s.m.translate({ text: '直播', targetLang: 'zh-TW', srcLang: 'ja' });
   assert.equal(live.dst, '譯:直播');
   assert.equal(s.row('直播').active, 3);
@@ -257,7 +243,6 @@ test('直播句的先後順序不亂：直播自己仍一次一句（多格也�
   const live = s.done().filter((r) => texts.includes(r.text)).sort((a, b) => a.startedAt - b.startedAt);
   assert.deepEqual(live.map((r) => r.text), texts, '照送進來的順序');
   for (let i = 1; i < live.length; i++) assert.ok(live[i].startedAt >= live[i - 1].endedAt, '前一句做完才送下一句');
-  // 上下文：每句的提示帶著前面幾句（原文與譯文），順序和送進來的相同
   const prompts = s.prompts().filter((p) => texts.some((x) => p.endsWith(`${x}<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>zh-hant<|plamo:msg|>`)));
   assert.equal(prompts.length, 4);
   assert.ok(!prompts[0].includes('譯:'), '第一句沒有上下文');
@@ -268,7 +253,6 @@ test('直播句的先後順序不亂：直播自己仍一次一句（多格也�
 });
 
 // ---------------------------------------------------------------------------
-// 取消、崩潰
 // ---------------------------------------------------------------------------
 
 test('取消一個請求只中止它自己在途的推論：另一格的照常做完；停掉行程（stop）兩筆都中止', async (t) => {
@@ -310,7 +294,6 @@ test('行程掛掉：兩筆在途的都得到 PLAMO_CRASHED（不是一筆錯、
 });
 
 // ---------------------------------------------------------------------------
-// 啟動後檢查（/props）與載入失敗退回 1 格
 // ---------------------------------------------------------------------------
 
 test('啟動後檢查：/props 的格數不對、每格 context 太小、或沒有這個端點 → 記警告、容量當 1（一次送一筆）；合格才用多格', async (t) => {
@@ -374,7 +357,6 @@ test('多格載入逾時（llama-server 卡住沒結束）也退回 1 格再試�
         if (calls.length === 1) return { command: process.execPath, args: ['-e', 'setTimeout(() => {}, 60000)'], checkExists: [], np: plamoParallelOf(c) };
         return fakeCommand(port, opts && opts.np ? opts.np : plamoParallelOf(c));
       },
-      // 第一次（卡住的）照設計逾時；退回 1 格那次是真的假 llama-server，整套平行跑、機器忙時啟動可能超過 1 秒 → 時限給寬
       limits: { healthIntervalMs: 10, loadTimeoutMs: 3000 },
     });
     t.after(() => m.close(3000));
@@ -395,7 +377,6 @@ test('啟動後檢查：/props 第一次讀不到會再試一次（一次暫時�
 });
 
 // ---------------------------------------------------------------------------
-// 常駐規則（plamo-host.js）：改設定就重新載入、直播會話通知排程層
 // ---------------------------------------------------------------------------
 
 test('退回 1 格之後：存設定不會一直重載；按「重新載入」（host.reload）會先停再照設定的格數載入，回到多格', async (t) => {
@@ -425,7 +406,6 @@ test('退回 1 格之後：存設定不會一直重載；按「重新載入」�
   await until(() => m.getStatus().state === 'ready' && m.slots() === 3, '重新載入後回到 3 格');
   assert.deepEqual(calls, [{}, { np: 1 }, {}]);
   assert.deepEqual([host.status().slots, 'slotsReduced' in host.status(), m.stats().alive], [3, false, 1]);
-  // 已經是要的格數：再按重新載入不會重啟
   assert.deepEqual(host.reload(), { ok: true });
   await sleep(80);
   assert.equal(calls.length, 3);
@@ -439,7 +419,6 @@ test('直播會話換新（同一拍先 release 再 hold）：留給直播的那
   const lanes = [0, 1].map(() => s.m.openLane({ caller: 'webpage' }));
   const jobs = lanes.map((l, i) => infer(l, `QZSLOW換${i}`));
   await until(() => s.received() === 1, '只送一批');
-  // live.js 換會話：作廢舊會話（release）後馬上開新會話（hold），中間沒有讓出執行權
   s.m.reset();
   s.host.release('live');
   s.host.hold('live');
@@ -521,7 +500,7 @@ test('直播會話的 hold／release 會通知排程層：hold(live) 期間其�
   const s = rig(t, { parallel: 2, env: { FAKE_LLAMA_SLOW_MS: '300' } });
   s.host.sync('startup');
   await s.ready();
-  s.host.hold('webpage'); // 一般功能的 hold：不留格
+  s.host.hold('webpage');
   const lanes = [0, 1].map(() => s.m.openLane({ caller: 'webpage' }));
   let jobs = lanes.map((l, i) => infer(l, `QZSLOW前${i}`));
   await until(() => s.received() === 2, '沒有直播會話：兩格都用');
@@ -537,7 +516,6 @@ test('直播會話的 hold／release 會通知排程層：hold(live) 期間其�
   await Promise.all(jobs);
   s.host.release('webpage');
   lanes.forEach((l) => l.close());
-  // 假管理器沒有 setLiveActive：hold／release 不報錯
   const { EventEmitter } = require('node:events');
   const fakeMgr = { events: new EventEmitter(), getStatus: () => ({ state: 'stopped' }), ensureStarted() {}, stop() {}, close: async () => {} };
   const h2 = createPlamoHost({ plamo: fakeMgr, getConfig: () => defaultConfig(), log: { info() {}, warn() {} } });
@@ -547,7 +525,6 @@ test('直播會話的 hold／release 會通知排程層：hold(live) 期間其�
 });
 
 // ---------------------------------------------------------------------------
-// 設定
 // ---------------------------------------------------------------------------
 
 test('設定：plamo.parallel 預設 3、只收 1–4 的整數（0、5、小數、字串、null 都拒絕）；設定頁看得到、PUT 可改；舊 config.json 沒有這一欄時補預設', async () => {
@@ -569,7 +546,6 @@ test('設定：plamo.parallel 預設 3、只收 1–4 的整數（0、5、小數
 });
 
 // ---------------------------------------------------------------------------
-// HTTP
 // ---------------------------------------------------------------------------
 
 function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } = {}) {
@@ -670,7 +646,6 @@ test('HTTP：PUT plamo.parallel 只收 1–4 的整數（其他 400）；寫得�
 });
 
 // ---------------------------------------------------------------------------
-// 設定頁
 // ---------------------------------------------------------------------------
 
 const HTML = fs.readFileSync(path.join(__dirname, '..', 'settings.html'), 'utf8');
@@ -715,7 +690,6 @@ test('設定頁：「同時翻幾段」下拉 1–4、顯示目前的值；舊�
   });
   r = renderParallel({ settings: pub(3), plamoStatus: loaded(1, true) });
   assert.equal(r.note, 'plamo.parallelActual|{"n":1}', '伺服器回報實際只有 1 段（退回或不支援）：說明');
-  // 剛改設定、狀態還是重新載入前的：實際段數和新設定不同，但伺服器沒說「比要的少」→ 不說明（調大、調小都一樣）
   r = renderParallel({ settings: pub(3), plamoStatus: loaded(4) });
   assert.equal(r.note, null, '剛調小');
   r = renderParallel({ settings: pub(4), plamoStatus: loaded(3) });

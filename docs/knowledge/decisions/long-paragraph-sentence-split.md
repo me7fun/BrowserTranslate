@@ -1,7 +1,7 @@
 ---
 type: Decision
 title: 超過 60 個文字節點的長段落，照句尾切成小段再翻
-description: 長段落在句尾（。！？；：）切小段、只在節點邊界切，比逐節點翻慢約 3 倍但譯文通順，真 PLaMo 27 段有 16 段不用退回逐節點；提高併句上限與跳過舊格式都試過不採用。
+description: 長段落在句尾（。！？；：）切小段、只在節點邊界切，公式樣符號還沒原樣搬時比逐節點翻慢約 3 倍但譯文通順，真 PLaMo 27 段有 16 段不用退回逐節點；提高併句上限與跳過舊格式都試過不採用。
 tags: [web-translation, sentence-split, long-paragraph, plamo, performance]
 status: stable
 sources:
@@ -26,6 +26,8 @@ sources:
 ## 代價與驗證
 
 真 PLaMo 27 段：一句一小段 247 秒，逐節點 77 秒，慢約 3 倍；但有 16/27 段完全不用退回逐節點，譯文通順。
+
+上面是公式樣符號（上下標等）還沒當原樣單位時的數字。之後公式樣符號原樣搬（見 [llm-per-slot-output-must-allow-empty](../pitfalls/llm-per-slot-output-must-allow-empty.md) 規則 7），同一批段落約 100 秒；這是原型量測依 token 數換算回同一速度的值，不是正式版實測。只適用 PLaMo、僅譯文模式。
 
 ## 試過、沒採用
 

@@ -5,14 +5,12 @@ const assert = require('node:assert/strict');
 const { TaskQueue } = require('../queue');
 const { TranslationHistory } = require('../history');
 
-// 可由測試手動放行的工作
 function deferred() {
   let resolve, reject;
   const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
 }
 
-// 等某個條件成立（每個 tick 檢查）
 async function until(cond, label = '條件', timeoutMs = 3000) {
   const end = Date.now() + timeoutMs;
   while (!cond()) {
@@ -39,7 +37,6 @@ test('並行上限 2：峰值不超過 2、依入隊順序開始、後開始的�
   assert.deepEqual(started, [0, 1]);
   assert.deepEqual(q.getStats(), { active: 2, pending: 3, maxConcurrency: 2 });
 
-  // 第 0 筆故意跑比較久：先放行第 1 筆
   gates[1].resolve('b');
   await until(() => started.length === 3, '第三筆開始');
   assert.deepEqual(started, [0, 1, 2]);
@@ -84,9 +81,9 @@ test('setConcurrency 動態生效', async () => {
 test('maxPending 滿了 → QUEUE_FULL，不收下', async () => {
   const q = new TaskQueue({ maxConcurrency: 1, maxPending: 2 });
   const g = deferred();
-  const p1 = q.enqueue(() => g.promise).promise; // 執行中
-  const p2 = q.enqueue(async () => 2).promise;   // 排隊 1
-  const p3 = q.enqueue(async () => 3).promise;   // 排隊 2
+  const p1 = q.enqueue(() => g.promise).promise;
+  const p2 = q.enqueue(async () => 2).promise;
+  const p3 = q.enqueue(async () => 3).promise;
   const full = q.enqueue(async () => 4);
   await assert.rejects(full.promise, (e) => e.code === 'QUEUE_FULL');
   assert.equal(q.getStats().pending, 2);
@@ -127,10 +124,8 @@ test('shutdown：排隊中全部 SHUTTING_DOWN、之後的 enqueue 拒絕、等�
 });
 
 // ---------------------------------------------------------------------------
-// 優先權：urgent 排最前、可臨時多跑 1 個；promote() 把排隊中的升級
 // ---------------------------------------------------------------------------
 
-// 建一個 maxConcurrency=n 的佇列，回傳可逐筆放行的工作工廠
 function gatedQueue(n, maxPending = 20) {
   const q = new TaskQueue({ maxConcurrency: n, maxPending });
   const started = [];
@@ -169,7 +164,6 @@ test('urgent：排到等待清單最前面（urgent 之間照到達順序）', a
   await until(() => started.length === 1, '第一筆執行中');
   add('n1'); add('n2');
   add('u1', { urgent: true });
-  // 臨時名額讓 u1 立刻啟動；再來一個 urgent 就得排隊
   await until(() => started.includes('u1'), 'u1 用臨時名額啟動');
   add('u2', { urgent: true });
   add('u3', { urgent: true });
@@ -252,7 +246,6 @@ test('promote()：排隊中 → true、移到最前並用臨時名額啟動；�
   release('n1');
   await run.promise;
   assert.equal(run.promote(), false, '已結束');
-  // closed／QUEUE_FULL 的回傳物件也有 promote
   const full = new TaskQueue({ maxConcurrency: 1, maxPending: 0 }).enqueue(async () => 1);
   full.promise.catch(() => {});
   assert.equal(full.promote(), false);
@@ -286,8 +279,8 @@ test('urgent 也受 maxPending 限制；shutdown 時排隊中的 urgent 一樣 S
   const q = new TaskQueue({ maxConcurrency: 1, maxPending: 1 });
   const g = deferred();
   const run = q.enqueue(() => g.promise);
-  const u1 = q.enqueue(() => g.promise, { urgent: true }); // 臨時名額
-  const u2 = q.enqueue(async () => 2, { urgent: true });   // 排隊 1
+  const u1 = q.enqueue(() => g.promise, { urgent: true });
+  const u2 = q.enqueue(async () => 2, { urgent: true });
   const full = q.enqueue(async () => 3, { urgent: true });
   await assert.rejects(full.promise, (e) => e.code === 'QUEUE_FULL');
   q.shutdown();
@@ -305,7 +298,7 @@ test('demote()：排隊中的 urgent 降回一般、回到原本到達的位置�
   await until(() => started.includes('temp'), '臨時名額被佔住');
   add('n1');
   const s = add('s');
-  const u = add('u', { urgent: true }); // 一開始就 urgent（排在 s 之前）
+  const u = add('u', { urgent: true });
   add('n2');
   assert.equal(s.promote(), true);
   assert.equal(s.demote(), true);

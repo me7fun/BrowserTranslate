@@ -1,9 +1,4 @@
 'use strict';
-// 輸入框翻譯（第五階段第 2 批）的瀏覽器段測試：在 vm 裡給假的 DOM／GM／計時器／事件傳遞（含 composedPath 與 shadow root 的重定向）、
-// 輸入框的值與選取範圍、execCommand('insertText')、原生 value setter，從 bootLoader() 進入（字幕、網頁翻譯、反白翻譯、輸入框翻譯都會啟動）。
-// 驗：閒置零請求、只收真按鍵、輸入法、攔按鍵前先看快照（修訂 9）、排除欄位、composedPath（修訂 1）、延一拍與失效條件（修訂 10）、
-// 寫回與備援（修訂 11）、復原（修訂 4）、// 與語言代碼（修訂 13）、錯誤、播放器與全螢幕（修訂 7）、隱私。
-// 假 DOM 驗不到真的輸入法事件順序與各網站框架的反應：那些以真機為準（計畫「Claude 修訂」修訂 2）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -21,7 +16,6 @@ const HOST_ID = 'yakuru-input';
 const KNOWN_TYPES = ['password', 'email', 'number', 'tel', 'url', 'search', 'text', 'hidden', 'date', 'checkbox'];
 
 // ---------------------------------------------------------------------------
-// 假 DOM：節點樹、屬性、classList、style、事件（捕獲／冒泡、穿過 shadow root 到宿主、composedPath）、輸入框的值與選取範圍
 // ---------------------------------------------------------------------------
 
 function makeTarget(obj) {
@@ -52,7 +46,6 @@ function makeDom(rec) {
       return false;
     }
     remove() { if (this.parentNode) this.parentNode.removeChild(this); }
-    // 腳本只在備援寫回／復原時呼叫（派原生 input 事件）
     dispatchEvent(ev) {
       rec.dispatched.push({ target: this, type: ev.type, bubbles: ev.bubbles, composed: ev.composed, value: this.value });
       fire(this, ev.type, { isTrusted: false, bubbles: ev.bubbles });
@@ -89,7 +82,6 @@ function makeDom(rec) {
       this.selectionStart = 0;
       this.selectionEnd = 0;
     }
-    // 網頁看得到的 value（網站可能包過它的 setter；腳本的備援要繞過它，用原生的那一個）
     get value() { return this._value; }
     set value(v) { rec.pageSets.push(String(v)); this._value = String(v); this.selectionStart = this.selectionEnd = this._value.length; }
     get maxLength() {
@@ -175,7 +167,6 @@ function makeDom(rec) {
     *descendants() {
       for (const c of this.childNodes) if (c.nodeType === 1) { yield c; yield* c.descendants(); }
     }
-    // 支援「A B」後代選擇器（字幕模組用到）
     querySelectorAll(sel) {
       const out = [];
       for (const group of sel.split(',').map((s) => s.trim())) {
@@ -207,8 +198,6 @@ function makeDom(rec) {
     querySelectorAll: (s) => html.querySelectorAll(s),
   });
   let win = null;
-  // 事件傳遞：路徑＝目標 → 祖先（shadow root 之後接宿主）→ document → window；closed shadow root 裡的節點對外看不到（路徑從宿主開始）。
-  // e.target 照真的重定向成最外層的 shadow 宿主（window 捕獲階段看到的就是它）
   function pathOf(target) {
     const p = [];
     for (let n = target; n; n = n.parentNode || n.host || null) p.push(n);
@@ -223,7 +212,6 @@ function makeDom(rec) {
     for (let n = target; n; n = n.parentNode || n.host || null) if (n.nodeType === 11) t = n.host;
     return t;
   }
-  // 監聽一律照完整路徑呼叫（closed shadow root 裡自己的監聽照樣收得到）；composedPath() 回外面看得到的那一段
   function fire(target, type, init = {}) {
     const full = [];
     for (let n = target; n; n = n.parentNode || n.host || null) full.push(n);
@@ -277,7 +265,6 @@ async function settle(env, rounds = 4) {
 }
 
 // ---------------------------------------------------------------------------
-// 假環境
 // ---------------------------------------------------------------------------
 
 const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
@@ -306,8 +293,6 @@ function fieldsPage(h, dom) {
   ));
 }
 
-// execMode：'ok'（插入、派 input、回 true）｜'truncate'（網站 maxlength：只插入前 5 個字）｜'false'（不動、回 false）｜
-// 'throw'｜'false-changed'（回 false、值被悄悄改掉、沒有 input 事件）｜'false-edited'（回 false、但有插入且派了 input）
 function makeEnv({ href = 'https://example.com/chat', gmStore = {}, page = fieldsPage, iframe = false, execMode = 'ok', pageFetch } = {}) {
   const rec = { dispatched: [], pageSets: [], nativeSets: [], ranges: [], focusCalls: [], execCalls: [] };
   const dom = makeDom(rec);
@@ -321,7 +306,6 @@ function makeEnv({ href = 'https://example.com/chat', gmStore = {}, page = field
   const loc = { href, origin: u.origin, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
   const env = { execMode };
   const win = makeTarget({ fetch: pageFetch, innerHeight: 800, innerWidth: 1200 });
-  // iframe：true＝跨網域框架（讀不到最上層）；'same-large'／'same-small'＝和最上層同源、佔最上層 1200×800 視窗一半以上／不到一半（A126）
   win.top = !iframe ? win : (iframe === 'same-large' || iframe === 'same-small')
     ? { location: { origin: u.origin }, innerWidth: 1200, innerHeight: 800, postMessage() {}, document: { documentElement: { getAttribute: () => null } } } : {};
   if (iframe === 'same-small') { win.innerWidth = 300; win.innerHeight = 150; }
@@ -329,7 +313,6 @@ function makeEnv({ href = 'https://example.com/chat', gmStore = {}, page = field
   win.open = () => null;
   win.getSelection = () => ({ isCollapsed: true, rangeCount: 0, toString: () => '' });
   dom.setWin(win);
-  // MutationObserver：只做字幕模組偵測播放器開關需要的部分（class 變動、子節點增減）
   const mos = [];
   const isInside = (n, root) => { while (n) { if (n === root) return true; n = n.parentNode || n.host || null; } return false; };
   class MO {
@@ -367,7 +350,6 @@ function makeEnv({ href = 'https://example.com/chat', gmStore = {}, page = field
     dom.fire(el, 'input', { inputType: 'insertText' });
     return mode !== 'false-edited';
   };
-  // 原生 value setter（document-start 時被腳本留住的那一個）
   function HTMLInputElement() {}
   function HTMLTextAreaElement() {}
   const nativeDesc = {
@@ -450,7 +432,6 @@ const cacheOf = (patch) => JSON.stringify(us.settingsCacheFrom(SETTINGS(patch).s
 const paired = (extra = {}) => ({ serverOrigin: ORIGIN, token: SECRET, uiLang: 'en', ...extra });
 const known = (patch, extra = {}) => paired({ settingsCache: cacheOf(patch), ...extra });
 
-// 使用者把焦點放到欄位、打好字（游標在結尾）
 function focusType(env, el, text) {
   env.dom.document.activeElement = el;
   env.dom.fire(el, 'focusin');
@@ -458,7 +439,6 @@ function focusType(env, el, text) {
   el.selectionStart = el.selectionEnd = text.length;
 }
 
-// 按一個鍵：keydown 沒被攔、而且是會打字的鍵（insert）→ 照瀏覽器的預設動作插入字並派 input
 let stamp = 1000;
 function press(env, el, init, insert) {
   const ev = env.dom.fire(el, 'keydown', { key: '', code: '', altKey: false, ctrlKey: false, shiftKey: false, metaKey: false, repeat: false, isComposing: false, timeStamp: (stamp += 50), ...init });
@@ -473,7 +453,6 @@ const SPACE = { key: ' ', code: 'Space' };
 function space(env, el, init = {}) { return press(env, el, { ...SPACE, ...init }, init.noInsert ? undefined : ' '); }
 function altI(env, el, init = {}) { return press(env, el, { key: 'i', code: 'KeyI', altKey: true, ...init }); }
 
-// 觸發後到送出：延一拍 → 回設定 → 回傳送出的那筆 POST
 async function toPost(env, settings = SETTINGS()) {
   await settle(env);
   const s = lastLive(env, '/api/settings');
@@ -501,8 +480,6 @@ function cleanRun(env) {
   assert.deepEqual(env.by('sel-error'), []);
   assert.deepEqual(env.by('web-error'), []);
 }
-
-// ===========================================================================
 
 test('閒置：從 bootLoader 進入，輸入框模組有啟動、聽事件；0 請求、通行碼讀 0 次、沒有計時器、沒有掛宿主；平常打字（含兩下空白）也一樣', async () => {
   const env = makeEnv({ gmStore: known() });
@@ -580,7 +557,6 @@ test('Alt+I 主流程：preventDefault、讀設定再送輸入框的文字（目
   assert.equal(tipText(env), T('inpDone'));
   assert.ok(!undoShown(env), '主路徑沒有復原鈕（用原生 Ctrl+Z）');
   assert.deepEqual(env.by('inp-write'), [{ via: 'insertText', ok: true, exact: true }]);
-  // 原生 Ctrl+Z 不攔
   const z = press(env, el, { key: 'z', code: 'KeyZ', ctrlKey: true });
   assert.equal(z.defaultPrevented, false);
   env.clock.runTimers(2000);
@@ -604,13 +580,11 @@ test('Alt+I：合格的輸入框裡 preventDefault 並觸發（游標不必在�
   assert.equal(el.value, 'Line one\nLine two');
   assert.deepEqual(env.by('inp-trigger'), [{ chars: '第一行\n第二行'.length, known: true }], '診斷不再帶觸發方式（只剩快捷鍵）');
 
-  // 焦點不在輸入框（按鈕、段落、body）：不攔、不送
   const env2 = makeEnv({ gmStore: known() });
   for (const id of ['btn', 'p1']) {
     env2.dom.document.activeElement = byId(env2, id);
     assert.equal(altI(env2, byId(env2, id)).defaultPrevented, false, id);
   }
-  // AltGr（Ctrl+Alt）、Alt+Shift+I：不是 Alt+I
   const el2 = byId(env2, 'in');
   focusType(env2, el2, '你好');
   assert.equal(altI(env2, el2, { ctrlKey: true }).defaultPrevented, false);
@@ -619,7 +593,6 @@ test('Alt+I：合格的輸入框裡 preventDefault 並觸發（游標不必在�
   await settle(env2);
   assert.equal(env2.requests.length, 0);
 
-  // 設定改成 Alt+K：Alt+I 不攔；Alt+K 攔
   const env3 = makeEnv({ gmStore: known({ input: { shortcut: 'Alt+K' } }) });
   const el3 = byId(env3, 'in');
   focusType(env3, el3, '你好');
@@ -646,17 +619,14 @@ test('輸入法（修訂 2）：isComposing 或 compositionstart～end 之間的
   const el = byId(env, 'in');
   focusType(env, el, '你好');
   assert.equal(altI(env, el, { isComposing: true }).defaultPrevented, false, 'isComposing');
-  // compositionstart～compositionend 之間（isComposing 沒設的瀏覽器）
   env.dom.fire(el, 'compositionstart');
   assert.equal(altI(env, el).defaultPrevented, false, '組字中');
   env.dom.fire(el, 'compositionend');
   await settle(env);
   assert.deepEqual(env.by('inp-trigger'), []);
   assert.equal(env.requests.length, 0);
-  // 組字結束後：照常觸發
   assert.equal(altI(env, el).defaultPrevented, true, '組字結束後照常');
   assert.ok(await toPost(env));
-  // 輸入法開著但沒在組字：keyCode 229 的 Alt+I 照樣算
   const env2 = makeEnv({ gmStore: known() });
   const el2 = byId(env2, 'in');
   focusType(env2, el2, '你好');
@@ -669,7 +639,7 @@ test('0.9.6 一般輸入連按三下空白：只是打了三個空白——不�
     const env = makeEnv({ gmStore: store });
     const el = byId(env, 'in');
     focusType(env, el, '你好');
-    const evs = [space(env, el), space(env, el), space(env, el)];   // 相隔 50ms
+    const evs = [space(env, el), space(env, el), space(env, el)];
     assert.deepEqual(evs.map((e) => e.defaultPrevented), [false, false, false], `${name}：三下都不攔`);
     assert.equal(el.value, '你好   ', `${name}：欄位多了三個空白`);
     await settle(env);
@@ -702,10 +672,8 @@ test('攔按鍵前先看快照（修訂 9）：功能關、全站停用、輸入
     assert.equal(env.clock.timers.size, 0, `${name}：不排計時器`);
     if (reason) assert.equal(env.by('inp-skip').pop().reason, reason, name);
   }
-  // 快捷鍵 off：啟動時就記下原因
   const off = makeEnv({ gmStore: known({ input: { shortcut: 'off' } }) });
   assert.deepEqual(off.by('inp-init'), [{ known: true, reason: 'trigger-off' }]);
-  // 舊快照還帶著已退役的 triggerSpaces（舊版腳本寫的）：不影響快捷鍵
   const legacy = JSON.parse(cacheOf());
   legacy.input.triggerSpaces = false;
   const env = makeEnv({ gmStore: paired({ settingsCache: JSON.stringify(legacy) }) });
@@ -727,13 +695,11 @@ test('快照不知道（從沒讀過設定／舊版腳本寫的快照）→ 不�
     reply(post, 200, { translation: 'Hello', sameLang: false });
     assert.equal(el.value, 'Hello');
     assert.deepEqual(JSON.parse(env.gmStore.settingsCache).input, { ...SETTINGS().settings.input, triggerSpaces: false }, '快照補上 input（已退役的鍵固定 false，給還開著的 0.9.5 分頁）');
-    // 下一次：快照知道了 → 攔
     el._value = '早安';
     el.selectionStart = el.selectionEnd = 2;
     assert.equal(altI(env, el).defaultPrevented, true);
     cleanRun(env);
   }
-  // 從沒配對過、也沒有快照：不攔、不提示（不在每個網站跳「還沒配對」）
   const env = makeEnv({ gmStore: {} });
   const el = byId(env, 'in');
   focusType(env, el, '你好');
@@ -741,7 +707,6 @@ test('快照不知道（從沒讀過設定／舊版腳本寫的快照）→ 不�
   await settle(env);
   assert.equal(env.requests.length, 0);
   assert.equal(host(env), null);
-  // 快照知道、但通行碼不見了：提示要配對
   const env2 = makeEnv({ gmStore: { serverOrigin: ORIGIN, settingsCache: cacheOf() } });
   const el2 = byId(env2, 'in');
   focusType(env2, el2, '你好');
@@ -771,7 +736,6 @@ test('送出前用最新設定再核對：舊伺服器（沒有 input）→ 靜�
     assert.equal(el.value, '你好', `${name}：不動原文`);
     assert.equal(el.count('input'), 0, `${name}：監聽已拆`);
   }
-  // 舊伺服器：快照記下 input:null（下次仍當成不知道：不攔）
   const env = makeEnv({ gmStore: known() });
   const el = byId(env, 'in');
   focusType(env, el, '你好');
@@ -781,7 +745,6 @@ test('送出前用最新設定再核對：舊伺服器（沒有 input）→ 靜�
   el._value = '早安';
   el.selectionStart = el.selectionEnd = 2;
   assert.equal(altI(env, el).defaultPrevented, false);
-  // 快捷鍵在等待設定時被改成別組：不送
   const env2 = makeEnv({ gmStore: known() });
   const el2 = byId(env2, 'in');
   focusType(env2, el2, '你好');
@@ -797,12 +760,10 @@ test('排除欄位：密碼、曾是密碼（顯示密碼後）、敏感 autocom
     focusType(env, el, '秘密的內容');
     assert.equal(altI(env, el).defaultPrevented, false, `${id}：Alt+I 不攔`);
   }
-  // 顯示密碼：頁面載入時是 password，之後 type 改成 text
   const pw = byId(env, 'pw');
   pw.setAttribute('type', 'text');
   focusType(env, pw, 'hunter2');
   assert.equal(altI(env, pw).defaultPrevented, false, '曾是密碼框');
-  // 動態加入的密碼框：聚焦時看到 type=password 就記下來
   const late = env.h('input', { id: 'late', type: 'password' });
   env.dom.body.appendChild(late);
   focusType(env, late, 'x');
@@ -814,7 +775,6 @@ test('排除欄位：密碼、曾是密碼（顯示密碼後）、敏感 autocom
   assert.equal(host(env), null);
   noLeak(env, '秘密的內容', 'hunter2');
 
-  // search 與 type=text 照常
   for (const id of ['search', 'txt']) {
     const e2 = makeEnv({ gmStore: known() });
     const el = byId(e2, id);
@@ -822,7 +782,6 @@ test('排除欄位：密碼、曾是密碼（顯示密碼後）、敏感 autocom
     assert.equal(altI(e2, el).defaultPrevented, true, id);
   }
 
-  // 超過 2000 字：提示、不送、不動原文
   const env3 = makeEnv({ gmStore: known() });
   const long = '字'.repeat(2001);
   const el3 = byId(env3, 'in');
@@ -833,7 +792,6 @@ test('排除欄位：密碼、曾是密碼（顯示密碼後）、敏感 autocom
   assert.equal(tipText(env3), T('inpTooLong'));
   assert.ok(tipEl(env3).classList.contains('err'));
   assert.equal(el3.value, long);
-  // 空的輸入框（或只有空白）：沒有要翻的字，Alt+I 當成一般按鍵（不攔、不送）
   const env4 = makeEnv({ gmStore: known() });
   const el4 = byId(env4, 'in');
   for (const v of ['', '   ']) {
@@ -852,7 +810,7 @@ test('composedPath（修訂 1）：open shadow root 裡的輸入框照常（焦�
   const el = env.h('input', { id: 'inner' });
   root.appendChild(el);
   focusType(env, el, '你好');
-  env.dom.document.activeElement = box;   // 對外的焦點是宿主
+  env.dom.document.activeElement = box;
   root.activeElement = el;
   const ev = altI(env, el);
   assert.equal(ev.target, box, '假事件照真的重定向成宿主');
@@ -921,7 +879,6 @@ test('等待期間的失效條件（修訂 10）：焦點移到按鈕／別的�
     env.clock.runTimers(2000);
     assert.ok(!tipShown(env), `${name}：提示約 2 秒後收掉`);
   }
-  // 讀設定期間就變了：不送
   const env = makeEnv({ gmStore: known() });
   const el = byId(env, 'in');
   focusType(env, el, '你好');
@@ -931,7 +888,6 @@ test('等待期間的失效條件（修訂 10）：焦點移到按鈕／別的�
   reply(lastLive(env, '/api/settings'), 200, SETTINGS());
   assert.equal(inputReqs(env).length, 0);
   assert.equal(tipText(env), T('inpCancelled'));
-  // 游標移動不算
   const env2 = makeEnv({ gmStore: known() });
   const el2 = byId(env2, 'in');
   focusType(env2, el2, '前文 // 你好');
@@ -965,7 +921,6 @@ test('// 與語言代碼（修訂 13）：只送 // 之後、前文保留；/ja 
   assert.deepEqual(r.post.body, { text: '謝謝', targetLang: 'ko' }, '代碼優先於設定');
   r = await run1('看 https://a.com/x//y 這個', 'Look at https://a.com/x//y');
   assert.deepEqual(r.post.body, { text: '看 https://a.com/x//y 這個', targetLang: 'en' });
-  // // 後面是空的：當成一般按鍵（不攔、不送）
   const env = makeEnv({ gmStore: known() });
   const el = byId(env, 'in');
   focusType(env, el, '前文 //');
@@ -985,7 +940,6 @@ test('寫回（修訂 11）：insertText 成功但網站改寫（截短）→ �
     reply(post, 200, { translation: 'Hello there', sameLang: false });
     return { env, el };
   };
-  // 網站自己改寫了結果（沒有 maxlength 可以事先知道）：尊重網站、不補寫，但不顯示一般的成功訊息
   let { env, el } = await go('truncate');
   assert.equal(el.value, 'Hello', '尊重網站的結果');
   assert.deepEqual(env.rec.nativeSets, []);
@@ -996,7 +950,6 @@ test('寫回（修訂 11）：insertText 成功但網站改寫（截短）→ �
   env.clock.runTimers(4000);
   assert.ok(!tipShown(env), '約 4 秒後收掉');
 
-  // 欄位有 maxlength、譯文寫進去會超過：兩條路徑都不寫、原文一字不動
   for (const mode of ['ok', 'truncate', 'false', 'throw']) {
     ({ env, el } = await go(mode, 8));
     assert.equal(el.value, '你好', `${mode}：原文不動`);
@@ -1010,7 +963,6 @@ test('寫回（修訂 11）：insertText 成功但網站改寫（截短）→ �
     env.clock.runTimers(4000);
     assert.ok(!tipShown(env), `${mode}：約 4 秒後收掉`);
   }
-  // 剛好等於上限（含 // 前保留的文字）：照寫
   ({ env, el } = await go('ok', 'Hello there'.length));
   assert.equal(el.value, 'Hello there');
   assert.equal(tipText(env), T('inpDone'));
@@ -1120,7 +1072,6 @@ test('敏感欄位的名稱判斷：name／id／placeholder／aria-label 像密�
   await settle(env);
   assert.equal(env.requests.length, 0);
   noLeak(env, '機密內容');
-  // 不該擋到的：pinyin、shipping_note、search、同表單裡名稱不同的欄位
   for (const id of ['pinyin', 'ship', 'q', 'nick']) {
     const e2 = makeEnv({ gmStore: known(), page });
     const el = byId(e2, id);
@@ -1174,7 +1125,6 @@ test('同語言、XSS、錯誤：sameLang → 不動原文、提示已是目標�
     e.clock.runTimers(4000);
     assert.ok(!tipShown(e), `${key}：錯誤提示約 4 秒後收掉`);
   }
-  // 讀設定就失敗（伺服器沒開）
   const e2 = makeEnv({ gmStore: known() });
   const f2 = byId(e2, 'in');
   focusType(e2, f2, '你好');
@@ -1202,7 +1152,6 @@ test('提示宿主：延到第一次顯示才掛、closed shadow root、all:init
   assert.equal(undoBtn(env).textContent, us.t('inpUndo', 'ja'));
   assert.equal(tipEl(env).getAttribute('role'), 'status');
   assert.deepEqual(env.by('inp-host'), [{ action: 'mount' }]);
-  // 宿主被網頁移除：下次顯示時補回
   hEl.remove();
   reply(lastLive(env, INPUT_PATH), 200, { translation: 'Hello', sameLang: false });
   assert.equal(hEl.parentNode, env.dom.html);
@@ -1286,7 +1235,6 @@ test('隱私：console 不出現原文、譯文、欄位內容、通行碼；請
   assert.equal(el.value, '前言 My address is 123 Some Road, Taipei');
   noLeak(env, text, '前言', 'My address', 'Some Road');
   assert.ok(!env.gmStore.settingsCache.includes(SECRET));
-  // 診斷只有長度、狀態、毫秒、原因
   const send = env.by('inp-send')[0];
   assert.deepEqual(Object.keys(send).sort(), ['chars', 'langCode', 'split', 'timeoutMs']);
   assert.equal(send.chars, text.length);
@@ -1295,15 +1243,7 @@ test('隱私：console 不出現原文、譯文、欄位內容、通行碼；請
   cleanRun(env);
 });
 
-// ===========================================================================
-/// 輸入法開著時的空白鍵（0.9.6 拿掉三下空白之後：注音連按空白也只是打字）
-// 實機（Edge＋微軟注音）每按一下空白：keydown（key=Process、code=Space、isComposing=false）→ compositionstart →
-// 值多一個半形空白並派 input（insertCompositionText）→ compositionend（data＝那個空白）→ keyup
-// ===========================================================================
-
-// 輸入法接手的空白鍵：只有 keydown（瀏覽器不自己插字，字由輸入法的組字送進來）
 function imeKey(env, el, init = {}) { return press(env, el, { key: 'Process', code: 'Space', ...init }); }
-// 一次組字：compositionstart → （ins 有字才）值加上 ins 並派 input → compositionend（data 預設＝ins）
 function imeCommit(env, el, ins, data = ins) {
   env.dom.fire(el, 'compositionstart', { data: '' });
   if (ins) {
@@ -1313,7 +1253,6 @@ function imeCommit(env, el, ins, data = ins) {
   }
   return env.dom.fire(el, 'compositionend', { data });
 }
-// 注音的一下空白（ch＝輸入法送出的空白：半形或全形）
 function imeSpace(env, el, ch = ' ') {
   const ev = imeKey(env, el);
   imeCommit(env, el, ch);
@@ -1336,7 +1275,6 @@ test('0.9.6 注音輸入法（實機事件順序）連按三下空白：只是�
     assert.deepEqual(env.diags().filter((d) => d.event.startsWith('inp-') && d.event !== 'inp-init'), [], `${name}：除了啟動之外沒有任何 inp- 診斷`);
     assert.equal(env.clock.timers.size, 0, name);
     assert.equal(host(env), null, name);
-    // 組字結束後 Alt+I 照常：送出的原文不含結尾空白，寫回蓋掉整段
     assert.equal(altI(env, el).defaultPrevented, true, `${name}：Alt+I 照常`);
     const post = await toPost(env);
     assert.deepEqual(post.body, { text: '你好嗎', targetLang: 'en' }, name);
@@ -1345,7 +1283,6 @@ test('0.9.6 注音輸入法（實機事件順序）連按三下空白：只是�
     assert.deepEqual(env.rec.ranges.pop(), [0, `你好嗎${chars.join('')}`.length]);
     cleanRun(env);
   }
-  // 第三下被輸入法吃掉（只有 keydown、沒有組字）也一樣什麼都不做
   const env = makeEnv({ gmStore: known() });
   const el = byId(env, 'in');
   focusType(env, el, '你好');
@@ -1358,10 +1295,6 @@ test('0.9.6 注音輸入法（實機事件順序）連按三下空白：只是�
   assert.equal(el.count('input'), 0);
 });
 
-// ===========================================================================
-// 0.9.3 G2：網站把輸入框換掉（例如維基百科搜尋框第一次聚焦）→ 唯一一個「長得像同一個欄位」的替身接手
-// ===========================================================================
-
 const WIKI_ATTRS = { name: 'search', placeholder: 'Search Wikipedia', type: 'search' };
 function wikiPage(h, dom) {
   dom.html.setAttribute('lang', 'zh-Hant');
@@ -1372,7 +1305,6 @@ function wikiPage(h, dom) {
     h('button', { id: 'btn' }, 'OK'),
   ));
 }
-// 網站放進來的新欄位：值設好（網站自己 set，不派 input）、focus＝焦點給它
 function addField(env, parentId, attrs, value, focus) {
   const n = env.h('input', attrs);
   byId(env, parentId).appendChild(n);
@@ -1413,7 +1345,6 @@ test('G2 輸入框翻譯不接手：兩個同名同值、沒有替身、原欄�
     ['只剩不同名的欄位', 'q', (env, el) => { el.remove(); addField(env, 'f1', { ...WIKI_ATTRS, name: 'go' }, '你好', true); }],
     ['舊欄位沒有三個屬性', 'bare', (env, el) => { el.remove(); addField(env, 'box', {}, '你好', true); }],
   ];
-  // 值是空的：輸入框翻譯不會觸發（沒有要翻的字），這一種只在寫作面板的插入測
   for (const [name, id, change] of cases) {
     const env = makeEnv({ gmStore: known(), page: wikiPage });
     const el = byId(env, id);

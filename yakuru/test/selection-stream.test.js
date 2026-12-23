@@ -1,6 +1,4 @@
 'use strict';
-// 反白翻譯「邊翻邊顯示」的單元測試：partialTranslation（半截 JSON 解析）、translateSelection 的半截狀態、
-// createSelectionStreams（訂閱表：名額、過期、可重取、取消）。不啟動行程（端點與假 claude 見 selection-stream-http.test.js）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -23,7 +21,6 @@ async function until(cond, label, timeoutMs = 3000) {
 }
 const flush = async () => { for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r)); };
 
-// 每一個前綴都丟進去：回傳值是 null 或最終譯文的前綴、出現過字之後長度不遞減、不含落單的代理對
 function checkEveryPrefix(raw, final) {
   let last = '';
   for (let i = 0; i <= raw.length; i++) {
@@ -42,7 +39,6 @@ function checkEveryPrefix(raw, final) {
   return last;
 }
 
-// 手寫的 JSON 字串內容：各種跳脫、\/、\u 跳脫的代理對、直接出現的表情符號、譯文裡出現 "kind":"word" 字樣、換行
 const BODY = 'He said \\"hi\\" \\\\ path\\/x\\nline2\\ttab \\u00e9 \\ud83d\\ude00 直接😀 \\"kind\\":\\"word\\", \\"translation\\": \\b\\f\\r end';
 const RAW = `{"kind":"text","translation":"${BODY}"}`;
 const FINAL = JSON.parse(RAW).translation;
@@ -50,7 +46,6 @@ const FINAL = JSON.parse(RAW).translation;
 test('partialTranslation：完整輸出與每一個前綴（含各種跳脫、代理對、譯文裡的 "kind":"word" 字樣）→ 永遠是最終譯文的前綴、長度不遞減、沒有落單的代理對', () => {
   assert.equal(partialTranslation(RAW), FINAL);
   assert.equal(checkEveryPrefix(RAW, FINAL), FINAL);
-  // JSON.stringify 產生的（模型最常見的樣子）
   const obj = { kind: 'text', translation: '第一行\n「引號」"雙引號" \\ 反斜線 🎉🎉 \u0001 結尾' };
   const raw2 = JSON.stringify(obj);
   assert.equal(checkEveryPrefix(raw2, obj.translation), obj.translation);
@@ -109,7 +104,6 @@ test('partialTranslation：譯文最多解到上限的量級（失控的輸出�
 });
 
 // ---------------------------------------------------------------------------
-// translateSelection 的半截狀態（runClaude 替身照 runClaudeJsonStream 的方式叫 onText／onReset）
 // ---------------------------------------------------------------------------
 
 function makeDeps(overrides = {}) {
@@ -126,7 +120,6 @@ function makeDeps(overrides = {}) {
   };
 }
 
-// 每次呼叫都停住，等測試推進：step(text) 送一段累積文字、reset() 模擬重試、finish(data) 結束
 function steppedRunner() {
   const calls = [];
   const runClaude = (opts) => new Promise((resolve, reject) => {
@@ -168,7 +161,6 @@ test('translateSelection：progress() 照 onText 更新、onReset 讓 rev + 1 �
   assert.deepEqual(rb.result, ra.result);
   assert.deepEqual(a.info(), { chars: body.text.length, hasContext: false, shared: false });
   assert.equal(b.info().shared, true);
-  // 半截不進 log
   assert.ok(deps.logs.every((l) => !l.includes('舊的') && !l.includes('新的')), deps.logs.join('\n'));
 });
 
@@ -188,7 +180,6 @@ test('translateSelection：kind 是 word → 一直沒有半截；注入的 runC
 });
 
 // ---------------------------------------------------------------------------
-// createSelectionStreams：用假工作（不經 translateSelection）
 // ---------------------------------------------------------------------------
 
 function fakeJob() {
@@ -275,7 +266,7 @@ test('訂閱表：進行中最多 20 個（保留中的位置也算）→ 滿了
   assert.ok(held);
   assert.equal(s.reserve(), null, '19 個進行中＋1 個保留中＝滿');
   held.release();
-  held.release(); // 重複放掉不會多出名額
+  held.release();
   jobs.push(issue(s).job);
   assert.equal(s.reserve(), null);
   for (const j of jobs) j.done();
@@ -312,7 +303,7 @@ test('訂閱表：進行中的訂閱 idleMs 沒人取件 → 退出共用工作�
   const { s, logs } = makeStreams({ idleMs: 400, sweepMs: 10 });
   const idle = issue(s);
   const busy = issue(s);
-  idle.job.cancelResult = false; // 已經開始：cancel 回 false，工作照常跑完
+  idle.job.cancelResult = false;
   const end = Date.now() + 1200;
   while (Date.now() < end) {
     assert.equal(s.poll(busy.id).state, 'pending');

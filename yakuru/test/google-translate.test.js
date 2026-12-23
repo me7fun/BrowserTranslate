@@ -4,10 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createGoogleTranslator, chunkTexts, parseResponse, MAX_CHUNK_ITEMS, MAX_CHUNK_CHARS, RATE_LIMIT_COOLDOWN_MS, ENDPOINT } = require('../google-translate');
 
-// 替身回應：status、body（物件會 JSON 化）
 const resp = (status, body) => ({ status, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) });
 const qsOf = (init) => new URLSearchParams(init.body).getAll('q');
-// 預設：每段回 [「譯:原文」, "en"]
 const echoFetch = (calls) => async (url, init) => {
   calls.push({ url, init });
   return resp(200, qsOf(init).map((q) => [`譯:${q}`, 'en']));
@@ -96,7 +94,6 @@ test('translateBatch：回應形狀不對 → GOOGLE_BAD_RESPONSE（不重試）
   await assert.rejects(h.translateBatch(['a'], { targetLang: 'en', timeoutMs: 5000 }), (e) => e.code === 'GOOGLE_BAD_RESPONSE');
 });
 
-// 掛著直到 signal 中止的 fetch
 const hangingFetch = (calls) => (url, init) => new Promise((resolve, reject) => {
   calls.push(init);
   init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
@@ -206,14 +203,11 @@ const { PA_ENDPOINT, PA_API_KEY, PA_ATTEMPT_MS, parsePaResponse, classifyPaError
 
 const isPa = (url) => typeof url === 'string' && PA_ENDPOINT !== undefined && url === PA_ENDPOINT;
 const paTexts = (init) => JSON.parse(init.body)[0][0];
-// 主端點的正常回應（照實測：[[譯文…], [偵測語言…]]）
 const paOk = (init, f = (t) => `譯:${t}`) => resp(200, [paTexts(init).map(f), paTexts(init).map(() => 'en')]);
-// 依網址分派：pa(url, init)／free(url, init)
 const route = ({ pa, free }) => async (url, init) => (isPa(url) ? pa(url, init) : free(url, init));
 const freeEcho = (calls) => async (url, init) => { if (calls) calls.push({ url, init }); return resp(200, qsOf(init).map((q) => [`免:${q}`, 'en'])); };
 const HTML = { targetLang: 'zh-TW', timeoutMs: 5000, format: 'html' };
 const newStats = () => ({ pa: 0, free: 0, fallbacks: 0 });
-// 實測的錯誤回應（JSPB 陣列；金鑰換成假字串）
 const KEY_INVALID_BODY = [3, 'API key not valid. Please pass a valid API key.', [['type.googleapis.com/google.rpc.ErrorInfo', ['API_KEY_INVALID', 'googleapis.com', [['service', 'translate-pa.googleapis.com']]]], ['type.googleapis.com/google.rpc.LocalizedMessage', ['en-US', 'API key not valid. Please pass a valid API key.']]]];
 const ACCESS_DENIED_BODY = [7, 'Permission denied on the service.', [['type.googleapis.com/google.rpc.ErrorInfo', ['ACCESS_DENIED', 'googleapis.com', [['service', 'translate-pa.googleapis.com']]]]]];
 const BAD_ARG_BODY = [3, 'Request contains an invalid argument.'];
@@ -236,7 +230,6 @@ test('主端點：html 走 POST translate-pa、header 帶 content-type 與金鑰
   assert.equal(calls[0].init.redirect, 'error');
   assert.deepEqual(JSON.parse(calls[0].init.body), [[['<a i=1>A</a> &amp;lt;', 'B'], 'auto', 'zh-TW'], 'te_lib']);
   assert.deepEqual(stats, { pa: 1, free: 0, fallbacks: 0 });
-  // 指定來源語言：body 的 sl 換掉
   const sc = [];
   const g2 = createGoogleTranslator({ fetch: async (url, init) => { sc.push(JSON.parse(init.body)); return paOk(init); } });
   await g2.translateBatch(['x'], { ...HTML, sourceLang: 'zh-CN' });
@@ -368,14 +361,12 @@ test('主端點冷卻：429 一次就進冷卻 → 30 秒內所有塊直接走�
   assert.deepEqual(await g.translateBatch(['d'], HTML), ['譯:d'], '之後照常走主端點');
   assert.equal(paCalls, 3);
 
-  // 內容問題的 400：不進冷卻，下一塊照樣試主端點
   let n = 0;
   const h = createGoogleTranslator({ log: quietLog().log, now: () => t, fetch: route({ pa: async (u, i) => { n += 1; return n === 1 ? resp(400, BAD_ARG_BODY) : paOk(i); }, free: freeEcho() }) });
   assert.deepEqual(await h.translateBatch(['a'], HTML), ['免:a']);
   assert.deepEqual(await h.translateBatch(['b'], HTML), ['譯:b']);
   assert.equal(n, 2);
 
-  // 金鑰被拒（400＋reason）→ 一次就進冷卻
   let k = 0;
   const kk = createGoogleTranslator({ log: quietLog().log, now: () => t, fetch: route({ pa: async () => { k += 1; return resp(400, KEY_INVALID_BODY); }, free: freeEcho() }) });
   await kk.translateBatch(['a'], HTML);
@@ -395,7 +386,7 @@ test('冷卻過後只放一塊去試：兩個呼叫同時開始也只有一個�
     pa: (u, i) => (paMode === 'fail' ? Promise.resolve(resp(429, '')) : new Promise((resolve) => paPending.push(() => resolve(paOk(i))))),
     free: freeEcho(freeCalls),
   }) });
-  await g.translateBatch(['a'], HTML);            // 進冷卻
+  await g.translateBatch(['a'], HTML);
   t += RATE_LIMIT_COOLDOWN_MS;
   paMode = 'hold';
   const p1 = g.translateBatch(['p1'], HTML);
@@ -407,28 +398,25 @@ test('冷卻過後只放一塊去試：兩個呼叫同時開始也只有一個�
   paPending.shift()();
   assert.deepEqual(await p1, ['譯:p1']);
   assert.equal(infos.filter((m) => /主端點恢復/.test(m)).length, 1);
-  // 恢復後兩塊都直接走主端點
   const q = [g.translateBatch(['q1'], HTML), g.translateBatch(['q2'], HTML)];
   for (let i = 0; i < 20 && paPending.length < 2; i++) await new Promise((r) => setImmediate(r));
   assert.equal(paPending.length, 2);
   paPending.splice(0).forEach((f) => f());
   assert.deepEqual(await Promise.all(q), [['譯:q1'], ['譯:q2']]);
 
-  // 試失敗 → 重新進冷卻（冷卻中不試）：試探的 503 不用等連續兩次
   paMode = 'fail';
-  await g.translateBatch(['x'], HTML);             // 進冷卻
+  await g.translateBatch(['x'], HTML);
   t += RATE_LIMIT_COOLDOWN_MS;
   let paCount = 0;
   const h = createGoogleTranslator({ log: quietLog().log, now: () => t, fetch: route({ pa: async () => { paCount += 1; return resp(paCount === 1 ? 429 : 503, ''); }, free: freeEcho() }) });
-  await h.translateBatch(['a'], HTML);             // 429 → 冷卻
+  await h.translateBatch(['a'], HTML);
   t += RATE_LIMIT_COOLDOWN_MS;
-  await h.translateBatch(['b'], HTML);             // 試一塊 → 503 → 立刻重新冷卻
-  await h.translateBatch(['c'], HTML);             // 冷卻中
+  await h.translateBatch(['b'], HTML);
+  await h.translateBatch(['c'], HTML);
   assert.equal(paCount, 2);
   assert.ok(warns.every((m) => !m.includes(PA_API_KEY)));
 });
 
-// 把「單次嘗試上限＝PA_ATTEMPT_MS」的計時器換成手動觸發（其他長度照常用真的 AbortSignal.timeout）；回傳 { ctls, restore }
 const manualAttemptTimer = () => {
   const orig = AbortSignal.timeout;
   const ctls = [];
@@ -440,13 +428,11 @@ const manualAttemptTimer = () => {
   };
   return { ctls, restore: () => { AbortSignal.timeout = orig; } };
 };
-// 掛著直到放行或 signal 中止的主端點替身：pending 依送出順序記 { text, ok() }
 const heldPa = (pending) => (u, i) => new Promise((resolve, reject) => {
   i.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
   pending.push({ text: paTexts(i)[0], ok: () => resolve(paOk(i)), fail: (st) => resolve(resp(st, '')) });
 });
 const settle = async (cond) => { for (let i = 0; i < 50 && !cond(); i++) await new Promise((r) => setImmediate(r)); };
-// 假時鐘＋假計時器：AbortSignal.timeout(ms) 改成在假時間 t+ms 到期；advanceTo 把時間往前推並觸發到期的計時器。restore 換回真的
 const virtualClock = () => {
   const orig = AbortSignal.timeout;
   const vc = { t: 1000, timers: [] };
@@ -472,7 +458,7 @@ test('較早送出的成功晚回來：冷卻不被清掉（同一個 30 秒內�
   const pB = g.translateBatch(['B'], HTML);
   await settle(() => pending.length >= 2);
   assert.deepEqual(pending.map((p) => p.text), ['A', 'B'], '兩塊同時送主端點');
-  pending[0].fail(429);                            // 一次就進冷卻的那類
+  pending[0].fail(429);
   assert.deepEqual(await pA, ['免:A'], '失敗那塊退回免費端點');
   assert.equal(warns.filter((m) => /主端點進冷卻/.test(m)).length, 1);
   pending[1].ok();
@@ -490,7 +476,7 @@ test('先送的那塊卡到單次上限（上限不低於 PA_ATTEMPT_FLOOR_MS，
     const t = 1000;
     const pending = [];
     const { warns, log } = quietLog();
-    const LONG = { ...HTML, timeoutMs: PA_ATTEMPT_MS * 2 + 4000 };   // 上限沒被剩餘時間壓短（＝PA_ATTEMPT_MS ≥ PA_ATTEMPT_FLOOR_MS）
+    const LONG = { ...HTML, timeoutMs: PA_ATTEMPT_MS * 2 + 4000 };
     const g = createGoogleTranslator({ log, now: () => t, fetch: route({ pa: heldPa(pending), free: freeEcho() }) });
     const pA = g.translateBatch(['A'], LONG);
     const pB = g.translateBatch(['B'], LONG);
@@ -499,7 +485,7 @@ test('先送的那塊卡到單次上限（上限不低於 PA_ATTEMPT_FLOOR_MS，
     assert.equal(timers.ctls.length, 2, '兩塊的單次上限都是 PA_ATTEMPT_MS');
     pending[1].ok();
     assert.deepEqual(await pB, ['譯:B']);
-    timers.ctls[0].abort();                          // A 卡到單次上限
+    timers.ctls[0].abort();
     assert.deepEqual(await pA, ['免:A'], '卡住那塊退回免費端點');
     assert.ok(warns.some((m) => /endpoint=pa .*reason=ATTEMPT_LIMIT/.test(m)), warns.join(' | '));
     assert.equal(warns.filter((m) => /主端點進冷卻/.test(m)).length, 0, `不進冷卻：${warns.join(' | ')}`);
@@ -539,17 +525,15 @@ test('時限 15 秒（單次上限 7.5 秒，不低於 PA_ATTEMPT_FLOOR_MS）主
   try {
     const paAttempts = [];
     const { warns, log } = quietLog();
-    // 主端點卡住：等到這個請求自己的單次上限到期（假時間）才被中止
     const stuckPa = (u, i) => new Promise((resolve, reject) => {
-      const tm = vc.timers[vc.timers.length - 1];   // 送出前剛建立的單次上限計時器
+      const tm = vc.timers[vc.timers.length - 1];
       paAttempts.push(tm.ms);
       i.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
       setImmediate(() => vc.advanceTo(tm.at));
     });
-    // 免費端點 300 ms 回（假時間）
     const slowFree = async (u, i) => { vc.advanceTo(vc.t + 300); return resp(200, qsOf(i).map((q) => [`免:${q}`, 'en'])); };
     const g = createGoogleTranslator({ log, now: vc.now, fetch: route({ pa: stuckPa, free: slowFree }) });
-    const texts = Array.from({ length: 6 }, (_, k) => `${k}`.padEnd(1000, 'x'));   // 一段 1000 字 → 一段一塊
+    const texts = Array.from({ length: 6 }, (_, k) => `${k}`.padEnd(1000, 'x'));
     const OPT = { ...HTML, timeoutMs: 15000 };
     const t0 = vc.t;
     const out = await g.translateBatch(texts, OPT);
@@ -570,18 +554,18 @@ test('冷卻前送出的請求在冷卻開始之後才失敗 → 不重新起算
   let t = 1000;
   const pending = [];
   const { warns, log } = quietLog();
-  const LONG = { ...HTML, timeoutMs: 60000 };   // 期限用假時鐘算：推進 10 秒也不能逾時
+  const LONG = { ...HTML, timeoutMs: 60000 };
   const g = createGoogleTranslator({ log, now: () => t, fetch: route({ pa: heldPa(pending), free: freeEcho() }) });
   const pA = g.translateBatch(['A'], LONG);
   const pB = g.translateBatch(['B'], LONG);
   await settle(() => pending.length >= 2);
   pending[0].fail(429);
-  assert.deepEqual(await pA, ['免:A']);                     // 進冷卻（從 t=1000 起算）
+  assert.deepEqual(await pA, ['免:A']);
   t += 10000;
   pending[1].fail(429);
   assert.deepEqual(await pB, ['免:B'], '冷卻前送出的失敗只退回這一塊');
   assert.equal(warns.filter((m) => /主端點進冷卻/.test(m)).length, 1);
-  t = 1000 + RATE_LIMIT_COOLDOWN_MS;                        // 原本的冷卻到期
+  t = 1000 + RATE_LIMIT_COOLDOWN_MS;
   const pC = g.translateBatch(['c'], LONG);
   await settle(() => pending.length >= 3);
   assert.equal(pending.length, 3, '原本的冷卻一到就試主端點（沒有被重新起算）');
@@ -589,8 +573,6 @@ test('冷卻前送出的請求在冷卻開始之後才失敗 → 不重新起算
   assert.deepEqual(await pC, ['譯:c']);
 });
 
-// ---- 連續兩次才進冷卻：5xx、網路錯誤、回應形狀或筆數不對 ----
-// 主端點依序照腳本回（腳本用完就回正常譯文）：數字＝HTTP 狀態（200 回正常譯文）、'net'＝fetch 丟錯、'count'＝筆數不對；calls 記每次送的第一段
 const scriptedPa = (script, calls) => async (u, i) => {
   const s = calls.length < script.length ? script[calls.length] : 200;
   calls.push(paTexts(i)[0]);
@@ -668,11 +650,11 @@ test('連續失敗：比它晚送的已成功回來的失敗不加計數（之�
   await settle(() => pending.length >= 2);
   pending[1].ok();
   assert.deepEqual(await pB, ['譯:B']);
-  pending[0].fail(502);                            // 過期的失敗：不算數
+  pending[0].fail(502);
   assert.deepEqual(await pA, ['免:A']);
   const pC = g.translateBatch(['C'], HTML);
   await settle(() => pending.length >= 3);
-  pending[2].fail(502);                            // 計數 1
+  pending[2].fail(502);
   assert.deepEqual(await pC, ['免:C']);
   assert.equal(coolLines(warns).length, 0, `不進冷卻：${warns.join(' | ')}`);
   const pD = g.translateBatch(['D'], HTML);
@@ -706,7 +688,6 @@ test('連續失敗：網路錯誤（fetch 丟錯）、回應筆數不對 → 單
 test('單次上限被剩餘時間壓到低於 PA_ATTEMPT_FLOOR_MS 時逾時 → 只和這一塊有關：退回免費端點、不進冷卻；下一次（時間充足）照樣送主端點', async () => {
   let paCalls = 0;
   const { warns, log } = quietLog();
-  // 主端點 150 ms 才回（照 signal 中止）
   const slowPa = (u, i) => new Promise((resolve, reject) => {
     paCalls += 1;
     const tm = setTimeout(() => resolve(paOk(i)), 150);
@@ -738,17 +719,14 @@ test('去試的那一塊在排隊時被取消 → 沒占住試探；送出後被
     },
     free: (u, i) => new Promise((resolve) => hogs.push(() => resolve(resp(200, qsOf(i).map((q) => [`免:${q}`, 'en']))))),
   }) });
-  // 進冷卻（免費端點卡住 → 先放行）
   const first = g.translateBatch(['a'], HTML);
   for (let i = 0; i < 20 && hogs.length === 0; i++) await new Promise((r) => setImmediate(r));
   hogs.shift()();
   await first;
   assert.equal(paCalls.length, 1);
   t += RATE_LIMIT_COOLDOWN_MS;
-  // 占住唯一的名額（text 格式直接走免費端點、卡住）
   const hog = g.translateBatch(['hog'], { targetLang: 'zh-TW', timeoutMs: 5000 });
   for (let i = 0; i < 20 && hogs.length === 0; i++) await new Promise((r) => setImmediate(r));
-  // 排隊中取消
   const ctl = new AbortController();
   const queued = g.translateBatch(['q'], { ...HTML, signal: ctl.signal });
   await new Promise((r) => setImmediate(r));
@@ -757,7 +735,6 @@ test('去試的那一塊在排隊時被取消 → 沒占住試探；送出後被
   hogs.shift()();
   await hog;
   assert.equal(paCalls.length, 1, '排隊中被取消的沒有送出');
-  // 送出後取消
   paMode = 'hang';
   const ctl2 = new AbortController();
   const sent = g.translateBatch(['s'], { ...HTML, signal: ctl2.signal });
@@ -765,7 +742,6 @@ test('去試的那一塊在排隊時被取消 → 沒占住試探；送出後被
   assert.equal(paCalls.length, 2, '去試主端點');
   ctl2.abort();
   await assert.rejects(sent, (e) => e.code === 'CANCELLED');
-  // 下一次呼叫照樣試主端點（試探已放掉、取消不進冷卻）
   paMode = 'ok';
   assert.deepEqual(await g.translateBatch(['n'], HTML), ['譯:n']);
   assert.equal(paCalls.length, 3);

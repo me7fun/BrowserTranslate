@@ -1,8 +1,5 @@
 'use strict';
 // 行內元素重排（units；plans/imt-lite-web-inline-reorder.md 階段 1：伺服器＋提示詞）。
-// 段落帶 units＝n：只有行內元素用 ⟦k⟧…⟦/k⟧ 包住，其餘的字在標記外；模型可以照譯文語序調換整對標記的先後。
-// 這裡驗：splitInline／inlineOk、請求驗證、身分與快取鍵、Claude 路徑（提示、補翻、快取、inline:true）、
-// PLaMo、Google 改送 <a i=k> 標籤後收；設定關著時不收（fallback＋noInline）、快取編輯、設定欄位。舊腳本不送 units → 行為逐字不變。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -25,10 +22,9 @@ const FRAG_PROMPT = fs.readFileSync(path.join(PROMPTS, 'webpage-frag-v1.md'), 'u
 const INLINE_PROMPT = fs.readFileSync(path.join(PROMPTS, 'webpage-inline-v1.md'), 'utf8');
 
 const M = (n, s) => `⟦${n}⟧${s}⟦/${n}⟧`;
-// 三個連結＋標記外的句子；合格的譯文把 2、3 對調
 const SRC = `${M(1, 'Marie Curie')} received the ${M(2, 'Nobel Prize')} in ${M(3, 'Stockholm')} in 1903.`;
 const OK = `${M(1, '瑪麗・居禮')}於 1903 年在${M(3, '斯德哥爾摩')}獲頒${M(2, '諾貝爾獎')}。`;
-const BAD = `${M(1, '瑪麗・居禮')}於 1903 年在斯德哥爾摩獲頒${M(2, '諾貝爾獎')}。`;   // 少了第 3 對
+const BAD = `${M(1, '瑪麗・居禮')}於 1903 年在斯德哥爾摩獲頒${M(2, '諾貝爾獎')}。`;
 const SRC2 = `${M(1, 'Tokyo')} and ${M(2, 'Kyoto')}`;
 const OK2 = `${M(2, '京都')}與${M(1, '東京')}`;
 
@@ -56,7 +52,6 @@ const inputOf = (prompt) => JSON.parse(prompt.match(/<input>\n([\s\S]*?)\n<\/inp
 const reply = (items, retried = false) => ({ data: { items }, rawEnvelope: { usage: {} }, retried, durationMs: 1 });
 const modelOf = (deps) => deps.store.get().models.webpage;
 const is400 = (e) => e.status === 400 && e.code === 'INVALID_REQUEST' && !/QZSECRET/.test(e.message);
-// 模型替身：帶 inline 的段落照 inlineOut(第幾次呼叫) 回，其餘「譯:原文」；記下每次呼叫的 opts
 function modelStub(inlineOut = () => OK) {
   const seen = [];
   const runClaude = async (opts) => {
@@ -69,7 +64,6 @@ function modelStub(inlineOut = () => OK) {
 const unitsKey = (deps, text, units, extra = {}) => paragraphKey({ model: modelOf(deps), targetLang: 'zh-TW', text, units, ...extra });
 
 // ---------------------------------------------------------------------------
-// 伺服器單元
 // ---------------------------------------------------------------------------
 
 test('splitInline：單位、標記外的字、出現的先後；模型輸出可以調換先後，送來的段落（strict）要由小到大', () => {
@@ -112,31 +106,25 @@ test('inlineOk：調換先後合格；結構不合格、有字母的單位變空
   assert.equal(inlineOk(SRC, `${M(1, '')}於 1903 年在${M(3, '斯德哥爾摩')}獲頒${M(2, '諾貝爾獎')}。`, 3), false, '有字母的單位變空');
   assert.equal(inlineOk(SRC, `${M(1, '  ')}x${M(3, '斯德哥爾摩')}${M(2, '諾貝爾獎')}`, 3), false, '只有空白也算空');
   assert.equal(inlineOk(SRC, `${M(1, '瑪麗・居禮')}${M(3, '斯德哥爾摩')} ${M(2, '諾貝爾獎')}`, 3), false, '原文標記外有句子，輸出標記外全空（只有空白）');
-  // 原文標記外只有短虛詞：輸出標記外可以全空
   assert.equal(inlineOk(`${M(1, 'Tokyo')} of the ${M(2, 'Japan')}`, `${M(2, '日本')}${M(1, '東京')}`, 2), true);
   assert.equal(inlineOk(`${M(1, '東京')}の${M(2, '大学')}`, `${M(1, '東京')}${M(2, '大學')}`, 2), true);
   assert.equal(inlineOk(`${M(1, 'A')} of the ${M(2, 'B')}.`, `${M(2, 'B')}${M(1, 'A')}`, 2), true, '單獨的句點沒有字母：不算實質內容');
   assert.equal(inlineOk(`${M(1, 'A')} won. ${M(2, 'B')}`, `${M(2, 'B')}${M(1, 'A')}`, 2), false, '短但有句尾標點的字：算實質內容');
   assert.equal(inlineOk(`${M(1, 'A')} was born in the city of ${M(2, 'B')}`, `${M(2, 'B')}${M(1, 'A')}`, 2), false, '超過 4 個詞：算實質內容');
   assert.equal(inlineOk(`${M(1, 'A')} was born in the city of ${M(2, 'B')}`, `${M(1, 'A')}出生於${M(2, 'B')}`, 2), true);
-  // 原樣單位：[17] 這種沒有字母的單位，輸出裡的內容不驗（被改、變空都合格）
   const cite = `${M(1, 'Paris')} is the capital of France.${M(2, '[17]')}`;
   assert.equal(inlineOk(cite, `${M(1, '巴黎')}是法國的首都。${M(2, '[17]')}`, 2), true);
   assert.equal(inlineOk(cite, `${M(1, '巴黎')}是法國的首都。${M(2, '〔十七〕')}`, 2), true, '一對括號包著的短標記：改寫的是標記自己');
   assert.equal(inlineOk(cite, `${M(1, '巴黎')}是法國的首都。${M(2, '〔17〕')}`, 2), true, '只有標點／數字的改寫');
-  // 0.15.39：找不到原文、又寫了帶字母的字（不是一對括號包著的短標記）→ 分不出改寫還是吞了旁邊的字 → 不合格
   assert.equal(inlineOk(cite, `${M(1, '巴黎')}是法國的首都。${M(2, '參考資料十七')}`, 2), false);
   assert.equal(inlineOk(cite, `${M(1, '巴黎')}${M(2, '〔十七〕是法國的首都')}`, 2), false, '括號後面還有字');
   assert.equal(inlineOk(cite, `${M(1, '巴黎')}${M(2, '〔是法國的首都。十七〕')}`, 2), false, '括號裡有句尾標點');
   assert.equal(inlineOk(cite, `${M(1, '巴黎')}是法國的首都。${M(2, '')}`, 2), true);
-  // 總長
   const long = `${M(1, '巴黎')}${'字'.repeat(MAX_ITEM_CHARS)}${M(2, '[17]')}`;
   assert.equal(inlineOk(cite, long, 2), false, '超過單段上限');
-  // 填充用不重複的字（同一個字重複幾千次會被當成繞圈重複擋下，見 webpage-loop.test.js）
   const filler = Array.from({ length: MAX_ITEM_CHARS - 22 }, (_, i) => String.fromCharCode(0x4e00 + i)).join('');
   assert.equal(inlineOk(cite, `${M(1, '巴')}${filler}${M(2, '')}`, 2), true, '剛好在上限內');
   assert.equal(inlineOk(cite, `${M(1, '巴')}${'字'.repeat(MAX_ITEM_CHARS - 22)}${M(2, '')}`, 2), false, '同一個字重複幾千次＝繞圈重複');
-  // 原文本身不合格、輸出不是字串
   assert.equal(inlineOk(OK, OK, 3), false, '原文要是 strict 合格的');
   assert.equal(inlineOk(SRC, null, 3), false);
   assert.equal(inlineOk(SRC, OK, 2), false);
@@ -190,7 +178,6 @@ test('請求驗證：units 不能和 marks／keep／frag 併用；同一批不�
   const mixed = { items: [{ id: 'a', text: SRC, units: 3 }, { id: 'p', text: 'Plain' }, { id: 'b', text: marked, marks: 2 }] };
   assert.throws(() => validateWebpageRequest(mixed), (e) => is400(e) && /marks.*units/.test(e.message));
   assert.throws(() => validateWebpageRequest({ items: mixed.items.slice().reverse() }), is400, '順序無關');
-  // 各自和純文字、frag、kind 同批都可以
   assert.equal(validateWebpageRequest({ items: [mixed.items[0], mixed.items[1], { id: 'f', text: 'The', frag: true }] }).items.length, 3);
   assert.equal(validateWebpageRequest({ items: [mixed.items[2], mixed.items[1], { id: 'f', text: 'The', frag: true }] }).items.length, 3);
 });
@@ -201,7 +188,6 @@ test('快取鍵：不帶 units 的鍵和改動前逐字相同（固定輸入的�
   assert.equal(wp.MARKUP_VERSION, 'webpage-markers-v4');
   assert.equal(wp.FRAG_VERSION, 'webpage-frag-v1');
   const marked = `${M(1, 'A')} ${M(2, 'bicycle brake')}`;
-  // 這幾把是改動前（沒有 units 這個功能時）用同樣輸入算出來的
   const before = [
     [{ model: 'haiku', targetLang: 'zh-TW', text: 'The' }, '759888acb957271a67abf4a8b3da8610ced36a9e683d3d68e1758936d60f727a'],
     [{ model: 'haiku', targetLang: 'zh-TW', text: 'The', kind: 'button' }, '2eccbe96771c2a476ad7b29a0f5cad06dd3d7edee392466a7080ca30243d9472'],
@@ -220,7 +206,6 @@ test('快取鍵：不帶 units 的鍵和改動前逐字相同（固定輸入的�
     assert.equal(paragraphKey(input), key, JSON.stringify(input));
     assert.equal(paragraphKey({ ...input, units: undefined }), key, 'units 沒帶：不進鍵');
   }
-  // 帶 units：多一個 inline
   const base = { model: 'haiku', targetLang: 'zh-TW', text: marked };
   const uk = paragraphKey({ ...base, units: 2 });
   assert.equal(uk, makeKey({ task: 'webpage', model: 'haiku', promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: marked, inline: 'webpage-inline-v1' } }));
@@ -254,7 +239,6 @@ test('inline 規則 webpage-inline-v1：自己一節、只適用於帶 "inline":
 });
 
 // ---------------------------------------------------------------------------
-// 伺服器整合：Claude 路徑（攔截 runClaude，看實際 prompt）
 // ---------------------------------------------------------------------------
 
 test('整合：帶 units 的段落——實際 prompt 的 item 帶 "inline":true、系統提示＝一般＋inline（不含標記規則）、不用預熱池；合格的調換順序 → 回應帶 inline:true、寫快取；第二次命中快取仍帶 inline:true', async () => {
@@ -273,19 +257,16 @@ test('整合：帶 units 的段落——實際 prompt 的 item 帶 "inline":true
   assert.deepEqual(first.items, [{ id: 'a', text: OK, inline: true }, { id: 'b', text: '譯:Plain' }, { id: 'c', text: OK2, inline: true }, { id: 'd', text: '  ' }]);
   assert.equal(first.cached, false);
   assert.ok(!('noInline' in first));
-  // 快取：鍵帶 inline、source 帶 units
   assert.equal(sets.length, 3);
   const byKey = new Map(sets.map((s) => [s.k, s.v]));
   assert.equal(byKey.get(unitsKey(deps, SRC, 3)).data.text, OK);
   assert.deepEqual(byKey.get(unitsKey(deps, SRC, 3)).source, { text: SRC, targetLang: 'zh-TW', units: 3 });
   assert.deepEqual(byKey.get(unitsKey(deps, SRC2, 2, { kind: 'heading' })).source, { text: SRC2, targetLang: 'zh-TW', kind: 'heading', units: 2 });
   assert.deepEqual(byKey.get(paragraphKey({ model: modelOf(deps), targetLang: 'zh-TW', text: 'Plain' })).source, { text: 'Plain', targetLang: 'zh-TW' });
-  // 第二次：全部命中、不呼叫模型、仍帶 inline:true
   const second = await translateWebpage(body(), deps).promise;
   assert.equal(m.seen.length, 1);
   assert.equal(second.cached, true);
   assert.deepEqual(second.items, first.items);
-  // log：只記數量
   const sums = logs.info.filter((l) => /網頁翻譯 task=webpage/.test(l));
   assert.match(sums[0], / result=ok cached=false kinds=1 frags=0 units=2$/);
   assert.match(sums[1], / hits=3 misses=0 .* cached=true kinds=1 frags=0 units=2$/);
@@ -310,7 +291,6 @@ test('整合：不合格 → 補翻一次（只送那一段、inline 提示、�
   const end = logs.info.find((l) => /翻譯結束/.test(l));
   assert.match(end, / result=ok .* inlineFail=1 markRetry=1 markFixed=0/);
   assert.ok(!/markFail=/.test(end), '帶 units 的不算進 markFail');
-  // 沒進快取：下次同樣的請求再翻一次（純文字命中快取，只送帶 units 的那段）
   await translateWebpage(body(), deps).promise;
   assert.equal(m.seen.length, 4);
   assert.deepEqual(inputOf(m.seen[2].prompt).items, [{ id: 'p0', text: SRC, inline: true }]);
@@ -378,7 +358,6 @@ test('整合：快取裡的譯文過不了 inlineOk → 當作沒有快取、重
   assert.equal(m.seen.length, 1);
   assert.deepEqual(out.items, [{ id: 'a', text: OK, inline: true }]);
   assert.equal(store.get(unitsKey(deps, SRC, 3)), OK);
-  // 反過來：純文字的請求命中自己的鍵，不帶 inline
   const plain = await translateWebpage({ items: [{ id: 'a', text: SRC }] }, deps).promise;
   assert.deepEqual(plain.items, [{ id: 'a', text: '純文字的快取' }]);
   assert.equal(m.seen.length, 1);
@@ -409,7 +388,6 @@ test('整合：系統提示看的是這次呼叫要翻的段落——沒有 unit
   o = await run([{ id: 'a', text: 'The', frag: true }, { id: 'b', text: SRC, units: 3 }]);
   assert.equal(o.systemPrompt, `${BASE_PROMPT}\n${INLINE_PROMPT}\n${FRAG_PROMPT}`);
   assert.equal(o.pool, undefined);
-  // 帶 units 的那段已在快取：剩下的純文字呼叫和改動前逐字相同、照舊用池子
   o = await run([{ id: 'a', text: SRC, units: 3 }, { id: 'b', text: 'Plain' }], (deps, store) => store.set(unitsKey(deps, SRC, 3), OK));
   assert.equal(o.systemPrompt, BASE_PROMPT);
   assert.equal(o.pool, warmPool);
@@ -452,10 +430,8 @@ test('部分結果：帶 units 的段落一律不先給（模型寫完了、快�
 });
 
 // ---------------------------------------------------------------------------
-// 其他引擎：PLaMo、Google（都改送 <a i=k> 標籤後收 units）；設定關著時不收
 // ---------------------------------------------------------------------------
 
-// PLaMo 替身：out(送來的字, opts, 第幾次) 回譯文（可以丟錯）；sent 記送來的字、calls 記 { text, opts }
 function plamoStub(out = (text) => `譯:${text}`) {
   const sent = [];
   const calls = [];
@@ -496,7 +472,6 @@ test('PLaMo（改送 <a i=k> 後收 units）：units 段換成標籤送且帶 ht
   assert.equal(sets.length, 3);
   assert.ok(logs.info.some((l) => /網頁翻譯 task=webpage model=plamo items=5 hits=0 misses=3 fallback=0 durationMs=\d+ result=ok cached=false inline=2$/.test(l)), logs.info.join('\n'));
   assert.ok(!logs.info.some((l) => /不收行內重排/.test(l)));
-  // 再送一次：全部來自快取、不呼叫 PLaMo、仍帶 inline:true；log 沒有 inline=（這次沒有送出）
   const again = await translateWebpage(body, deps).promise;
   assert.deepEqual(again.items, out.items);
   assert.equal(again.cached, true);
@@ -545,7 +520,6 @@ test('PLaMo 收 units：那一段翻不出來（空白、截斷等一般錯誤�
   const p = plamoStub(() => { throw Object.assign(new Error('x'), { code: 'PLAMO_CRASHED' }); });
   const { deps } = makeDeps({ plamo: p.plamo }, PLAMO_SETTINGS);
   await assert.rejects(translateWebpage({ items: [{ id: 'u', text: SRC2, units: 2 }] }, deps).promise, (e) => e.code === 'PLAMO_CRASHED');
-  // 重試過仍不合格而退回的段：這一批的 retried 照樣是 true（回應與紀錄）
   for (const retried of [true, false]) {
     const q = plamoStub(() => { throw Object.assign(new Error('x'), { code: 'PLAMO_TAGS', retried }); });
     const d = makeDeps({ plamo: q.plamo }, PLAMO_SETTINGS);
@@ -578,7 +552,6 @@ test('PLaMo 收 units：原文的 & < > 與字面上的 <a i=1>、換行都跳�
   assert.deepEqual(echo.sent, [sentHtml]);
   assert.deepEqual(out.items, [{ id: 'u', text: src, inline: true }], '來回不變（實體只解一次）');
   assert.equal(a.sets[0].v.data.text, src, '快取存的是 ⟦k⟧ 寫法、已解碼');
-  // 目標 en：<a> 兩側黏著拉丁字母 → 補空白；zh-TW 不補
   const ja = `${M(1, '東京')}と${M(2, '京都')}`;
   const glued = plamoStub(() => '<a i=1>Tokyo</a>and<a i=2>Kyoto</a>');
   const en = await translateWebpage({ targetLang: 'en', items: [{ id: 'u', text: ja, units: 2 }] }, makeDeps({ plamo: glued.plamo }, PLAMO_SETTINGS).deps).promise;
@@ -675,7 +648,7 @@ test('Google＋設定 webpage.inlineReorder 關著：帶 units 的段落仍不�
 test('設定 webpage.inlineReorder 關著（Claude 路徑）：帶 units 的段落不送模型、不讀寫快取 → fallback＋noInline；舊設定沒有這個鍵 → 照預設收', async () => {
   const m = modelStub(() => OK);
   const off = makeDeps({ runClaude: m.runClaude }, { webpage: { inlineReorder: false } });
-  off.store.set(unitsKey(off.deps, SRC, 3), OK);   // 即使快取裡有，也不給
+  off.store.set(unitsKey(off.deps, SRC, 3), OK);
   const out = await translateWebpage({ items: [{ id: 'a', text: SRC, units: 3 }, { id: 'b', text: 'Plain' }] }, off.deps).promise;
   assert.deepEqual(out.items, [{ id: 'a', text: SRC, fallback: true }, { id: 'b', text: '譯:Plain' }]);
   assert.equal(out.noInline, true);
@@ -684,7 +657,6 @@ test('設定 webpage.inlineReorder 關著（Claude 路徑）：帶 units 的段�
   assert.equal(m.seen[0].systemPrompt, BASE_PROMPT);
   assert.ok(off.gets.length > 0 && !off.gets.includes(unitsKey(off.deps, SRC, 3)), '沒有查帶 units 那一段的快取');
   assert.equal(off.sets.length, 1);
-  // 舊設定（沒有 inlineReorder 這個鍵）
   const base = defaultConfig();
   const { inlineReorder, ...oldWebpage } = base.webpage; // eslint-disable-line no-unused-vars
   const settings = Object.freeze({ ...base, token: 't'.repeat(64), webpage: oldWebpage });
@@ -695,7 +667,6 @@ test('設定 webpage.inlineReorder 關著（Claude 路徑）：帶 units 的段�
 });
 
 // ---------------------------------------------------------------------------
-// 快取編輯、設定
 // ---------------------------------------------------------------------------
 
 test('快取編輯：source 帶 units、可以改；改過的譯文用 inlineOk 驗（先後可以調換），訊息不回填送出的文字', () => {
@@ -720,7 +691,6 @@ test('快取編輯：source 帶 units、可以改；改過的譯文用 inlineOk 
   assert.match(validateEditedText({ ...src, frag: true }, OK), /格式/);
   const secret = `${M(1, '機密的譯文')}`;
   assert.ok(!validateEditedText(src, secret).includes('機密'));
-  // 改過、存回去的譯文，讀快取時照樣算命中（同一個檢查）
   assert.equal(inlineOk(src.text, OK, src.units), true);
 });
 
@@ -734,17 +704,15 @@ test('設定 webpage.inlineReorder：預設 true、只收布林、PUT 的白名�
   assert.deepEqual(sanitizePatch({ webpage: { inlineReorder: false } }), { errors: [], patch: { webpage: { inlineReorder: false } } });
   assert.equal(toResponseSettings({ ...d, token: 't'.repeat(64) }).webpage.inlineReorder, true);
   assert.equal(toResponseSettings(deepMerge({ ...d, token: 't'.repeat(64) }, { webpage: { inlineReorder: false } })).webpage.inlineReorder, false);
-  // 舊設定檔：webpage 區塊沒有 inlineReorder → 合併預設後是 true
   assert.equal(deepMerge(defaultConfig(), { webpage: { scope: 'all', thinking: true } }).webpage.inlineReorder, true);
 });
 
 // ---------------------------------------------------------------------------
 // 原樣單位 asIs（plans/imt-lite-web-inline-keep.md）：腳本告訴伺服器哪些單位照原文顯示（程式碼、按鍵、引用編號）。
-// 只有 Google 路徑用它（送 <a i=k translate="no">、用它驗、讀快取時用它再驗）；Claude、PLaMo 收下不用；快取鍵不含它
 // ---------------------------------------------------------------------------
 const PY = `Python’s ${M(1, 'for')} statement iterates over ${M(2, 'sequences')}.`;
 const PY_OK = `Python 的${M(1, 'for')}語句會迭代${M(2, '序列')}。`;
-const PY_REWRITTEN = `Python 的${M(1, '對於')}語句會迭代${M(2, '序列')}。`;   // Google 把程式碼 for 翻掉了
+const PY_REWRITTEN = `Python 的${M(1, '對於')}語句會迭代${M(2, '序列')}。`;
 const tagNo = (t, asIs) => t.replace(/⟦(\d+)⟧/g, (m, k) => (asIs.includes(Number(k)) ? `<a i=${k} translate="no">` : `<a i=${k}>`)).replace(/⟦\/\d+⟧/g, '</a>');
 
 test('請求驗證 asIs：只能和 units 一起帶；1..units、由小到大不重複的整數陣列；空陣列等同沒帶（正規化不留鍵）；錯誤訊息不帶原文', () => {
@@ -767,7 +735,6 @@ test('請求驗證 asIs：只能和 units 一起帶；1..units、由小到大不
 });
 
 test('快取鍵不含 asIs：帶 units 的鍵和改動前逐字相同（固定雜湊），帶不帶 asIs 同一把', () => {
-  // 這幾把是改動前用同樣輸入算出來的
   assert.equal(paragraphKey({ model: 'google', targetLang: 'zh-TW', text: PY, units: 2 }), '19bf4ba7a49ecb845b0a25f3d4c6424c5816fbe4d237e5dec0ce95485fa88453');
   assert.equal(paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: PY, units: 2 }), '8f4a491ec163e73acdff0f47ec093d8daa0e368c7d8025d31b06e93b1dd36c12');
   assert.equal(paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text: PY, units: 2, plamoGlossary: 'fp' }), '138f75be5ed5eeb8a2e74bc1d97540a4c4033d4a36dcd966b88d98260d24b5d5');
@@ -785,7 +752,6 @@ test('inlineOk(src, out, n, asIs)：asIs 的單位找不到原文又寫了帶字
   assert.equal(inlineOk(bw, `設定${M(1, '「頻寬」')}選項後再呼叫${M(2, 'loop:')}。`, 2, [1, 2]), false, '引號換樣式＋字被翻');
   assert.equal(inlineOk(bw, `設定${M(1, '"bandwidth"')}選項後再呼叫${M(2, '迴圈：')}。`, 2, [1, 2]), false, 'loop: 被翻');
   assert.equal(inlineOk(bw, `設定${M(1, '"bandwidth"')}選項後再呼叫${M(2, 'loop:')}。`, 2, [1, 2]), true);
-  // 模型把旁邊的句子寫進原樣單位：找得到原文 → 多的字算標記外（腳本會移出來），標記外不再是全空
   const fetchSrc = `The ${M(1, 'fetch()')} function rejects.`;
   assert.equal(inlineOk(fetchSrc, `${M(1, 'fetch() 函式會拒絕')}`, 1), false, '不帶 asIs：標記外全空照舊不合格');
   assert.equal(inlineOk(fetchSrc, `${M(1, 'fetch() 函式會拒絕')}`, 1, [1]), true);
@@ -794,7 +760,6 @@ test('inlineOk(src, out, n, asIs)：asIs 的單位找不到原文又寫了帶字
   const note = `See ${M(1, '[note 1]')} for ${M(2, 'details')}.`;
   assert.equal(inlineOk(note, `詳見${M(1, '[註 1]')}的${M(2, '細節')}。`, 2, [1]), true, '短括號標記');
   assert.equal(inlineOk(note, `詳見${M(1, '註解一')}的${M(2, '細節')}。`, 2, [1]), false);
-  // 不帶、空陣列、undefined 三種判定相同（含沒有字母的單位）
   const cite = `${M(1, 'Paris')} is the capital of France.${M(2, '[17]')}`;
   for (const [src, out, n] of [[SRC, OK, 3], [SRC, BAD, 3], [cite, `${M(1, '巴黎')}是法國的首都。${M(2, '參考資料十七')}`, 2], [cite, `${M(1, '巴黎')}${M(2, '[17] 是法國的首都')}`, 2], [fetchSrc, `${M(1, 'fetch() 函式會拒絕')}`, 1], [PY, PY_REWRITTEN, 2]]) {
     const old = inlineOk(src, out, n);
@@ -815,7 +780,6 @@ test('Google＋asIs：原樣單位送 <a i=k translate="no">；屬性換順序�
   assert.ok(s, '寫在和不帶 asIs 相同的鍵');
   assert.deepEqual(s.v.source, { text: PY, targetLang: 'zh-TW', units: 2 });
   assert.ok(logs.info.some((l) => /model=google items=2 .* asIs=1 durationMs=/.test(l)), logs.info.join('\n'));
-  // 不帶 asIs（舊腳本）：送出的 html 和以前逐字相同，log 沒有 asIs=
   const calls2 = [];
   const g2 = { translateBatch: async (texts, opts) => { calls2.push(texts); return texts.map(() => toTag(PY_OK)); } };
   const d2 = makeDeps({ google: g2, runClaude: noClaude }, GOOGLE_SETTINGS);
@@ -887,14 +851,12 @@ test('Claude、PLaMo 收下 asIs 但不用：Claude 的 prompt 不帶 asIs、改
   assert.deepEqual(out2.items, [{ id: 'a', text: PY_REWRITTEN, inline: true }]);
   assert.deepEqual(p.sent, [toTag(PY)]);
   assert.ok(d2.sets.some((s) => s.k === plamoKey(d2.settings, PY, 2)));
-  // 讀快取也照舊：快取裡改寫過的照樣命中
   const d3 = makeDeps({ runClaude: noClaude });
   d3.store.set(unitsKey(d3.deps, PY, 2), PY_REWRITTEN);
   const out3 = await translateWebpage({ items: [{ id: 'a', text: PY, units: 2, asIs: [1] }] }, d3.deps).promise;
   assert.deepEqual([out3.items, out3.cached], [[{ id: 'a', text: PY_REWRITTEN, inline: true }], true]);
 });
 
-// 身分只在 Google 路徑含 asIs：Claude、PLaMo 路徑看到的 items 和不帶 asIs 時完全一樣（uid、去重、共用工作、prompt、快取讀寫）
 test('Claude＋asIs：兩筆同時進行的請求只差 asIs → 共用同一份工作、模型只呼叫一次，兩邊都拿到帶 text 的譯文', async () => {
   let calls = 0;
   let release;

@@ -1,6 +1,5 @@
 'use strict';
 // 網頁翻譯走 Google 經 HTTP 端點（plans/imt-lite-google-pa.md）：伺服器的 googleFetch 掛鉤換成替身（不連網），
-// 主端點失敗 → 同一塊退回免費端點；摘要行最後面記 ep=／epFallback=；紀錄裡沒有金鑰。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -76,7 +75,6 @@ test('HTTP：主端點回 500 → 同一塊退回免費端點、頁面照樣翻�
   assert.ok(!s.logs.some((l) => /主端點進冷卻/.test(l)), '單次 500 不進冷卻');
   assert.ok(s.logs.some((l) => /endpoint=pa .*status=500 .*next=free/.test(l)));
 
-  // 第二筆：照樣先試主端點、又 500 → 退回，連續第二次才進冷卻
   const r2 = await s.post('/translate/webpage', { items: [{ id: 'b', text: 'Another one' }], targetLang: 'zh-TW' });
   assert.equal(r2.status, 200);
   assert.equal(calls.length, 4);

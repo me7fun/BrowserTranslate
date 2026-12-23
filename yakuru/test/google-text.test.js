@@ -5,7 +5,6 @@ const assert = require('node:assert/strict');
 
 const { translatePlain, GOOGLE_PUBLIC, sameLanguage } = require('../google-text');
 
-// 替身：記下每次呼叫；respond(texts, opts, n) 決定回什麼（回 Error 就丟出）
 function fakeGoogle(respond) {
   const calls = [];
   return {
@@ -78,7 +77,7 @@ test('簡轉繁失敗（Google 錯誤、回空白）→ 保留原譯文；取消
 test('目標 zh-TW、同一批有一般文字與含 ⟦⟧ 的文字：簡轉繁拖到超過時限（丟 TIMEOUT）→ text 那組照樣送出，兩組的主譯文都保留、整批不失敗', async () => {
   const g = fakeGoogle(async (texts, opts) => {
     if (opts.sourceLang === 'zh-CN') {
-      await new Promise((r) => setTimeout(r, opts.timeoutMs + 30));   // 用掉剩下的全部時限
+      await new Promise((r) => setTimeout(r, opts.timeoutMs + 30));
       return err('TIMEOUT');
     }
     return texts.map((t) => (opts.format === 'html' ? '这个问题' : `譯:${t}`));

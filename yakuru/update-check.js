@@ -1,15 +1,8 @@
 'use strict';
 // 檢查更新（plans/imt-lite-dist-stage3.md 3d）：設定頁「伺服器」分頁的「檢查更新」→ POST /api/update/check → 這裡查 GitHub 的 releases/latest。
-// 和系統匣（tray/ImtTray.cs 的 UpdateLogic）同一個網址、同一套主機規則。
-// - 只在使用者按的時候查（伺服器啟動時不查、不定期查）；只讀版本號、zip 與 SHA256SUMS.txt 的網址。
-// - 伺服器只查版本，不下載、不碰自己的檔：換檔只由系統匣做（設定頁叫使用者到圖示選「更新到 x.y.z」）。
-// - 網址：查新版只連 api.github.com（同主機的轉址照跟，最多 MAX_REDIRECTS 次；轉到別的主機 → UPDATE_UNEXPECTED_HOST，不連）；
-//   附件網址的主機限定 github.com 與它的發佈檔主機，github.com 上的路徑要在這個專案的發佈檔底下。
-// - 錯誤碼：UPDATE_NO_RELEASE（GitHub 回 404：還沒有發佈任何版本）、UPDATE_CHECK_FAILED（其他非 200）、UPDATE_CHECK_TIMEOUT、
-//   UPDATE_BAD_RESPONSE（看不懂、少了附件）、UPDATE_UNEXPECTED_HOST、UPDATE_NETWORK（連不上）。
 const https = require('node:https');
 
-const REPO = 'me7fun/BrowserTranslate';   // 公開儲存庫（git remote get-url origin）
+const REPO = 'me7fun/BrowserTranslate';
 const LATEST_URL = `https://api.github.com/repos/${REPO}/releases/latest`;
 const DOWNLOAD_PATH_PREFIX = `/${REPO}/releases/download/`;
 const API_HOST = 'api.github.com';
@@ -31,7 +24,6 @@ class UpdateCheckError extends Error {
 
 const isVersion = (v) => typeof v === 'string' && VERSION_RE.test(v);
 
-// 數字逐段比；格式不對丟例外
 function compareVersions(a, b) {
   const ma = typeof a === 'string' ? VERSION_RE.exec(a) : null;
   const mb = typeof b === 'string' ? VERSION_RE.exec(b) : null;
@@ -50,7 +42,6 @@ function versionFromTag(tag) {
   return isVersion(t) ? t : null;
 }
 
-// kind：api｜download。一律 https、沒有帳密、預設連接埠
 function urlAllowed(url, kind) {
   let u;
   try { u = new URL(url); } catch { return false; }
@@ -86,7 +77,6 @@ function parseLatest(text) {
   return { version, zipUrl, sumsUrl };
 }
 
-// GET（手動跟轉址，每一跳都檢查主機）→ 內文字串。整段有一個期限（逾時就中斷）
 function fetchText(url, { get = https.get, timeoutMs = DEFAULT_TIMEOUT_MS, maxRedirects = MAX_REDIRECTS } = {}) {
   return new Promise((resolve, reject) => {
     let done = false;
@@ -95,7 +85,7 @@ function fetchText(url, { get = https.get, timeoutMs = DEFAULT_TIMEOUT_MS, maxRe
       if (done) return;
       done = true;
       clearTimeout(timer);
-      if (req) { try { req.destroy(); } catch { /* ignore */ } }
+      if (req) { try { req.destroy(); } catch { } }
       if (err) reject(err); else resolve(val);
     };
     const timer = setTimeout(() => finish(new UpdateCheckError('UPDATE_CHECK_TIMEOUT', 504, '連 GitHub 逾時')), timeoutMs);
@@ -138,7 +128,6 @@ function fetchText(url, { get = https.get, timeoutMs = DEFAULT_TIMEOUT_MS, maxRe
   });
 }
 
-// → { version, zipUrl, sumsUrl }；失敗丟 UpdateCheckError
 async function checkLatest({ get, timeoutMs, url = LATEST_URL } = {}) {
   return parseLatest(await fetchText(url, { get, timeoutMs }));
 }

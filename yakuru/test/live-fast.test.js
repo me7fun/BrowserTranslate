@@ -1,6 +1,5 @@
 'use strict';
 // live.js 的快速模式（plans/imt-lite-live-fast.md 修訂 1–4）：引擎固定在會話上、依引擎算就緒、本機程序依「使用中的會話」倒數釋放。
-// Whisper、claude、PLaMo 都用記憶體裡的替身（PLaMo 管理器本身的行程行為在 live-plamo.test.js 用假 llama-server 測）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
@@ -49,7 +48,6 @@ function fakeTranslator() {
   return tr;
 }
 
-// ensureStarted：stopped →（autoReady ? ready : loading）；error 只有 userInitiated 才重來
 function fakePlamo({ autoReady = true } = {}) {
   const p = {
     events: new EventEmitter(),
@@ -93,7 +91,6 @@ function setup(t, { engine = 'plamo', releaseAfterSec = 15, iso = 'ok', plamo, w
     return iso === 'ok' ? Promise.resolve() : Promise.reject(Object.assign(new Error('x'), { code: 'ISOLATION_CHECK_FAILED' }));
   };
   const log = { info: (s) => logs.push(String(s)), warn: (s) => logs.push(String(s)) };
-  // server.js 的接法：plamoHost 持有 llama-server 的常駐規則，直播字幕只借用；伺服器啟動時 sync('startup')、每次設定存檔後 sync('settings')
   const host = createPlamoHost({ plamo: pl, getConfig: () => cfg.current, log, limits: releaseMs === undefined ? {} : { releaseMs } });
   const svc = createLiveService({ store, log, ensureIsolation, whisper, translator, plamo: pl, plamoHost: host });
   host.sync('startup');
@@ -102,7 +99,6 @@ function setup(t, { engine = 'plamo', releaseAfterSec = 15, iso = 'ok', plamo, w
   return {
     svc, host, cfg, whisper, translator, plamo: pl, logs, isoCalls,
     setEngine: (e) => { cfg.current = deepMerge(cfg.current, { live: { engine: e } }); },
-    // 模擬設定頁 PUT：改設定後呼叫 onSettingsChange（server.js 存檔成功後就是這樣做）
     switchEngine: (e) => { const prev = cfg.current; cfg.current = deepMerge(prev, { live: { engine: e } }); svc.onSettingsChange(prev, cfg.current); host.sync('settings'); },
     saveOther: () => { const prev = cfg.current; cfg.current = deepMerge(prev, { live: { displayLines: prev.live.displayLines === 3 ? 2 : 3 } }); svc.onSettingsChange(prev, cfg.current); host.sync('settings'); },
     chunk: (sessionId, seq) => svc.chunk({ sessionId, seq, sampleRate: 16000, pcmBase64: pcm }),
@@ -163,7 +159,6 @@ test('修訂 1：就緒＝Whisper ready＋llama-server ready；任一載入中 �
   assert.equal(c.accepted, false);
   assert.equal(pl.ensure.length, 1, 'chunk 叫 llama-server 重新載入');
   assert.equal(c.state, 'loading');
-  // llama-server 載入失敗 → 會話狀態 error（錯誤碼照管理器的）
   pl.set({ state: 'error', errorCode: 'PLAMO_LOAD_FAILED' });
   const p = await s.svc.poll({ sessionId: r.sessionId });
   assert.deepEqual([p.state, p.errorCode], ['error', 'PLAMO_LOAD_FAILED']);
@@ -197,7 +192,6 @@ test('修訂 3／步驟 5：單句失敗 → 這句顯示原文（dst＝原文�
   await sleep(10);
   assert.equal(s.plamo.calls.length, 5, '不再送句子');
   assert.equal(s.translator.calls.length, 0, '不改用 Claude');
-  // 下一個會話（userInitiated）重新啟動 llama-server
   const r2 = await s.started({});
   assert.equal(r2.state, 'ready');
   assert.deepEqual(s.plamo.ensure.at(-1), { userInitiated: true });
@@ -217,8 +211,6 @@ test('譯文檢查（plans/imt-lite-plamo-quality.md 包 2）：PLaMo 判壞（P
   assert.ok(s.logs.some((l) => /event=sentence engine=plamo result=PLAMO_INVALID .*plamoMs=21 retried=true/.test(l)));
 });
 
-// ---- 新規則（使用者改需求）：llama-server 的載入／釋放跟著「引擎選擇」走，不跟直播字幕開關、會話走 ----
-
 test('新規則 1：伺服器啟動時設定已是 plamo → 建立服務時就載入 llama-server（還沒有任何會話）；設定是 claude → 不載入', async (t) => {
   const s = setup(t);
   assert.deepEqual(s.plamo.ensure, [{ userInitiated: true }], '建立服務就叫 ensureStarted');
@@ -235,7 +227,7 @@ test('新規則 1：設定改成 plamo 就載入並常駐；會話開始、結�
   s.switchEngine('plamo');
   assert.equal(s.plamo.getStatus().state, 'ready', '存成 plamo 就載入');
   const r = await s.started({});
-  await s.started({}); // 取代
+  await s.started({});
   const r3 = await s.started({});
   s.svc.stop({ sessionId: r3.sessionId });
   await sleep(50);
@@ -259,7 +251,6 @@ test('新規則 2：改成 claude → 60 秒倒數（PLAMO_SWITCH_RELEASE_MS＝6
   assert.deepEqual(s.plamo.stops, [], '改回 plamo：不停');
   assert.equal(s.plamo.getStatus().state, 'ready');
   assert.ok(s.plamo.ensure.length - spawnsBefore <= 1, '改回只確認一次（已經 ready 不重載）');
-  // 別的設定存檔（引擎仍是 claude）不會重設倒數
   s.switchEngine('claude');
   await sleep(80);
   s.saveOther();
@@ -358,9 +349,7 @@ test('Claude 會話行為不變：照樣跑隔離自檢與預熱、不碰 llama-
 
 test('語音辨識立即釋放（A62）：whisperStatus 狀態轉換（loaded／loading／releasing＋releaseInMs／stopped／error、inUse）；releaseWhisperNow 會話中 WHISPER_IN_USE、倒數中或已載入沒會話都能放、沒載入 WHISPER_NOT_LOADED；放掉後倒數清掉不再觸發、下次開會話重新載入', async (t) => {
   const s = setup(t, { engine: 'claude', releaseAfterSec: 1 });
-  // 已載入但沒有會話（也沒倒數）
   assert.deepEqual(s.svc.whisperStatus(), { state: 'loaded', releaseInMs: null, inUse: false, errorCode: null });
-  // 會話中：不能放
   const r = await s.started({});
   assert.deepEqual(s.svc.whisperStatus(), { state: 'loaded', releaseInMs: null, inUse: true, errorCode: null });
   assert.deepEqual(s.svc.releaseWhisperNow(), { ok: false, code: 'WHISPER_IN_USE' });
@@ -368,7 +357,6 @@ test('語音辨識立即釋放（A62）：whisperStatus 狀態轉換（loaded／
   s.whisper.set({ state: 'loading' });
   assert.equal(s.svc.whisperStatus().state, 'loading');
   s.whisper.set({ state: 'ready' });
-  // 會話結束 → 倒數中
   s.svc.stop({ sessionId: r.sessionId });
   let st = s.svc.whisperStatus();
   assert.equal(st.state, 'releasing');
@@ -381,24 +369,19 @@ test('語音辨識立即釋放（A62）：whisperStatus 狀態轉換（loaded／
   assert.deepEqual(s.svc.releaseWhisperNow(), { ok: false, code: 'WHISPER_NOT_LOADED' }, '已停：不動作');
   await sleep(1200);
   assert.deepEqual(s.whisper.stops, ['manual'], '倒數已清掉：到期不會再 release');
-  // 下次開會話照常重新載入
   const before = s.whisper.ensure.length;
   const r2 = await s.started({});
   assert.equal(s.whisper.ensure.length, before + 1);
   assert.equal(s.whisper.getStatus().state, 'loading');
-  // 會話結束時還在載入 → 倒數中（不是 loading）；這時也能放
   s.svc.stop({ sessionId: r2.sessionId });
   assert.equal(s.svc.whisperStatus().state, 'releasing');
-  // 管理器自己閒置釋放（stopped）時倒數還掛著 → 照實回 stopped
   s.whisper.set({ state: 'stopped' });
   assert.equal(s.svc.whisperStatus().state, 'stopped');
-  // error：回錯誤代碼、不能放
   s.whisper.set({ state: 'error', errorCode: 'WHISPER_UNAVAILABLE' });
   assert.deepEqual(s.svc.whisperStatus(), { state: 'error', releaseInMs: null, inUse: false, errorCode: 'WHISPER_UNAVAILABLE' });
   assert.deepEqual(s.svc.releaseWhisperNow(), { ok: false, code: 'WHISPER_NOT_LOADED' });
-  // 已載入、沒有會話也沒在倒數（例如崩潰自動重啟後）→ 也能放
   s.whisper.set({ state: 'ready', errorCode: null });
-  await sleep(1100); // 讓還掛著的倒數走完（stop('release')）
+  await sleep(1100);
   s.whisper.set({ state: 'ready' });
   const n = s.whisper.stops.length;
   assert.equal(s.svc.whisperStatus().state, 'loaded');
@@ -416,7 +399,6 @@ test('Codex#3 立即釋放要等行程確認結束：state 已 stopped 但行程
   setTimeout(() => { wAlive = 0; }, 30);
   assert.equal(await s.svc.waitWhisperExited(1000), true);
   assert.equal(s.svc.whisperStatus().state, 'stopped');
-  // PLaMo：同一個規則
   let pAlive = 0;
   s.plamo.stats = () => ({ spawns: 1, alive: pAlive });
   s.switchEngine('plamo');
@@ -442,12 +424,10 @@ test('快速模式、伺服器這次沒有實例：llama-server 或 Whisper 的�
   assert.deepEqual([c.accepted, c.state, c.errorCode, c.noInstance], [false, 'error', 'PLAMO_LOAD_FAILED', true]);
   const p = await s.svc.poll({ sessionId: r.sessionId, waitMs: 0 });
   assert.deepEqual([p.state, p.errorCode, p.noInstance], ['error', 'PLAMO_LOAD_FAILED', true]);
-  // Whisper 先出錯（沒有實例）→ 用 Whisper 的錯誤碼與旗標
   const w = setup(t, { whisperState: 'error' });
   w.whisper.set({ errorCode: 'WHISPER_LOAD_FAILED', noInstance: true });
   const rw = await w.started({});
   assert.deepEqual([rw.state, rw.errorCode, rw.noInstance], ['error', 'WHISPER_LOAD_FAILED', true]);
-  // 一般的載入失敗：沒有 noInstance
   const g = fakePlamo();
   g.ensureStarted = (o = {}) => { g.ensure.push(o); g.set({ state: 'error', errorCode: 'PLAMO_LOAD_FAILED' }); return g.getStatus(); };
   const s2 = setup(t, { plamo: g });

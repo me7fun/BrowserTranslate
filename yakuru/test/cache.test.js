@@ -136,7 +136,6 @@ test('list 的搜尋也比對 source.pageTitle（有才比）；沒有 pageTitle
   assert.deepEqual(await q('ハチワレ'), [k1, k2].sort(), '原文照舊');
   assert.deepEqual(await q('首頁'), [k3], '譯文照舊');
   assert.deepEqual(await q('nav'), [], '其他 source 欄位不比');
-  // pageTitle 不是字串（壞檔）：不比、也不出錯
   const k4 = wkey(14);
   await cache.set(k4, { task: 'webpage', model: 'opus', promptVersion: 'w1', data: { text: 'x' }, source: { text: 'y', targetLang: 'zh-TW', pageTitle: 5 } });
   assert.deepEqual(await q('5'), []);
@@ -169,7 +168,6 @@ test('remove：check 通過才刪；不存在回 false', async () => {
 
 // ---------------------------------------------------------------------------
 // 快取格式規則（cache.js 檔頭；plans/imt-lite-dist-stage3.md 3a）：新舊版共用同一個快取資料夾（公開版更新後、回復舊版後）。
-// 不相容的格式變更只能用新的資料夾或在鍵裡加格式版號；舊版讀到新版寫的檔不誤用、不刪。
 // ---------------------------------------------------------------------------
 
 const { CACHE_FORMAT } = require('../cache');
@@ -191,18 +189,15 @@ test('格式規則：新版在鍵裡加格式版號 → 舊版同一筆輸入算
   const dir = dirOf('fmt-key');
   const oldCache = createCache(dir);
   const newCache = createCache(dir);
-  // 新版的寫法：輸入多一個格式版號（任何進鍵的欄位都行）
   const newKey = makeKey({ ...base, input: { ...base.input, cacheFormat: 2 } });
   const oldKey = makeKey(base);
   assert.notEqual(newKey, oldKey);
   await newCache.set(newKey, { task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v1', data: { shape: 'v2', segments: [[1, 'x']] } });
   assert.equal(await oldCache.get(oldKey), null, '舊版沒命中，照常重新翻譯');
   assert.deepEqual(filesIn(dir), [`${newKey}.json`], '新版的檔還在');
-  // 舊版寫自己的格式也不會蓋掉新版的
   await oldCache.set(oldKey, { task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v1', data: { cues: [] } });
   assert.deepEqual(filesIn(dir), [`${newKey}.json`, `${oldKey}.json`].sort());
   assert.deepEqual((await newCache.get(newKey)).data, { shape: 'v2', segments: [[1, 'x']] });
-  // 舊版的統計與設定頁列出（網頁翻譯）只讀不刪
   assert.equal((await oldCache.getStats()).files, 2);
   await oldCache.list({ task: 'webpage' });
   assert.deepEqual(filesIn(dir), [`${newKey}.json`, `${oldKey}.json`].sort());
@@ -233,7 +228,6 @@ test('格式規則：同一個鍵碰到標了較新格式版號（format > 1）�
   assert.equal(await cache.remove(k, () => {}), false);
   assert.equal(fs.readFileSync(file, 'utf8'), future);
   assert.deepEqual((await cache.list({ task: 'webpage' })).entries, []);
-  // format 是 1 或沒有：照常使用
   fs.writeFileSync(file, JSON.stringify({ format: 1, task: 'webpage', model: 'haiku', promptVersion: 'x', data: { text: '譯文' } }));
   assert.deepEqual((await cache.get(k)).data, { text: '譯文' });
 });
@@ -262,11 +256,9 @@ test('S3：讀不到（新格式）→ 翻完寫入同一個鍵：不蓋掉新�
   await cache.set(k, { task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v1', data: { cues: [] } });
   assert.equal(fs.readFileSync(file, 'utf8'), future, '新版的檔還在');
   assert.deepEqual(filesIn(dir), [`${k}.json`], '沒有留下暫存檔');
-  // 現行格式的檔：照常覆寫
   fs.writeFileSync(file, JSON.stringify({ task: 'subtitles', data: { cues: ['old'] } }));
   await cache.set(k, { task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v1', data: { cues: ['new'] } });
   assert.deepEqual((await cache.get(k)).data, { cues: ['new'] });
-  // 壞掉的檔：照常覆寫
   fs.writeFileSync(file, '{ broken');
   await cache.set(k, { task: 'subtitles', model: 'sonnet', promptVersion: 'subtitles-v1', data: { cues: ['again'] } });
   assert.deepEqual((await cache.get(k)).data, { cues: ['again'] });

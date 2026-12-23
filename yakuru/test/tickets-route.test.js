@@ -1,6 +1,4 @@
 'use strict';
-// 交件／取件端點的 HTTP 測試：claude 指向假替身，用 FAKE_CLAUDE_HOLD_FILE 控制「還沒翻完」。
-// 號碼牌相關的伺服器一律在測試設定裡明確設 ticketMode: true（預設關）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -102,7 +100,6 @@ function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } 
 }
 
 let cueSeq = 0;
-// 每段用不同內文（不同快取鍵），並記下來檢查 log 不含字幕內文
 function seg(label = 'セグメント') {
   cueSeq += 1;
   const text = `${label}${cueSeq}番`;
@@ -126,7 +123,6 @@ test('總開關：ticketMode=false（預設）時兩個端點回 404，與不存
     }
   }
   assert.equal(s.launches().length, 0);
-  // 同步端點照常
   assert.equal((await s.sync(seg())).status, 200);
 });
 
@@ -169,14 +165,13 @@ test('安全：沒通行碼／錯通行碼 401、Host 不對 403、非 JSON 415�
     const get = await s.req({ path: p, headers: s.auth() });
     assert.equal(get.status, 405);
   }
-  // 假 claude 啟動時才寫紀錄：整套平行跑、機器忙時會晚一點，等它出現再確認只有一筆
   await until(() => s.launches().length >= 1, '通過檢查的那一筆啟動翻譯');
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(s.launches().length, 1, '只有通過檢查的那一筆交件啟動翻譯');
 });
 
 test('交件：快取命中 → 200 done＋X-Cache: HIT，不啟動 claude、不發號碼牌', async (t) => {
-  const s = await startServer(t, { submitGraceMs: 3000 }); // Windows 平行跑測試時讀快取可能超過 100ms
+  const s = await startServer(t, { submitGraceMs: 3000 });
   const body = seg();
   const first = await s.sync(body);
   assert.equal(first.status, 200);
@@ -201,13 +196,11 @@ test('交件未命中 → 202＋號碼牌；取件等到結果被叫醒、等滿
   const id = r.json.ticket;
   await until(() => s.launches().length === 1, 'claude 開始執行');
 
-  // 等滿 waitMs
   const t0 = Date.now();
   const p1 = await s.poll({ tickets: [id], waitMs: 300 });
   assert.ok(Date.now() - t0 >= 250, '至少等了接近 waitMs');
   assert.deepEqual(p1.json, { results: [{ ticket: id, status: 'pending' }] });
 
-  // 等到結果被叫醒
   const t1 = Date.now();
   const waiting = s.poll({ tickets: [id], waitMs: 3000 });
   setTimeout(() => fs.writeFileSync(hold, ''), 200);
@@ -219,7 +212,6 @@ test('交件未命中 → 202＋號碼牌；取件等到結果被叫醒、等滿
   assert.deepEqual(p2.json.results[0].cues, [{ id: body.cues[0].id, text: `譯:${body.cues[0].text}` }]);
   assert.ok(elapsed < 2500, `結果一出來就回（${elapsed}ms），不必等滿 3000`);
 
-  // 重領同一份；與不認得的一起問 → 順序同請求、立刻回
   const p3 = await s.poll({ tickets: ['e'.repeat(24), id, id], waitMs: 3000 });
   assert.deepEqual(p3.json.results, [{ ticket: 'e'.repeat(24), status: 'unknown' }, p2.json.results[0], p2.json.results[0]]);
   const p4 = await s.poll({ tickets: [id] });
@@ -249,7 +241,6 @@ test('交件當場失敗 → 與同步端點相同的狀態碼與代碼（隔離
   assert.equal(sub.status, sync.status);
   assert.deepEqual(sub.json, sync.json);
   assert.equal(sub.json.error.code, 'ISOLATION_CHECK_FAILED');
-  // 交件內容不合法 → 與同步端點相同的 400／413
   for (const bad of [{ cues: 'x' }, { cues: [{ id: '1' }] }, { cues: Array.from({ length: 601 }, (_, i) => ({ id: String(i), text: 'a' })) }]) {
     const a = await s.sync(bad);
     const b = await s.submit(bad);
@@ -299,11 +290,10 @@ test('drop：取消排隊中的工作（假 claude 沒被啟動），之後回 u
   await until(() => s.launches().length === 1, 'A 執行中');
   const b = ticketOf(await s.submit(seg()));
   const c = ticketOf(await s.submit(seg()));
-  await until(async () => (await s.status()).queue.pending === 2, 'B、C 排隊中'); // 202 不保證已排進佇列
+  await until(async () => (await s.status()).queue.pending === 2, 'B、C 排隊中');
   const p = await s.poll({ tickets: [a], waitMs: 0, drop: [b, 'd'.repeat(24)] });
   assert.equal(p.status, 200);
   assert.equal((await s.status()).queue.pending, 1, 'B 的排隊工作被取消');
-  // 交件帶 drop
   const d = ticketOf(await s.submit({ ...seg(), drop: [c] }));
   await until(async () => (await s.status()).queue.pending === 1, 'C 被取消（同步）、D 排進來');
   fs.writeFileSync(hold, '');
@@ -330,7 +320,6 @@ test('urgent：取件帶 urgent 把排隊中的號碼牌升級（臨時多跑 1 
   fs.writeFileSync(hold, '');
   await until(async () => (await s.status()).queue.active === 0, '全部跑完');
 
-  // 交件 urgent:true：名額滿時仍立刻開始
   const hold2 = holdPath();
   const s2 = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold2 }, settings: { concurrency: 1 } });
   ticketOf(await s2.submit(seg('卡住')));
@@ -351,7 +340,7 @@ test('欄位驗證：任何一項不合法 → 400 INVALID_REQUEST，而且同�
   const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold }, settings: { concurrency: 1 } });
   const a = ticketOf(await s.submit(seg()));
   await until(() => s.launches().length === 1, 'A 執行中');
-  const b = ticketOf(await s.submit(seg())); // 排隊中：被 drop 的話佇列會少一筆
+  const b = ticketOf(await s.submit(seg()));
   const ok = '0'.repeat(24);
   const many = (n) => Array.from({ length: n }, (_, i) => i.toString(16).padStart(24, '0'));
   const badPolls = [
@@ -360,10 +349,9 @@ test('欄位驗證：任何一項不合法 → 400 INVALID_REQUEST，而且同�
     { tickets: [ok], waitMs: 3001 }, { tickets: [ok], waitMs: -1 }, { tickets: [ok], waitMs: 1.5 }, { tickets: [ok], waitMs: '1000' }, { tickets: [ok], waitMs: null },
     { tickets: [ok], drop: 'x' }, { tickets: [ok], drop: many(17) }, { tickets: [ok], drop: ['g'.repeat(24)] },
     { tickets: [ok], urgent: true }, { tickets: [ok], urgent: [b, 'nothex'] }, { tickets: [ok], urgent: many(17) },
-    [ok], '"x"', 5, // 字串會原樣送出：'"x"' 是合法 JSON 的字串值
+    [ok], '"x"', 5,
   ];
   for (const bad of badPolls) {
-    // 物件形狀的請求都另外帶一個合法的 drop（除非該項本身就是在測 drop）
     const body = (bad && typeof bad === 'object' && !Array.isArray(bad)) ? { ...bad, drop: bad.drop ?? [b] } : bad;
     const r = await s.poll(body);
     assert.equal(r.status, 400, JSON.stringify(body).slice(0, 100));
@@ -387,7 +375,6 @@ test('欄位驗證：任何一項不合法 → 400 INVALID_REQUEST，而且同�
   assert.equal(s.launches().length, 1, '沒有啟動新的翻譯');
   const r = await s.poll({ tickets: [a, b], waitMs: 0 });
   assert.deepEqual(r.json.results.map((x) => x.status), ['pending', 'pending']);
-  // 上限本身合法：16 個；waitMs 0 與 3000
   assert.equal((await s.poll({ tickets: many(16), drop: many(16), urgent: many(16), waitMs: 0 })).status, 200);
   assert.equal((await s.poll({ tickets: [b], waitMs: 0 })).json.results[0].status, 'pending');
   fs.writeFileSync(hold, '');
@@ -406,7 +393,6 @@ test('號碼牌表滿載、佇列還有空位 → 交件 503 QUEUE_FULL，不啟
   assert.deepEqual((await s.status()).queue, { active: 1, pending: 0, maxConcurrency: 4 }, '佇列有空位卻沒收新工作');
   assert.ok(s.logs.some((l) => /交件 result=full held=1/.test(l)), s.logs.join('\n'));
   assert.equal(s.logs.filter((l) => /翻譯開始|翻譯共用進行中工作|翻譯命中快取/.test(l)).length, 1);
-  // 已結束而且領過的可以被淘汰，之後就有位置（淘汰發生在真的發號碼牌時：先擋住假替身，確保回 202）
   fs.writeFileSync(hold, '');
   await until(async () => (await s.poll({ tickets: [a], waitMs: 1000 })).json.results[0].status === 'done', 'A 完成並被領走');
   fs.rmSync(hold);
@@ -419,9 +405,8 @@ test('號碼牌表滿載、交件當場有結果（200，不發號碼牌）→ �
   const hold = holdPath();
   const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold }, ticketLimits: { maxTickets: 1 }, submitGraceMs: 1500 });
   const body = seg();
-  const a = ticketOf(await s.submit(body)); // 假替身擋住：等滿 grace 回 202
+  const a = ticketOf(await s.submit(body));
   fs.writeFileSync(hold, '');
-  // A 還在等時表滿回 503；A 結束後同一段命中快取（或快取還沒寫好時重翻、grace 內完成）→ 200
   let r;
   await until(async () => (r = await s.submit(body)).status === 200, '交件當場有結果');
   assert.equal(r.json.status, 'done');
@@ -432,14 +417,13 @@ test('號碼牌表滿載、交件當場有結果（200，不發號碼牌）→ �
 test('交件斷線（發號碼牌之前）→ 取消排隊中的工作、還回保留的位置', async (t) => {
   const hold = holdPath();
   const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold }, settings: { concurrency: 1 }, ticketLimits: { maxTickets: 2 }, submitGraceMs: 1500 });
-  ticketOf(await s.submit(seg())); // 用掉 1 個位置
+  ticketOf(await s.submit(seg()));
   await until(() => s.launches().length === 1, '第一段執行中');
   const gone = s.raw({ method: 'POST', path: '/translate/subtitles/submit', headers: s.auth(), body: seg() });
   gone.done.catch(() => {});
   await until(async () => (await s.status()).queue.pending === 1, '第二段排隊中（還在等 grace）');
   gone.req.destroy();
   await until(async () => (await s.status()).queue.pending === 0, '斷線後取消排隊中的工作');
-  // 位置已還回：還能再交一段（maxTickets=2：第一段＋這一段）
   const again = await s.submit(seg());
   assert.equal(again.status, 202, again.text);
   fs.writeFileSync(hold, '');
@@ -450,7 +434,6 @@ test('交件斷線（發號碼牌之前）→ 取消排隊中的工作、還回�
 test('等待中的取件被客戶端中止、之後結果才完成 → 不算已被領過：表滿時不先淘汰它，重領拿得到', async (t) => {
   const hold = holdPath();
   const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold }, ticketLimits: { maxTickets: 2 } });
-  // B 先結束、一直沒人領（兩張都沒領過時，B 比較舊，應該先被淘汰）
   const b = ticketOf(await s.submit(seg()));
   await until(() => s.launches().length === 1, 'B 執行中');
   fs.writeFileSync(hold, '');
@@ -460,12 +443,11 @@ test('等待中的取件被客戶端中止、之後結果才完成 → 不算已
   await until(() => s.launches().length === 2, 'A 執行中');
   const gone = s.raw({ method: 'POST', path: '/translate/subtitles/poll', headers: s.auth(), body: { tickets: [a], waitMs: 3000 } });
   gone.done.catch(() => {});
-  await new Promise((r) => setTimeout(r, 150)); // 讓取件進入等待
-  gone.req.destroy(); // 客戶端在結果出來前中止
-  await new Promise((r) => setTimeout(r, 150)); // 讓伺服器處理斷線
+  await new Promise((r) => setTimeout(r, 150));
+  gone.req.destroy();
+  await new Promise((r) => setTimeout(r, 150));
   fs.writeFileSync(hold, '');
   await until(async () => (await s.status()).queue.active === 0, 'A 結束（沒有人領）');
-  // 交第三段：表滿（A、B）→ 發號碼牌時淘汰一張（先擋住假替身，確保回 202 真的發號碼牌）
   fs.rmSync(hold);
   ticketOf(await s.submit(seg()));
   const r = await s.poll({ tickets: [a, b], waitMs: 0 });
@@ -480,7 +462,6 @@ test('關機：等待中的取件會回應、不留懸掛；關機中送來的�
   await until(() => s.launches().length === 1, '執行中');
   const waiting = s.poll({ tickets: [id], waitMs: 3000 });
   await new Promise((r) => setTimeout(r, 100));
-  // 只送出標頭、還沒送內容的兩筆請求：關機開始後才送完內容
   const late = ['/translate/subtitles/submit', '/translate/subtitles/poll'].map((p) => {
     const body = Buffer.from(JSON.stringify(p.endsWith('submit') ? seg() : { tickets: [id], waitMs: 0 }));
     const req = http.request({
@@ -498,7 +479,7 @@ test('關機：等待中的取件會回應、不留懸掛；關機中送來的�
     req.flushHeaders();
     return { req, body, done };
   });
-  await new Promise((r) => setTimeout(r, 150)); // 讓伺服器收到標頭、handler 開始讀內容
+  await new Promise((r) => setTimeout(r, 150));
   const t0 = Date.now();
   const closing = s.srv.close();
   for (const x of late) x.req.end(x.body);

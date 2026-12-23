@@ -1,7 +1,4 @@
 'use strict';
-// 網頁段落翻譯的 HTTP 測試：/translate/webpage（同步）與 /translate/webpage/submit、/poll（交件／取件）。
-// claude 指向假替身；用 FAKE_CLAUDE_HOLD_FILE 控制「還沒翻完」。寫法照 tickets-route.test.js。
-// 號碼牌相關的伺服器一律在測試設定裡明確設 ticketMode: true（預設關）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -62,7 +59,7 @@ async function startServer(t, { env = {}, settings = {}, maxPending, ticketLimit
   });
   t.after(() => srv.close());
   await srv.isolationReady;
-  await srv.claudeReady; // 啟動時的登入確認（claude auth status）也結束：子行程計數不受它影響
+  await srv.claudeReady;
   const port = srv.port;
   const s = {
     srv, port, token, logs, cacheDir: path.join(dir, 'cache'),
@@ -112,14 +109,12 @@ function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } 
 }
 
 let paraSeq = 0;
-// 每段用不同內文（每段落快取與進行中共用都以內文為鍵），並記下來檢查 log 不含段落文字
 function para(label = 'Paragraph') {
   paraSeq += 1;
   const text = `${label} number ${paraSeq} of the page.`;
   allParaTexts.add(text);
   return { items: [{ id: `p${paraSeq}`, text }], targetLang: 'zh-TW' };
 }
-// 字幕交件用（跨種類測試）
 function cue(label = 'セグメント') {
   paraSeq += 1;
   const text = `${label}${paraSeq}番`;
@@ -173,7 +168,6 @@ test('安全：三條路由的通行碼、Host、Origin、Content-Type、方法�
       assert.equal(a.status, b.status, `${wp} 與 ${sp} 的「${c.label}」不同`);
       assert.deepEqual(a.json, b.json, `${wp} ${c.label} 的錯誤內容與字幕端點相同`);
     }
-    // 帶通行碼時 Origin 不影響結果（與字幕端點相同：翻譯端點只看通行碼）
     const a = await s.req({ method: 'POST', path: wp, headers: s.auth(crossSite), body: wBody() });
     const b = await s.req({ method: 'POST', path: sp, headers: s.auth(crossSite), body: sBody() });
     assert.equal(a.status, 200, `${wp} 帶通行碼＋跨站 Origin：${a.text}`);
@@ -185,7 +179,6 @@ test('安全：三條路由的通行碼、Host、Origin、Content-Type、方法�
     assert.equal(get.status, 405);
     assert.equal(get.headers.allow, 'POST');
   }
-  // 沒通過檢查的都沒有啟動翻譯：只有網頁同步、網頁交件、字幕同步、字幕交件各一筆
   assert.equal(s.launches().length, 4);
 });
 
@@ -247,7 +240,6 @@ test('同步：400（缺欄、型別、重複 id）、413（超過 60 段／單�
     assert.equal(b.status, 413);
     assert.deepEqual(b.json, a.json);
   }
-  // 上限本身合法：60 段、單段 4000 字元、整批 20000 字元（5 段 × 4000）
   const okBodies = [
     { items: Array.from({ length: 60 }, (_, i) => it(String(i), ' ')) },
     { items: Array.from({ length: 5 }, (_, i) => it(String(i), ' '.repeat(4000))) },
@@ -280,7 +272,7 @@ test('同步：排隊中用戶端斷線 → 取消，假替身只被啟動 1 次
 });
 
 test('交件：全部命中快取 → 200 done＋X-Cache: HIT，不啟動 claude、不發號碼牌', async (t) => {
-  const s = await startServer(t, { submitGraceMs: 3000 }); // Windows 平行跑測試時讀快取可能超過 100ms
+  const s = await startServer(t, { submitGraceMs: 3000 });
   const body = para();
   const first = await s.sync(body);
   assert.equal(first.status, 200);
@@ -378,7 +370,7 @@ test('urgent：取件帶 urgent 把排隊中的網頁號碼牌升級；交件帶
 test('字幕票與網頁票互不相通：跨端點取件立刻回 unknown；跨端點的 drop／urgent 不動對方的票；之後各自領得到', async (t) => {
   const hold = holdPath();
   const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold }, settings: { concurrency: 1 } });
-  ticketOf(await s.subSubmit(cue())); // 佔住唯一的名額
+  ticketOf(await s.subSubmit(cue()));
   await until(() => s.launches().length === 1, '第一段執行中');
   const subBody = cue();
   const S = ticketOf(await s.subSubmit(subBody));
@@ -386,7 +378,6 @@ test('字幕票與網頁票互不相通：跨端點取件立刻回 unknown；跨
   const W = ticketOf(await s.submit(webBody));
   await until(async () => (await s.status()).queue.pending === 2, 'S、W 排隊中');
 
-  // 跨端點取件：立刻回 unknown（不等 waitMs）
   let t0 = Date.now();
   const x1 = await s.poll({ tickets: [S], waitMs: 3000 });
   assert.deepEqual(x1.json, { results: [{ ticket: S, status: 'unknown' }] });
@@ -396,7 +387,6 @@ test('字幕票與網頁票互不相通：跨端點取件立刻回 unknown；跨
   assert.deepEqual(x2.json, { results: [{ ticket: W, status: 'unknown' }] });
   assert.ok(Date.now() - t0 < 1500);
 
-  // 跨端點 drop／urgent：取件與交件都試
   assert.equal((await s.poll({ tickets: [S], waitMs: 0, drop: [S], urgent: [S] })).status, 200);
   assert.equal((await s.subPoll({ tickets: [W], waitMs: 0, drop: [W], urgent: [W] })).status, 200);
   const W2 = ticketOf(await s.submit({ ...para(), drop: [S] }));
@@ -407,7 +397,6 @@ test('字幕票與網頁票互不相通：跨端點取件立刻回 unknown；跨
   assert.deepEqual((await s.subPoll({ tickets: [S], waitMs: 0 })).json.results, [{ ticket: S, status: 'pending' }]);
   assert.deepEqual((await s.poll({ tickets: [W], waitMs: 0 })).json.results, [{ ticket: W, status: 'pending' }]);
 
-  // 放行後各自在自己的端點領得到；在對方端點仍是 unknown
   fs.writeFileSync(hold, '');
   await until(async () => (await s.status()).queue.active === 0 && (await s.status()).queue.pending === 0, '全部跑完', 15000);
   let rs;
@@ -423,22 +412,17 @@ test('字幕票與網頁票互不相通：跨端點取件立刻回 unknown；跨
 test('字幕票與網頁票互不相通：跨端點取件不會把對方的票標成已領（表滿時淘汰順序不變）', async (t) => {
   const hold = holdPath();
   const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold }, ticketLimits: { maxTickets: 2 } });
-  // B（字幕）先結束、沒人領
   const B = ticketOf(await s.subSubmit(cue()));
   await until(() => s.launches().length === 1, 'B 執行中');
   fs.writeFileSync(hold, '');
   await until(async () => (await s.status()).queue.active === 0, 'B 結束');
   fs.rmSync(hold);
-  // A（網頁）後結束（比 B 新）
   const A = ticketOf(await s.submit(para()));
   await until(() => s.launches().length === 2, 'A 執行中');
   fs.writeFileSync(hold, '');
   await until(async () => (await s.status()).queue.active === 0, 'A 結束');
-  await sleep(100); // 讓號碼牌表收到結果
-  // 用字幕端點問 A：回 unknown，而且不能把 A 標成已領（標了的話 A 會比 B 先被淘汰）
-  // （只問這一個方向：B 若也被跨端點問過，誤標時兩張都算已領，淘汰順序就分辨不出來）
+  await sleep(100);
   assert.deepEqual((await s.subPoll({ tickets: [A], waitMs: 0 })).json.results, [{ ticket: A, status: 'unknown' }]);
-  // 第三張：表滿 → 發號碼牌時淘汰一張（擋住假替身，確保真的發號碼牌）
   fs.rmSync(hold);
   ticketOf(await s.submit(para()));
   assert.equal((await s.poll({ tickets: [A], waitMs: 0 })).json.results[0].status, 'done', 'A 沒被當成已領，仍在');
@@ -446,7 +430,6 @@ test('字幕票與網頁票互不相通：跨端點取件不會把對方的票�
   fs.writeFileSync(hold, '');
 });
 
-// 外流測試：假 claude 把輸入的第一段文字放進 stderr／錯誤結果／非 JSON 回覆／非外殼輸出
 const LEAK_MODES = ['leak-stderr', 'leak-result', 'leak-json', 'leak-envelope'];
 const FIXED_502_CODES = new Set(['CLAUDE_EXIT_ERROR', 'CLAUDE_ENVELOPE_ERROR', 'INVALID_MODEL_JSON', 'SCHEMA_MISMATCH']);
 
@@ -458,7 +441,6 @@ for (const mode of LEAK_MODES) {
     const bodyWith = (m) => ({ items: [{ id: 'p1', text: `${m} secret paragraph` }, { id: 'p2', text: 'Another paragraph.' }], targetLang: 'zh-TW' });
     const markers = [marker(1), marker(2), marker(3)];
 
-    // ① 交件等不到結果 → 202；放行後取件拿到 error
     const id = ticketOf(await s.submit(bodyWith(markers[0])));
     fs.writeFileSync(hold, '');
     let res;
@@ -474,27 +456,23 @@ for (const mode of LEAK_MODES) {
     assert.deepEqual(Object.keys(r0).sort(), ['error', 'httpStatus', 'status', 'ticket']);
     assert.ok(!res.text.includes(markers[0]), `取件結果含段落文字：${res.text}`);
 
-    // ② 同步端點
     const sync = await s.sync(bodyWith(markers[1]));
     assert.equal(sync.status, 502);
     assert.equal(sync.json.error.code, r0.error.code);
     assert.equal(sync.json.error.message, r0.error.message, '同一代碼的訊息是固定的');
     assert.ok(!sync.text.includes(markers[1]), `同步回應含段落文字：${sync.text}`);
 
-    // ③ 交件當場就有結果（錯誤）→ 與同步端點相同的錯誤回應
     const sub = await s.submit(bodyWith(markers[2]));
     assert.equal(sub.status, 502, sub.text);
     assert.deepEqual(sub.json, sync.json);
     assert.ok(!sub.text.includes(markers[2]));
 
-    // 紀錄與 log 也沒有
     const st = await s.req({ path: '/api/status', headers: s.auth() });
     assert.ok(st.json.history.length >= 3);
     for (const m of markers) {
       assert.ok(!st.text.includes(m), `/api/status 含段落文字：${m}`);
       for (const line of s.logs) assert.ok(!line.includes(m), `log 含段落文字：${line}`);
     }
-    // 測試本身有效：三段標記都真的送到了假 claude（它會把輸入第一段放進輸出），而且都跑在外流模式
     assert.ok(s.launches().length >= 3);
     assert.ok(s.launches().every((l) => l.mode === mode));
     for (const m of markers) assert.ok(s.launches().some((l) => l.prompt.includes(m)), `標記 ${m} 沒送到假 claude`);
@@ -547,7 +525,6 @@ test('關機（號碼牌）：等待中的網頁取件會回應、不留懸掛�
   await until(() => s.launches().length === 1, '執行中');
   const waiting = s.poll({ tickets: [id], waitMs: 3000 });
   await sleep(100);
-  // 只送出標頭、還沒送內容的請求：關機開始後才送完內容
   const late = ['/translate/webpage/submit', '/translate/webpage/poll', '/translate/webpage'].map((p) => {
     const body = Buffer.from(JSON.stringify(p.endsWith('poll') ? { tickets: [id], waitMs: 0 } : para()));
     const req = http.request({
@@ -565,7 +542,7 @@ test('關機（號碼牌）：等待中的網頁取件會回應、不留懸掛�
     req.flushHeaders();
     return { req, body, done };
   });
-  await sleep(150); // 讓伺服器收到標頭、handler 開始讀內容
+  await sleep(150);
   const t0 = Date.now();
   const closing = s.srv.close();
   for (const x of late) x.req.end(x.body);
@@ -598,7 +575,6 @@ test('預熱池：啟動自檢之後另驗一次 stream-json 輸入模式 → �
   assert.equal(json.length, 2);
   assert.ok(json.every((r) => r.pooled === true && r.task === 'webpage'));
   assert.equal(json[1].pid, idle[0], '第二批用的是池子裡最早開好的行程');
-  // 剛結算的那一批行程可能還在收尾（讀到結果行就回應）；等它結束後 children 只剩 0：閒置的預熱行程不算在內
   await until(() => s.srv.children.size === 0, '閒置的預熱行程不算進行中的子程序');
   assert.equal(s.srv.warmPool.idleCount(), 4);
   const pids = s.srv.warmPool.idlePids();
@@ -637,7 +613,6 @@ test('部分進度：帶 seen 的取件在先寫完的段落出來時提早回 p
   const id = ticketOf(await s.submit(body));
   await until(() => s.launches().length === 1, 'claude 開始執行');
 
-  // seen 驗證
   for (const bad of [[], 'x', { ['f'.repeat(24)]: 0 }, { [id]: -1 }, { [id]: 1.5 }, { [id]: '1' }]) {
     const r = await s.poll({ tickets: [id], waitMs: 0, seen: bad });
     assert.equal(r.status, 400, JSON.stringify(bad));
@@ -656,7 +631,6 @@ test('部分進度：帶 seen 的取件在先寫完的段落出來時提早回 p
   assert.ok(r1.partial.items.length >= 1 && r1.partial.items.length < 3, JSON.stringify(r1.partial));
   assert.deepEqual(r1.partial.items[0], { id: 'q0', text: `譯:${texts[0].text}` });
 
-  // 沒帶 seen：和以前逐字相同；看過現在的版本：不帶 partial、等滿才回
   const p2 = await s.poll({ tickets: [id], waitMs: 0 });
   assert.equal(p2.text, JSON.stringify({ results: [{ ticket: id, status: 'pending' }] }));
   const t1 = Date.now();
@@ -665,7 +639,6 @@ test('部分進度：帶 seen 的取件在先寫完的段落出來時提早回 p
   assert.deepEqual(p3.json.results, [{ ticket: id, status: 'pending' }]);
 
   fs.writeFileSync(hold, '');
-  // 之後的取件：進度可能再更新幾次，最後拿到最終結果（不帶 partial）
   let done = null;
   let seenV = r1.partial.version;
   for (let i = 0; i < 20; i++) {

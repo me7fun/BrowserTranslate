@@ -1,10 +1,5 @@
 'use strict';
 // 系統匣的檢查更新與更新交易（plans/imt-lite-dist-stage3.md 3d；tray/ImtTray.cs 的 UpdateLogic、Stager、Updater、UpdateController…）。
-// 做法同 test/tray.test.js：用 Windows PowerShell 的 Add-Type 編譯 ImtTray.cs 後直接呼叫。
-// 一律在暫存資料夾裡做（app 根目錄、資料位置都是暫存的）；不連外網（下載來源是這個測試自己開的本機 HTTP 伺服器，只有測試旗標下才被接受）。
-// 交易測試用「模擬的啟動器」：UpdateHost 的每個委派（停／啟動伺服器、--check-config、單一實例、launch.vbs -ResumeUpdate、每一步的中斷點）
-// 都換成 PowerShell 的腳本區塊；檔案（current.json、update.json、versions\、更新鎖、設定備份）是真的檔案。
-// 另外幾個測試用真的 Supervisor＋假伺服器（node）驗 UpdateHost.ForSupervisor 的接線。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -25,7 +20,6 @@ function psEnv(extra = {}) {
   return { ...env, ...extra };
 }
 
-// 中文的比對盡量在 PowerShell 裡做完；要帶回中文時寫成 UTF-8 檔再讀（不靠主控台字碼頁）
 function ps(script, { timeoutMs = 150000, env } = {}) {
   return new Promise((resolve, reject) => {
     const full = `$ErrorActionPreference = 'Stop'\nAdd-Type -Path '${CS}' -ReferencedAssemblies 'System.Web.Extensions', 'System.IO.Compression'\n${script}`;
@@ -47,11 +41,9 @@ function write(base, rel, content) {
   fs.writeFileSync(p, content);
 }
 
-// 一個版本資料夾的內容（假的 Release：幾個檔＋release.json 的清單）
 function releaseFiles(version) {
   return { 'server.js': `// fake server ${version}\n`, 'tray/imt-tray.vbs': "' fake\n", 'prompts/a-v1.md': `# ${version}\n`.repeat(20) };
 }
-// extra：release.json 多放的欄位（例如新打包才有的 scriptVersion）
 function writeRelease(dir, version, { files = releaseFiles(version), manifestVersion = version, tamper, extra = {} } = {}) {
   const list = [];
   for (const [rel, content] of Object.entries(files)) {
@@ -62,11 +54,9 @@ function writeRelease(dir, version, { files = releaseFiles(version), manifestVer
   fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify({ schema: 1, version: manifestVersion, ...extra, updater: 1, files: list }, null, 2));
 }
 
-// 瀏覽器腳本（只有標頭與 VERSION）
 const REAL_SCRIPT = fs.readFileSync(path.join(__dirname, '..', 'userscript', 'translate.user.js'), 'utf8');
 const userscriptText = (v) => `// ==UserScript==\n// @name         Yakuru\n// @version      ${v}\n// ==/UserScript==\nconst VERSION = '${v}';\n`;
 // 附腳本的版本內容（plans/imt-lite-version-split.md 包 4）：userscript＝zip 裡 userscript/translate.user.js 的 @version（沒給＝沒有這個檔）；
-// scriptVersion＝release.json 的 scriptVersion（沒給＝舊版的 release.json，沒有這個欄位）
 function scriptReleaseOpts(version, { userscript, scriptVersion } = {}) {
   const files = { ...releaseFiles(version) };
   if (userscript) files['userscript/translate.user.js'] = userscriptText(userscript);
@@ -76,7 +66,6 @@ function scriptRelease(L, dir, opts) {
   writeRelease(path.join(L.app, 'versions', dir), dir.replace(/-.*/, ''), scriptReleaseOpts(dir.replace(/-.*/, ''), opts));
 }
 
-// 安裝後的目錄：app\versions\<dir>、current.json、launch.vbs；資料位置有 config.json（含假的通行碼）
 function layout({ current = '1.0.0', versions = ['1.0.0'], prefix = 'L-' } = {}) {
   const base = fs.mkdtempSync(path.join(root, prefix));
   const app = path.join(base, 'app');
@@ -101,11 +90,6 @@ function stagedTxn(L, { from = '1.0.0', to = '1.1.0', toDir = to, source = 'inst
 }
 
 // ---------------------------------------------------------------------------
-// 模擬的啟動器（PowerShell）。$global:S：
-//   mutex＝誰拿著單一實例；running＝哪一版的伺服器在跑；stopFails／unhealthy／cfgBad＝依版本資料夾名設定的故障；
-//   crash＝一次性的中斷點（步驟名 → true：走到那一步就像行程死掉）；noLaunch＝launch.vbs -ResumeUpdate 起不來；
-//   log＝每個動作；results＝每個啟動器的結果
-// Start-Launcher：照 current.json 決定是哪一版（launch.vbs 的行為）→ 拿單一實例（拿不到就退出）→ Resume → 要啟動就啟動
 // ---------------------------------------------------------------------------
 const SIM = (L) => `
 $paths = [ImtTray.UpdatePaths]::For('${L.app}', '${L.data}')
@@ -165,18 +149,15 @@ function Use-Open {
 function Out-Result($obj, [string]$file) { [IO.File]::WriteAllText($file, ($obj | ConvertTo-Json -Depth 5 -Compress), (New-Object Text.UTF8Encoding $false)) }
 `;
 
-// 跑一段模擬並把結果（JSON）寫成 UTF-8 檔回傳（中文訊息不經過主控台）
 async function sim(L, body) {
   const out = path.join(L.base, `out-${crypto.randomBytes(4).toString('hex')}.json`);
   await ps(`${SIM(L)}\n${body}\nOut-Result $R '${out}'`);
   return readJson(out);
 }
 
-// 結果的共用欄位
 const R = (r) => `@{ outcome = [string]${r}.Outcome; message = ${r}.Message; start = ${r}.StartServer; exit = ${r}.Exit; version = ${r}.Version }`;
 
 // ---------------------------------------------------------------------------
-// 純函式
 // ---------------------------------------------------------------------------
 
 test('UpdateLogic.CompareVersions：數字逐段比（不是字串比）；格式不對丟例外', { skip: !win, timeout: 150000 }, async () => {
@@ -301,7 +282,6 @@ $r += ($null -ne $c); $c.Dispose()
   assert.equal(out, 'True,True,True,True');
 });
 
-// zip：用 .NET 的 ZipArchive 做（可以放任意的項目名稱，包括 ../ 這種逃逸路徑）
 const MAKE_ZIP = `
 function New-Zip([string]$zipPath, [hashtable]$entries) {
   Add-Type -AssemblyName System.IO.Compression
@@ -363,7 +343,6 @@ $r -join ','`);
 });
 
 // ---------------------------------------------------------------------------
-// 交易：套用 staged（安裝腳本放的、或系統匣下載好的）→ 交接 → 驗證 → 收尾
 // ---------------------------------------------------------------------------
 
 test('交接成功：舊啟動器停伺服器 → switching、改 current.json → 放掉單一實例 → launch.vbs -ResumeUpdate；新啟動器寫「已接手」→ verifying → 健康 → committed；舊啟動器看到已接手才退出', { skip: !win, timeout: 150000 }, async () => {
@@ -380,7 +359,6 @@ $R = @{ a = ${R('$res')}; log = @($global:S.log); results = @($global:S.results)
   assert.deepEqual(r.results, ['L101(1.1.0):Committed']);
   assert.equal(r.running, '1.1.0');
   assert.equal(r.mutex, 'L101', '新啟動器拿著單一實例');
-  // 順序：停舊伺服器 → 交給新啟動器 → 新版啟動（切換時伺服器一定是停著的）
   assert.ok(r.log.indexOf('stop:1.0.0') < r.log.indexOf('launch-resume') && r.log.indexOf('launch-resume') < r.log.indexOf('start:1.1.0'), r.log.join(' '));
   assert.deepEqual(readJson(path.join(L.app, 'current.json')), { version: '1.1.0', dir: '1.1.0' });
   assert.equal(exists(path.join(L.app, 'update.json')), false, 'committed 之後交易紀錄刪掉');
@@ -632,12 +610,8 @@ $R = @{ u = ${R('$res')} }`);
 });
 
 // ---------------------------------------------------------------------------
-// W2：拿不到更新鎖（安裝或移除在進行）時，Resume／RestoreConfig／交接逾時的回復都不做任何改動
-// （current.json、update.json、設定檔、設定備份、版本資料夾前後都一樣），提示等它結束後重新開啟圖示
-// （RestoreConfig 例外：圖示不退出、還原項目還在，提示等它結束後再按一次還原）
 // ---------------------------------------------------------------------------
 
-// app 與資料位置的內容（路徑＋SHA-256；不含更新鎖檔）
 const TREE = `
 function Get-Tree {
   $out = @()
@@ -698,7 +672,6 @@ $R = @{ same = ($before -eq $after); res = ${R('$res')}; ok = $res.Message.Conta
   assert.equal(r.res.start, false);
   assert.equal(r.res.exit, false, '圖示不退出：選單的還原項目還在');
   assert.equal(r.ok, true, r.res.message);
-  // 這個情況圖示不退出、還原項目還在：要叫人再按一次還原，不是「重新開啟圖示」
   assert.match(r.res.message, /再按一次「還原更新前的設定/, r.res.message);
   assert.doesNotMatch(r.res.message, /重新開啟圖示/, r.res.message);
   assert.ok(!r.log.some((x) => /^(start|check):/.test(x)), r.log.join(' '));
@@ -727,7 +700,6 @@ $R = @{ same = ($global:before -eq $after); res = ${R('$res')}; ok = $res.Messag
 });
 
 // ---------------------------------------------------------------------------
-// 下載＋套用（使用者按「更新到 x.y.z」）：來源是本機的 HTTP 伺服器（只有測試旗標下才接受）
 // ---------------------------------------------------------------------------
 
 async function fileServer(dir) {
@@ -744,8 +716,6 @@ async function fileServer(dir) {
   return { port: srv.address().port, hits, close: () => new Promise((r) => srv.close(r)) };
 }
 
-// 在 srvDir 放好 yakuru-<version>.zip、SHA256SUMS.txt（hashOverride：故意寫錯）、latest.json
-// release：writeRelease 的選項（例如 scriptReleaseOpts 給的附腳本內容）
 async function publish(srvDir, version, port, { hashOverride, zipEntries, release } = {}) {
   const src = fs.mkdtempSync(path.join(root, 'pub-'));
   writeRelease(src, version, release);
@@ -907,7 +877,7 @@ $R = @{ first = [string]$res.Outcome; second = ${R('$second')}; third = ${R('$th
 
 const cleanupKeys = [];
 test.after(() => {
-  for (const k of cleanupKeys) { try { require('node:child_process').execFileSync('reg.exe', ['delete', `HKCU\\Software\\${k}`, '/f'], { stdio: 'ignore', windowsHide: true }); } catch { /* 沒有建過 */ } }
+  for (const k of cleanupKeys) { try { require('node:child_process').execFileSync('reg.exe', ['delete', `HKCU\\Software\\${k}`, '/f'], { stdio: 'ignore', windowsHide: true }); } catch { } }
 });
 
 test('安裝腳本與系統匣的更新同時發生：系統匣拿著更新鎖（下載途中）時執行 install.ps1 → 結束代碼 2、不動任何檔；之後只有系統匣那一個更新完成', { skip: !win, timeout: 240000 }, async () => {
@@ -915,7 +885,6 @@ test('安裝腳本與系統匣的更新同時發生：系統匣拿著更新鎖�
   const fsrv = await fileServer(srvDir);
   try {
     await publish(srvDir, '1.1.0', fsrv.port);
-    // 安裝根目錄＝%LOCALAPPDATA%\Yakuru：layout 的 base 底下放 Yakuru\app
     const local = fs.mkdtempSync(path.join(root, 'local-'));
     const base = path.join(local, 'Yakuru');
     fs.mkdirSync(base, { recursive: true });
@@ -927,7 +896,6 @@ test('安裝腳本與系統匣的更新同時發生：系統匣拿著更新鎖�
     fs.copyFileSync(INSTALL, path.join(rel, 'install.ps1'));
     writeRelease(rel, '1.2.0', { files: { ...releaseFiles('1.2.0'), 'install.ps1': fs.readFileSync(INSTALL, 'utf8') } });
     const sm = fs.mkdtempSync(path.join(root, 'sm-'));
-    // 解除安裝登記一律指到測試位置（這裡拿不到更新鎖、本來就不會寫；萬一寫了也不碰真的 HKCU\…\Uninstall\Yakuru），結束時刪掉
     const keyRoot = `yakuru-test-${crypto.randomBytes(6).toString('hex')}`;
     cleanupKeys.push(keyRoot);
     const r = await sim(L, `${UPDATE_FROM(fsrv.port)}
@@ -974,12 +942,8 @@ $r -join ','`);
 });
 
 // ---------------------------------------------------------------------------
-// UpdateController.BeginCheck（使用者按「檢查更新」）：結果除了氣泡，也留在選單（CheckNote，含檢查時間）並記一行紀錄。
-// 來源是本機的 HTTP 伺服器（測試來源）；每按一次依序回 responses 的下一個（{ status, body }）
 // ---------------------------------------------------------------------------
 
-// mode：installed（安裝版）／zip（公開版但不是安裝腳本裝的）／git（git clone）。
-// prepare(serverDir)：建好目錄後再改程式目錄的內容；appVersion：傳給 UpdateController 的程式版本（PowerShell 運算式；預設 '1.0.0'）
 async function checkRuns(mode, responses, { prepare, appVersion = "'1.0.0'" } = {}) {
   const queue = responses.slice();
   const srv = http.createServer((req, res) => {
@@ -1135,7 +1099,6 @@ test('包 3：檢查更新：公開版程式 1.1.0／腳本 0.9.0 對照 GitHub 
 });
 
 // ---------------------------------------------------------------------------
-// 真的 Supervisor＋假伺服器：UpdateHost.ForSupervisor 的接線（停並確認、啟動並等健康檢查、--check-config、暫停自動重啟）
 // ---------------------------------------------------------------------------
 
 function freePort() {
@@ -1144,8 +1107,6 @@ function freePort() {
   });
 }
 
-// 假的版本資料夾：server.js（FAKE=bad 時馬上結束；--check-config 時照 check-code 檔的數字結束）、instance.js --cleanup
-// userscript：附的腳本版本（userscript/translate.user.js 的 @version；沒給＝沒有這個檔）
 function fakeVersion(dir, version, { bad = false, checkCode = 0, port, token, userscript } = {}) {
   const files = {
     'instance.js': "process.stdout.write('{\"ok\":true}\\n'); process.exit(0);\n",
@@ -1225,7 +1186,7 @@ foreach ($s in $global:sups) { $s.Stop() }
       assert.deepEqual(readJson(path.join(app, 'current.json')).dir, '1.1.0');
     } else {
       assert.deepEqual(r.res, ['1.0.0:RolledBack', '1.1.0:HandedOff'], r.tails);
-      assert.deepEqual(r.states, ['1.0.0=Stopped', '1.1.0=Stopped', '1.0.0=Running'], r.tails);   // 新版異常結束後，回復時再停一次並確認
+      assert.deepEqual(r.states, ['1.0.0=Stopped', '1.1.0=Stopped', '1.0.0=Running'], r.tails);
       assert.match(r.tails, /伺服器已結束，代碼 3（異常結束）/);
       assert.match(r.tails, /更新進行中，不自動重啟/, '新版異常結束時不自動重啟');
       assert.deepEqual(readJson(path.join(app, 'current.json')).dir, '1.0.0');
@@ -1247,12 +1208,8 @@ $h = [ImtTray.UpdateHost]::ForSupervisor($sup, $null, $null, '${process.execPath
 
 // ---------------------------------------------------------------------------
 // 包 2（plans/imt-lite-startmenu-register.md）：更新確定成功（committed 收尾）時同步開始功能表、固定移除入口、Windows 的登記。
-// SyncRegistration 接 UpdateHost.ForSupervisor 的預設實作（真的執行版本資料夾裡的 register.ps1）；TestMode＋暫存的開始功能表位置＋
-// HKCU:\Software\yakuru-test-<隨機> 的登錄路徑（測試結束時刪掉），一律不碰真的開始功能表與 HKCU\…\Uninstall\Yakuru
 // ---------------------------------------------------------------------------
 
-// 版本資料夾放進 register.ps1、uninstall-entry.ps1、uninstall.cmd（照 release.json 的清單）
-// userscript\uff0fscriptVersion\uff1a\u9644\u7684\u8173\u672c\u7248\u672c\uff08\u540c scriptReleaseOpts\uff09
 function withRegister(L, dir, { entryExtra = '', registerSource, userscript, scriptVersion } = {}) {
   const v = dir.replace(/-.*/, '');
   const { files, extra } = scriptReleaseOpts(v, { userscript, scriptVersion });
@@ -1262,7 +1219,6 @@ function withRegister(L, dir, { entryExtra = '', registerSource, userscript, scr
   writeRelease(path.join(L.app, 'versions', dir), v, { files, extra });
 }
 
-// 一組暫存的開始功能表位置與登錄路徑
 function regTargets() {
   const sm = fs.mkdtempSync(path.join(root, 'sm-'));
   const keyRoot = `yakuru-test-${crypto.randomBytes(6).toString('hex')}`;
@@ -1270,7 +1226,6 @@ function regTargets() {
   return { sm, key: `HKCU:\\Software\\${keyRoot}\\Yakuru` };
 }
 
-// 預設實作的 SyncRegistration（ForSupervisor）接到模擬的啟動器；log 'file'＝照正式的寫進圖示的紀錄檔（$supLog），否則記進 msgs（前綴 sync:，附當時 update.json 在不在）
 const REAL_SYNC = (L, { sm, key, timeoutMs, testMode = true, extraArgs = null, log = 'msgs' } = {}) => `
 $supLog = Join-Path '${L.base}' 'tray-sync.log'
 $regSup = New-Object ImtTray.Supervisor('${process.execPath}', (Join-Path '${L.app}' 'versions\\1.0.0'), $supLog)
@@ -1337,7 +1292,7 @@ $R = @{ a = ${R('$res')}; results = @($global:S.results); msgs = @($global:S.msg
 
 test('包 2：舊版（只有單一捷徑、沒有登記、沒有固定入口）更新上來 → 單一捷徑不見、資料夾兩個捷徑與登記、固定入口都補上', { skip: !win, timeout: 180000 }, async () => {
   const L = layout({ versions: ['1.0.0', '1.1.0'] });
-  withRegister(L, '1.1.0');   // 舊版 1.0.0 沒有 register.ps1
+  withRegister(L, '1.1.0');
   const { sm, key } = regTargets();
   stagedTxn(L);
   const r = await sim(L, `${REAL_SYNC(L, { sm, key })}
@@ -1465,7 +1420,6 @@ $R = @{ results = @($global:S.results); reg = Get-Reg '${key}'; menu = Get-Menu 
 
 test('包 2：register.ps1 逾時（上限調短、假腳本卡住）→ 結束本體、Finalize 返回時它已經不在；接著移除，捷徑與登記不會被晚到的行程寫回來', { skip: !win, timeout: 180000 }, async () => {
   const L = layout({ versions: ['1.0.0', '1.1.0'] });
-  // 假腳本不啟動子行程（和真的 register.ps1 一樣）；萬一沒被結束，8 秒後自己寫完結束（測試等 9 秒，不留下行程）
   const hang = `param([string]$AppDir, [string]$VersionDir, [string]$Version, [string]$StartMenuDir, [string]$UninstallKey, [int]$ParentPid)
 [IO.File]::WriteAllText((Join-Path $AppDir 'reg-pid.txt'), "$PID")
 Start-Sleep -Seconds 8
@@ -1502,7 +1456,6 @@ $R = @{ results = @($global:S.results); msgs = @($global:S.msgs); ms = $ms; body
 
 test('包 2：測試模式（帶測試來源 -UpdateTest）下沒給暫存位置、或給的是真的開始功能表／不在 yakuru-test-… 底下的登錄 → 預設實作不執行 register.ps1；給了暫存位置才執行，命令列帶齊參數（路徑含空白、中文、&、!）', { skip: !win, timeout: 180000 }, async () => {
   const L = layout({ versions: ['1.0.0', '1.1.0'], prefix: 'L 中文 & ! -' });
-  // 假的 register.ps1：只把收到的參數寫進 app\reg-ran-<n>.json（萬一被執行也不碰任何系統位置）
   const probe = `param([string]$AppDir, [string]$VersionDir, [string]$Version, [string]$StartMenuDir, [string]$UninstallKey, [int]$ParentPid)
 $n = @(Get-ChildItem -LiteralPath $AppDir -Filter 'reg-ran-*.json').Count
 [IO.File]::WriteAllText((Join-Path $AppDir "reg-ran-$n.json"), (@{ app = $AppDir; dir = $VersionDir; ver = $Version; sm = $StartMenuDir; key = $UninstallKey; parent = $ParentPid } | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
@@ -1564,9 +1517,6 @@ $args2 = [ImtTray.UpdateHost]::RegisterArguments('C:\\a b\\register.ps1', 'C:\\a
 
 // ---------------------------------------------------------------------------
 // 版本脫鉤 包 4（plans/imt-lite-version-split.md）：更新成功（這次交易走到 committed、Finalize 返回）而且新版附的腳本版本和更新前不同、
-// 開之前再查一次伺服器有回應 → 開設定頁一次（UpdateHost.OpenSettings）。模擬的啟動器一律換成只記錄的替身（Use-Open），不開真的瀏覽器；
-// ForSupervisor 的預設實作在測試模式下也不開（另外兩個測試注入 OpenBrowser 驗網址與連接埠）。
-// 這一段裡「真的用預設瀏覽器開網址」那一行（Process.Start）沒有自動測試：要真機驗（腳本下一次升版的更新）
 // ---------------------------------------------------------------------------
 
 test('包 4：UpdateLogic.ReadScriptVersionFromDir 先看 release.json 的 scriptVersion，沒有（舊版）或格式不對才讀 userscript\\translate.user.js 標頭的 @version；ScriptVersionChanged 兩邊都讀得到而且不同才是 true；ReadAppVersion 只看 release.json／package.json', { skip: !win, timeout: 150000 }, async () => {
@@ -1590,7 +1540,6 @@ test('包 4：UpdateLogic.ReadScriptVersionFromDir 先看 release.json 的 scrip
     noHeader: mk('noHeader', { rel: { version: '1.0.0' }, raw: '// @version      1.0.0\nconst x = 1;\n' }),
     crlf: mk('crlf', { raw: '// ==UserScript==\r\n// @name Yakuru\r\n// @version   3.2.1  \r\n// ==/UserScript==\r\n' }),
     afterHeader: mk('afterHeader', { raw: '// ==UserScript==\n// @name Yakuru\n// ==/UserScript==\n// @version 1.0.0\n' }),
-    // 真的腳本檔：標頭有 @name:xx 與很長的 @icon／@icon64 兩行
     realScript: mk('realScript', { rel: { version: '1.0.0' }, raw: REAL_SCRIPT }),
   };
   const out = await ps(`
@@ -1621,7 +1570,6 @@ $r | ConvertTo-Json -Compress`);
   assert.deepEqual(r.app, ['2.0.0', null, null], 'ReadAppVersion 不拿腳本版本代替');
 });
 
-// 舊版 1.0.0（腳本 0.15.49）→ 新版；toScript＝新版附的腳本版本
 const SCRIPT_FROM = { userscript: '0.15.49', scriptVersion: '0.15.49' };
 const scriptTo = (v) => ({ userscript: v, scriptVersion: v });
 const OPENED = (v, running = '1.1.0') => `${v}|txn=False|running=${running}`;
@@ -1704,7 +1652,6 @@ $R = @{ results = @($global:S.results); opens = @($global:S.opens); msgs = @($gl
   }
 });
 
-// 舊版 1.0.0（0.15.49）→ 1.1.0（0.15.50）放好 staged
 function scriptChangedLayout(extra = {}) {
   const L = layout({ versions: ['1.0.0', '1.1.0'], ...extra });
   scriptRelease(L, '1.0.0', SCRIPT_FROM);
@@ -1840,7 +1787,7 @@ $R = @{ a = [string]$a.Outcome; results = @($global:S.results); opens = @($globa
 
 test('包 4：讀不到更新前或新版附的腳本版本 → 保守不開，紀錄一行（不拿程式版本代替）', { skip: !win, timeout: 150000 }, async () => {
   for (const [side, want] of [['from', '讀不到更新前附的腳本版本，不開設定頁'], ['to', '讀不到新版附的腳本版本，不開設定頁']]) {
-    const L = layout({ versions: ['1.0.0', '1.1.0'] });   // 程式版本不同（1.0.0 → 1.1.0）
+    const L = layout({ versions: ['1.0.0', '1.1.0'] });
     if (side === 'from') scriptRelease(L, '1.1.0', scriptTo('0.15.50'));
     else scriptRelease(L, '1.0.0', SCRIPT_FROM);
     stagedTxn(L);
@@ -1957,7 +1904,6 @@ foreach ($s in $global:sups) { $s.Stop() }
 });
 
 // ---------------------------------------------------------------------------
-// 選單與氣泡提示的文字、imt-tray.ps1 的接線
 // ---------------------------------------------------------------------------
 
 test('UpdateText：選單與氣泡提示的文字（成功、失敗已回到舊版、沒能回復＋怎麼辦、git clone 只提示 git pull）', { skip: !win, timeout: 150000 }, async () => {
@@ -1997,7 +1943,6 @@ test('imt-tray.ps1：單一實例改用 InstanceLock（更新時要從背景執�
   assert.match(ps1, /BeginStartup\(\[bool\]\$ApplyStaged, \[bool\]\$ResumeUpdate\)/);
   assert.match(ps1, /SignalApply\(\)/, '圖示已經在跑時，-ApplyStaged 通知它套用');
   assert.match(ps1, /'System\.Web\.Extensions', 'System\.IO\.Compression'/);
-  // 正式路徑不讀環境變數來決定更新來源
   assert.doesNotMatch(ps1, /\$env:IMT_UPDATE/i);
   assert.doesNotMatch(fs.readFileSync(CS, 'utf8'), /GetEnvironmentVariable\("IMT_UPDATE/i);
 });

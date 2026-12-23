@@ -1,7 +1,5 @@
 'use strict';
 // 設定頁的「檢查更新」（plans/imt-lite-dist-stage3.md 3d）：POST /api/update/check → 伺服器查 GitHub 的 releases/latest，
-// 回 { current, latest, hasUpdate, isRelease }。上游一律是假的（test-fixtures/components-harness.js 的假 HTTPS：把 https.get 轉到本機），
-// 不連 GitHub。授權沿用 /api/* 的規則（通行碼或設定頁同源），不受腳本相容下限限制；伺服器不換自己的檔。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -58,9 +56,6 @@ function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } 
   });
 }
 
-// release：release.json 的 version（null＝不放 release.json）；releaseText：改寫 release.json 的原始內容（壞掉的檔）。
-// pkg：package.json 的原始內容（null＝不放；預設是合法的 0.0.1，和 release.json 的版本不同，用來確認公開版不讀它）。
-// 兩個路徑都指到暫存資料夾，不讀專案真的 package.json
 async function startServer(t, { release = '1.0.0', releaseText, pkg = JSON.stringify({ name: 'yakuru', version: '0.0.1' }), script = '1.0.0', timeoutMs, minScriptVersion } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'srv-'));
   const token = `UPDTOKEN${crypto.randomBytes(24).toString('hex')}`;
@@ -90,7 +85,6 @@ async function startServer(t, { release = '1.0.0', releaseText, pkg = JSON.strin
 }
 
 // ---------------------------------------------------------------------------
-// 純函式
 // ---------------------------------------------------------------------------
 
 test('compareVersions：數字逐段比（1.10.0 比 1.9.0 新、0.15.100 比 0.15.46 新）；格式不對丟例外', () => {
@@ -133,7 +127,6 @@ test('parseLatest：只讀版本號與兩個附件的網址；主機不對或不
 });
 
 // ---------------------------------------------------------------------------
-// POST /api/update/check（假的上游）
 // ---------------------------------------------------------------------------
 
 test('有新版：回 { current, latest, hasUpdate: true, isRelease: true }；查的是寫死的網址；回應不含通行碼', async (t) => {
@@ -161,7 +154,6 @@ test('git clone 的環境（沒有 release.json）：current＝package.json 的�
   const s = await startServer(t, { release: null, pkg: JSON.stringify({ version: '1.1.0' }), script: '9.9.9' });
   const r = await s.check();
   assert.deepEqual(r.json, { current: '1.1.0', latest: '1.2.0', hasUpdate: true, isRelease: false });
-  // 程式版本和 GitHub 上的一樣、腳本版本比較舊：已經是最新版（不看腳本版本）
   const s2 = await startServer(t, { release: null, pkg: JSON.stringify({ version: '1.2.0' }), script: '0.9.0' });
   assert.deepEqual((await s2.check()).json, { current: '1.2.0', latest: '1.2.0', hasUpdate: false, isRelease: false });
 });
@@ -233,7 +225,6 @@ test('GET /api/settings 的 meta.appVersion 與 meta.userscriptVersion、GET /ap
   assert.deepEqual([meta.appVersion, meta.userscriptVersion], ['2.0.0', '1.2.3']);
   st = (await g.get('/api/status')).json;
   assert.deepEqual([st.appVersion, st.userscriptVersion], ['2.0.0', '1.2.3']);
-  // 每次從磁碟讀：package.json 改了版本，下一次就讀到新的（不用重啟）
   fs.writeFileSync(path.join(g.dir, 'package.json'), JSON.stringify({ version: '2.0.1' }));
   assert.equal((await g.get('/api/settings')).json.meta.appVersion, '2.0.1');
   assert.equal((await g.get('/api/status')).json.appVersion, '2.0.1');
@@ -276,7 +267,6 @@ test('非預期的網址主機：轉址到別的主機 → UPDATE_UNEXPECTED_HOS
   fake.routes.set(API_KEY, { body: latest('1.2.0', { zipUrl: 'https://evil.example/yakuru-1.2.0.zip' }) });
   r = await s.check();
   assert.equal(r.json.error.code, 'UPDATE_UNEXPECTED_HOST');
-  // 同一個主機裡的轉址（儲存庫改名時 GitHub 會這樣回）照樣跟
   fake.routes.set(API_KEY, { redirect: 'https://api.github.com/repositories/1/releases/latest' });
   fake.routes.set('api.github.com/repositories/1/releases/latest', { body: latest('1.3.0') });
   r = await s.check();

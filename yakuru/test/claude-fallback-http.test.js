@@ -1,12 +1,6 @@
 'use strict';
 // Claude Code 沒裝／沒登入時的狀態、錯誤碼與暫時改用別的引擎（plans/yakuru-claude-onboarding.md），經 HTTP 端點：
-// - 假 claude 的登入狀態讀旗標檔（FAKE_CLAUDE_AUTH_FILE），不重啟伺服器就能切換；Google 用 googleFetch 替身（不連網）；
-//   本機 PLaMo 用假 llama-server＋注入的可用性；找不到 claude 用注入的 resolveCommand。
-// - 網頁 → Google（回應帶 fallback、Google 譯文不寫進 Claude 的快取鍵）；反白／輸入框／字幕 → 本機可用才 PLaMo，否則新錯誤碼；
-//   寫作、圖片 → 新錯誤碼；人名對照表 → 跳過（空的對照表）；舊腳本（< 0.15.61）不備援、照舊 ISOLATION_CHECK_FAILED；
-//   同步、號碼牌取件、直播三條路都保留新錯誤碼；重新檢查後回 Claude；沒請求、60 秒內不重新確認；
-//   Claude 路線第一次回報沒登入的那個請求，同一個請求改走備援。
-// - 圖片翻譯選「本機」（image.manga 開著且 mangaEngine＝'local'）：交件不重新確認 Claude 狀態（worker 用假的，不跑 Python）。
+// 圖片翻譯選「本機」（image.manga 開著且 mangaEngine＝'local'）：交件不重新確認 Claude 狀態（plans/yakuru-manga-local.md；worker 用假的，不跑 Python）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -64,13 +58,12 @@ function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } 
 async function fastKill(child) {
   if (child.exitCode === null && child.signalCode === null) {
     const closed = new Promise((r) => child.once('close', r));
-    try { child.kill(); } catch { /* ignore */ }
+    try { child.kill(); } catch { }
     await Promise.race([closed, sleep(3000)]);
   }
   return { clean: true };
 }
 
-// Google 替身：主端點一律 500 → 退回免費端點（回「G:原文」）
 function fakeGoogle() {
   const calls = [];
   const fn = async (url, init) => {
@@ -194,7 +187,6 @@ test('重新檢查後回 Claude：登入（旗標檔改 ok）→ POST /api/claud
   assert.equal(w2.status, 200, w2.text);
   assert.deepEqual(w2.json, { items: [{ id: 'a', text: '譯:Hello' }] }, '沒換引擎：不帶 fallback');
   assert.equal(s.claudeRuns().length, 1, 'Claude 的快取沒有 Google 的譯文 → 真的呼叫 claude');
-  // 重新檢查：沒權限 401、內容不是物件 400
   assert.equal((await s.req({ method: 'POST', path: '/api/claude/recheck', headers: {}, body: {} })).status, 401);
   assert.equal((await s.req({ method: 'POST', path: '/api/claude/recheck', headers: s.auth(), body: [1] })).status, 400);
 });
@@ -214,7 +206,6 @@ test('第一次才發現沒登入：Claude 路線回報沒登入 → 狀態立�
   s.setAuth('not-logged-in');
   const o = await s.post('/translate/webpage', WEB('Old first'), OLD);
   assert.deepEqual([o.status, o.json.error.code], [503, 'ISOLATION_CHECK_FAILED']);
-  // 反白沒有本機模型：第一次發現時回新錯誤碼
   s.setAuth('ok');
   await s.recheck();
   s.setAuth('not-logged-in');
@@ -267,12 +258,9 @@ test('本機模型可用：沒登入時反白、輸入框、字幕改用 PLaMo�
   const sub = await s.post('/translate/subtitles', { cues: [{ id: '1', text: '今日の天気' }], targetLang: 'zh-TW' });
   assert.equal(sub.status, 200, sub.text);
   assert.equal(sub.json.fallback, 'plamo');
-  // 寫作仍然沒有替代引擎
   assert.equal((await s.post('/write', { text: 'x', action: 'polish' })).json.error.code, 'CLAUDE_NOT_LOGGED_IN');
   assert.equal(s.claudeRuns().length, 0);
-  // 舊腳本不備援
   assert.equal((await s.post('/translate/selection', { text: '今日の天気だ' }, OLD)).json.error.code, 'ISOLATION_CHECK_FAILED');
-  // 備援期間 PLaMo 算「想用」（不會每筆都冷啟動）；Claude 恢復後不算
   assert.ok((await s.status()).plamo.features.includes('selection'));
   s.setAuth('ok');
   await s.recheck();
@@ -363,9 +351,6 @@ test('沒裝（找不到執行檔）：一開始就是 missing；網頁改 Googl
   assert.deepEqual(w2.json, { items: [{ id: 'a', text: '譯:Hello' }] });
 });
 
-// 回歸（Codex 審 c7584f2）：沒登入時整頁翻完（頁內對照表全是 Google 的譯文）→ 登入 → 過了重新確認的間隔 → 只重新翻譯這一頁。
-// 段落全在對照表裡、不會送功能請求，腳本重用對照表前唯一的請求是 GET /api/settings（帶 ?claude=fresh）：
-// 這個請求要先確認一次 Claude 狀態（照 60 秒間隔、合併探測）再回 meta.webpageEngine，否則永遠拿到快取的 google
 test('只重新翻譯對照表全命中的頁：GET /api/settings?claude=fresh 在狀態不是 ok、過了間隔時先確認一次 → 登入後 webpageEngine 回到 Claude；一般的 GET /api/settings 不確認', async (t) => {
   const s = await startServer(t, { auth: 'not-logged-in', retryAfterMs: 0 });
   assert.equal((await s.meta()).webpageEngine, 'google');
@@ -377,7 +362,6 @@ test('只重新翻譯對照表全命中的頁：GET /api/settings?claude=fresh �
   assert.equal(fresh.json.meta.webpageEngine, defaultConfig().models.webpage, '登入後重新翻譯：拿到 Claude');
   assert.equal(s.authChecks(), 2, '確認了一次');
   assert.equal(s.srv.getClaudeState().state, 'ok');
-  // 狀態已是 ok：帶 fresh 也不再確認
   await s.req({ path: '/api/settings?claude=fresh', headers: s.auth() });
   assert.equal(s.authChecks(), 2);
 });
@@ -390,7 +374,6 @@ test('0.15.63 腳本、沒登入、本機模型可用：字幕回應同時有 fa
   const sub = await s.post('/translate/subtitles', { cues: [{ id: '1', text: '今日の天気' }], targetLang: 'zh-TW' }, NEW63);
   assert.equal(sub.status, 200, sub.text);
   assert.deepEqual([sub.json.fallback, sub.json.engine], ['plamo', 'plamo']);
-  // 0.15.61 的腳本：只有 fallback（回應和以前一樣）
   const sub61 = await s.post('/translate/subtitles', { cues: [{ id: '1', text: '明日の天気' }], targetLang: 'zh-TW' });
   assert.deepEqual([sub61.json.fallback, sub61.json.engine], ['plamo', undefined]);
   const st = await s.post('/translate/live/start', { targetLang: 'zh-TW' }, NEW63);

@@ -1,16 +1,4 @@
 'use strict';
-// 假的譯圖產生器（替代 render/image_render.py，協定相同）：stdin 讀一行 JSON，stdout 回一行 JSON。
-// 行為由環境變數 FAKE_RENDER_MODE 決定：
-//   ok（預設）：原圖照樣回傳（mediaType 照請求），stats 帶塊數
-//   hang：不回應（PID 寫到 FAKE_RENDER_PIDFILE），等著被結束
-//   overflow：一直寫輸出（超過上限）
-//   garbage：回一行不是 JSON 的字
-//   crash：什麼都不印、結束碼 3
-//   error:<CODE>：回 {ok:false, code:CODE, reason:'fake'}
-//   wrong-size：回一張 1x1 的 PNG（寬高不符）
-//   leak：stderr 印出請求裡的譯文、stdout 回失敗（測試 log 不外漏）
-// FAKE_RENDER_LOG：每次請求追加一行 { blocks, keep（請求有帶才記）, targetLang, width, height, mediaType, imageBytes }。
-// FAKE_RENDER_STATS：ok 模式下併進 stats 的 JSON 物件（測試 stats 白名單用）。
 const fs = require('node:fs');
 
 const mode = process.env.FAKE_RENDER_MODE || 'ok';
@@ -42,7 +30,7 @@ function handle(line) {
   if (mode === 'hang') { setInterval(() => {}, 1000); return; }
   if (mode === 'overflow') {
     const chunk = 'x'.repeat(1024 * 1024);
-    const pump = () => { while (process.stdout.write(chunk)) { /* 寫到背壓 */ } process.stdout.once('drain', pump); };
+    const pump = () => { while (process.stdout.write(chunk)) { } process.stdout.once('drain', pump); };
     pump();
     return;
   }

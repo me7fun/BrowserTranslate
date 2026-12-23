@@ -1,7 +1,4 @@
 'use strict';
-// 反白翻譯「邊翻邊顯示」的 HTTP 測試：POST /translate/selection/start｜poll｜cancel。
-// claude 指向假替身（stream-json＋--include-partial-messages）。FAKE_CLAUDE_HOLD_FILE 讓它「還沒開始出字」，
-// FAKE_CLAUDE_STREAM_HOLD_FILE 讓它「出了一半停住」。寫法照 selection-http.test.js。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -23,8 +20,8 @@ const OLD = '/translate/selection';
 let root;
 const allServerLogs = [];
 const allTokens = [];
-const allTexts = new Set();     // 選取文字與上下文
-const allOutputs = new Set();   // 譯文與看過的半截譯文
+const allTexts = new Set();
+const allOutputs = new Set();
 const allResponses = [];
 
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-selection-stream-http-test-')); });
@@ -63,7 +60,7 @@ async function startServer(t, { env = {}, settings = {}, maxPending, limits, sub
   });
   t.after(() => srv.close());
   await srv.isolationReady;
-  await srv.claudeReady; // 啟動時的登入確認（claude auth status）也結束：子行程計數不受它影響
+  await srv.claudeReady;
   const port = srv.port;
   const s = {
     srv, port, token, logs,
@@ -81,7 +78,6 @@ async function startServer(t, { env = {}, settings = {}, maxPending, limits, sub
   s.rawOld = (body) => s.raw({ method: 'POST', path: OLD, headers: s.auth(), body });
   s.status = async () => (await s.req({ path: '/api/status', headers: s.auth() })).json;
   s.streams = () => s.srv.selectionStreams.stats();
-  // 一直取件到不是「進行中」為止；回傳最後一次的回應與看過的每一次進行中回應
   s.pollUntilDone = async (id, { timeoutMs = 8000 } = {}) => {
     const seen = [];
     const end = Date.now() + timeoutMs;
@@ -128,7 +124,6 @@ function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } 
 }
 
 let seq = 0;
-// 有空白 → 假 claude 回 kind:"text"（看得到半截）；沒有空白 → kind:"word"
 function sentence(label = 'Stream') {
   seq += 1;
   const text = `${label} sentence number ${seq} goes here with several more words to stream.`;
@@ -177,7 +172,6 @@ test('安全：三個端點都要通行碼（401）、偽造 Host 403、非 JSON
   const c = await s.cancel('0'.repeat(32));
   assert.equal(c.status, 200);
   assert.deepEqual(c.json, { ok: true });
-  // start 的驗證錯誤與舊端點相同
   for (const body of [{}, { text: '' }, { text: 'x'.repeat(2001) }, { text: 'a b', context: 'y'.repeat(601) }]) {
     const a = await s.start(body);
     const b = await s.old(body);
@@ -231,7 +225,6 @@ test('start → poll：依序看到 null → 半截（最終譯文的前綴）�
   }, '看到半截');
   allOutputs.add(half);
   assert.ok(final.translation.startsWith(half) && half.length < final.translation.length, `半截 ${half}`);
-  // 重送也安全：同一份
   const again = await s.poll(id);
   assert.deepEqual(again.json, { done: false, rev: 0, text: half });
   fs.writeFileSync(streamHold, '');
@@ -240,7 +233,6 @@ test('start → poll：依序看到 null → 半截（最終譯文的前綴）�
   assert.equal(last.headers['x-cache'], 'MISS');
   assert.deepEqual(last.json, { done: true, result: final });
   for (const p of seen) assert.ok(p.text === null || final.translation.startsWith(p.text));
-  // 可重取
   assert.deepEqual((await s.poll(id)).json, last.json);
   const old = await s.old(body);
   assert.equal(old.headers['x-cache'], 'HIT');
@@ -266,7 +258,7 @@ test('驗證失敗重試：poll 先看到第一次的半截、rev 變了（換�
   assert.equal(first.rev, 0);
   assert.ok(first.text.startsWith('舊:'), first.text);
   allOutputs.add(first.text);
-  fs.writeFileSync(streamHold, ''); // 第一次吐完（不合格）→ 重試，第二次出一半停在 .retry
+  fs.writeFileSync(streamHold, '');
   let second = null;
   await until(async () => { second = (await s.poll(id)).json; return second.rev === 1 && second.text !== null; }, '第二次的半截');
   assert.ok(second.text.startsWith('譯:') && !second.text.includes('舊'), second.text);
@@ -316,7 +308,6 @@ test('共用：兩個 start 選同一段字 → 假 claude 只啟動一次；其
 test('取消：排隊中 cancel → 假 claude 沒有被啟動；執行中 cancel → 照常跑完、寫快取，之後 start 同一段是快取命中；取消後立刻 start 同一段 → 不會啟動第二個', async (t) => {
   const hold = holdPath();
   const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold }, settings: { concurrency: 1 } });
-  // 一般名額與臨時名額都佔住，第三筆才會排隊
   const o1 = s.rawOld(sentence());
   const o2 = s.rawOld(sentence());
   await until(() => s.launches().length === 2, '兩筆執行中');
@@ -331,7 +322,6 @@ test('取消：排隊中 cancel → 假 claude 沒有被啟動；執行中 cance
   assert.equal(s.launches().length, 2, '被取消的沒有啟動');
   assert.ok(s.logs.some((l) => /反白串流退出 reason=cancel/.test(l)));
 
-  // 執行中取消：另開一台，用 FAKE_CLAUDE_STREAM_HOLD_FILE 讓它停在一半
   const sh = holdPath();
   const t3 = await startServer(t, { env: { FAKE_CLAUDE_STREAM_HOLD_FILE: sh } });
   const body = sentence();
@@ -339,7 +329,7 @@ test('取消：排隊中 cancel → 假 claude 沒有被啟動；執行中 cance
   assert.equal(r.status, 202);
   await until(async () => (await t3.poll(r.json.id)).json.text !== null, '執行中、出了半截');
   await t3.cancel(r.json.id);
-  const again = await t3.start(body); // 取消後立刻再選同一段：接上進行中的工作
+  const again = await t3.start(body);
   assert.equal(again.status, 202);
   fs.writeFileSync(sh, '');
   const { last } = await t3.pollUntilDone(again.json.id);
@@ -413,7 +403,7 @@ test('名額：進行中滿了 → 503 QUEUE_FULL（固定訊息、不啟動 cla
   await s.pollUntilDone(b.json.id);
   assert.deepEqual(s.streams(), { active: 0, reserved: 0, kept: 2, timer: true });
   const c = await s.start(sentence());
-  assert.ok(c.status === 202 || c.status === 200, c.text); // hold 已放行：可能在交件的等待時間內就翻完
+  assert.ok(c.status === 202 || c.status === 200, c.text);
   if (c.status === 202) assert.equal((await s.pollUntilDone(c.json.id)).last.json.done, true);
   else assert.equal(c.json.done, true);
   assert.equal(s.launches().length, 3, '被拒的那筆沒有啟動');
@@ -437,7 +427,6 @@ test('中文字與表情符號的位元組被切開送 → 半截、最後結果
   const sh = holdPath();
   const s = await startServer(t, { env: { FAKE_CLAUDE_SPLIT_UTF8: '1', FAKE_CLAUDE_DELTA_CHARS: '3', FAKE_CLAUDE_STREAM_HOLD_FILE: sh } });
   seq += 1;
-  // 夠長：串流停在一半時已經進到譯文裡（前 30 個字是 {"kind":"text","translation":"）
   const body = { text: `早安 世界 😀 ${seq} 🎉 ありがとう 中文字 再來一些 更多的中文 內容讓它夠長 🎉🎉 結尾`, targetLang: 'zh-TW' };
   allTexts.add(body.text);
   allOutputs.add(`譯:${body.text}`);
@@ -456,7 +445,6 @@ test('中文字與表情符號的位元組被切開送 → 半截、最後結果
   assert.deepEqual(cached.json, expectedText(body));
 });
 
-// 外流測試：假 claude 把選取文字與上下文放進 stderr／錯誤結果／非 JSON 回覆／非外殼輸出
 const LEAK_MODES = ['leak-stderr', 'leak-result', 'leak-json', 'leak-envelope'];
 for (const mode of LEAK_MODES) {
   test(`錯誤不帶出內容（${mode}）：start／poll 的錯誤與舊端點相同（固定代碼＋固定訊息），回應與 log 都找不到選取文字`, async (t) => {
@@ -494,7 +482,7 @@ test('收尾：log 不含通行碼、選取文字、上下文、譯文、半截�
   }
   const ids = new Set();
   for (const text of allResponses) {
-    try { const j = JSON.parse(text); if (j && typeof j.id === 'string') ids.add(j.id); } catch { /* 不是 JSON */ }
+    try { const j = JSON.parse(text); if (j && typeof j.id === 'string') ids.add(j.id); } catch { }
   }
   assert.ok(ids.size >= 5);
   for (const logs of allServerLogs) {

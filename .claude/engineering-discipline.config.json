@@ -1,0 +1,5 @@
+{
+  "verify": {
+    "command": "node --test \"yakuru/test/userscript-*.test.js\" \"yakuru/test/settings-i18n.test.js\" \"yakuru/test/config.test.js\" \"yakuru/test/image.test.js\" \"yakuru/test/image-manga.test.js\" \"yakuru/test/webpage-inline.test.js\" \"yakuru/test/guard-commands.test.js\" \"yakuru/test/code-rules.test.js\""
+  }
+}

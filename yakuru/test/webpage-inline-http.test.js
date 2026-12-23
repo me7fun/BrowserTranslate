@@ -1,7 +1,5 @@
 'use strict';
 // 行內重排（units）經 HTTP 端點（plans/imt-lite-web-inline-reorder.md 階段 1）：同步端點與交件／取件都原樣收下 units、
-// 系統提示用 inline 那一份、合格的結果帶 inline:true；設定 webpage.inlineReorder 關著時回 fallback＋最上層 noInline:true；
-// 設定經 /api/settings 讀得到、改得了。claude 指向假替身（test-fixtures/fake-claude.js：每段回「譯:原文」，標記原樣留著）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -110,13 +108,11 @@ test('設定 webpage.inlineReorder 關著：同步端點與交件（當場結束
   assert.equal(sub.status, 200, JSON.stringify(sub.json));
   assert.deepEqual(sub.json, { status: 'done', items: [{ id: 'u', text: SRC, fallback: true }], noInline: true });
   assert.ok(!s.launches().some((l) => l.prompt.includes('"inline"')), '帶 units 的段落沒有送模型');
-  // 沒有 units 的請求：回應和以前一樣，沒有 noInline
   const plain = await s.post('/translate/webpage', { items: [{ id: 'p', text: 'Plain paragraph text' }], targetLang: 'zh-TW' });
   assert.deepEqual(plain.json, { items: [{ id: 'p', text: '譯:Plain paragraph text' }] });
 });
 
 test('設定 webpage.inlineReorder 關著：發了號碼牌之後，取件的那一筆結果也帶 noInline:true', async (t) => {
-  // submitGraceMs 0：交件一律先發號碼牌（不等翻譯），結果走取件
   const s = await startServer(t, { ticketMode: true, submitGraceMs: 0, settings: { webpage: { inlineReorder: false } } });
   const sub = await s.post('/translate/webpage/submit', { items: [unit('u'), { id: 'p', text: 'Another plain paragraph' }], targetLang: 'zh-TW' });
   assert.equal(sub.status, 202, JSON.stringify(sub.json));

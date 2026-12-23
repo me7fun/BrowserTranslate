@@ -1,11 +1,5 @@
 'use strict';
 // 字幕開始時提示用哪個引擎（plans/yakuru-engine-hint.md）的伺服器端：
-// - 影片字幕（同步、號碼牌交件當場結束、取件 done）的回應對 0.15.63 以後的腳本多 engine（這次實際翻的引擎）；
-//   舊腳本（標頭 0.15.62、沒帶標頭）收到的回應逐字不變；號碼牌以「這一個請求」的標頭為準
-// - 直播（審查後修訂 H1）：/start 的回應不帶引擎；取件時每一句「真的翻出來」的項目帶 engine（Claude＝翻那一句時真正用的模型，
-//   PLaMo＝plamo，Google＝google）；略過、失敗、退回原文的項目不帶；舊腳本的項目鍵集合不變
-// - 網頁、反白、輸入框、寫作不因新標頭多出 engine
-// Google 用 googleFetch 替身（不連網）；claude 用 test-fixtures/fake-claude.js；Whisper 用 test-fixtures/fake-whisper.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -41,7 +35,7 @@ async function until(cond, label, timeoutMs = 15000) {
 async function fastKill(child) {
   if (child.exitCode === null && child.signalCode === null) {
     const closed = new Promise((r) => child.once('close', r));
-    try { child.kill(); } catch { /* ignore */ }
+    try { child.kill(); } catch { }
     await Promise.race([closed, sleep(3000)]);
   }
   return { clean: true };
@@ -73,7 +67,6 @@ function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } 
   });
 }
 
-// Google 替身：主端點一律 500 → 退回免費端點（回「G:原文」）。g.hold 是 Promise 時等它 resolve 才回（號碼牌測試用）
 function fakeGoogle() {
   const g = { calls: 0, hold: null };
   g.fetch = async (url, init) => {
@@ -148,13 +141,11 @@ test('影片字幕（同步）：設定改成 Google → engine:google；改成 
 
 test('影片字幕（號碼牌）：交件當場結束與取件 done 都帶 engine（新標頭）；舊標頭都不帶；新舊混用以「這一個請求」的標頭為準', async (t) => {
   const s = await startServer(t, { settings: { models: { subtitles: 'google' } }, submitGraceMs: 50 });
-  // 交件當場結束（Google 立刻回）
   const now = await s.post('/translate/subtitles/submit', CUES('A'), NEW);
   assert.equal(now.status, 200, now.text);
   assert.deepEqual(now.json, { status: 'done', cues: [{ id: '1', text: 'G:A' }], engine: 'google' });
   const nowOld = await s.post('/translate/subtitles/submit', CUES('A'), OLD);
   assert.deepEqual(nowOld.json, { status: 'done', cues: [{ id: '1', text: 'G:A' }] });
-  // 發號碼牌（Google 卡住）→ 取件 done
   const pend = async (text, h) => {
     let release;
     s.google.hold = new Promise((r) => { release = r; });
@@ -195,7 +186,6 @@ test('網頁、反白、輸入框、寫作：新標頭也不多出 engine', asyn
   assert.equal(sel.json.engine, undefined);
 });
 
-// ---- 直播（H1）----
 const SPEECH = (label, ms = 500) => {
   const b = Buffer.alloc(ms * 32, 1);
   b.write(`QZTEXT:${label}|`, 0, 'utf8');
@@ -210,7 +200,6 @@ function liveOps(s) {
   o.poll = (id, h, after = 0) => s.post('/translate/live/poll', { sessionId: id, after }, h);
   o.chunk = (id, seq, pcm, h = NEW) => s.post('/translate/live/chunk', { sessionId: id, seq, sampleRate: 16000, pcmBase64: pcm }, h);
   o.ready = async (id) => { await until(async () => (await o.poll(id, NEW)).json.state === 'ready', 'ready'); };
-  // 講一句（兩塊語音＋一塊靜音）→ 等到有 n 個項目，回最後一次取件（h 的標頭）
   o.say = async (id, text, seq, n, h) => {
     await o.chunk(id, seq, SPEECH(text));
     await o.chunk(id, seq + 1, SILENCE());
@@ -234,13 +223,11 @@ test('直播（Claude）：/start 不帶引擎；新腳本取件的項目帶 eng
   assert.equal((await s.put({ models: { live: 'sonnet' } })).status, 200);
   const got = await L.say(id, 'こんにちは', 0, 1, NEW);
   assert.deepEqual(got.items[0], { id: 1, src: 'こんにちは', dst: '譯:こんにちは', lang: 'ja', skipped: false, error: null, audioMs: 500, engine: 'sonnet' });
-  // 同一份結果：舊腳本、沒帶標頭的取件不帶 engine（鍵集合同以前）
   for (const h of [OLD, NONE]) {
     const old = (await L.poll(id, h)).json;
     assert.deepEqual(Object.keys(old.items[0]).sort(), ITEM_KEYS, JSON.stringify(h));
     assert.deepEqual(Object.keys(old).sort(), ['cursor', 'device', 'droppedMs', 'errorCode', 'items', 'state', 'whisperState']);
   }
-  // 再改回 haiku：下一句跟著
   assert.equal((await s.put({ models: { live: 'haiku' } })).status, 200);
   const got2 = await L.say(id, 'さようなら', 2, 2, NEW);
   assert.equal(got2.items[1].engine, 'haiku');
@@ -265,7 +252,6 @@ test('直播（Google）：整批失敗退回原文的句子不帶 engine（沒�
   const L = liveOps(s);
   const id = (await L.start(NEW)).json.sessionId;
   await L.ready(id);
-  // 主端點與免費端點都連不上（替身的 fetch 一律丟錯）
   s.google.hold = Promise.reject(new Error('QZNET'));
   s.google.hold.catch(() => {});
   const got = await L.say(id, 'Hello', 0, 1, NEW);

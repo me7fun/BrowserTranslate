@@ -1,7 +1,4 @@
 'use strict';
-// 網頁段落翻譯流程（webpage.js）的單元測試。
-// 大多數測試的 store／cache／runClaude／ensureIsolation 用替身、不啟動行程；
-// 「錯誤不帶出內容」與「輸出驗證重試」用真的 runClaudeJson＋假 claude（test-fixtures/fake-claude.js）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -24,7 +21,6 @@ const T = { timeout: 20000 };
 
 let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-webpage-test-')); });
-// 網頁翻譯讀到結果行就結算（runClaudeJsonFast），假 claude 可能還在收尾、佔著暫存目錄：Windows 上刪除會 EPERM，多試幾次
 test.after(async () => {
   for (let i = 0; ; i++) {
     try { fs.rmSync(root, { recursive: true, force: true }); return; } catch (e) {
@@ -73,7 +69,6 @@ function parsePromptInput(prompt) {
   return JSON.parse(m[1]);
 }
 
-// 照輸入產生合法輸出的 runClaude 替身
 function okResult(prompt) {
   const items = parsePromptInput(prompt).items.map((it) => ({ id: it.id, text: `譯:${it.text}` }));
   return { data: { items }, rawEnvelope: { usage: {} }, retried: false, durationMs: 1 };
@@ -81,7 +76,6 @@ function okResult(prompt) {
 
 const textsOf = (call) => parsePromptInput((call.opts || call).prompt).items.map((it) => it.text);
 
-// 每次呼叫都卡住，等測試呼叫 calls[i].resolve() 或 calls[i].reject(err)
 function controlledRunner() {
   const calls = [];
   const runClaude = (opts) => new Promise((resolve, reject) => {
@@ -90,7 +84,6 @@ function controlledRunner() {
   return { calls, runClaude };
 }
 
-// 有記憶的快取替身
 function memCache() {
   const map = new Map();
   const sets = [];
@@ -107,7 +100,6 @@ const SHARED_RE = /翻譯共用進行中工作/;
 const body = (...texts) => ({ items: texts.map((text, i) => ({ id: `i${i}`, text })) });
 
 // ---------------------------------------------------------------------------
-// 請求驗證
 // ---------------------------------------------------------------------------
 
 function expectHttp(b, status, re) {
@@ -128,7 +120,6 @@ test('驗證：上限常數；合法輸入只留 id／text、targetLang（預設
     pageTitle: '標題', url: 'https://example.com/', foo: 1,
   });
   assert.deepEqual(r, { items: [{ id: 'p1', text: 'Hello' }, { id: 2, text: '' }], targetLang: 'zh-TW', pageTitle: '標題' });
-  // 沒帶 pageTitle：結果沒有這個鍵（和加標題功能之前逐字相同）
   const n = validateWebpageRequest({ items: [{ id: 'p1', text: 'Hello' }], url: 'https://example.com/' });
   assert.deepEqual(n, { items: [{ id: 'p1', text: 'Hello' }], targetLang: 'zh-TW' });
   assert.ok(!('pageTitle' in n));
@@ -203,7 +194,6 @@ test('只有空白段落：原樣回傳、不送模型；混在一般段落裡�
 });
 
 // ---------------------------------------------------------------------------
-// 提示詞與資料跳脫
 // ---------------------------------------------------------------------------
 
 test('提示詞：PROMPT_VERSION=webpage-v3；系統提示說明 <input> 是不可信資料、只輸出 items JSON、數量順序 id 一致、保留行內程式碼與專有名詞；不提網頁標題（標題只在使用者訊息的 context 欄位）', () => {
@@ -324,7 +314,6 @@ test('輸出驗證：原文不是空白的段落，譯文是空字串或只有�
 });
 
 // ---------------------------------------------------------------------------
-// 每段落快取
 // ---------------------------------------------------------------------------
 
 test('每段落快取：整批未命中 → 一次 claude、逐段寫快取；換批重組（不同 id、順序）→ 只送未命中段落；全部命中 → 不啟動 claude、cached=true', async () => {
@@ -367,12 +356,10 @@ test('每段落快取：整批未命中 → 一次 claude、逐段寫快取；�
   assert.equal(h.length, 3);
   assert.deepEqual(h.map((e) => [e.task, e.cached, e.ok, e.count]), [['webpage', true, true, 2], ['webpage', false, true, 1], ['webpage', false, true, 3]]);
 
-  // 目標語言不同 → 不同的鍵
   const r4 = await translateWebpage({ items: [{ id: 'a', text: 'Alpha' }], targetLang: 'ja' }, deps).promise;
   assert.equal(r4.cached, false);
   assert.equal(runs.length, 3);
 
-  // log 只有統計：沒有任何段落文字、譯文、id
   const all = [...logs.info, ...logs.warn].join('\n');
   for (const s of ['Alpha', 'Beta', 'Gamma', 'Delta', '譯:', 'i0', 'new']) assert.ok(!all.includes(s), s);
   assert.ok(logs.info.some((l) => /網頁翻譯 task=webpage model=haiku items=3 hits=0 misses=3 durationMs=\d+ result=ok/.test(l)));
@@ -429,7 +416,6 @@ test('快取裡的譯文是空字串或只有空白 → 當成未命中：呼叫
   assert.deepEqual(cache.map.get(key('BlankHit')).data, { text: '譯:BlankHit' });
 });
 
-// 每個鍵第一次 get 回 null（模擬「讀的當下前一份工作還沒寫完」），之後照實際內容回
 function lateCache(preset) {
   const map = new Map(preset);
   const seen = new Set();
@@ -508,7 +494,6 @@ test('排隊滿 → QUEUE_FULL（503、固定訊息）且記 1 筆紀錄', T, as
 });
 
 // ---------------------------------------------------------------------------
-// 進行中共用（歸屬照 subtitles.js）
 // ---------------------------------------------------------------------------
 
 test('共用：兩位等待者未命中同一組段落（順序、id 不同）→ claude 與寫快取各 1 次、各自拿到自己的 id、紀錄 1 筆', T, async () => {
@@ -569,7 +554,7 @@ test('共用：最後一位離開 → 排隊中的工作被取消、不啟動 cl
   assert.equal(deps.queue.getStats().pending, 1);
   assert.equal(b.cancel(), true);
   assert.equal(deps.queue.getStats().pending, 0, '最後一位取消：佇列工作一起取消');
-  const c = translateWebpage(body('Shared'), deps); // 不可接上剛被取消的工作
+  const c = translateWebpage(body('Shared'), deps);
   await assert.rejects(a.promise, (e) => e.code === 'CANCELLED');
   await assert.rejects(b.promise, (e) => e.code === 'CANCELLED');
 
@@ -625,7 +610,6 @@ test('urgent：opts.urgent 傳到佇列；接上排隊中的共用工作的等�
   r.calls[2].resolve();
   await n.promise;
 
-  // 建立者自己帶 urgent：進佇列時就是 urgent
   const u = translateWebpage(body('直接 urgent'), deps, { urgent: true });
   await until(() => r.calls.length === 4, 'urgent 開始');
   assert.equal(seen[seen.length - 1], true);
@@ -757,10 +741,8 @@ test('publicError：已知代碼保留代碼與狀態、換成固定訊息；不
 });
 
 // ---------------------------------------------------------------------------
-// 真的 runClaudeJson＋假 claude：錯誤不帶出內容、輸出驗證重試
 // ---------------------------------------------------------------------------
 
-// 剛好 10 個 ASCII 字元：V8 的 JSON.parse 錯誤訊息只帶開頭約 10 個字元
 const SENTINEL = 'LEAKZQ7731';
 const TITLE_SENTINEL = 'TITLEZQ4417';
 
@@ -791,11 +773,9 @@ const LEAK_CASES = [
 for (const [mode, code] of LEAK_CASES) {
   test(`錯誤不帶出內容（${mode}）：claude.js 的原始錯誤含頁面內容 → 對外錯誤、紀錄、log 都找不到，只有固定代碼與訊息`, T, async () => {
     // 段落用短純文字（≤ 20 字），讓下面的實際流程裡標題真的進到提示（plans/imt-lite-web-page-title-context.md）；
-    // 對照組與實際流程用同一段字，「秘密段落Q」這半段也要找不到
     const pageText = `${SENTINEL} 秘密段落Q`;
     const { deps, logs, launches } = realDeps(mode);
 
-    // 對照組：直接呼叫 runClaudeJson，原始錯誤訊息確實夾帶了頁面內容（否則這個測試沒有意義）
     const promptItems = [{ id: 'p0', text: pageText }];
     await assert.rejects(runClaudeJson({
       ...deps.claudeOptions,
@@ -805,7 +785,6 @@ for (const [mode, code] of LEAK_CASES) {
     }), (e) => {
       assert.equal(e.code, code);
       assert.ok(e.message.includes(SENTINEL), `對照組應含頁面內容：${e.message}`);
-      // leak-json 的訊息只引用開頭幾個字（JSON 解析錯誤的片段），其餘三種整段都在
       if (mode !== 'leak-json') assert.ok(e.message.includes('秘密段落Q'), `對照組應含段落的後半段：${e.message}`);
       return true;
     });
@@ -813,7 +792,6 @@ for (const [mode, code] of LEAK_CASES) {
     logs.warn.length = 0;
 
     let caught = null;
-    // 標題用另一個哨兵字串
     await assert.rejects(translateWebpage({ items: [{ id: 'x1', text: pageText }], pageTitle: `${TITLE_SENTINEL} title` }, deps).promise, (e) => {
       caught = e;
       return true;
@@ -902,8 +880,6 @@ test('假 claude＋真 runClaudeJson：兩次都回空白譯文 → 整批 SCHEM
 });
 
 // ---------------------------------------------------------------------------
-// 網頁翻譯的思考開關 webpage.thinking：關著（預設）要求不思考、段落快取鍵與加開關之前逐字相同；
-// 開著不干預（照 claude -p 的預設）、另用一把鍵（與字幕的 subtitles.thinking 預設相反）
 // ---------------------------------------------------------------------------
 
 const wpWithThinking = (v) => makeSettings({ webpage: { ...defaultConfig().webpage, thinking: v } });
@@ -912,7 +888,6 @@ const wpWithoutThinkingKey = () => {
   delete webpage.thinking;
   return makeSettings({ webpage });
 };
-// 獨立寫出、不經 paragraphKey：加開關之前的段落快取鍵
 const legacyParagraphKey = (model, text, targetLang = 'zh-TW') => makeKey({
   task: 'webpage', model, promptVersion: 'webpage-v3', input: { targetLang, text },
 });
@@ -935,7 +910,6 @@ test('webpage.thinking：關著（預設）或設定沒有這個鍵 → 段落�
     assert.equal(runs.length, 1);
     assert.deepEqual(runs[0].env, { MAX_THINKING_TOKENS: '0' });
   }
-  // 直接呼叫 paragraphKey：省略與 false 都等於舊鍵；只有 true 會換鍵
   assert.equal(paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: 'Alpha' }), legacyParagraphKey('haiku', 'Alpha'));
   assert.equal(paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: 'Alpha', thinking: false }), legacyParagraphKey('haiku', 'Alpha'));
   assert.equal(paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: 'Alpha', thinking: 'true' }), legacyParagraphKey('haiku', 'Alpha'), '不是 true 一律當關著');
@@ -992,7 +966,7 @@ test('webpage.thinking：A（關著）執行中把開關打開 → 同段落的 
   const b = translateWebpage(body('Same'), deps);
   await until(() => deps.queue.getStats().pending === 1, 'B 自己排隊');
   assert.equal(hasLog(logs, SHARED_RE), false, '不同模式不共用');
-  settings = wpWithThinking(false); // B 排隊中又切回關
+  settings = wpWithThinking(false);
   r.calls[0].resolve();
   const ra = await a.promise;
   await until(() => r.calls.length === 2, 'B 開始執行');
@@ -1008,7 +982,6 @@ test('webpage.thinking：A（關著）執行中把開關打開 → 同段落的 
 });
 
 // ---------------------------------------------------------------------------
-// 思考開著時的期限：max(timeouts.webpage, 240 秒)；關著照設定值（與加開關之前相同）
 // ---------------------------------------------------------------------------
 
 const wpSettings = ({ thinking, timeoutSec }) => {
@@ -1038,7 +1011,6 @@ test('webpage.thinking 期限：開著 → 至少 240 秒（設定 60 → 240000
     assert.equal(runs.length, 1);
     assert.equal(runs[0].timeoutMs, want, JSON.stringify(cfg));
   }
-  // 預設設定（關著、60 秒）
   const runs = [];
   const { deps } = makeDeps({ runClaude: recordingRunner(runs) });
   await translateWebpage(body('Beta'), deps).promise;
@@ -1058,7 +1030,7 @@ test('webpage.thinking 期限：照請求送出當下的快照——排隊中才
   settings = wpSettings({ thinking: false, timeoutSec: 60 });
   const b = translateWebpage(body('關著送出'), deps);
   await until(() => deps.queue.getStats().pending === 2, 'B 排隊');
-  settings = wpSettings({ thinking: true, timeoutSec: 30 }); // 都在排隊時再改一次
+  settings = wpSettings({ thinking: true, timeoutSec: 30 });
 
   r.calls[0].resolve();
   await blocker.promise;
@@ -1078,8 +1050,6 @@ test('webpage.thinking 期限：照請求送出當下的快照——排隊中才
 });
 
 // ---------------------------------------------------------------------------
-// INVALID_MODEL_JSON 的失敗分類：「翻譯結束」那行 log 多記固定分類字樣與長度；
-// 對外錯誤、紀錄、其他 log 不變，也絕不記原文、譯文或模型輸出
 // ---------------------------------------------------------------------------
 
 const INVALID_JSON_CASES = [
@@ -1128,11 +1098,9 @@ test('INVALID_MODEL_JSON 的分類只認白名單字樣與非負整數長度：�
     assert.ok(!all.includes(SENTINEL), all);
     return logs.info.find((l) => /翻譯結束 task=webpage/.test(l));
   };
-  // 合法：照記；只有 jsonDiag 時不記 jsonAttempts
   assert.match(await endLine(fail('INVALID_MODEL_JSON', { jsonDiag: { kind: 'truncated', len: 512 } })), /retried=true jsonKind=truncated jsonLen=512$/);
   assert.match(await endLine(fail('INVALID_MODEL_JSON', { jsonDiag: { kind: 'empty', len: 0 }, jsonDiags: [{ kind: 'other', len: 3 }, { kind: 'empty', len: 0 }] })),
     /retried=true jsonKind=empty jsonLen=0 jsonAttempts=other:3,empty:0$/);
-  // 竄改：分類不在白名單、長度不是非負整數、陣列裡混了壞的 → 那一項整個不記
   for (const bad of [{ kind: SENTINEL, len: 5 }, { kind: 'other', len: -1 }, { kind: 'other', len: 1.5 }, { kind: 'other', len: '5' },
     { kind: 'other', len: Infinity }, { kind: 'toString', len: 1 }, null, 'other', { kind: ['other'], len: 1 }]) {
     const line = await endLine(fail('INVALID_MODEL_JSON', { jsonDiag: bad, jsonDiags: [{ kind: 'other', len: 1 }, bad] }));
@@ -1148,7 +1116,6 @@ test('INVALID_MODEL_JSON 的分類只認白名單字樣與非負整數長度：�
 // 部分進度（翻好一段先顯示，plans/imt-lite-stream-partial.md 第 3、4 點）
 // ---------------------------------------------------------------------------
 
-// runClaude 替身：記下 opts，測試用 c.text(n) 餵「前 n 段已寫完」的輸出、c.reset() 模擬重試、c.resolve() 結束
 function partialRunner(outText = (t) => `譯:${t}`) {
   const calls = [];
   const runClaude = (opts) => new Promise((resolve, reject) => {
@@ -1213,7 +1180,6 @@ test('部分進度：快取命中的先給；共用同一份工作、順序與 i
   const r = partialRunner();
   const cache = memCache();
   const { deps, logs } = makeDeps({ runClaude: r.runClaude, cache, queue: new TaskQueue({ maxConcurrency: 2, maxPending: 20 }) });
-  // 先翻一次 Hit，讓它進快取
   const warm = translateWebpage(body('Hit'), deps);
   await until(() => r.calls.length === 1, '暖快取');
   r.calls[0].resolve();
@@ -1244,7 +1210,7 @@ test('log：重試後成功也印第一次不合格的原因（驗證器分類�
   for (const [why, re] of [[null, /retryWhy=INVALID_MODEL_JSON/], ['bad-ids', /schemaWhy=/]]) {
     const { deps, logs } = makeDeps({
       runClaude: async (opts) => {
-        if (why) { try { opts.validate({ items: [] }); } catch (_) { /* 讓驗證器記一筆分類 */ } }
+        if (why) { try { opts.validate({ items: [] }); } catch (_) { } }
         return { ...okResult(opts.prompt), retried: true };
       },
     });

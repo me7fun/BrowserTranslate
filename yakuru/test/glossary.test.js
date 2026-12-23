@@ -1,6 +1,4 @@
 'use strict';
-// 人名對照表（glossary.js）的單元測試：store／cache／runClaude／ensureIsolation 都用替身，不啟動任何行程。
-// 例句與名字都是自編的，不取自任何作品。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -36,7 +34,6 @@ async function until(cond, label, timeoutMs = 3000) {
 
 const flush = async () => { for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r)); };
 
-// 照輸入產生合法對照表的 runClaude 替身：target = 「譯」＋名字
 function speakersOf(prompt) {
   const m = prompt.match(/<input>\n([\s\S]*?)\n<\/input>/);
   return JSON.parse(m[1]).speakers;
@@ -60,7 +57,6 @@ function makeDeps(overrides = {}) {
   return { deps, logs };
 }
 
-// 有記憶的快取替身；gateFirstGet 時第一次 get 先照當下狀態取值、再懸著等 gate
 function memCache({ gateFirstGet = false } = {}) {
   const map = new Map();
   const sets = [];
@@ -80,7 +76,6 @@ function memCache({ gateFirstGet = false } = {}) {
   };
 }
 
-// 每次呼叫都卡住，等測試呼叫 calls[i].resolve() 或 calls[i].reject(err)
 function controlledRunner() {
   const calls = [];
   const runClaude = (opts) => new Promise((resolve, reject) => {
@@ -104,7 +99,6 @@ function expectInvalid(b, re) {
 }
 
 // ---------------------------------------------------------------------------
-// 輸入驗證
 // ---------------------------------------------------------------------------
 
 test('常數：上限與逾時', () => {
@@ -124,7 +118,6 @@ test('驗證：合法輸入去頭尾空白、去重、排序；title／targetLan
   assert.equal(validateGlossaryRequest({ speakers: ['a'], title: '' }).title, null);
   assert.equal(validateGlossaryRequest({ speakers: ['a'], title: null, targetLang: null }).targetLang, 'zh-TW');
   assert.equal(validateGlossaryRequest({ speakers: ['a'], title: '作品', targetLang: 'ja' }).title, '作品');
-  // 上限本身合法：80 項、每項 60 字元以內、合計剛好 3000
   const eighty = Array.from({ length: 80 }, (_, i) => `${String(i).padStart(2, '0')}${'x'.repeat(35)}`);
   assert.equal(eighty.join('').length, 80 * 37);
   assert.equal(validateGlossaryRequest({ speakers: eighty }).speakers.length, 80);
@@ -139,7 +132,7 @@ test('驗證：不合法 → 400 INVALID_REQUEST', () => {
   expectInvalid({ speakers: [] }, /speakers/);
   expectInvalid({ speakers: 'ハルカ' }, /speakers/);
   expectInvalid({ speakers: { 0: 'a' } }, /speakers/);
-  expectInvalid({ speakers: Array.from({ length: 81 }, () => 'a') }, /最多 80/); // 去重前就擋
+  expectInvalid({ speakers: Array.from({ length: 81 }, () => 'a') }, /最多 80/);
   expectInvalid({ speakers: ['a', 1] }, /speakers\[1\]/);
   expectInvalid({ speakers: [null] }, /speakers\[0\]/);
   expectInvalid({ speakers: ['   '] }, /speakers\[0\]/);
@@ -162,7 +155,6 @@ test('驗證：錯誤訊息不含名字（只講第幾項）', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 快取鍵
 // ---------------------------------------------------------------------------
 
 test('快取鍵：順序不同、重複、前後空白 → 同一把鍵；title／targetLang／模型不同 → 不同鍵', T, async () => {
@@ -188,7 +180,6 @@ test('快取鍵：順序不同、重複、前後空白 → 同一把鍵；title�
 });
 
 // ---------------------------------------------------------------------------
-// 提示詞
 // ---------------------------------------------------------------------------
 
 test('使用者訊息：說話者與作品名只在 <input> 的 JSON 裡；偽造區塊標記與 __proto__ 解回來字面不變', () => {
@@ -233,7 +224,6 @@ test('系統提示詞 glossary-v1：不可信資料、輸出格式、一對一�
 });
 
 // ---------------------------------------------------------------------------
-// 輸出驗證
 // ---------------------------------------------------------------------------
 
 test('輸出驗證：合法 → 依 source 排序、target 去頭尾空白；只留 source／target', () => {
@@ -243,7 +233,6 @@ test('輸出驗證：合法 → 依 source 排序、target 去頭尾空白；只
   ] });
   assert.deepEqual(out, [{ source: 'Kesh', target: '凱許' }, { source: 'ジン', target: '仁' }, { source: 'ハルカ', target: '遙' }]);
   assert.ok(Array.isArray(out));
-  // __proto__ 當名字也照常
   assert.deepEqual(makeGlossaryValidator(['__proto__'])({ entries: [{ source: '__proto__', target: '原型' }] }), [{ source: '__proto__', target: '原型' }]);
 });
 
@@ -252,10 +241,10 @@ test('輸出驗證：缺、多、重複、對不上、target 不合法 → 丟�
   const ok = { source: 'ハルカ', target: '遙' };
   const bad = [
     null, 'x', {}, { entries: 'x' }, { entries: {} },
-    { entries: [ok] },                                                                   // 缺一筆
-    { entries: [ok, { source: 'ジン', target: '仁' }, { source: 'リオ', target: '里歐' }] }, // 多一筆
-    { entries: [ok, ok] },                                                               // 重複
-    { entries: [ok, { source: 'ジン ', target: '仁' }] },                                 // source 不是逐字相同
+    { entries: [ok] },
+    { entries: [ok, { source: 'ジン', target: '仁' }, { source: 'リオ', target: '里歐' }] },
+    { entries: [ok, ok] },
+    { entries: [ok, { source: 'ジン ', target: '仁' }] },
     { entries: [ok, null] },
     { entries: [ok, { source: 'ジン' }] },
     { entries: [ok, { source: 'ジン', target: 5 }] },
@@ -276,12 +265,10 @@ test('輸出驗證：缺、多、重複、對不上、target 不合法 → 丟�
       return true;
     }, JSON.stringify(data));
   }
-  // 80 字元剛好可以
   assert.equal(v({ entries: [ok, { source: 'ジン', target: 'x'.repeat(80) }] }).length, 2);
 });
 
 // ---------------------------------------------------------------------------
-// 流程
 // ---------------------------------------------------------------------------
 
 test('流程：產生後寫快取（存正規化後的陣列），回 { entries, cached:false }；不寫 history；log 不含名字', T, async () => {
@@ -320,7 +307,7 @@ test('流程：快取裡的內容驗證不過 → 當成沒命中，重新產生
   const { deps } = makeDeps({ cache, runClaude });
   await translateGlossary(body(), deps).promise;
   const [{ k }] = cache.sets;
-  cache.map.set(k, { data: { entries: [{ source: 'ハルカ', target: '遙' }] } }); // 缺兩筆
+  cache.map.set(k, { data: { entries: [{ source: 'ハルカ', target: '遙' }] } });
   const r = await translateGlossary(body(), deps).promise;
   assert.equal(r.cached, false);
   assert.equal(runs.length, 2);

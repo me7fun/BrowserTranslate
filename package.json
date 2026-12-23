@@ -1,0 +1,11 @@
+{
+  "name": "yakuru-dev",
+  "private": true,
+  "description": "只給開發用的檢查工具（ESLint）。產品在 yakuru/，執行時不需要安裝任何套件，這個檔與 node_modules 都不進發佈的 zip。",
+  "scripts": {
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "eslint": "9.39.5"
+  }
+}

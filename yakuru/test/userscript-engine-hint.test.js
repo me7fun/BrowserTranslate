@@ -1,6 +1,5 @@
 'use strict';
 // 字幕開始時提示用哪個引擎（plans/yakuru-engine-hint.md）：腳本的純函式——engineNameOf、engineLabel、statusLabel 的優先順序、
-// 直播的 liveEngineHintOf／livePollView、號碼牌傳輸層把 engine 帶給呼叫端、三語字串齊全
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const us = require('../userscript/translate.user.js');
@@ -65,7 +64,7 @@ test('直播：livePollView 保留認得的 engine；liveEngineHintOf 只看第�
     it({ skipped: true, dst: '', reason: 'target-lang', engine: 'haiku' }),
     it({ error: 'LIVE_DROPPED', engine: 'haiku' }),
     it({ dst: '  ', engine: 'haiku' }),
-    it({ dst: 'a' }),                       // 退回原文（沒標引擎）
+    it({ dst: 'a' }),
     it({ engine: 'sonnet' }),
   ]), 'sonnet');
   assert.equal(us.liveEngineHintOf([it({ dst: 'a' })]), '');
@@ -88,7 +87,6 @@ test('號碼牌傳輸層：交件當場結束、取件 done 的 engine 原樣帶
     await flush();
   }
   assert.deepEqual(out, [{ cues: CUES, cached: false, engine: 'google' }, { cues: CUES, cached: false }, { cues: CUES, cached: false }]);
-  // 取件
   const h = tr.send({ cues: [{ id: 'c2', text: '句' }], targetLang: 'zh-TW' });
   let got = null;
   h.promise.then((v) => { got = v; });

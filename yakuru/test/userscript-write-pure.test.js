@@ -1,6 +1,4 @@
 'use strict';
-// 寫作輔助（第六階段第 2 批）的純邏輯：設定區塊與快照、網站判斷、快速鍵、參考內容截斷、回應判定、提示文字。
-// 常數以伺服器端（config.js、write.js）為正本：兩邊不一致時這裡會失敗。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -32,7 +30,6 @@ test('常數：路徑、上限、快速鍵、輸出語言、語氣、動作與�
   const def = config.defaultConfig().write;
   for (const k of ['enabled', 'shortcut', 'targetLang', 'tone']) assert.equal(us.DEFAULT_WRITE[k], def[k], k);
   assert.deepEqual([...us.DEFAULT_WRITE.blockedSites], def.blockedSites);
-  // 瀏覽器端的等待上限＝伺服器 timeouts.write 預設＋15 秒（和輸入框翻譯同一套算法）
   assert.equal(us.WRITE_TIMEOUT_EXTRA_MS, us.INPUT_TIMEOUT_EXTRA_MS);
   assert.equal(us.writeSettingsView(null).timeoutMs, config.defaultConfig().timeouts.write * 1000 + 15000);
 });
@@ -109,7 +106,6 @@ test('trimWriteReference：6000 以內原樣；超過只留前面、不切在代
   assert.deepEqual(us.trimWriteReference(exact), { text: exact, trimmed: false });
   const long = 'y'.repeat(7000);
   assert.deepEqual(us.trimWriteReference(long), { text: 'y'.repeat(6000), trimmed: true });
-  // 第 6000 個 UTF-16 單位是代理對的前半：退一格
   const emoji = `${'z'.repeat(5999)}😀tail`;
   const r = us.trimWriteReference(emoji);
   assert.equal(r.trimmed, true);
@@ -147,7 +143,6 @@ test('validateWriteResult／writeOutcome：只取 text；各種失敗對到提�
     assert.equal(out.key, key, JSON.stringify(raw));
   }
   assert.equal(us.writeOutcome({ status: 403, json: { error: { code: 'FEATURE_DISABLED' } } }).code, 'FEATURE_DISABLED');
-  // 伺服器端真的會回這些代碼（write.js 的對外錯誤表）
   for (const code of ['QUEUE_FULL', 'ISOLATION_CHECK_FAILED', 'TIMEOUT', 'INVALID_MODEL_JSON', 'SCHEMA_MISMATCH', 'SHUTTING_DOWN']) assert.ok(code in write.PUBLIC_ERRORS, code);
 });
 

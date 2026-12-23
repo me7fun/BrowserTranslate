@@ -1,5 +1,4 @@
 'use strict';
-// 腳本下載路由 GET /userscript/translate.user.js：臨時伺服器（隨機 port、假 claude、臨時設定檔），測完關閉。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -19,7 +18,6 @@ let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-userscript-route-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
-// settings：額外寫進 config.json 的設定；reuse：沿用前一台的資料夾與 config.json（模擬重啟，不重寫設定檔）
 async function startServer(t, { userscriptPath, settings = {}, reuse } = {}) {
   const dir = reuse ? reuse.dir : fs.mkdtempSync(path.join(root, 'srv-'));
   const configPath = path.join(dir, 'config.json');
@@ -88,7 +86,6 @@ test('腳本下載路由：標頭、不需通行碼、port 替換、Host、404�
     assert.equal(up.length, 1);
     assert.ok(dl[0].endsWith(`http://127.0.0.1:${s.port}${ROUTE}`), dl[0]);
     assert.ok(up[0].endsWith(`http://127.0.0.1:${s.port}${ROUTE}`), up[0]);
-    // 除了這兩行，其餘與磁碟上的檔案逐行相同（例如選單的預設位址不被替換）
     const disk = fs.readFileSync(SCRIPT, 'utf8').split(/\r?\n/);
     assert.equal(lines.length, disk.length);
     const diff = lines.map((l, i) => (l === disk[i] ? null : i)).filter((i) => i !== null);
@@ -167,7 +164,6 @@ test('每次請求從磁碟讀：改檔不用重啟；port 只換兩個標頭行
 });
 
 // ---------------------------------------------------------------------------
-// GET /userscript/latest：油猴腳本載入器向伺服器要新版（一律要通行碼；伺服器開關預設開）
 // ---------------------------------------------------------------------------
 
 const LATEST = '/userscript/latest';
@@ -181,7 +177,6 @@ const scriptWith = (version, body = "'use strict';\n") => [
   body,
 ].join('\n');
 
-// 回應、log 都不可含通行碼；log 也不可含簽章或程式內容
 function assertNoLeak(s, responses, extra = []) {
   for (const r of responses) assert.ok(!r.text.includes(s.token), '回應含通行碼');
   const joined = s.logs.join('\n');
@@ -214,7 +209,6 @@ test('/userscript/latest：正確通行碼 → 200 { version, code, signature, s
   const r = await request(s.port, { path: LATEST, headers: { 'X-Token': s.token } });
   assert.equal(r.status, 200, r.text);
   assert.deepEqual(Object.keys(r.json).sort(), ['code', 'shellNeeded', 'signature', 'version']);
-  // shellNeeded＝這一版需要的外殼版本（從檔案裡 const SHELL_NEEDED = N; 那一行讀；設定頁拿它和安裝版的外殼比）
   assert.equal(r.json.shellNeeded, Number(/^const SHELL_NEEDED = (\d+);$/m.exec(r.json.code)[1]));
   assert.equal(r.json.shellNeeded, 3);
   const disk = fs.readFileSync(SCRIPT, 'utf8');
@@ -294,7 +288,6 @@ test('/userscript/latest：先看檔案大小——超過 2 MiB 直接 500、不
   fs.writeFileSync(file, head + '/'.repeat(limit - Buffer.byteLength(head) + 1));
   const s = await startServer(t, { userscriptPath: file, settings: { userscriptAutoUpdate: true } });
   const get = () => request(s.port, { path: LATEST, headers: { 'X-Token': s.token } });
-  // server.js 每次呼叫時才取 fs.promises.readFile／stat，所以在同一個行程裡換掉就觀察得到（測試結束自動還原）
   const readFile = t.mock.method(fs.promises, 'readFile');
   const readsOfScript = () => readFile.mock.calls.filter((c) => path.resolve(String(c.arguments[0])) === path.resolve(file)).length;
 
@@ -303,7 +296,6 @@ test('/userscript/latest：先看檔案大小——超過 2 MiB 直接 500、不
   assert.equal(big.json.error.code, 'USERSCRIPT_TOO_LARGE');
   assert.equal(readsOfScript(), 0, '超過上限：沒有把檔案讀進記憶體');
 
-  // stat 回報的大小在上限內、實際讀到的超過（stat 與讀取之間檔案變大）→ 仍是 500
   const realStat = fs.promises.stat;
   t.mock.method(fs.promises, 'stat', async function (p, ...rest) {
     const st = await realStat.call(this, p, ...rest);

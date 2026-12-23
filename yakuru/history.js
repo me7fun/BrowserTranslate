@@ -1,16 +1,14 @@
 'use strict';
-// 翻譯紀錄：記憶體環狀緩衝，最多 20 筆，不落盤、重啟歸零。
 
 class TranslationHistory {
   constructor(capacity = 20) {
     this.capacity = capacity;
     this.items = new Array(capacity);
-    this.next = 0; // 下一筆要寫入的位置
+    this.next = 0;
     this.size = 0;
     this.seq = 0;
   }
 
-  // entry: { task, model, count, durationMs, cached, retried, ok, error, route? }
   add(entry) {
     this.seq += 1;
     const record = {
@@ -33,7 +31,6 @@ class TranslationHistory {
     return record;
   }
 
-  // 新的在前
   list() {
     const out = [];
     for (let i = 1; i <= this.size; i++) {

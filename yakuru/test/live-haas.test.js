@@ -1,7 +1,5 @@
 'use strict';
-// live-haas.js（Haas 服務的位址驗證與狀態探測）與 config.js 的三個新鍵（live.asrEngine／haasUrl／haasModel）。
 // 計畫：plans/imt-lite-live-haas.md 階段 1。不連真的 speech.cpp：探測對象是測試裡開的本機 HTTP 伺服器。
-// worker 那一半（HaasEngine）在 live-worker.test.js、管理器在 live-whisper.test.js、會話層在 live.test.js、/api/status 在 live-http.test.js。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -25,8 +23,6 @@ let seq = 0;
 const freshPath = (name) => path.join(root, `${name}-${++seq}.json`);
 const baseConfig = (livePatch = {}) => { const c = deepMerge(defaultConfig(), { live: livePatch }); c.token = 'x'.repeat(64); return c; };
 const liveErrors = (livePatch, extra = {}) => validateSettings({ ...baseConfig(livePatch), ...extra }).errors.map((e) => e.path);
-
-// ---- 位址與模型名 ----
 
 test('validateHaasUrl：只收 http://127.0.0.1｜[::1]｜localhost:<埠>（localhost 改寫成 127.0.0.1、去掉結尾的 /）；其他一律拒絕（整張表）', () => {
   for (const [input, want] of URL_CASES) {
@@ -59,8 +55,6 @@ test('modelIds：OpenAI 相容的 { data: [{ id }] }；也認 { models: [...] }�
   assert.deepEqual(modelIds(['x', { id: 'y' }, 5, null]), ['x', 'y']);
   for (const junk of [null, undefined, 'str', 5, {}, { data: 'x' }, { data: [{ id: 5 }] }]) assert.deepEqual(modelIds(junk), []);
 });
-
-// ---- 探測 ----
 
 function fakeHaas(t, handler) {
   const seen = [];
@@ -107,7 +101,7 @@ test('probe：連不上、回 500、不是 JSON、回應超過 64 KB、逾時、
   assert.deepEqual(await probe(junk.url, 'Haas-ja-v1.0'), { reachable: false, modelFound: false });
   const big = await fakeHaas(t, (req, res) => res.end(JSON.stringify({ data: [{ id: 'Haas-ja-v1.0' }], pad: 'x'.repeat(70000) })));
   assert.deepEqual(await probe(big.url, 'Haas-ja-v1.0'), { reachable: false, modelFound: false });
-  const slow = await fakeHaas(t, () => { /* 不回應 */ });
+  const slow = await fakeHaas(t, () => { });
   const t0 = Date.now();
   assert.deepEqual(await probe(slow.url, 'Haas-ja-v1.0', { timeoutMs: 150 }), { reachable: false, modelFound: false });
   assert.ok(Date.now() - t0 < 2000, '逾時就放棄');
@@ -115,7 +109,6 @@ test('probe：連不上、回 500、不是 JSON、回應超過 64 KB、逾時、
   const redirect = await fakeHaas(t, (req, res) => { res.statusCode = 302; res.setHeader('Location', `${target.url}/v1/models`); res.end(); });
   assert.deepEqual(await probe(redirect.url, 'Haas-ja-v1.0'), { reachable: false, modelFound: false });
   assert.equal(target.seen.length, 0, '不跟隨轉址');
-  // 不合規則的位址／模型名：直接回 false，一個請求都不送
   const ok = await fakeHaas(t, okModels(['Haas-ja-v1.0']));
   for (const [u, m] of [[`${ok.url}/v1`, 'Haas-ja-v1.0'], [ok.url.replace('http:', 'https:'), 'Haas-ja-v1.0'], ['http://192.168.1.1:8080', 'Haas-ja-v1.0'], [ok.url, 'bad model'], [null, 'Haas-ja-v1.0']]) {
     assert.deepEqual(await probe(u, m), { reachable: false, modelFound: false }, String(u));
@@ -150,7 +143,6 @@ test('probe force：不用快取、不共用進行中的請求——先探失敗
   assert.deepEqual(await probe(url, 'Haas-ja-v1.0', { now, force: true }), { reachable: true, modelFound: true }, 'force 不看快取');
   assert.deepEqual(await probe(url, 'Haas-ja-v1.0', { now }), { reachable: true, modelFound: true }, 'force 的結果寫回快取');
   clock += 1;
-  // 一般探測進行中時來一個 force：force 自己送請求，一般探測的共用請求不被搶走
   const slowSrv = await fakeHaas(t, (req, res) => setTimeout(() => okModels(['Haas-ja-v1.0'])(req, res), 80));
   const a = probe(slowSrv.url, 'Haas-ja-v1.0', { now });
   const b = probe(slowSrv.url, 'Haas-ja-v1.0', { now, force: true });
@@ -158,8 +150,6 @@ test('probe force：不用快取、不共用進行中的請求——先探失敗
   assert.deepEqual(await Promise.all([a, b, c]), Array(3).fill({ reachable: true, modelFound: true }));
   assert.equal(slowSrv.seen.length, 2, '一般探測共用一個請求、force 另送一個');
 });
-
-// ---- 設定 ----
 
 test('設定：三個新鍵的預設值與列舉；舊的 config.json 沒有這些鍵 → 載入時補預設', async () => {
   assert.deepEqual([...LIVE_ASR_ENGINES], ['whisper', 'haas']);
@@ -186,7 +176,6 @@ test('設定：驗證——asrEngine 只收 whisper｜haas；haasUrl 照位址�
   }
   assert.deepEqual(liveErrors({ asrEngine: 'haas', haasUrl: 'http://127.0.0.1:9100' }, { port: 9100 }), ['live.haasUrl'], '選了 Haas：和伺服器同一個埠');
   assert.deepEqual(liveErrors({ asrEngine: 'haas', haasUrl: 'http://127.0.0.1:9100' }, { port: 9101 }), []);
-  // 沒選 Haas：伺服器剛好開在預設 Haas 埠（舊設定檔 port=8080 升級後補進預設 haasUrl）也要能啟動、能改埠（Codex 審 diff）
   assert.deepEqual(liveErrors({ haasUrl: 'http://127.0.0.1:9100' }, { port: 9100 }), []);
   assert.deepEqual(liveErrors({}, { port: 8080 }), [], '預設 haasUrl 是 8080、伺服器也開在 8080、引擎是 whisper');
   assert.deepEqual(liveErrors({ asrEngine: 'haas' }, { port: 8080 }), ['live.haasUrl'], '這時切到 Haas 才擋');
@@ -204,7 +193,6 @@ test('設定（使用者決定）：haasUrl／haasModel 只能手動改 config.j
   assert.deepEqual(sanitizePatch({ live: { asrEngine: 'haas' } }), { errors: [], patch: { live: { asrEngine: 'haas' } } });
   assert.deepEqual(sanitizePatch({ live: { haasUrl: 'http://127.0.0.1:9999' } }).errors.map((e) => e.path), ['live.haasUrl']);
   assert.deepEqual(sanitizePatch({ live: { haasModel: 'evil' } }).errors.map((e) => e.path), ['live.haasModel']);
-  // 手動寫在檔案裡的值：載入後照用（localhost 正規化），之後任何更新都動不到
   const p = freshPath('manual');
   fs.writeFileSync(p, JSON.stringify(baseConfig({ haasUrl: 'http://localhost:9000/', haasModel: 'My-Model.2' })));
   const { config } = await loadOrCreateConfig(p);
@@ -215,7 +203,6 @@ test('設定（使用者決定）：haasUrl／haasModel 只能手動改 config.j
   await store.mutate(() => ({ live: { haasUrl: 'http://127.0.0.1:7777', haasModel: 'evil2' } }));
   const onDisk = JSON.parse(fs.readFileSync(p, 'utf8')).live;
   assert.deepEqual([onDisk.asrEngine, onDisk.haasUrl, onDisk.haasModel], ['haas', 'http://127.0.0.1:9000', 'My-Model.2']);
-  // 檔案裡寫了不合規則的位址：載入時改用預設位址（只收本機）並記一筆（指出是哪個鍵），不採用檔案裡的位址
   const bad = freshPath('bad');
   fs.writeFileSync(bad, JSON.stringify(baseConfig({ haasUrl: 'http://192.168.1.20:8080' })));
   const r = await loadOrCreateConfig(bad);

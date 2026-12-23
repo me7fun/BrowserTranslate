@@ -1,8 +1,5 @@
 'use strict';
 // 逐節點退路的片段可以留空（frag；plans/imt-lite-web-frag-empty.md）。
-// 真機案例：en.wikipedia.org/wiki/Electric_car 一段退到逐節點，8 筆裡「The」模型回空字串 →
-// makeWebpageValidator 整批 SCHEMA_MISMATCH（schemaWhy=empty,empty）→ 腳本那一段維持原文。
-// 修法：腳本給段落直屬的短片段帶 frag:true，伺服器允許它回空、照存照回（要不要寫到畫面由腳本決定）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -49,7 +46,6 @@ const inputOf = (prompt) => JSON.parse(prompt.match(/<input>\n([\s\S]*?)\n<\/inp
 const reply = (items, retried = false) => ({ data: { items }, rawEnvelope: { usage: {} }, retried, durationMs: 1 });
 const modelOf = (deps) => deps.store.get().models.webpage;
 const is400 = (e) => e.status === 400 && e.code === 'INVALID_REQUEST' && !/QZSECRET/.test(e.message);
-// 和 claude.js 一樣：模型的輸出先過呼叫端給的 validate，不合格就是 SCHEMA_MISMATCH
 function schemaChecked(opts, items) {
   try {
     opts.validate({ items });
@@ -61,7 +57,6 @@ function schemaChecked(opts, items) {
   }
   return reply(items);
 }
-// 虛詞回空字串、其餘照翻（模型對「The」的實際行為）
 const EMPTY_WORDS = new Set(['The', 'of the', 'Do not']);
 const modelText = (it) => (EMPTY_WORDS.has(it.text) ? '' : `譯:${it.text}`);
 
@@ -131,17 +126,14 @@ test('快取鍵：不帶 frag 的鍵和改動前逐字相同（固定輸入的�
   assert.equal(wp.MARKUP_VERSION, 'webpage-markers-v4');
   const base = { model: 'haiku', targetLang: 'zh-TW', text: 'The' };
   const marked = `${M(1, 'A')} ${M(2, 'bicycle brake')}`;
-  // 這六把是改動前（沒有 frag 這個功能時）用同樣輸入算出來的
   assert.equal(paragraphKey(base), '759888acb957271a67abf4a8b3da8610ced36a9e683d3d68e1758936d60f727a');
   assert.equal(paragraphKey({ ...base, kind: 'button' }), '2eccbe96771c2a476ad7b29a0f5cad06dd3d7edee392466a7080ca30243d9472');
   assert.equal(paragraphKey({ ...base, thinking: true }), 'f11b231dff3d8b25fece643a85bc3186e5853edd7dca137272720adb9ed42538');
   assert.equal(paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text: 'The', plamoGlossary: 'fp' }), '6001fc1c5a64b498f875864696c9b6ded852048bdac197cab2872846fa69a867');
   assert.equal(paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: marked, marks: 2 }), 'c1400d7cbbff1fda1c11116ae13eb34ea867004d3f19c8353c99df4b402b0c9c');
   assert.equal(paragraphKey({ model: 'haiku', targetLang: 'zh-TW', text: marked, marks: 2, keep: [2] }), 'ba06718507d20d51769b492e26299e78d97b71392f94bb6202db2ea82d113496');
-  // frag 沒帶、false、undefined：都不進鍵
   assert.equal(paragraphKey({ ...base, frag: undefined }), paragraphKey(base));
   assert.equal(paragraphKey({ ...base, frag: false }), paragraphKey(base));
-  // 帶 frag：多一個欄位
   const fk = paragraphKey({ ...base, frag: true });
   assert.equal(fk, makeKey({ task: 'webpage', model: 'haiku', promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: 'The', frag: 'webpage-frag-v1' } }));
   assert.equal(paragraphKey({ ...base, frag: true, kind: 'button' }),
@@ -156,7 +148,6 @@ test('buildWebpagePrompt：帶 frag 的 item 在提示裡看得到 "frag":true�
   assert.ok(prompt.includes('{"id":"p0","text":"The","frag":true}'), prompt);
   assert.ok(prompt.includes('{"id":"p1","text":"The"}'));
   assert.deepEqual(inputOf(prompt).items[2], { id: 'p2', text: 'Home', kind: 'nav', frag: true });
-  // 沒有任何 frag 的提示：整份和改動前逐字相同
   assert.equal(
     buildWebpagePrompt({ targetLang: 'zh-TW', items: [{ id: 'p0', text: 'The' }, { id: 'p1', text: 'Home', kind: 'nav' }] }),
     ['請把 <input> 中的網頁段落翻譯成「繁體中文（台灣用語）」（targetLang = zh-TW），依照系統指示只輸出 JSON。', '<input>', '{"targetLang":"zh-TW","items":[{"id":"p0","text":"The"},{"id":"p1","text":"Home","kind":"nav"}]}', '</input>'].join('\n'),
@@ -187,7 +178,6 @@ test('整合：送給模型的實際 prompt 看得到 "frag":true、拿到的 va
     { id: 'p1', text: 'The' },
     { id: 'p2', text: 'Home', kind: 'nav', frag: true },
   ], '同文字同 frag 的重複段只送一份；帶與不帶各一份；空白段不送');
-  // 拿它實際收到的 validate 來驗
   const ids = ['p0', 'p1', 'p2'];
   opts.validate({ items: ids.map((id) => ({ id, text: id === 'p1' ? '這' : '' })) });
   assert.throws(() => opts.validate({ items: ids.map((id) => ({ id, text: '' })) }), /第 2 段/);
@@ -221,7 +211,6 @@ test('快取（真的檔案快取）：帶 frag 的空譯文存得進；第二�
     assert.equal(second.cached, true);
     assert.deepEqual(second.items, first.items);
     assert.match(logs.info[logs.info.length - 1], / hits=2 misses=0 .* cached=true /);
-    // 不帶 frag 的「The」是另一把鍵：要翻（而且不可空）
     const third = await translateWebpage({ items: [{ id: 'a', text: 'The' }] }, deps).promise;
     assert.equal(calls, 2);
     assert.deepEqual(third.items, [{ id: 'a', text: '譯:The' }]);
@@ -278,14 +267,12 @@ test('預熱池：帶 frag 的呼叫（第三種系統提示）不傳 pool——
     return reply(inputOf(opts.prompt).items.map((it) => ({ id: it.id, text: it.text.includes('⟦') ? (first ? MARKED_BAD : MARKED_OK) : (it.frag ? '' : `譯:${it.text}`) })));
   };
   const warmPool = { enabled: () => true, take: () => null };
-  // 1：沒有 frag → 傳 pool
   {
     const { deps } = makeDeps({ runClaude, warmPool });
     await translateWebpage({ items: [{ id: 'a', text: 'Plain' }] }, deps).promise;
     assert.equal(seen.length, 1);
     assert.equal(seen[0].pool, warmPool);
   }
-  // 2：有 frag（同批還有帶標記、第一次不合格的段落）→ 第一次不傳 pool；補翻只送帶標記的那段、系統提示沒有片段規則、照舊傳 pool
   {
     const { deps } = makeDeps({ runClaude, warmPool });
     const out = await translateWebpage({ items: [{ id: 'a', text: 'The', frag: true }, { id: 'b', text: MARKED, marks: 2 }] }, deps).promise;

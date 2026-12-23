@@ -1,7 +1,7 @@
 ---
 type: Pitfall
 title: 油猴腳本的「自己換新版」載入器換得了程式、換不了標頭
-description: 載入器從自己的伺服器下載新程式來執行，可免去每次改版都要使用者按更新；但 @match、@grant、@connect 這些標頭只在 Tampermonkey 安裝時生效，動到它們仍要重裝，而且不准動態執行的網頁只會跑安裝的那一版。
+description: 載入器從自己的伺服器下載新程式來執行，可免去每次改版都要使用者按更新；但 @match、@grant、@connect 這些標頭只在 Tampermonkey 安裝時生效，動到它們仍要重裝，而且不准動態執行的網頁只會跑安裝的那一版（YouTube 例外）。
 tags: [userscript, tampermonkey, loader, auto-update, metadata]
 status: stable
 sources:
@@ -20,7 +20,7 @@ Tampermonkey 自己的更新檢查最短間隔是 6 小時，開發期間等不�
 1. **標頭的改動一律要使用者在 Tampermonkey 重新安裝**：腳本能在哪些網站執行（`@match`）、有哪些權限（`@grant`）、能連哪些主機（`@connect`）、何時執行（`@run-at`）。載入器下載的只是程式本體，這些都換不了。
 2. **規劃每個新階段時，先盤點標頭要不要變**，並在給使用者的確認單上寫明「這一版要重裝」。不要對使用者說「以後都不用再按更新」。
 3. **下載來的程式拿不到 `GM_*` 函式**（它們是外層的區域變數，不在全域）。要由外層以參數傳進去；所以新增一個 `@grant` 等於同時要改外層和參數名單。
-4. **不准動態執行的網頁只會跑安裝的那一版**（由網頁自己的安全政策決定，見 [tampermonkey-sandbox-not-isolated](/pitfalls/tampermonkey-sandbox-not-isolated.md)）。內建版必須永遠是完整可用的版本，不能只是一個空殼；那些網頁上的新版要靠 Tampermonkey 更新才到。
+4. **不准動態執行的網頁只會跑安裝的那一版**（由網頁自己的安全政策決定，見 [tampermonkey-sandbox-not-isolated](/pitfalls/tampermonkey-sandbox-not-isolated.md)）。內建版必須永遠是完整可用的版本，不能只是一個空殼；那些網頁上的新版要靠 Tampermonkey 更新才到。YouTube 例外：擋住動態執行的是 Trusted Types，載入器自己建政策後照樣跑下載版（只開給 YouTube，做法見沙箱頁）。
 5. **一次頁面載入只啟動一份**：下載版啟動失敗時，這一次載入不要再啟動內建版（下載版可能已經動過頁面），下一次載入才退回內建版。
 
 ## 大小上限寫在使用者已裝的舊載入器裡

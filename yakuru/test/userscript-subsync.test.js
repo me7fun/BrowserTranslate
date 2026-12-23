@@ -1,12 +1,10 @@
 'use strict';
 // Prime Video 雙語字幕：自動對齊、廣告狀態、狀態標籤、手動微調（Alt＋逗號／句點）的純函式（plans/imt-lite-subtitle-sync.md 步驟 1–4、修訂 1–8）。
-// 流程（假 DOM）在 userscript-browser.test.js 的「0.14.3」段。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const us = require('../userscript/translate.user.js');
 
-// 40 句：第 i 句在 10+4i 秒開始、長 2 秒，文字「台詞i」；第 5、20 句是重複台詞「はい」
 function cues40() {
   const out = [];
   for (let i = 0; i < 40; i++) {
@@ -37,14 +35,11 @@ test('修訂2 確認門檻：順序一致的連續 3 句、偏移彼此差 ≤ A
   const s = (i, lag) => ({ cands: cand(i, at(i, 165000, lag)) });
   assert.equal(us.alignConfirm([s(1, 300), s(2, 700)]), null, '只有 2 句不確認');
   assert.deepEqual(us.alignConfirm([s(1, 300), s(2, 700), s(3, 950)]).off, 165300);
-  // 順序不一致（第 3 筆的句子比前面早）→ 不確認
   assert.equal(us.alignConfirm([s(2, 300), s(3, 300), { cands: cand(1, at(3, 165000, 300)) }]), null);
-  // 偏移差太大（其中一筆是誤配）→ 不確認
   assert.equal(us.alignConfirm([s(1, 300), { cands: cand(2, at(2, 175000)) }, s(3, 300)]), null);
 });
 
 test('修訂2 重複台詞：靠「三句順序一致且偏移一致」選出正確位置，不靠離目前偏移近', () => {
-  // 偏移 +165 秒；第 2 筆是重複台詞「はい」（第 5、20 句），只有第 5 句和前後兩句一致
   const a = { cands: cand(4, at(4, 165000, 200)) };
   const b = { cands: us.alignCandidates(lookup(), IDX, 'はい', at(5, 165000, 400), 0) };
   const c = { cands: cand(6, at(6, 165000, 300)) };
@@ -53,7 +48,6 @@ test('修訂2 重複台詞：靠「三句順序一致且偏移一致」選出正
 });
 
 test('重複的一串台詞（同樣三句在兩處）：有一組和目前偏移一致就不換；都不一致就先不採用，等分得出來的樣本', () => {
-  // A/B/C 在 0/4/8 秒，60/64/68 秒又出現一次；之後是不重複的 D/E/F
   const cues = [];
   ['A', 'B', 'C'].forEach((t, i) => cues.push({ id: `p${i}`, begin: i * 4000, end: i * 4000 + 2000, text: t }));
   ['A', 'B', 'C'].forEach((t, i) => cues.push({ id: `q${i}`, begin: 60000 + i * 4000, end: 62000 + i * 4000, text: t }));
@@ -61,20 +55,17 @@ test('重複的一串台詞（同樣三句在兩處）：有一組和目前偏�
   const idx = us.buildCueIndex(cues);
   const lk = us.buildTextLookup(idx);
   const c = (t, rawMs) => us.alignCandidates(lk, idx, t, rawMs, 0);
-  // 沒有廣告（偏移 0）：第二次的 A/B/C 晚 0.2 秒出現 → 維持原樣，不跳到 +60 秒
   let st = { samples: [], autoMs: null };
   st = us.alignStep(st, c('A', 60200)); st = us.alignStep(st, c('B', 64200)); st = us.alignStep(st, c('C', 68200));
   assert.equal(st.autoMs, null, '和目前偏移一致的那一組存在 → 不換');
   assert.equal(st.changed, false);
   assert.equal(st.confirmed, true);
-  // 目前偏移 0、兩組（+30.2 秒、−29.8 秒）都不一致 → 分不出來，先不採用
   st = { samples: [], autoMs: null };
   st = us.alignStep(st, c('A', 30200)); st = us.alignStep(st, c('B', 34200)); st = us.alignStep(st, c('C', 38200));
   assert.equal(st.autoMs, null, '兩處都說得通 → 不採用');
   assert.equal(st.changed, false);
   assert.equal(st.confirmed, false);
   assert.equal(us.alignConfirm(st.samples), null);
-  // 接著不重複的 D（實際偏移 −29.8 秒）：B/C/D 只剩第二處那一組說得通 → 確認
   st = us.alignStep(st, c('D', 42200));
   assert.equal(st.autoMs, -29800);
   assert.equal(st.why, 'confirm');
@@ -86,7 +77,6 @@ test('重複的一串台詞（同樣三句在兩處）：有一組和目前偏�
 test('修訂2 alignStep：大變化（> 1 秒）要 3 句確認才採用、可接受 +165 秒；同一群樣本的下緣差 ≥ 250 毫秒才微調；沒有廣告的片維持 0', () => {
   let st = { samples: [], autoMs: null };
   const feed = (i, shift, lag) => { st = us.alignStep(st, cand(i, at(i, shift, lag))); return st; };
-  // 沒有廣告：樣本落在 0.2–0.95 秒 → 下緣 0.2 秒、和 0 差不到 250 毫秒 → 不動，但算已確認
   feed(1, 0, 700); feed(2, 0, 450);
   assert.equal(st.changed, false);
   assert.equal(st.confirmed, false, '還沒 3 句');
@@ -94,7 +84,6 @@ test('修訂2 alignStep：大變化（> 1 秒）要 3 句確認才採用、可�
   assert.equal(st.autoMs, null);
   assert.equal(st.changed, false);
   assert.equal(st.confirmed, true);
-  // 廣告後 +165 秒：第 1、2 句不採用，第 3 句才確認
   feed(10, 165000, 500);
   assert.equal(st.autoMs, null);
   feed(11, 165000, 900);
@@ -103,12 +92,10 @@ test('修訂2 alignStep：大變化（> 1 秒）要 3 句確認才採用、可�
   assert.equal(st.changed, true);
   assert.equal(st.why, 'confirm');
   assert.equal(st.autoMs, 165300);
-  // 之後同一群樣本的下緣更低（晚 0.05 秒那句）→ 微調到 165050
   feed(13, 165000, 600); feed(14, 165000, 50);
   assert.equal(st.changed, true);
   assert.equal(st.why, 'refine');
   assert.equal(st.autoMs, 165050);
-  // 單一誤配（差 30 秒）不改偏移
   feed(15, 195000, 0);
   assert.equal(st.autoMs, 165050);
   assert.equal(st.changed, false);
@@ -123,12 +110,10 @@ test('修訂2 微調只往下（原生字幕只會晚出現）：沒有廣告的
   assert.equal(st.confirmed, true);
   for (let i = 4; i < 12; i++) feed(i, 0, 600 + (i % 3) * 100);
   assert.equal(st.autoMs, null);
-  // 廣告後 +112 秒：確認時取最小值 112.3；之後 8 句都晚 0.6–0.8 秒（112.3 那筆滑出視窗）→ 不往上調
   feed(12, 112000, 300); feed(13, 112000, 900); feed(14, 112000, 700);
   assert.equal(st.autoMs, 112300);
   for (let i = 15; i < 25; i++) feed(i, 112000, 600 + (i % 3) * 100);
   assert.equal(st.autoMs, 112300);
-  // 重複台詞（第 20 句「はい」）比目前低 0.29 秒（其實是第 5 句那個位置的鄰近值也一樣）→ 有多個候選，不拿來微調
   st = us.alignStep(st, us.alignCandidates(lookup(), IDX, 'はい', at(20, 112000, 10), 0));
   for (let i = 21; i < 23; i++) feed(i, 112000, 700);
   assert.equal(st.autoMs, 112300);
@@ -190,7 +175,6 @@ test('修訂5 快捷鍵判斷：Alt＋逗號提早、Alt＋句點延後，用實
   assert.equal(us.offsetKeyAction(ev({ key: '<', shiftKey: true }), false), 'earlier', 'Alt＋Shift＋逗號也算');
   assert.equal(us.offsetKeyAction(ev({ ...PERIOD, key: '>', shiftKey: true }), false), 'later', 'Alt＋Shift＋句點也算');
   assert.equal(us.offsetKeyAction(ev({ key: '≤' }), false), 'earlier', '看實體鍵，不看字元');
-  // 沒按 Alt：單按 < > , . 都不歸我們（< > 留給播放器調播放速度）
   for (const o of [{ key: '<', shiftKey: true }, { ...PERIOD, key: '>', shiftKey: true }, {}, PERIOD]) {
     assert.equal(us.offsetKeyAction(ev({ ...o, altKey: false }), false), null, `沒按 Alt：${o.key || ','}`);
   }
@@ -249,17 +233,14 @@ test('廣告後暫定偏移 adProvisionalOffset：舊偏移（沒有就 0）＋�
   assert.deepEqual(f({}), { ok: true, autoMs: 225300, durMs: 60000, base: 'confirmed', reason: 'applied' });
   assert.deepEqual(f({ baseState: 'provisional' }), { ok: true, autoMs: 225300, durMs: 60000, base: 'provisional', reason: 'applied' }, '連播廣告：暫定接暫定');
   assert.deepEqual(f({ baseAuto: 0 }), { ok: true, autoMs: 60000, durMs: 60000, base: 'confirmed', reason: 'applied' }, '0 偏移確認過');
-  // 片頭廣告（這支影片還沒有偏移）：從 0 起算（真機：播放時間把片頭廣告算進去）
   assert.deepEqual(f({ startMs: 374, endMs: 80244, baseState: 'none', baseAuto: 0 }), { ok: true, autoMs: 79870, durMs: 79870, base: 'none', reason: 'applied' });
   assert.equal(f({ baseState: 'none', baseAuto: null }).autoMs, 60000, 'none 不看 baseAuto');
-  // 沒有基準：untrusted、壞的狀態、confirmed 卻沒有數字
   for (const p of [{ baseState: 'untrusted' }, { baseState: undefined }, { baseState: 'x' }, { baseAuto: null }, { baseAuto: NaN }, { baseAuto: '165300' }]) {
     assert.deepEqual(f(p), { ok: false, durMs: 60000, base: null, reason: 'no-baseline' }, JSON.stringify(p));
   }
   assert.deepEqual(f({ baseState: 'untrusted', seeked: true }), { ok: false, durMs: 60000, base: null, reason: 'no-baseline' }, '沒有基準先判（即使跳轉過）');
   assert.deepEqual(f({ seeked: true }), { ok: false, durMs: 60000, base: 'confirmed', reason: 'seeked' });
   assert.deepEqual(f({ baseState: 'none', seeked: true }), { ok: false, durMs: 60000, base: 'none', reason: 'seeked' }, 'base none 跳轉：不採用（呼叫端照舊行為、不藏譯文）');
-  // 長度不合理
   assert.deepEqual(f({ endMs: 188000 }), { ok: false, durMs: 0, base: 'confirmed', reason: 'bad-duration' });
   assert.deepEqual(f({ endMs: 100000 }), { ok: false, durMs: -88000, base: 'confirmed', reason: 'bad-duration' });
   assert.deepEqual(f({ endMs: NaN }), { ok: false, durMs: null, base: 'confirmed', reason: 'bad-duration' });
@@ -268,7 +249,6 @@ test('廣告後暫定偏移 adProvisionalOffset：舊偏移（沒有就 0）＋�
   assert.equal(f({ endMs: 188000 + us.AD_PROVISIONAL_MAX_MS }).ok, true, '剛好上限可以');
   assert.deepEqual(f({ endMs: 188001 + us.AD_PROVISIONAL_MAX_MS }), { ok: false, durMs: us.AD_PROVISIONAL_MAX_MS + 1, base: 'confirmed', reason: 'bad-duration' });
   assert.deepEqual(f({ baseState: 'none', endMs: 188001 + us.AD_PROVISIONAL_MAX_MS }).reason, 'bad-duration');
-  // 超出偏移範圍（±4 小時）
   assert.deepEqual(f({ baseAuto: 4 * 3600 * 1000 - 30000 }), { ok: false, durMs: 60000, base: 'confirmed', reason: 'out-of-range' });
   assert.equal(f({ baseAuto: 4 * 3600 * 1000 - 60000 }).ok, true, '剛好上限可以');
   assert.deepEqual(us.adProvisionalOffset(null), { ok: false, durMs: null, base: null, reason: 'no-baseline' });
@@ -287,7 +267,7 @@ test('片中廣告跳轉後的錨 adAnchorWindow：[舊偏移 − 容差, 舊偏
 
 test('片中廣告跳轉後的錨 adAnchorPick：這句在整份字幕檔的候選全部落在窗口內且彼此一致才採用（回最小值）；有一處在窗口外、窗口內重複台詞不一致、沒有候選都不採用', () => {
   const A = us.ALIGN_AGREE_MS;
-  const win = us.adAnchorWindow(165300, 121000);   // [164100, 287500]
+  const win = us.adAnchorWindow(165300, 121000);
   const c = (...offs) => offs.map((off, i) => ({ idx: 10 + i * 20, off }));
   assert.equal(us.adAnchorPick(c(278700), win), 278700);
   assert.equal(us.adAnchorPick(c(win.lo), win), win.lo, '下緣算在內');
@@ -302,13 +282,11 @@ test('片中廣告跳轉後的錨 adAnchorPick：這句在整份字幕檔的候�
   assert.equal(us.adAnchorPick([], win), null, '沒有候選');
   assert.equal(us.adAnchorPick(null, win), null);
   assert.equal(us.adAnchorPick(c(278700), null), null, '沒有窗口');
-  // 候選被截掉（重複太多、或超出偏移範圍被丟）＝看不到整份字幕檔：不採用
   assert.equal(us.adAnchorPick(c(278700), win, 1), 278700, '整份字幕檔就這一處');
   assert.equal(us.adAnchorPick(c(278700), win, 2), null, '字幕檔裡還有一處沒列進候選');
   assert.equal(us.adAnchorPick([{ idx: 1, off: NaN }], win), null);
 });
 
-// 設定頁「影片字幕」分頁：時間區塊的說明三語都寫到 Alt＋逗號／句點兩組鍵（每次 0.5 秒、±10 秒），偏移欄位寫明是全域預設
 function settingsTimeTexts(html) {
   const pick = (key) => (html.match(new RegExp(`"${key.replace('.', '\\.')}": "([^"]*)"`, 'g')) || []).map((s) => s.slice(s.indexOf(': "') + 3, -1));
   return { time: pick('sub.timeDesc'), offset: pick('sub.offsetDesc') };
@@ -327,7 +305,6 @@ test('步驟4 設定頁影片字幕分頁：「時間」說明三語都寫 Alt�
     assert.ok(s.includes('（.）') || s.includes('(.)'), s);
     assert.ok(s.includes('0.5') && s.includes('±10'), s);
     assert.ok(!/[<>]/.test(s), `不再寫 < >：${s}`);
-    // 方向不能寫反：逗號那一鍵配「提早」、句點那一鍵配「延後」
     assert.match(s, /(逗號|comma|カンマ)[^]*?(提早|earlier|早く)[^]*?(句點|period|ピリオド)[^]*?(延後|later|遅く)/, `方向：${s}`);
   }
   for (const s of offset) {

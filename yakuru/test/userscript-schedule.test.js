@@ -1,5 +1,4 @@
 'use strict';
-// 瀏覽器腳本純邏輯：切段、送出順序、錯誤分類、退避、排程器（假的 send 與假計時器驅動）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -9,13 +8,11 @@ const us = require('../userscript/translate.user.js');
 
 const flush = () => new Promise((r) => setImmediate(r));
 
-// n 句、每句文字由 textOf(i) 決定；時間每句 1 秒、長 0.8 秒
 function mkCues(n, textOf = (i) => `句${i}`) {
   return Array.from({ length: n }, (_, i) => ({ id: `c${i + 1}`, begin: i * 1000, end: i * 1000 + 800, text: textOf(i), vertical: false }));
 }
 
 // ---------------------------------------------------------------------------
-// chunkCues
 // ---------------------------------------------------------------------------
 
 test('常數：與計畫 4.5 一致', () => {
@@ -78,13 +75,10 @@ test('chunkCues：單句超過 2,000 字元 → 不進任何段、id 進 skipped
 });
 
 test('chunkCues：context 最多 5 句、合計超過 1,000 字元從最舊的丟（可能 0 句）、不含被略過的句子', () => {
-  // 30 句填滿第一段，最後 5 句各 300 字 → 1500 > 1000 → 只留最後 3 句（900）
   const a = us.chunkCues(mkCues(31, (i) => (i >= 25 && i < 30 ? String(i % 10).repeat(300) : `s${i}`))).chunks;
   assert.deepEqual(a[1].context.map((c) => c.text), ['7'.repeat(300), '8'.repeat(300), '9'.repeat(300)]);
-  // 前一句就 1,001 字 → 0 句
   const b = us.chunkCues(mkCues(31, (i) => (i === 29 ? 'z'.repeat(1001) : `s${i}`))).chunks;
   assert.deepEqual(b[1].context, []);
-  // 段落邊界前一句被略過 → 前文跳過它
   const c = us.chunkCues(mkCues(32, (i) => (i === 30 ? 'q'.repeat(2500) : `s${i}`))).chunks;
   assert.equal(c[1].cueIds[0], 'c32');
   assert.deepEqual(c[1].context.map((x) => x.text), ['s25', 's26', 's27', 's28', 's29']);
@@ -104,7 +98,6 @@ test('chunkCues：決定性——同樣輸入一定同樣輸出；不改動輸�
 });
 
 // ---------------------------------------------------------------------------
-// chunkIndexAt／planOrder
 // ---------------------------------------------------------------------------
 
 test('chunkIndexAt：段內、兩段之間 → 下一段、超過最後 → 最後一段、在第一段之前 → 0、沒有段 → -1', () => {
@@ -132,40 +125,31 @@ test('buildFirstLinesChunk：常數；從播放位置那句起最多 6 句、不
   const before = JSON.stringify({ cues, chunks });
   const ids = (x) => x.cues.map((c) => c.id);
   const ctx = (x) => x.context.map((c) => c.text);
-  // 段首
   const a = us.buildFirstLinesChunk(cues, chunks[0], 0);
   assert.deepEqual(Object.keys(a).sort(), ['context', 'cues', 'index', 'startOffset']);
   assert.deepEqual([a.index, a.startOffset, ids(a), ctx(a)], [0, 0, ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'], []]);
   assert.deepEqual(a.cues[0], { id: 'c1', text: '句0' }, '句子形狀和段裡的一樣');
-  // 段中：第一句還沒播完的（end > t）起算，前文帶本段前面最近 5 句
   const b = us.buildFirstLinesChunk(cues, chunks[0], 10500);
   assert.deepEqual([b.startOffset, ids(b), ctx(b)], [10, ['c11', 'c12', 'c13', 'c14', 'c15', 'c16'], ['句5', '句6', '句7', '句8', '句9']]);
   assert.equal(us.buildFirstLinesChunk(cues, chunks[0], 10900).startOffset, 11, '兩句之間 → 下一句');
-  // 段尾不足 6 句：只取到段尾，不跨段
   const c = us.buildFirstLinesChunk(cues, chunks[0], 27500);
   assert.deepEqual([c.startOffset, ids(c)], [27, ['c28', 'c29', 'c30']]);
-  // 段內都播完、段太短 → null
   assert.equal(us.buildFirstLinesChunk(cues, chunks[0], 29900), null);
   assert.equal(us.buildFirstLinesChunk(cues, chunks[2], 0), null, '1 句的段');
   assert.equal(us.buildFirstLinesChunk(mkCues(6), us.chunkCues(mkCues(6)).chunks[0], 0), null, '剛好 6 句的段');
   assert.notEqual(us.buildFirstLinesChunk(mkCues(7), us.chunkCues(mkCues(7)).chunks[0], 0), null, '7 句的段照送');
   assert.equal(us.buildFirstLinesChunk(cues, null, 0), null);
   assert.equal(us.buildFirstLinesChunk(cues, { index: 0 }, 0), null);
-  // 播放位置不是數字 → 段首
   assert.equal(us.buildFirstLinesChunk(cues, chunks[0], NaN).startOffset, 0);
-  // 第 2 段：前文＝段的前文（前段最後 5 句）接本段前面的句子，取最近 5 句
   const d = us.buildFirstLinesChunk(cues, chunks[1], 31500);
   assert.deepEqual([d.index, d.startOffset, ids(d)[0], ctx(d)], [1, 1, 'c32', ['句26', '句27', '句28', '句29', '句30']]);
-  // 上限可調
   assert.deepEqual(ids(us.buildFirstLinesChunk(cues, chunks[0], 10500, 3)), ['c11', 'c12', 'c13']);
   assert.equal(JSON.stringify({ cues, chunks }), before, '不改動字幕與段');
-  // 前文合計超過 1,000 字元從最舊的丟（和 chunkCues 同規則）
   const longCues = mkCues(61, (i) => (i >= 27 && i <= 30 ? String(i % 10).repeat(300) : `s${i}`));
   const lc = us.chunkCues(longCues).chunks;
   assert.deepEqual(lc[1].context.map((x) => x.text), ['s25', 's26', '7'.repeat(300), '8'.repeat(300), '9'.repeat(300)]);
   const e = us.buildFirstLinesChunk(longCues, lc[1], 31500);
   assert.deepEqual(ctx(e), ['8'.repeat(300), '9'.repeat(300), '0'.repeat(300)]);
-  // 被略過的長句（> 2,000 字元）不在段裡，也不進前文
   const skipCues = mkCues(40, (i) => (i === 12 ? 'x'.repeat(2001) : `t${i}`));
   const sc = us.chunkCues(skipCues).chunks[0];
   const g = us.buildFirstLinesChunk(skipCues, sc, 14500);
@@ -185,7 +169,6 @@ test('planOrder：目前 → 最後 → 回頭；超出範圍夾住；0 段 → 
 });
 
 // ---------------------------------------------------------------------------
-// classifyError／backoffDelay
 // ---------------------------------------------------------------------------
 
 test('classifyError：每一類（先看 kind，再看代碼，最後看狀態）', () => {
@@ -197,11 +180,9 @@ test('classifyError：每一類（先看 kind，再看代碼，最後看狀態�
     [{ kind: 'http', status: 503, code: 'ISOLATION_CHECK_FAILED' }, 'stop'],
     [{ kind: 'http', status: 502, code: 'SPAWN_ERROR' }, 'stop'],
     [{ kind: 'http', status: 503, code: 'SHUTTING_DOWN' }, 'stop'],
-    // 伺服器已自己重試過一次 → 腳本不再重試
     [{ kind: 'http', status: 502, code: 'SCHEMA_MISMATCH' }, 'fail'],
     [{ kind: 'http', status: 502, code: 'INVALID_MODEL_JSON' }, 'fail'],
     [{ kind: 'http', status: 200, code: 'SCHEMA_MISMATCH' }, 'fail'],
-    // 只有伺服器回報的翻譯逾時可重試
     [{ kind: 'http', status: 504, code: 'TIMEOUT' }, 'retry'],
     [{ kind: 'http', status: 504 }, 'retry'],
     [{ kind: 'http', status: 500, code: 'TIMEOUT' }, 'retry'],
@@ -241,7 +222,6 @@ test('backoffDelay：第 1–6 次 5／10／20／30／30／30 秒＋0–20% 抖�
 });
 
 // ---------------------------------------------------------------------------
-// createScheduler
 // ---------------------------------------------------------------------------
 
 function mkChunks(n) {
@@ -261,7 +241,6 @@ function harness({ random = 0, maxInFlight } = {}) {
       const promise = new Promise((a, b) => { resolve = a; reject = b; });
       const rec = { index: chunk.index, chunk, resolve, reject, aborted: 0, opts, promoted: 0 };
       sent.push(rec);
-      // h.onAbort（選填）：abort 當下同步呼叫，用來模擬 abort 觸發的重入
       return {
         promise,
         abort: () => { rec.aborted++; if (typeof h.onAbort === 'function') h.onAbort(rec); },
@@ -330,7 +309,6 @@ test('排程器：最多 2 個在飛、照 planOrder 順序、全部完成 → d
   assert.equal(first.cues.length, 30);
   assert.deepEqual(first.cues[0], { id: 'c61', text: '譯句60' });
   assert.deepEqual(h.last(), { state: 'done', done: 5, failed: 0, total: 5, stopReason: null });
-  // onStatus 的 done 計數逐步增加
   assert.deepEqual(h.statuses.map((s) => s.done), [0, 1, 2, 3, 4, 5]);
 });
 
@@ -355,11 +333,9 @@ test('排程器：seek 到還沒送的段 → 取消其他在飛的、退回 pen
   assert.deepEqual(h.s.getState().queued, [0, 1, 2, 3], '被取消的退回 pending、照新位置排');
   assert.deepEqual(h.chunkEvents, [], '取消不算失敗');
   assert.equal(h.timers.size, 0, '取消不排重試／退避');
-  // 全部跑完：被取消的段之後照常重送
   for (let k = 2; k < h.sent.length; k++) await h.ok(h.sent[k]);
   assert.deepEqual(h.order(), [0, 1, 4, 5, 0, 1, 2, 3]);
   assert.deepEqual(h.last(), { state: 'done', done: 6, failed: 0, total: 6, stopReason: null });
-  // seek 夾到範圍內
   const g = harness();
   g.s.start(mkChunks(4), 0);
   g.s.seek(99);
@@ -369,14 +345,14 @@ test('排程器：seek 到還沒送的段 → 取消其他在飛的、退回 pen
 test('排程器：被 seek 取消的舊請求遲到 resolve → 丟棄，不打亂在飛計數', async () => {
   const h = harness();
   h.s.start(mkChunks(6), 0);
-  h.s.seek(4);                                  // 送出 4、5；0、1 被取消
-  await h.ok(h.sent[1]);                        // 舊的段 1 遲到成功（段 1 還沒重送）
+  h.s.seek(4);
+  await h.ok(h.sent[1]);
   assert.deepEqual(h.chunkEvents, [], '舊請求的回應不算數');
   assert.equal(h.sent.length, 4, '在飛計數沒被多扣：不多送');
   assert.deepEqual(h.inFlight(), [4, 5]);
-  await h.ok(h.sent[2]);                        // 段 4 完成 → 只補 1 個
+  await h.ok(h.sent[2]);
   assert.deepEqual(h.order(), [0, 1, 4, 5, 0]);
-  await h.ok(h.sent[0]);                        // 段 0 已重新送出（新 req）時，舊的才遲到成功
+  await h.ok(h.sent[0]);
   assert.deepEqual(h.chunkEvents.map(([i]) => i), [4], '舊的段 0 不算完成');
   assert.deepEqual(h.inFlight(), [0, 5], '新的段 0 仍在飛');
   assert.equal(h.sent.length, 5);
@@ -390,13 +366,13 @@ test('排程器：被 seek 取消的舊請求遲到 reject（auth／逾時；abo
   const h = harness();
   h.s.start(mkChunks(6), 0);
   h.s.seek(4);
-  await h.err(h.sent[1], E.auth);              // 舊請求的 401 不能停掉整個排程
+  await h.err(h.sent[1], E.auth);
   assert.equal(h.s.getState().state, 'translating');
   assert.deepEqual(h.chunkEvents, []);
   assert.equal(h.sent.length, 4);
-  await h.ok(h.sent[2]);                        // 段 4 完成 → 補段 0（新 req）
+  await h.ok(h.sent[2]);
   assert.deepEqual(h.order(), [0, 1, 4, 5, 0]);
-  await h.err(h.sent[0], E.srvTimeout);         // 段 0 已重新送出時，舊的又遲到一個錯誤
+  await h.err(h.sent[0], E.srvTimeout);
   assert.equal(h.timers.size, 0, '舊請求的錯誤不排重試');
   assert.deepEqual(h.inFlight(), [0, 5]);
   assert.equal(h.sent.length, 5);
@@ -406,24 +382,22 @@ test('排程器：被 seek 取消的舊請求遲到 reject（auth／逾時；abo
 });
 
 test('排程器：被 seek 取消的段不消耗重試與退避額度', async () => {
-  // 重試：重送後遇到伺服器逾時仍有 1 次 3 秒重試
   const h = harness();
   h.s.start(mkChunks(6), 0);
   h.s.seek(4);
-  await h.err(h.sent[0], { kind: 'abort' });    // 被取消的回呼（有些環境會回 abort）
-  await h.ok(h.sent[2]);                        // 段 4 完成 → 重送段 0
+  await h.err(h.sent[0], { kind: 'abort' });
+  await h.ok(h.sent[2]);
   assert.equal(h.sent[4].index, 0);
   await h.err(h.sent[4], E.srvTimeout);
   assert.deepEqual(h.timerDelays(), [3000], '重試額度還在');
   assert.deepEqual(h.chunkEvents.filter(([i]) => i === 0), []);
 
-  // 退避：重送後遇到 QUEUE_FULL 仍有完整 6 次退避
   const g = harness({ random: 0, maxInFlight: 1 });
   g.s.start(mkChunks(2), 0);
-  g.s.seek(1);                                  // 段 0 被取消
+  g.s.seek(1);
   assert.deepEqual(g.order(), [0, 1]);
   assert.equal(g.sent[0].aborted, 1);
-  await g.ok(g.sent[1]);                        // 段 1 完成 → 重送段 0（之後只剩段 0）
+  await g.ok(g.sent[1]);
   assert.equal(g.sent[2].index, 0);
   const delays = [];
   for (let k = 0; k < 6; k++) {
@@ -438,7 +412,7 @@ test('排程器：被 seek 取消的段不消耗重試與退避額度', async ()
 
 test('排程器：seek 的目標段已在飛 → 比它晚送出的在飛請求保留（排在它後面，取消只會重送）', async () => {
   const h = harness();
-  h.s.start(mkChunks(6), 0);                    // 0 先送、1 後送
+  h.s.start(mkChunks(6), 0);
   h.s.seek(0);
   assert.equal(h.sent[0].aborted + h.sent[1].aborted, 0, '目標段 0 與晚送的段 1 都不取消');
   assert.deepEqual(h.order(), [0, 1], '不重送');
@@ -448,14 +422,14 @@ test('排程器：seek 的目標段已在飛 → 比它晚送出的在飛請求�
 
 test('排程器：seek 的目標段已在飛 → 比它早送出的在飛請求要取消（就算是新順序的下一段）', async () => {
   const h = harness();
-  h.s.start(mkChunks(3), 2);                    // 送 2、0
-  await h.ok(h.sent[1]);                        // 段 0 完成 → 送段 1（比段 2 晚）
+  h.s.start(mkChunks(3), 2);
+  await h.ok(h.sent[1]);
   assert.deepEqual(h.order(), [2, 0, 1]);
   h.s.seek(1);
   assert.equal(h.sent[0].aborted, 1, '比目標段早送的段 2 被取消');
   assert.equal(h.sent[2].aborted, 0, '目標段 1 自己的請求保留');
   assert.deepEqual(h.order(), [2, 0, 1, 2], '段 2 退回 pending 後排到目標段後面重送');
-  await h.ok(h.sent[0]);                        // 舊的段 2 遲到 → 丟棄
+  await h.ok(h.sent[0]);
   assert.deepEqual(h.chunkEvents.map(([i]) => i), [0]);
   await h.ok(h.sent[2]);
   await h.ok(h.sent[3]);
@@ -475,10 +449,10 @@ test('排程器：seek 的目標段已在飛 → 保留它自己的請求，只�
   assert.deepEqual(h.s.getState().queued, [3, 4, 5, 0], '段 0 退回 pending、照新位置排');
   assert.deepEqual(h.chunkEvents, [], '取消不算失敗');
   assert.equal(h.timers.size, 0);
-  await h.ok(h.sent[0]);                        // 被取消的段 0 遲到成功 → 丟棄
+  await h.ok(h.sent[0]);
   assert.deepEqual(h.chunkEvents, []);
   assert.equal(h.sent.length, 3, '在飛計數沒被多扣');
-  await h.ok(h.sent[1]);                        // 目標段原本的請求照常被接受
+  await h.ok(h.sent[1]);
   assert.deepEqual(h.chunkEvents.map(([i, r]) => [i, r.ok]), [[1, true]]);
   assert.deepEqual(h.order(), [0, 1, 2, 3], '只補 1 個');
   for (let k = 2; k < h.sent.length; k++) await h.ok(h.sent[k]);
@@ -487,7 +461,6 @@ test('排程器：seek 的目標段已在飛 → 保留它自己的請求，只�
 });
 
 test('排程器：seek 的目標段是 done／waiting／failed → 不取消在飛的，只重排 pending', async () => {
-  // done
   {
     const h = harness();
     h.s.start(mkChunks(6), 0, { done: [4] });
@@ -495,21 +468,19 @@ test('排程器：seek 的目標段是 done／waiting／failed → 不取消在�
     assert.equal(h.sent[0].aborted + h.sent[1].aborted, 0, 'done');
     assert.deepEqual(h.s.getState().queued, [5, 2, 3]);
   }
-  // waiting（等重試）
   {
     const h = harness();
     h.s.start(mkChunks(6), 0);
-    await h.err(h.sent[0], E.srvTimeout);       // 段 0 等 3 秒；段 1、2 在飛
+    await h.err(h.sent[0], E.srvTimeout);
     assert.deepEqual(h.inFlight(), [1, 2]);
     h.s.seek(0);
     assert.equal(h.sent[1].aborted + h.sent[2].aborted, 0, 'waiting');
     assert.deepEqual(h.s.getState().queued, [3, 4, 5]);
   }
-  // failed
   {
     const h = harness();
     h.s.start(mkChunks(6), 0);
-    await h.err(h.sent[0], E.bad);              // 段 0 失敗；段 1、2 在飛
+    await h.err(h.sent[0], E.bad);
     h.s.seek(0);
     assert.equal(h.sent[1].aborted + h.sent[2].aborted, 0, 'failed');
     assert.deepEqual(h.s.getState().queued, [3, 4, 5]);
@@ -518,7 +489,6 @@ test('排程器：seek 的目標段是 done／waiting／failed → 不取消在�
 });
 
 test('排程器：seek 取消時 abort 同步呼叫 stop／start（重入）→ 不再送舊世代的段，其餘被解除的請求照樣 abort', async () => {
-  // abort 裡同步 stop
   {
     const h = harness();
     h.s.start(mkChunks(6), 0);
@@ -530,7 +500,6 @@ test('排程器：seek 取消時 abort 同步呼叫 stop／start（重入）→ 
     assert.equal(h.s.getState().state, 'stopped');
     assert.deepEqual(h.s.getState().inFlight, []);
   }
-  // abort 裡同步 start 新世代
   {
     const h = harness();
     h.s.start(mkChunks(6), 0);
@@ -539,7 +508,7 @@ test('排程器：seek 取消時 abort 同步呼叫 stop／start（重入）→ 
     assert.deepEqual(h.order(), [0, 1, 1, 0], '只有新世代送出的段');
     assert.equal(h.sent[1].aborted, 1);
     assert.deepEqual(h.s.getState().inFlight, [0, 1]);
-    await h.ok(h.sent[0]);                      // 舊世代遲到 → 丟棄
+    await h.ok(h.sent[0]);
     await h.ok(h.sent[2]);
     await h.ok(h.sent[3]);
     assert.deepEqual(h.last(), { state: 'done', done: 2, failed: 0, total: 2, stopReason: null });
@@ -583,7 +552,6 @@ test('排程器：QUEUE_FULL 退避 6 次後放棄；退避不占「重試 1 次
   assert.deepEqual(h.chunkEvents, [[0, { ok: false, reason: 'QUEUE_FULL' }]]);
   assert.deepEqual(h.last(), { state: 'partial', done: 0, failed: 1, total: 1, stopReason: null });
 
-  // 退避兩次之後遇到可重試的錯誤：重試額度還在
   const g = harness();
   g.s.start(mkChunks(1), 0);
   await g.err(g.sent[0], E.queueFull);
@@ -609,15 +577,15 @@ test('排程器：stop 類 → 整個停止、abort 其他在飛、清計時器�
   ]) {
     const h = harness();
     h.s.start(mkChunks(5), 0);
-    await h.err(h.sent[0], E.srvTimeout);    // 段 0 等重試（計時器）
+    await h.err(h.sent[0], E.srvTimeout);
     assert.equal(h.timers.size, 1);
     assert.deepEqual(h.order(), [0, 1, 2]);
-    await h.err(h.sent[1], err);              // 段 1 遇到 stop 類
+    await h.err(h.sent[1], err);
     assert.equal(h.timers.size, 0, '計時器被清掉');
     assert.equal(h.sent[2].aborted, 1, '其他在飛的被 abort');
     assert.deepEqual(h.last(), { state: 'stopped', done: 0, failed: 0, total: 5, stopReason: reason });
     const nStatus = h.statuses.length;
-    await h.ok(h.sent[2]);                    // 遲到的回應
+    await h.ok(h.sent[2]);
     assert.deepEqual(h.chunkEvents, []);
     assert.equal(h.sent.length, 3, '不再送');
     assert.equal(h.statuses.length, nStatus);
@@ -650,7 +618,7 @@ test('排程器：等重試時 stop() → 清計時器、abort 在飛；之後�
   assert.equal(h.timers.size, 0);
   assert.equal(h.sent[1].aborted, 1);
   assert.equal(h.sent[2].aborted, 1);
-  staleTimer();                       // 即使計時器沒被宿主清掉而照樣觸發
+  staleTimer();
   await h.ok(h.sent[1]);
   await h.err(h.sent[2], E.srvTimeout);
   await flush();
@@ -658,7 +626,7 @@ test('排程器：等重試時 stop() → 清計時器、abort 在飛；之後�
   assert.deepEqual(h.chunkEvents, []);
   assert.equal(h.s.getState().state, 'stopped');
   assert.equal(h.s.getState().stopReason, null);
-  h.s.seek(3);                        // 停止後 seek 不會送
+  h.s.seek(3);
   assert.equal(h.sent.length, 3);
 });
 
@@ -676,7 +644,7 @@ test('排程器：再呼叫 start＝先停舊世代；舊世代遲到的回應�
   assert.deepEqual(h.order().slice(3), [1, 0]);
   oldTimer();
   await h.ok(old1);
-  await h.err(old2, E.auth);           // 舊世代的 stop 類錯誤也不能停掉新世代
+  await h.err(old2, E.auth);
   assert.deepEqual(h.chunkEvents, []);
   assert.equal(h.s.getState().state, 'translating');
   assert.equal(h.sent.length, 5);
@@ -736,30 +704,29 @@ test('排程器：retryFailed 把失敗的段重新排入（額度重算）', as
 test('排程器：停止後 retryFailed＝恢復，只送失敗與還沒完成的段，已完成的不重送', async () => {
   const h = harness();
   h.s.start(mkChunks(4), 0);
-  await h.ok(h.sent[0]);                 // 段 0 完成
-  await h.err(h.sent[1], E.bad);         // 段 1 失敗
-  await h.err(h.sent[2], E.auth);        // 段 2 → 全停（段 3 被 abort）
+  await h.ok(h.sent[0]);
+  await h.err(h.sent[1], E.bad);
+  await h.err(h.sent[2], E.auth);
   assert.equal(h.last().stopReason, 'auth');
   const n = h.s.retryFailed();
   assert.equal(n, 1);
   assert.deepEqual(h.order().slice(4), [1, 2]);
   assert.equal(h.last().state, 'translating');
   assert.equal(h.last().stopReason, null);
-  await h.ok(h.sent[3]);                 // 舊世代被 abort 的段 3 遲到回應 → 丟棄
+  await h.ok(h.sent[3]);
   assert.equal(h.chunkEvents.filter(([i]) => i === 3).length, 0);
   await h.ok(h.sent[4]);
   await h.ok(h.sent[5]);
   await h.ok(h.sent[6]);
   assert.deepEqual(h.order(), [0, 1, 2, 3, 1, 2, 3]);
   assert.deepEqual(h.last(), { state: 'done', done: 4, failed: 0, total: 4, stopReason: null });
-  // 從沒 start 過 → 0
   assert.equal(harness().s.retryFailed(), 0);
 });
 
 test('排程器：retryFailed(currentChunk) 先依目前位置重排再送（斷線恢復從目前位置接著翻）；不帶參數維持原本順序', async () => {
   const h = harness();
   h.s.start(mkChunks(5), 0);
-  await h.err(h.sent[0], { kind: 'network' }); // 全停；段 1 被 abort
+  await h.err(h.sent[0], { kind: 'network' });
   assert.equal(h.last().stopReason, 'unreachable');
   h.s.retryFailed(3);
   assert.deepEqual(h.order().slice(2), [3, 4], '從段 3 開始');
@@ -814,7 +781,6 @@ test('排程器：send 同步丟例外或回傳格式不對 → 該段失敗（s
 });
 
 // ---------------------------------------------------------------------------
-// 號碼牌模式的兩個掛點（計畫 imt-lite-ticket 第 5 節）：send 的第二個參數 { urgent }、seek 時對在飛的目標段 promote
 // ---------------------------------------------------------------------------
 
 test('排程器：只有 seek() 的目標段帶 urgent；start() 的第一段、正常往後翻、被取消後重送、retryFailed() 都不帶', async () => {
@@ -823,8 +789,8 @@ test('排程器：只有 seek() 的目標段帶 urgent；start() 的第一段、
   assert.deepEqual(h.sent.map((r) => [r.index, r.opts]), [[0, { urgent: false }], [1, { urgent: false }]], '開播的第一段不是 urgent');
   h.s.seek(4);
   assert.deepEqual(h.sent.slice(2).map((r) => [r.index, r.opts.urgent]), [[4, true], [5, false]], '只有跳轉的目標段是 urgent');
-  await h.ok(h.sent[2]);                        // 段 4 完成 → 補被取消的段 0
-  await h.err(h.sent[3], E.bad);                // 段 5 失敗 → 補段 1
+  await h.ok(h.sent[2]);
+  await h.err(h.sent[3], E.bad);
   for (let k = 4; k < h.sent.length; k++) await h.ok(h.sent[k]);
   assert.deepEqual(h.order(), [0, 1, 4, 5, 0, 1, 2, 3]);
   assert.ok(h.sent.slice(4).every((r) => r.opts.urgent === false), '被取消後重送、往後翻的段都不是 urgent');
@@ -839,10 +805,9 @@ test('排程器：seek 的目標段已在飛 → 呼叫它的 promote（只叫�
   h.s.seek(1);
   assert.deepEqual(h.sent.map((r) => r.promoted), [0, 1, 0]);
   assert.deepEqual([h.sent[2].index, h.sent[2].opts], [2, { urgent: false }]);
-  h.s.seek(4);                                  // 目標段 pending → 不 promote 任何人
+  h.s.seek(4);
   assert.deepEqual(h.sent.map((r) => r.promoted), [0, 1, 0, 0, 0]);
   assert.deepEqual(h.sent.slice(3).map((r) => [r.index, r.opts.urgent]), [[4, true], [5, false]]);
-  // send 回傳的控制柄沒有 promote（同步送法）→ 照常運作
   const sent = [];
   const s = us.createScheduler({
     send: (chunk, opts) => { sent.push([chunk.index, opts.urgent]); return { promise: new Promise(() => {}), abort() {} }; },
@@ -854,19 +819,17 @@ test('排程器：seek 的目標段已在飛 → 呼叫它的 promote（只叫�
 });
 
 test('排程器：seek 的目標段當下沒送出（done／waiting／failed）→ urgent 不殘留，之後計時器重送或 retryFailed 都不帶 urgent', async () => {
-  // waiting：等重試的段，計時器到了才重送
   {
     const h = harness();
     h.s.start(mkChunks(6), 0);
-    await h.err(h.sent[0], E.srvTimeout);       // 段 0 等 3 秒；段 1、2 在飛
+    await h.err(h.sent[0], E.srvTimeout);
     h.s.seek(0);
-    await h.fireTimers();                       // 段 0 回到佇列最前面，等在飛的空出名額
+    await h.fireTimers();
     await h.ok(h.sent[1]);
     const re = h.sent.filter((r) => r.index === 0);
     assert.equal(re.length, 2);
     assert.deepEqual(re[1].opts, { urgent: false });
   }
-  // failed：之後 retryFailed
   {
     const h = harness();
     h.s.start(mkChunks(6), 0);
@@ -878,7 +841,6 @@ test('排程器：seek 的目標段當下沒送出（done／waiting／failed）�
     assert.equal(re.length, 2);
     assert.deepEqual(re[1].opts, { urgent: false });
   }
-  // done：跳到已完成的段，之後 start 新的一集
   {
     const h = harness();
     h.s.start(mkChunks(6), 0, { done: [4] });

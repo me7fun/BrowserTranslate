@@ -1,5 +1,6 @@
 # 坑与排错 — 子索引
 
+- [background-python-stdin-repl](/pitfalls/background-python-stdin-repl.md) — 背景或自動執行的指令不要用 heredoc 把程式餵給 python：Git Bash 下寫壞會進互動模式，沒有主控台時無限報 WinError 123、輸出檔每小時長約 5 GB；程式先寫成檔再執行，派工指令明寫，只停自己啟動的背景工作
 - [capture-stream-cross-origin-video](/pitfalls/capture-stream-cross-origin-video.md) — 跨網域的 video 呼叫 captureStream() 會丟 SecurityError；把 crossOrigin 設成 anonymous 再重載在有簽名的 CDN 上一律失敗，網站收到錯誤還會清掉影片；可行做法是 fetch 整段下載成 blob 再換掉 src。
 - [cjk-font-fallback-japanese](/pitfalls/cjk-font-fallback-japanese.md) — 顯示日文的區塊要標 lang="ja" 並把日文字體排在中文字體前，否則漢字會用中文字形顯示
 - [dont-rewrite-llm-free-text-by-position](/pitfalls/dont-rewrite-llm-free-text-by-position.md) — 不要用程式按位置或形狀改寫模型回傳的自由文字：會把對的改壞還存進快取；要保證的內容讓模型放獨立欄位
@@ -10,16 +11,21 @@
 - [ime-breaks-key-sequence-triggers](/pitfalls/ime-breaks-key-sequence-triggers.md) — 開著注音等輸入法時，空白鍵的 keydown 是 key=Process、keyCode 229，preventDefault 擋不掉，compositionstart 又會打斷計數，所以「連按三下空白」數不到三；改看 compositionend 後實機仍壞，最後只留快捷鍵。
 - [injected-ui-inside-site-dialogs](/pitfalls/injected-ui-inside-site-dialogs.md) — 掛在整頁最外層的浮動圖示與面板，在網站「點外面就關閉」的小視窗裡會被當成外面而把小視窗關掉：搬進選取所在的元素（不是標了對話框的外層）、避開連結按鈕、擋點擊冒泡、用 popover 放最上層，失敗退回原做法
 - [injected-text-style-and-hiding-original](/pitfalls/injected-text-style-and-hiding-original.md) — 往別人的網頁插文字：字級與字色從實際帶字的那一層量，字色依所在位置底色的對比決定；藏原文用「畫面上看不到」的寫法並避開帶圖示的元素
+- [json-parse-error-quotes-input](/pitfalls/json-parse-error-quotes-input.md) — JSON.parse 的錯誤訊息會引用出錯位置前後約 10 個字的原文：不要放進回應、紀錄檔、給模型的重試提示，改用固定文字；測外洩的標記要短、放在出錯處
 - [llm-per-slot-output-must-allow-empty](/pitfalls/llm-per-slot-output-must-allow-empty.md) — 請模型把譯文填回原文的每個小格子時不能規定每格必填：會逼模型拆詞；哪些格子可以空由程式照結構判斷並交給模型與寫快取的那一層，提示詞明說可以留空
 - [llm-short-strings-latitude-needs-meaning-guard](/pitfalls/llm-short-strings-latitude-needs-meaning-guard.md) — 讓模型對短字串「不要照字面」時要同時寫明意思不變、數字符號每個都留、半句話只翻那幾個字，並用真實失敗的字串實測
 - [overlay-on-third-party-images](/pitfalls/overlay-on-third-party-images.md) — 疊譯圖時要用伺服器量到的實際寬高定位、照背景圖的 cover 幾何算位置、CSP 擋 blob 與 data 時改用 createImageBitmap 加 canvas、canvas 被污染時改請瀏覽器分享這個分頁，捲動時疊層比頁面慢一拍是已知限制。
+- [local-model-runtime](/pitfalls/local-model-runtime.md) — transformers 5 載模型會去找 kernels 套件，沒裝就失敗，要先設 USE_HUB_KERNELS=NO；CUDA_VISIBLE_DEVICES 是空字串時 is_available() 仍可能回 True，要一併看 device_count()。
 - [page-element-replaced-while-awaiting](/pitfalls/page-element-replaced-while-awaiting.md) — 等非同步結果時記住的網頁元素可能被網站換成一樣的新元素：元素離開頁面才找接手的，條件要嚴，找不到就放棄
+- [page-to-local-tool-transfer](/pitfalls/page-to-local-tool-transfer.md) — 在第三方網頁裡用 fetch 連 http://127.0.0.1 的本機小伺服器會一直等不到回應、也沒有錯誤；改用表單送出（整頁跳過去）、伺服器存完回 303 轉到下一頁；接收端要能同時處理多條連線，大檔不經對話回傳
+- [scoring-tool-denominator-and-self-check](/pitfalls/scoring-tool-denominator-and-self-check.md) — 拿參考答案比幾個模型的算分工具：缺輸出的項目要進分母算全錯、計分範圍不同就不下結論、要有「參考答案當結果＝滿分」的測試、參考框鬆緊不一時另列「部分對上」、「多出來的」要拆成「框鬆」與「真的沒對到」、可調門檻先講好或兩邊都掃
 - [tampermonkey-sandbox-not-isolated](/pitfalls/tampermonkey-sandbox-not-isolated.md) — Tampermonkey 的 @sandbox 設定不保證把腳本和網頁隔開：在 Edge 上實測沒隔開，設計時當成同一個環境，並用三個指標實測
 - [tests-that-always-skip-a-step-never-run-it](/pitfalls/tests-that-always-skip-a-step-never-run-it.md) — 所有測試都帶同一個跳過參數（不啟動、不連網、不寫系統設定）時，被跳過的那段程式從沒執行過：拆成判斷與動作，動作換成替身實際跑一次，替身要和真的對象一樣會拒絕
 - [userscript-gm-storage-lags-across-frames](/pitfalls/userscript-gm-storage-lags-across-frames.md) — 油猴腳本剛寫的儲存值，別的框架馬上去讀可能還讀不到：寫完就發訊息叫對方讀是賽跑；讀的一方要能重試，或寫的一方隔一下重送
-- [userscript-loader-cannot-change-metadata](/pitfalls/userscript-loader-cannot-change-metadata.md) — 油猴腳本的載入器換得了程式、換不了標頭：@match／@grant／@connect 的改動仍要重裝，不准動態執行的網頁只跑安裝的那一版
+- [userscript-loader-cannot-change-metadata](/pitfalls/userscript-loader-cannot-change-metadata.md) — 油猴腳本的載入器換得了程式、換不了標頭：@match／@grant／@connect 的改動仍要重裝，不准動態執行的網頁只跑安裝的那一版（YouTube 例外）
 - [userscript-pairs-with-last-opened-settings-page](/pitfalls/userscript-pairs-with-last-opened-settings-page.md) — 開了別的埠的設定頁，所有網頁的腳本都會改連那個埠：用臨時埠驗收完要再開一次正式埠的設定頁；連不上時先看 pair-result 的 origin；連到測試埠不保證跑它的新版腳本，要加高版號並讀 data-imt-loader 確認
 - [userscript-requests-to-local-server-serialized](/pitfalls/userscript-requests-to-local-server-serialized.md) — 油猴腳本同時送給本機伺服器的請求預設一筆一筆排隊：帶 redirect:'manual' 且每筆網址不同才會真的並行；舊環境退回交件與取件拆成短請求
 - [verify-on-real-sites-not-own-fixtures](/pitfalls/verify-on-real-sites-not-own-fixtures.md) — 會改別人網頁的功能，自製測試頁全過不能當驗收通過：驗收拿真實網站、含語序不同的語言組合，自製頁只做重現與回歸；怪譯文先讀網站原文；bug 按問題類型歸類、改完每類看一頁代表頁
+- [windows-child-process-output-codepage](/pitfalls/windows-child-process-output-codepage.md) — Windows 接回 PowerShell／cmd 的輸出，中文隨主控台字碼頁變亂碼：輸出端固定 UTF-8，改不了就用 GetOEMCP() 解碼，測試只印 True／False，驗收切 950／932／437
 - [windows-git-crlf-breaks-byte-checks](/pitfalls/windows-git-crlf-breaks-byte-checks.md) — autocrlf 讓主資料夾與 worktree 把腳本和設定頁取出成 CRLF，「腳本不含 CR」與設定頁測試整批失敗，檔案還多出約 10 KB 吃掉大小預算；用 .gitattributes 固定 eol=lf，改完要重新取出並前後量 CR 數量。
 - [windows-taskkill-tree](/pitfalls/windows-taskkill-tree.md) — Windows 上不要用 taskkill /T 結束行程樹：行程編號重用會波及無關行程

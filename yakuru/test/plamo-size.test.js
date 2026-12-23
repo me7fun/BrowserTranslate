@@ -1,6 +1,4 @@
 'use strict';
-// PLaMo 模型大小（plamo.size：2b｜8b｜31b）：設定白名單、模型路徑、缺檔可用性、切換時序列化重載、請求釘住開始時的模型、
-// 快取指紋區分模型、設定頁「模型大小」下拉與三語。llama-server 一律用假替身（test-fixtures/fake-llama-server.js）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -41,7 +39,6 @@ const withSize = (size, patch = {}) => deepMerge(deepMerge(defaultConfig(), patc
 const codeOf = (p) => p.then(() => 'OK', (e) => e.code);
 
 // ---------------------------------------------------------------------------
-// 設定
 // ---------------------------------------------------------------------------
 
 test('設定：plamo.size 預設 2b、白名單 2b｜8b｜31b；缺 plamo 區塊報錯；設定頁看得到、PUT 可改；舊 config.json 沒有這區塊時補預設', async () => {
@@ -68,7 +65,6 @@ test('設定：plamo.size 預設 2b、白名單 2b｜8b｜31b；缺 plamo 區塊
 });
 
 // ---------------------------------------------------------------------------
-// 路徑與可用性
 // ---------------------------------------------------------------------------
 
 test('路徑：大小決定模型檔名（2b／8b／31b）；config.json 手動覆寫 live.plamoModelPath 仍優先；未知值退回 2b', () => {
@@ -93,7 +89,7 @@ test('可用性：modelFound 依所選大小檢查；另回 sizes（各大小的
   fs.writeFileSync(path.join(pr, 'llama', process.platform === 'win32' ? 'llama-server.exe' : 'llama-server'), '');
   fs.writeFileSync(path.join(pr, 'models', FILE_2B), '');
   const opts = { env: { LOCALAPPDATA: local, HOME: local }, platform: process.platform };
-  if (process.platform !== 'win32') return; // 非 Windows 的根目錄是 ~/.local/share（這個測試只驗 Windows 版面）
+  if (process.platform !== 'win32') return;
   let a = plamoAvailability(defaultConfig(), opts);
   assert.deepEqual([a.serverFound, a.modelFound, a.sizes], [true, true, { '2b': true, '8b': false, '31b': false }]);
   a = plamoAvailability(withSize('8b'), opts);
@@ -109,7 +105,6 @@ test('可用性：modelFound 依所選大小檢查；另回 sizes（各大小的
 });
 
 // ---------------------------------------------------------------------------
-// 快取指紋
 // ---------------------------------------------------------------------------
 
 test('快取指紋區分模型：2b 與既有指紋相同（舊快取照用）；8b 不同；手動覆寫指到哪個檔就算哪個模型', () => {
@@ -148,7 +143,6 @@ test('Codex#3 手動覆寫的模型檔用完整路徑當身分：和官方同名
 });
 
 // ---------------------------------------------------------------------------
-// 切換大小：序列化重載（真管理器＋真常駐規則＋假 llama-server）
 // ---------------------------------------------------------------------------
 
 function rig(t, { size = '2b', engine = 'plamo', env = {}, killDelayMs = 250, releaseMs = 60000 } = {}) {
@@ -158,12 +152,11 @@ function rig(t, { size = '2b', engine = 'plamo', env = {}, killDelayMs = 250, re
   const closes = [];
   const logs = [];
   const log = { info: (s) => logs.push(String(s)), warn: (s) => logs.push(String(s)) };
-  // 慢慢殺：證明舊行程確實結束前不會啟動新的（不讓兩個模型同時佔顯示卡記憶體）
   const slowKill = async (child) => {
     await sleep(killDelayMs);
     if (child.exitCode === null && child.signalCode === null) {
       const closed = new Promise((r) => child.once('close', r));
-      try { child.kill(); } catch { /* ignore */ }
+      try { child.kill(); } catch { }
       await Promise.race([closed, sleep(3000)]);
     }
     closes.push({ pid: child.pid, at: Date.now() });
@@ -261,7 +254,6 @@ test('請求釘住開始時的模型：設定快照是 2b、等就緒期間換�
   try {
     assert.equal((await ok.translate('段落', { targetLang: 'zh-TW' })).dst, '譯[M-8b]:段落');
   } finally { ok.end(); }
-  // 沒傳 settings（輸入框等）：釘住 begin 當下的設定
   const inp = s.tr.begin({ caller: 'input', timeoutMs: 8000 });
   try {
     assert.equal((await inp.translate('字', { targetLang: 'zh-TW' })).dst, '譯[M-8b]:字');
@@ -274,13 +266,11 @@ test('Codex#1 直播句子推論中切換大小：管理器回專屬的 PLAMO_SW
   const s = rig(t, { env: { FAKE_LLAMA_SLOW_MS: '3000' }, killDelayMs: 20 });
   s.host.sync('startup');
   await s.ready();
-  // 管理器層：在途的直播句子被切換中止 → PLAMO_SWITCHING
   const pending = codeOf(s.live('QZSLOW一'));
   await until(() => s.completions().length === 1, '推論中');
   s.set({ plamo: { size: '8b' } });
   assert.equal(await pending, 'PLAMO_SWITCHING');
   await s.ready();
-  // 會話層（live.js 原樣）：同樣情況那句顯示原文
   const whisper = {
     events: new EventEmitter(), st: { state: 'ready', device: 'cuda', errorCode: null, model: 'large-v3-turbo', restarts: 0, loadMs: 1 },
     getStatus: () => ({ ...whisper.st }), ensureStarted: () => whisper.getStatus(), sendAudio: () => ({ accepted: true, dropped: false }),
@@ -303,7 +293,6 @@ test('Codex#1 直播句子推論中切換大小：管理器回專屬的 PLAMO_SW
 });
 
 // ---------------------------------------------------------------------------
-// HTTP：設定 API、/api/status、快取鍵
 // ---------------------------------------------------------------------------
 
 function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } = {}) {
@@ -335,7 +324,7 @@ function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } 
 async function fastKill(child) {
   if (child.exitCode === null && child.signalCode === null) {
     const closed = new Promise((r) => child.once('close', r));
-    try { child.kill(); } catch { /* ignore */ }
+    try { child.kill(); } catch { }
     await Promise.race([closed, sleep(3000)]);
   }
   return { clean: true };
@@ -396,7 +385,6 @@ test('HTTP：PUT plamo.size 白名單（4b／路徑 400）；/api/status 的 mod
   assert.deepEqual(r2.json.items, [{ id: 1, text: '譯[QZM-8b]:同一句' }], '不命中 2b 的快取');
   const cfg = s.srv.store.get();
   assert.ok(await s.srv.cache.get(webpage.paragraphKey({ model: 'plamo', targetLang: 'zh-TW', text: '同一句', plamoGlossary: glossaryFingerprint(cfg) })));
-  // 換回 2b：命中原本 2b 的快取（不重翻）
   assert.equal((await s.put({ plamo: { size: '2b' } })).status, 200);
   await until(async () => (await s.status()).plamo.state === 'loaded' && s.launches().length === 3, '換回 2b');
   const before = s.completions().length;
@@ -440,7 +428,6 @@ test('HTTP：所選大小缺檔 → modelFound false、sizes 標出缺哪個', a
 });
 
 // ---------------------------------------------------------------------------
-// 設定頁：模型分頁 PLaMo 區塊的「模型大小」下拉
 // ---------------------------------------------------------------------------
 
 const HTML = fs.readFileSync(path.join(__dirname, '..', 'settings.html'), 'utf8');

@@ -1,6 +1,4 @@
 'use strict';
-// 輸入框翻譯的 HTTP 測試：POST /translate/input（只有同步端點、沒有快取、不記翻譯紀錄）。
-// claude 指向假替身；用 FAKE_CLAUDE_HOLD_FILE 控制「還沒翻完」。寫法照 selection-http.test.js。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -20,7 +18,7 @@ let root;
 const allServerLogs = [];
 const allTokens = [];
 const allTexts = new Set();
-const allResponses = []; // 這個檔不呼叫 GET /api/settings：任何回應都不該含通行碼（PUT /api/settings 的回應本來就帶通行碼，不收）
+const allResponses = [];
 
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-input-http-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
@@ -58,7 +56,7 @@ async function startServer(t, { env = {}, settings = {}, maxPending } = {}) {
   });
   t.after(() => srv.close());
   await srv.isolationReady;
-  await srv.claudeReady; // 啟動時的登入確認（claude auth status）也結束：子行程計數不受它影響
+  await srv.claudeReady;
   const port = srv.port;
   const s = {
     srv, port, token, logs, cacheDir,
@@ -72,7 +70,6 @@ async function startServer(t, { env = {}, settings = {}, maxPending } = {}) {
   s.rawInp = (body) => s.raw({ method: 'POST', path: PATH, headers: s.auth(), body });
   s.webRaw = (body) => s.raw({ method: 'POST', path: '/translate/webpage', headers: s.auth(), body });
   s.status = async () => (await s.req({ path: '/api/status', headers: s.auth() })).json;
-  // 快取資料夾裡的檔案（資料夾不存在＝0 個）
   s.cacheFiles = () => {
     const out = [];
     const walk = (d) => {
@@ -119,7 +116,6 @@ function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body, r
 }
 
 let seq = 0;
-// 每筆用不同的文字，並記下來檢查 log 不含輸入文字
 function msg(label = '輸入訊息') {
   seq += 1;
   const text = `${label}第${seq}句QZ`;
@@ -152,7 +148,6 @@ test('安全：沒通行碼／錯通行碼／只帶同源標頭／跨站來源 �
     const a = await s.inp(msg(), c.headers);
     assert.equal(a.status, c.expect, c.label);
     if (c.code) assert.equal(a.json.error.code, c.code, c.label);
-    // 與反白翻譯端點的反應相同
     const b = await s.req({ method: 'POST', path: '/translate/selection', headers: c.headers, body: msg() });
     assert.equal(b.status, a.status, `${c.label}：與反白端點不同`);
     assert.deepEqual(b.json, a.json, `${c.label}：錯誤內容與反白端點不同`);
@@ -165,7 +160,6 @@ test('安全：沒通行碼／錯通行碼／只帶同源標頭／跨站來源 �
   const get = await s.req({ path: PATH, headers: s.auth() });
   assert.equal(get.status, 405);
   assert.equal(get.headers.allow, 'POST');
-  // 沒通過檢查的都沒有啟動翻譯：只有最後那筆帶通行碼的輸入框翻譯
   assert.equal(s.launches().length, 1);
   assert.equal(s.launches()[0].task, 'input');
   for (const p of ['/translate/input/submit', '/translate/input/poll']) {
@@ -194,7 +188,6 @@ test('成功：200 只回 { translation, sameLang }、沒有 X-Cache；同一句
   assert.equal(st.cache.files, 0);
   assert.deepEqual(s.cacheFiles(), [], '快取資料夾 0 個檔案');
   assert.equal(s.srv.history.list().length, 0);
-  // log 有結束那一行（task=input、字數），不含原文與譯文
   assert.ok(s.logs.some((l) => new RegExp(`輸入框翻譯 task=input model=haiku chars=${m.text.length} durationMs=\\d+ result=ok retried=false sameLang=false`).test(l)), s.logs.join('\n'));
 });
 
@@ -273,7 +266,6 @@ test('驗證：400（缺欄、型別、空白含全形空白、targetLang 不合
   const emptyBody = await s.req({ method: 'POST', path: PATH, headers: s.auth({ 'Content-Type': 'application/json' }) });
   assert.equal(emptyBody.status, 400);
   assert.equal(s.launches().length, 0, '不合法的請求不啟動 claude');
-  // 上限本身合法
   const atLimit = await s.inp({ text: 'y'.repeat(2000) });
   assert.equal(atLimit.status, 200, atLimit.text);
   assert.equal(atLimit.json.translation, `譯:${'y'.repeat(2000)}`);
@@ -315,7 +307,6 @@ test('排隊滿（urgent 一樣被拒）→ 503 QUEUE_FULL 固定訊息', async 
 test('斷線：排隊中的輸入框翻譯用戶端斷線 → job.cancel() 取消，假替身沒被啟動', async (t) => {
   const hold = holdPath();
   const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold }, settings: { concurrency: 1 } });
-  // 一般名額與臨時名額都佔住，第三筆才會排隊
   const a = s.rawInp(msg());
   const b = s.rawInp(msg());
   await until(() => s.launches().length === 2, '兩筆執行中');
@@ -339,7 +330,6 @@ test('逾時 → 504 TIMEOUT 固定訊息', async (t) => {
   assert.deepEqual(r.json, { error: { code: 'TIMEOUT', message: '輸入框翻譯超過時限' } });
 });
 
-// 外流測試：假 claude 把輸入文字放進 stderr／錯誤結果／非 JSON 回覆／非外殼輸出
 const LEAK_MODES = ['leak-stderr', 'leak-result', 'leak-json', 'leak-envelope'];
 const FIXED_502_CODES = new Set(['CLAUDE_EXIT_ERROR', 'CLAUDE_ENVELOPE_ERROR', 'INVALID_MODEL_JSON', 'SCHEMA_MISMATCH']);
 
@@ -355,7 +345,6 @@ for (const mode of LEAK_MODES) {
     assert.ok(!r.text.includes(marker), `回應含輸入文字：${r.text}`);
     assert.ok(!st.text.includes(marker), '/api/status 含輸入文字');
     for (const line of s.logs) assert.ok(!line.includes(marker), `log 含輸入文字：${line}`);
-    // 測試本身有效：標記真的送到了假 claude，而且跑在外流模式
     const l = s.launches();
     assert.ok(l.length >= 1);
     assert.ok(l.every((x) => x.mode === mode && x.task === 'input'));

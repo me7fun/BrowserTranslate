@@ -1,9 +1,5 @@
 'use strict';
 // 安裝、移除腳本與固定入口（plans/imt-lite-dist-stage3.md 3b）：install.ps1、uninstall.ps1、launch.vbs。
-// 一律在暫存資料夾裡做：LOCALAPPDATA 指到暫存資料夾（安裝根目錄＝%LOCALAPPDATA%\Yakuru）、捷徑放暫存資料夾（-StartMenuDir）、
-// 移除時的開機啟動項讀一個不存在的登錄路徑（-RunKey）、解除安裝登記寫到 HKCU:\Software\yakuru-test-<隨機>\…（-UninstallKey；
-// 每個暫存的 LOCALAPPDATA 一個，測試結束整個刪掉）、不帶 -Autostart、一律 -NoStart；不下載任何東西
-// （PATH 上有夠新的 node 就不下載；拿掉 PATH 的測試一定帶 -NodeZip 本機假檔）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -25,7 +21,6 @@ const UNINSTALL_CMD = path.join(IMT, 'uninstall.cmd');
 const ICO = path.join(IMT, 'assets', 'yakuru.ico');
 const DATA_DIR_CASES = path.join(__dirname, 'fixtures', 'data-dir-cases.json');
 const FAKE_RUNKEY = 'HKCU:\\Software\\yakuru-test-does-not-exist-3b';
-// 解除安裝登記的測試位置（絕不寫真的 HKCU\…\Uninstall\Yakuru）：newLocal() 給每個暫存安裝一個子機碼，test.after 整個刪掉
 const KEY_ROOT_NAME = `yakuru-test-${crypto.randomBytes(6).toString('hex')}`;
 const KEY_ROOT = `HKCU:\\Software\\${KEY_ROOT_NAME}`;
 const SYS = process.env.SystemRoot || 'C:\\Windows';
@@ -45,12 +40,10 @@ function run(file, args, opts = {}) {
   });
 }
 
-// 載入腳本裡的函式（點來源：腳本偵測到被點來源就只定義函式、不執行安裝）後執行 script，回標準輸出
 async function lib(file, script, env) {
   const full = `$ErrorActionPreference = 'Stop'\n. '${file}'\n${script}`;
   const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', full], { env });
   if (r.code !== 0) throw new Error(`exit ${r.code}\n${r.stdout}\n${r.stderr}`);
-  // 腳本的 Write-Host 訊息也在標準輸出：只取最後一行（測試腳本最後印的結果）
   return r.stdout.trim().split(/\r?\n/).pop();
 }
 
@@ -58,7 +51,7 @@ let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-install-test-')); });
 test.after(() => {
   fs.rmSync(root, { recursive: true, force: true });
-  try { execFileSync('reg.exe', ['delete', `HKCU\\Software\\${KEY_ROOT_NAME}`, '/f'], { stdio: 'ignore', windowsHide: true }); } catch { /* 沒有建過 */ }
+  try { execFileSync('reg.exe', ['delete', `HKCU\\Software\\${KEY_ROOT_NAME}`, '/f'], { stdio: 'ignore', windowsHide: true }); } catch { }
 });
 
 function write(base, rel, content) {
@@ -67,9 +60,6 @@ function write(base, rel, content) {
   fs.writeFileSync(p, content);
 }
 
-// 假的 Release（解開 zip 後的資料夾）：真的 install.ps1／uninstall.ps1／launch.vbs＋幾個假檔＋release.json
-// version＝release.json 的 version（程式版本）；scriptVersion 有給才放腳本 userscript/translate.user.js（@version＝它）並寫進 release.json 的 scriptVersion
-// withIcon：放真的 assets/yakuru.ico（register.ps1 會把它放到 app\yakuru.ico）
 function fakeRelease(version = '1.2.3', { omit, scriptVersion, withIcon } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'rel-'));
   fs.copyFileSync(INSTALL, path.join(dir, 'install.ps1'));
@@ -110,7 +100,6 @@ function install(relDir, { local, sm, key }, args = [], envExtra = {}) {
     '-NoStart', '-StartMenuDir', sm, '-UninstallKey', key, ...args], { env: baseEnv({ LOCALAPPDATA: local, ...envExtra }) });
 }
 
-// 整棵樹的快照（路徑、大小、修改時間）：比對「沒有任何更動」
 function snapshot(...dirs) {
   const out = [];
   const walk = (d) => {
@@ -139,14 +128,12 @@ function assertInstalled(app, version, dirName, files) {
   assert.deepEqual(fs.readdirSync(app).filter((n) => n.startsWith('.')), [], '不留 .node-*');
 }
 
-// ---- 捷徑、登記的讀寫（register.ps1、uninstall.ps1、uninstall-entry.ps1 的測試用）----
 async function ps(script, env) {
   const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\n${script}`], { env });
   if (r.code !== 0) throw new Error(`exit ${r.code}\n${r.stdout}\n${r.stderr}`);
   return r.stdout.trim().split(/\r?\n/).pop();
 }
 
-// 捷徑的內容：{ target, args, workdir, style, desc, icon }；不存在回 null
 async function lnkInfo(p) {
   if (!fs.existsSync(p)) return null;
   return JSON.parse(await ps(`$l = (New-Object -ComObject WScript.Shell).CreateShortcut('${p}')
@@ -160,7 +147,6 @@ async function makeLnk(p, args) {
 
 function assertTestKey(key) { assert.ok(key && key.startsWith(KEY_ROOT + '\\'), `登錄一定要是測試位置：${key}`); }
 
-// 登記的所有值（名稱 → 值）；機碼不存在回 null
 async function regGet(key) {
   assertTestKey(key);
   const out = await ps(`if (-not (Test-Path -LiteralPath '${key}')) { 'null' } else {
@@ -170,7 +156,6 @@ async function regGet(key) {
   return JSON.parse(out);
 }
 
-// 建一個別人的登記（字串值）
 async function regSet(key, values) {
   assertTestKey(key);
   const lines = Object.entries(values).map(([n, v]) => `New-ItemProperty -LiteralPath '${key}' -Name '${n}' -Value '${v}' -PropertyType String -Force | Out-Null`);
@@ -180,8 +165,6 @@ async function regSet(key, values) {
 const removeArgs = (app) => `/d /s /c ""${app}\\uninstall.cmd""`;
 
 const WSCRIPT_ICON = `${SYS}\\System32\\wscript.exe,0`;
-// 登記與捷徑都對：資料夾裡兩個捷徑（目標、引數、工作目錄、視窗、圖示）、固定移除入口兩個檔（和版本資料夾裡的一樣）、登記的每個值
-// icon＝兩個捷徑的圖示與登記的 DisplayIcon（預設是版本資料夾裡沒有 assets\yakuru.ico 時退回的 wscript.exe）
 async function assertRegistered(L, version, vdirName = version, icon = WSCRIPT_ICON) {
   const vdir = path.join(L.app, 'versions', vdirName);
   assert.ok(fs.readFileSync(path.join(L.app, 'uninstall.cmd')).equals(fs.readFileSync(path.join(vdir, 'uninstall.cmd'))), 'app\\uninstall.cmd＝版本資料夾的 uninstall.cmd');
@@ -212,7 +195,6 @@ async function assertRegistered(L, version, vdirName = version, icon = WSCRIPT_I
   return reg;
 }
 
-// 已經裝好的樣子（不跑 install.ps1）：versions\<dir>\ 放真的 register.ps1、uninstall-entry.ps1、uninstall.ps1、uninstall.cmd，app\ 放 launch.vbs 與 current.json
 function fakeApp(L, dirName = '1.2.3', version = '1.2.3') {
   const vdir = path.join(L.app, 'versions', dirName);
   fs.mkdirSync(vdir, { recursive: true });
@@ -230,7 +212,6 @@ function runRegister(L, { dirName = '1.2.3', version = '1.2.3', extra = [] } = {
 }
 
 // ---------------------------------------------------------------------------
-// 檔案格式
 // ---------------------------------------------------------------------------
 
 test('install.ps1、uninstall.ps1、register.ps1、uninstall-entry.ps1 是 UTF-8 BOM、LF 換行（Windows PowerShell 5.1 用系統字碼頁讀沒有 BOM 的檔）、launch.vbs 只有 ASCII', () => {
@@ -255,7 +236,6 @@ test('install.ps1 寫死的 Node 是 v24.24.0 的 Windows x64 免安裝 zip（no
 });
 
 // ---------------------------------------------------------------------------
-// install.ps1 的判斷函式
 // ---------------------------------------------------------------------------
 
 test('Get-NodeMajor／Select-NodePlan：PATH 上的 node 夠新就用；不夠新或沒有 → 看 app\\node；都不行才下載', { skip: !win, timeout: 60000 }, async () => {
@@ -332,7 +312,6 @@ $r1 + ',' + [string]($null -ne $c)`);
   assert.equal(out, 'True,True,True');
 });
 
-// 假的 Node zip：node-v24.24.0-win-x64\node.exe（內容是假的）
 function fakeNodeZip() {
   const d = fs.mkdtempSync(path.join(root, 'nz-'));
   write(d, 'src/node-v24.24.0-win-x64/node.exe', 'fake node');
@@ -372,7 +351,6 @@ $id = [ImtTray.Logic]::Identity('C:\\L\\Yakuru\\app\\versions\\1.2.3', $true, 'C
   assert.equal(out, 'yakuru-tray|wscript.exe "C:\\L\\Yakuru\\app\\launch.vbs"|True');
 });
 
-// 假的 Yakuru 伺服器（隨機埠）：/api/status 帶對 X-Token 回 200，其他一律 401（和 security.js 一樣，沒帶通行碼不放行）
 function fakeStatusServer(token) {
   const hits = [];
   const srv = http.createServer((req, res) => {
@@ -384,7 +362,6 @@ function fakeStatusServer(token) {
   return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({ srv, port: srv.address().port, hits })));
 }
 
-// 一個現在沒人聽的埠（先聽再關）
 function unusedPort() {
   return new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 }
@@ -411,7 +388,6 @@ test('Test-ServerUp：帶 config.json 的通行碼查 /api/status，200 才算�
   (Test-ServerUp ${port} '${noToken}'), (Test-ServerUp ${port} '${garbage}'), (Test-ServerUp ${closed} '${good}')
 ) -join ','`);
     assert.equal(out, 'True,False,False,False,False,False');
-    // 讀不到通行碼時根本不送請求；送出的都是 /api/status 並帶 config.json 裡的通行碼
     assert.deepEqual(hits, [`/api/status|${token}`, '/api/status|wrong-token-0123456789abcdef']);
   } finally { srv.close(); }
 });
@@ -436,7 +412,6 @@ $m2 = (Start-Installed $p '${wrong}' -StartTray $tray -OpenUrl $open -MaxWaitSec
 });
 
 // ---------------------------------------------------------------------------
-// install.ps1 整支跑（暫存的 LOCALAPPDATA）
 // ---------------------------------------------------------------------------
 
 test('第一次安裝：版本資料夾＝版本號、檔案清單完整、寫 launch.vbs 與 current.json；開始功能表的 Yakuru 資料夾有啟動與移除兩個捷徑、固定移除入口與登記都在、沒有單一捷徑；不留暫存', { skip: !win, timeout: 180000 }, async () => {
@@ -495,10 +470,8 @@ test('改名成正式資料夾之後、寫 current.json 之前中斷：重跑不
 });
 
 // ---------------------------------------------------------------------------
-// 已經安裝（有 current.json）：不自己切換，放好新版、寫 update.json（staged，來源＝安裝腳本）、放掉鎖，交給系統匣套用（3d）
 // ---------------------------------------------------------------------------
 
-// updater：目前裝著的那一版 release.json 的 updater 欄位（1＝那一版的圖示會處理 staged 交易；null＝不寫這個欄位，例如 3b 版；'none'＝連 release.json 都沒有）
 function installed(L, version = '1.2.3', { updater = 1 } = {}) {
   write(L.app, 'current.json', `{"version":"${version}","dir":"${version}"}`);
   write(L.app, `versions/${version}/server.js`, '// installed');
@@ -542,7 +515,6 @@ test('已經安裝、裝新版：放到 versions\\<新版>、寫 update.json（s
   assert.equal(t.rollingBack, false);
   assert.ok(fs.readFileSync(path.join(L.app, 'versions', '1.2.3', 'server.js'), 'utf8') === '// installed', '目前版原封不動');
   assert.deepEqual(fs.readdirSync(path.join(L.app, 'versions')).filter((n) => n.startsWith('.')), [], '不留 .staging-*');
-  // 鎖已經放掉：馬上拿得到
   const lk = await lib(INSTALL, `$l = Open-UpdateLock '${path.join(L.app, 'update.lock')}'; [string]($null -ne $l)`);
   assert.equal(lk, 'True');
 });
@@ -569,7 +541,6 @@ test('已經安裝、上一次的更新還沒收尾（switching／verifying／ro
     const before = snapshot(L.local, L.sm);
     const r = await install(dir, L);
     assert.equal(r.code, 2, `${phase}: ${r.stdout}${r.stderr}`);
-    // 鎖檔是第一次拿鎖時建的；除此之外不動任何檔
     assert.deepEqual(snapshot(L.local, L.sm).filter((s) => !s.includes('update.lock')), before, phase);
   }
   const L = newLocal();
@@ -597,7 +568,6 @@ $code = Invoke-Install -SourceDir '${dir}' ${noStart ? '-NoStart' : ''} -StartMe
   assert.equal(a.out, `0|start:${path.join(a.L.app, 'launch.vbs')}:False`);
   const b = await run1(true);
   assert.equal(b.out, `0|start:${path.join(b.L.app, 'launch.vbs')}:True`);
-  // 預設的做法：沒帶 -NoStart → wscript launch.vbs -ApplyStaged；帶 -NoStart → 只開已存在的通知（不建立）
   const s = fs.readFileSync(INSTALL, 'utf8');
   assert.match(s, /-ApplyStaged/);
   assert.match(s, /EventWaitHandle\]::TryOpenExisting\('Local\\yakuru-tray-release-apply'/);
@@ -673,7 +643,6 @@ test('-ImportFrom 指到沒有 config.json 也沒有 cache 的資料夾：開始
 });
 
 // ---------------------------------------------------------------------------
-// launch.vbs（IMT_LAUNCH_DRYRUN=1 時只印出指令；cscript 印到標準輸出）
 // ---------------------------------------------------------------------------
 
 function appLayout({ node = false, current = '{ "version": "1.2.3", "dir": "1.2.3" }' } = {}) {
@@ -698,7 +667,6 @@ test('launch.vbs：照 current.json 執行那一版的 tray\\imt-tray.vbs，帶�
   const bdir = path.join(b, 'versions', '1.2.3');
   const r2 = await launchDry(b, ['-ApplyStaged']);
   assert.equal(r2.stdout.trim(), `wscript.exe "${bdir}\\tray\\imt-tray.vbs" "${bdir}" -Node "${b}\\node\\node.exe" -Launcher "${b}\\launch.vbs" -ApplyStaged`);
-  // 更新交接（3d）：系統匣用 launch.vbs -ResumeUpdate 啟動那一版的啟動器；真機演練時另外帶測試來源（值加引號原樣往下傳）
   const r3 = await launchDry(a, ['-ResumeUpdate', '-UpdateTest', '-UpdateTestSource', 'http://127.0.0.1:9/latest.json']);
   assert.equal(r3.stdout.trim(), `wscript.exe "${vdir}\\tray\\imt-tray.vbs" "${vdir}" -Launcher "${a}\\launch.vbs" -ResumeUpdate -UpdateTest -UpdateTestSource "http://127.0.0.1:9/latest.json"`);
 });
@@ -712,7 +680,6 @@ test('launch.vbs：沒有 current.json、dir 有 .. 或斜線、那一版沒有 
 });
 
 // ---------------------------------------------------------------------------
-// uninstall.ps1
 // ---------------------------------------------------------------------------
 
 test('Select-ImtProcesses：只挑這個安裝的系統匣（命令列在 app\\versions\\ 底下的 powershell）、它的 node 子行程與子孫、app\\node 的 node；git clone 的圖示與伺服器不碰', { skip: !win, timeout: 60000 }, async () => {
@@ -822,8 +789,6 @@ test('安裝→移除→再安裝：移除後可以重新安裝（current.json �
 });
 
 // ---------------------------------------------------------------------------
-// V1：安裝與移除的破壞性動作從頭到尾都拿著更新鎖。用 -OnPhase（主流程函式的參數，不是腳本參數）停在中途，
-// 這時另一個安裝／移除要拿不到鎖（結束代碼 2）或因已安裝而停下（3），而且不動任何檔
 // ---------------------------------------------------------------------------
 
 function startPaused(file, invoke, phase, env) {
@@ -903,7 +868,6 @@ test('V1：安裝在寫好 current.json、還沒匯入資料與建捷徑時仍�
 // register.ps1（plans/imt-lite-startmenu-register.md 包 1）：固定移除入口、開始功能表資料夾、解除安裝登記
 // ---------------------------------------------------------------------------
 
-// 一個已經結束的行程編號
 function deadPid() { return spawnSync('cmd.exe', ['/d', '/c', 'exit'], { windowsHide: true }).pid; }
 
 test('register.ps1：三件事都做對（兩個捷徑、固定移除入口兩個檔、登記的每個值）；再執行一次結果相同、InstallDate 保留；-ParentPid 給還在的行程照做', { skip: !win, timeout: 120000 }, async () => {
@@ -913,7 +877,6 @@ test('register.ps1：三件事都做對（兩個捷徑、固定移除入口兩�
   assert.equal(r1.code, 0, r1.stdout + r1.stderr);
   const reg1 = await assertRegistered(L, '1.2.3');
   assert.ok(reg1);
-  // InstallDate 已經有值就保留：先改成一個舊日期再執行一次
   await ps(`Set-ItemProperty -LiteralPath '${L.key}' -Name InstallDate -Value '20200102'; 'ok'`);
   const r2 = await runRegister(L);
   assert.equal(r2.code, 0, r2.stdout + r2.stderr);
@@ -1051,7 +1014,6 @@ test('register.ps1：版本資料夾沒有圖示檔 → 結束代碼仍是 0、�
   assert.equal(r1.code, 0, r1.stdout + r1.stderr);
   assert.equal(fs.existsSync(path.join(L.app, 'yakuru.ico')), false);
   await assertRegistered(L, '1.2.3', '1.2.3', WSCRIPT_ICON);
-  // 先用有圖示的版本登記過（捷徑與登記指向 app\yakuru.ico），換成沒有圖示的版本 → 改回 wscript.exe
   const L2 = newLocal();
   const v1 = fakeApp(L2, '1.0.0', '1.0.0');
   write(v1, 'assets/yakuru.ico', fs.readFileSync(ICO));
@@ -1081,7 +1043,6 @@ test('安裝帶圖示的版本 → 捷徑與 DisplayIcon 指向 app\\yakuru.ico�
 
 test('第一次安裝時 register.ps1 失敗（這一版沒有 register.ps1）：只提示、安裝照樣成功（結束代碼 0、current.json 寫好）', { skip: !win, timeout: 180000 }, async () => {
   const { dir, files } = fakeRelease('1.2.3', { omit: 'register.ps1' });
-  // omit 會讓清單核對失敗：重寫一份不含 register.ps1 的清單
   const m = JSON.parse(fs.readFileSync(path.join(dir, 'release.json'), 'utf8'));
   m.files = m.files.filter((f) => f.path !== 'register.ps1');
   fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify(m));
@@ -1111,14 +1072,13 @@ test('已經安裝、再執行新版的 install.ps1（staged）：不執行 regi
 });
 
 // ---------------------------------------------------------------------------
-// 移除：新舊三個捷徑與登記
 // ---------------------------------------------------------------------------
 
 test('移除：新舊三個捷徑（舊的單一捷徑、資料夾裡的啟動與移除）與登記都清掉、空的資料夾刪掉', { skip: !win, timeout: 180000 }, async () => {
   const { dir } = fakeRelease('1.2.3');
   const L = newLocal();
   assert.equal((await install(dir, L)).code, 0);
-  await makeLnk(path.join(L.sm, 'Yakuru.lnk'), `"${path.join(L.app, 'launch.vbs')}"`);   // 舊版留下的單一捷徑
+  await makeLnk(path.join(L.sm, 'Yakuru.lnk'), `"${path.join(L.app, 'launch.vbs')}"`);
   assert.ok(await regGet(L.key));
   const u = await uninstall(L, ['-Components', 'keep', '-Data', 'keep']);
   assert.equal(u.code, 0, u.stdout + u.stderr);
@@ -1159,10 +1119,8 @@ test('移除：app\\ 已經被手動刪掉 → 仍清掉屬於這個安裝的捷
 });
 
 // ---------------------------------------------------------------------------
-// uninstall-entry.ps1（固定移除入口，安裝後叫 app\uninstall.ps1）
 // ---------------------------------------------------------------------------
 
-// 假的目標 uninstall.ps1：記下收到的參數（具名、沒給的用它自己的預設值）、結束代碼 5
 const FAKE_TARGET = `param([string]$Components = 'ask', [string]$Data = 'ask', [string]$StartMenuDir = 'def', [string]$RunKey = 'def', [string]$UninstallKey = 'def')
 "Components=$Components;Data=$Data;StartMenuDir=$StartMenuDir;RunKey=$RunKey;UninstallKey=$UninstallKey" | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot 'called.txt')
 exit 5
@@ -1249,7 +1207,6 @@ test('uninstall-entry.ps1：問「確定要移除 Yakuru 嗎？」——直接�
   assert.equal(await regGet(L.key), null);
 });
 
-// 整支 sha 計算的健全性（避免測試自己算錯而誤判）
 test('測試輔助：Get-FileHash 與 Node 的 sha256 一致', { skip: !win, timeout: 60000 }, async () => {
   const f = path.join(root, 'h.bin');
   fs.writeFileSync(f, 'abc');
@@ -1257,7 +1214,6 @@ test('測試輔助：Get-FileHash 與 Node 的 sha256 一致', { skip: !win, tim
   assert.equal(out, 'True,False');
 });
 
-// 最後檢查（只讀）：這次測試沒有寫到真的位置——真的 HKCU\…\Uninstall\Yakuru（若存在）與真的開始功能表的 Yakuru 捷徑都不是指向測試的暫存資料夾
 test('防呆（只讀）：真的解除安裝登記與真的開始功能表沒有被測試寫到', { skip: !win, timeout: 60000 }, async () => {
   const out = await ps(`$r = @()
 $k = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Yakuru'

@@ -1,10 +1,5 @@
 'use strict';
 // render/manga_detect.py：漫畫頁偵測（plans/yakuru-manga-two-stage.md 第 1 階段）。全部是真 Python，本機有 venv 才跑。
-//   正式啟動方式：python -I -B <腳本>、cwd 在暫存資料夾、stdin 一行 JSON、stdout 取最後一行 JSON。
-//   之後的畫圖腳本用 importlib 從檔案路徑載入這個模組取 detect() 的完整結果（含泡內遮罩），這裡也照那樣載一次。
-//   合成正樣本：test/fixtures/manga-*.png（tools/gen-fixture-manga.py 產生，附 *.truth.json）。
-//   負樣本：repo 既有的 render-*、image-sample（原樣＋轉灰階）＋工具產生到暫存資料夾的灰階文件／截圖／圖表：0 張判成漫畫。
-//   本機真實樣本回歸：YAKURU_MANGA_SAMPLES 指到資料夾才跑（<key>.jpg|png 配 <key>.json {manga, boxes}），否則跳過。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -15,7 +10,6 @@ const { spawn } = require('node:child_process');
 const ir = require('../image-render');
 const { parseImageHeader } = require('../image-fetch');
 
-// IMT_TEST_PYTHON：測試專用，指定要用哪個 python.exe；沒設就用預設位置（同 image-render.test.js）
 const VENV = process.env.IMT_TEST_PYTHON || ir.defaultInterpreterPath(process.env);
 const HAS_VENV = !!VENV && fs.existsSync(VENV);
 const SKIP = !HAS_VENV && '本機沒有 venv';
@@ -30,7 +24,6 @@ let tmp;
 test.before(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-manga-')); });
 test.after(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 
-// python -I -B <args>，cwd＝暫存資料夾；stdin 送 input（字串），回 { code, stdout, stderr, last（最後一行 JSON） }
 function runPy(args, input, { timeout = 120000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(VENV, ['-I', '-B', ...args], { cwd: tmp, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
@@ -52,7 +45,6 @@ function runPy(args, input, { timeout = 120000 } = {}) {
   });
 }
 
-// 照協定送一張圖（buf）；寬高、mediaType 預設從檔頭讀
 function detectBuf(buf, over = {}) {
   let hdr = null;
   try { hdr = parseImageHeader(buf); } catch { hdr = null; }
@@ -60,7 +52,6 @@ function detectBuf(buf, over = {}) {
   return runPy([SCRIPT], JSON.stringify(req) + '\n');
 }
 
-// 用 importlib 從檔案路徑載入模組、對一批檔案呼叫 detect() 的臨時腳本（之後的畫圖腳本就是這樣載入的）
 const HELPER = `
 import importlib.util, json, sys
 job = json.loads(sys.stdin.readline())
@@ -109,8 +100,6 @@ async function detectFiles(files) {
 const area = (a) => Math.max(0, a[2] - a[0]) * Math.max(0, a[3] - a[1]);
 const inter = (a, b) => area([Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])]);
 const iou = (a, b) => { const i = inter(a, b); return i ? i / (area(a) + area(b) - i) : 0; };
-// 「框住這段字」的判定：偵測框四邊都落在真值字區四邊的 tol 以內（tol＝max(3px, 0.25 個字)）——
-//   整段字（含注音）都框到、也沒有大到吃進泡外或旁邊另一段字。真值字區＝產生時每個字形的範圍聯集。
 const covers = (D, T, font) => { const tol = Math.max(3, 0.25 * font); return [0, 1, 2, 3].every((i) => Math.abs(D[i] - T[i]) <= tol); };
 
 function checkRegionShape(out, W, H) {
@@ -179,10 +168,6 @@ test('合成正樣本：每個該抓的台詞／旁白框都有一個偵測框�
   }
 });
 
-// 泡框線被切斷：在 manga-small 的「えっ誰」泡左邊框線上，把 rows 這幾列、x 範圍內的墨水改成淡灰（170：不是墨水也不是
-//   白底，和反鋸齒細線在擷取尺寸差 1px 時斷開的樣子一樣），切出一段 2px 寬的短碎片。
-//   x≈239–243 那段框線是直的（detect-v2 起就判得出來）；y≈598–616 那段是斜的（x≈241–251），切下來的碎片外接框不細，
-//   要用和方向無關的粗細才判得出來（detect-v3）。
 const SLIVER_CHECK = `
 import importlib.util, json, sys
 import numpy as np
@@ -207,8 +192,8 @@ print(json.dumps({'ok': True, 'results': out}))
 test('泡框線斷下來的短碎片不當成字（直的 detect-v2、斜的 detect-v3）：碎片在字旁邊時，那段字的框、方向、bubble 都和框線沒斷時完全相同（v1 會把框拉寬到框線、變成 free）', { skip: SKIP }, async () => {
   const chk = path.join(tmp, 'sliver_check.py');
   fs.writeFileSync(chk, SLIVER_CHECK);
-  const straight = [234, 246];   // 直的那段框線（同 detect-v2 的測試）
-  const slanted = [234, 252];    // 斜的那段框線（y≈598–616 的框線在 x≈241–251）
+  const straight = [234, 246];
+  const slanted = [234, 252];
   const cuts = [{ rows: [], x: straight },
     { rows: [618, 619, 631, 632], x: straight }, { rows: [614, 615, 626, 627], x: straight }, { rows: [622, 623, 633, 634], x: straight },
     { rows: [603, 604, 615, 616], x: slanted }, { rows: [598, 599, 611, 612], x: slanted }];
@@ -227,9 +212,6 @@ test('泡框線斷下來的短碎片不當成字（直的 detect-v2、斜的 det
   });
 });
 
-// 合成頁：兩格、兩個小人物，4 個泡（字級 16）。strokes＝泡裡放 ー、一、…、！ 這類細筆畫；small2＝另外 3 個泡＋左上一個
-//   只放兩個字的小泡（泡內白底約 1300px²，不到 WALL_SIDE＝6 個字的面積），小泡左邊框線切兩處（同上的淡灰）。
-//   每張圖各跑兩次：照常、和把 wall_pieces 換成「沒有碎片」（＝detect-v2 之前的做法）。
 const GEN_WALL = `
 import importlib.util, json, os, sys
 import numpy as np
@@ -305,7 +287,6 @@ test('真筆畫不當成框線碎片（detect-v3）：泡裡的 ー、一、…�
   const res = await genWall(t);
   if (!res) return;
   const s = res.strokes;
-  // 直接量 wall_pieces：這張頁的框線都沒斷，一個碎片都不該標（只比最後的框不夠——把筆畫標成牆時，退路會把框補回來）
   assert.equal(s.marked, 0, `wall_pieces 標出的碎片數：${s.marked}`);
   assert.equal(s.walls.manga, true);
   assert.deepEqual(s.walls, s.nowall, '和不判碎片時完全相同');
@@ -396,8 +377,6 @@ test('標號圖的編號：548×800 的小圖上字級 ≥ 15px；每個編號�
     });
   });
 });
-// 同一張圖的三種「帶透明」編碼：RGB＋tRNS（指定洋紅色透明）、L＋tRNS（指定一個灰階值透明）、RGBA。
-//   透明的部分＝頁面外圍 25px 的白邊，底下的顏色是洋紅／那個灰階值；合成到白底後三張都和原圖一樣。
 const TRNS_GEN = `
 import json, sys
 import numpy as np
@@ -439,8 +418,6 @@ test('帶透明的圖不分編碼都先合成到白底（Codex #1）：manga-pag
   }
 });
 
-// 標號圖（mark() 回的未壓縮圖；JPEG 是之後另一步，會有壓縮誤差，所以直接比 mark() 的像素、不容許任何差異）：
-//   每個字區方框裡的像素都和原圖相同（紅框整條線在字區外、編號標籤也不蓋到字）；字區外面確實有畫紅框。
 const MARK_CHECK = `
 import importlib.util, json, sys
 import numpy as np
@@ -522,9 +499,6 @@ test('合成負樣本（工具產生到暫存資料夾：文件、直書小說�
   });
 });
 
-// 對話很密的漫畫頁（comic-walker 實測字區墨水 17%）：第 5 階段試過放寬、讓它走漫畫路線，但這類頁的框常只框到一段話的一部分，
-//   擦掉原文卻沒翻（Claude 也標不出 cut）→ 收回放寬，這類頁照舊判 text-heavy、走一段式（計畫第 5 階段）。工具在暫存資料夾畫一頁：
-//   兩格、兩個小人物、兩塊斜線、8 個三欄的直書泡（字級 24）→ 字區墨水約 23%
 const GEN_DENSE = `
 import importlib.util, json, os, sys
 job = json.loads(sys.stdin.readline())
@@ -568,7 +542,6 @@ test('對話很密的漫畫頁（8 個三欄直書泡，字區墨水超過 15%�
   assert.ok(r.metrics.talk >= 8 && r.metrics.vertical === r.metrics.talk, `8 個直書泡都找得到：${JSON.stringify(r.metrics)}`);
 });
 
-// route() 的單元檢查：直接給台詞塊與灰階圖（字塊全黑、另外一塊「畫」的墨水），量字區墨水比例的邊界
 const ROUTE_CHECK = `
 import importlib.util, json, sys
 import numpy as np
@@ -615,7 +588,6 @@ test('route()：字區墨水超過 15% 一律 text-heavy（對話多、全直書
   });
 });
 
-// 本機真實樣本（不進 git）：資料夾裡 <key>.jpg|png 配 <key>.json {manga: 原型 v2 是否走漫畫路線, boxes: v2 的台詞／旁白框}
 const SAMPLES = process.env.YAKURU_MANGA_SAMPLES;
 const HAS_SAMPLES = !!SAMPLES && fs.existsSync(SAMPLES);
 test('本機真實樣本回歸（YAKURU_MANGA_SAMPLES）：原型走漫畫路線的頁至少 85% 仍走；仍走的頁台詞框逐框 IoU ≥ 0.8 保留 95% 以上；原型不走的仍不走', { skip: (SKIP || (!HAS_SAMPLES && '沒設 YAKURU_MANGA_SAMPLES')), timeout: 600000 }, async (t) => {

@@ -1,5 +1,4 @@
 'use strict';
-// live.js：直播字幕會話協調層（Whisper 與 claude 都用記憶體裡的替身，專測會話規則與競速）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
@@ -38,7 +37,6 @@ function fakeWhisper(initial = 'ready') {
   return w;
 }
 
-// translate 預設立刻回「譯:原文」；hold() 之後的呼叫卡住，release(i) 放行第 i 筆
 function fakeTranslator() {
   const tr = {
     calls: [], resets: [], closed: false, holding: false, pending: [],
@@ -186,7 +184,6 @@ test('claude 落後：待翻最多 4 句，超過丟最舊（error LIVE_DROPPED�
   s.translator.holding = true;
   for (const x of ['S1', 'S2', 'S3', 'S4', 'S5', 'S6']) s.whisper.result(1, x);
   await until(() => s.translator.calls.length === 1, '第一句在途');
-  // S1 在途；S2–S6 待翻（5 句）→ 丟最舊的 S2
   const mid = await s.svc.poll({ sessionId, after: 0 });
   assert.deepEqual(mid.items.map((i) => [i.id, i.src, i.error]), [[1, 'S2', 'LIVE_DROPPED']]);
   s.translator.holding = false;
@@ -395,7 +392,6 @@ test('預設不固定語言：高信心偵測再一致，每段都不帶語言�
   assert.ok(!s.logs.some((l) => l.includes('event=language-lock')));
 });
 
-// 以下語言固定的測試都在開關打開（limits.languageLock: true）時才驗
 const LOCK_ON = { limits: { languageLock: true } };
 
 test('2b#3 語言固定（開關打開時）：前 2 段高信心（≥ 0.7）偵測一致才固定，之後的音訊帶 language', async (t) => {
@@ -405,9 +401,9 @@ test('2b#3 語言固定（開關打開時）：前 2 段高信心（≥ 0.7）�
   const lastLang = () => { s.chunk(sessionId, seq++); return s.whisper.sent.at(-1).language; };
   assert.equal(lastLang(), undefined, '一開始自動偵測');
   s.whisper.result(1, 'こんにちは', { language: 'ja', languageProbability: 0.95 });
-  s.whisper.result(1, 'えっと', { language: 'ja', languageProbability: 0.5 });  // 信心低：不算
+  s.whisper.result(1, 'えっと', { language: 'ja', languageProbability: 0.5 });
   assert.equal(lastLang(), undefined);
-  s.whisper.result(1, 'hello there', { language: 'en', languageProbability: 0.9 }); // 和前一段不一致
+  s.whisper.result(1, 'hello there', { language: 'en', languageProbability: 0.9 });
   assert.equal(lastLang(), undefined);
   s.whisper.result(1, 'ありがとう', { language: 'ja', languageProbability: 0.9 });
   s.whisper.result(1, 'よろしく', { language: 'ja', languageProbability: 0.8 });
@@ -418,7 +414,6 @@ test('2b#3 語言固定（開關打開時）：前 2 段高信心（≥ 0.7）�
   assert.equal(s.whisper.sent.at(-1).language, undefined, '新會話重新偵測');
 });
 
-// 先讓會話固定成 lang（兩段沒帶提示、高信心的偵測），回傳送下一塊並取得它帶的 language 的函式
 async function lockedSession(t, lang = 'en') {
   const s = setup(t, LOCK_ON);
   const { sessionId } = await s.started({});
@@ -438,7 +433,7 @@ test('2b-R#1（開關打開時）固定期間每 5 段抽一段不帶提示獨�
   assert.equal(next(), 'en', '抽查結果相同 → 維持');
   for (let i = 0; i < 4; i++) s.whisper.result(1, `en ${i}`, { language: 'en', languageProbability: 1, hint: 'en' });
   assert.equal(next(), undefined, '又滿 4 段 → 再抽查');
-  s.whisper.result(1, 'hola a todos', { language: 'es', languageProbability: 0.9, hint: null }); // 西班牙文（同為拉丁字母）
+  s.whisper.result(1, 'hola a todos', { language: 'es', languageProbability: 0.9, hint: null });
   assert.equal(next(), undefined, '抽查到別的語言 → 解除固定');
   assert.ok(s.logs.some((l) => l.includes('event=language-unlock lang=en')));
   s.whisper.result(1, 'muy bien', { language: 'es', languageProbability: 0.9, hint: null });
@@ -449,9 +444,9 @@ test('2b-R#1（開關打開時）抽查段是空字串或低信心也算檢查�
   const { s, next } = await lockedSession(t, 'ja');
   for (let i = 0; i < 4; i++) s.whisper.result(1, 'はい', { language: 'ja', languageProbability: 1, hint: 'ja' });
   assert.equal(next(), undefined);
-  s.whisper.result(1, '', { language: 'ja', languageProbability: 0.3, hint: null });     // 空結果
+  s.whisper.result(1, '', { language: 'ja', languageProbability: 0.3, hint: null });
   assert.equal(next(), undefined, '還沒確認：繼續不帶提示');
-  s.whisper.result(1, 'ふむ', { language: 'ja', languageProbability: 0.4, hint: null }); // 低信心
+  s.whisper.result(1, 'ふむ', { language: 'ja', languageProbability: 0.4, hint: null });
   assert.equal(next(), undefined);
   s.whisper.result(1, '  ', { language: null, languageProbability: null, hint: null });
   assert.ok(s.logs.some((l) => l.includes('event=language-unlock lang=ja')), '3 次無法確認 → 解除');
@@ -471,9 +466,8 @@ test('2b-R#2（開關打開時）只有「沒帶提示」的結果能建立或�
   const { s: s2, next: next2 } = await lockedSession(t, 'en');
   for (let i = 0; i < 4; i++) s2.whisper.result(1, 'e', { language: 'en', languageProbability: 1, hint: 'en' });
   next2();
-  s2.whisper.result(1, 'hola', { language: 'es', languageProbability: 0.9, hint: null }); // 抽查 → 解除
+  s2.whisper.result(1, 'hola', { language: 'es', languageProbability: 0.9, hint: null });
   assert.equal(next2(), undefined);
-  // 緩衝裡還帶舊提示（en）的段晚到：不可把 en 鎖回去
   s2.whisper.result(1, 'late 1', { language: 'en', languageProbability: 1, hint: 'en' });
   s2.whisper.result(1, 'late 2', { language: 'en', languageProbability: 1, hint: 'en' });
   assert.equal(next2(), undefined, '舊固定期的結果被忽略');
@@ -511,19 +505,17 @@ test('伺服器這次沒有實例（Whisper 狀態帶 noInstance）：/start、/
   const { sessionId } = await s.started({});
   assert.ok(!('noInstance' in (await s.svc.poll({ sessionId, waitMs: 0 }))), '正常狀態沒有 noInstance');
   s.whisper.set({ state: 'error', errorCode: 'WHISPER_LOAD_FAILED', device: null, noInstance: true });
-  const r = await s.started({});   // /start 回應時隔離自檢還沒好（isolation-check）；自檢過了之後看 /chunk、/poll
+  const r = await s.started({});
   const c = s.chunk(r.sessionId, 0);
   assert.deepEqual([c.accepted, c.state, c.errorCode, c.noInstance], [false, 'error', 'WHISPER_LOAD_FAILED', true]);
   const p = await s.svc.poll({ sessionId: r.sessionId, waitMs: 0 });
   assert.deepEqual([p.state, p.errorCode, p.noInstance], ['error', 'WHISPER_LOAD_FAILED', true]);
-  // 一般的載入失敗：形狀和以前一樣
   delete s.whisper.st.noInstance;
   s.whisper.set({ state: 'error', errorCode: 'WHISPER_LOAD_FAILED' });
   const r2 = await s.started({});
   assert.deepEqual(Object.keys(r2).sort(), ['device', 'errorCode', 'sessionId', 'state', 'whisperState']);
   const p2 = await s.svc.poll({ sessionId: r2.sessionId, waitMs: 0 });
   assert.ok(!('noInstance' in p2));
-  // 會話自己的錯誤（例如隔離自檢失敗）優先，不帶 noInstance
   const f = setup(t, { iso: 'fail' });
   f.whisper.set({ state: 'error', errorCode: 'WHISPER_LOAD_FAILED', noInstance: true });
   const rf = await f.started({});
@@ -545,7 +537,6 @@ test('status：enabled、Whisper 狀態、活躍會話數、claude 摘要、唯�
 test('0.11.1 中文直播、目標 zh-TW：即使 Whisper 高信心偵測或已固定為 zh（語言固定開關打開時），每句照樣送 claude（由 claude 轉繁體、過濾語助詞）；結果依完成順序、不插隊', async (t) => {
   const s = setup(t, { cfgPatch: { general: { targetLang: 'zh-TW' } }, ...LOCK_ON });
   const { sessionId } = await s.started({});
-  // 一句一句來（一次全丟會超過待翻上限 2 句、最舊的被丟掉，那是另一條規則）
   const say = async (text, extra, n) => { s.whisper.result(1, text, extra); await until(() => s.translator.calls.length === n, text); };
   await say('大家好', { language: 'zh', languageProbability: 0.95 }, 1);
   await say('欢迎', { language: 'zh', languageProbability: 0.95 }, 2);
@@ -600,7 +591,7 @@ test('0.11.2 修訂6：event=sentence log 記 lang（最終）、detectLang／de
   const { sessionId } = await s.started({});
   s.whisper.result(1, 'QZSRC-ZH', { language: 'zh', languageProbability: 1, hint: 'zh', detectedLanguage: 'en', detectedProbability: 0.42, redetected: true });
   s.whisper.result(1, 'QZSRC-JA', { language: 'ja', languageProbability: 0.95, hint: null, detectedLanguage: 'ja', detectedProbability: 0.95, redetected: false });
-  s.whisper.result(1, 'QZSRC-OLD'); // 舊 worker 沒有這三個欄位
+  s.whisper.result(1, 'QZSRC-OLD');
   await until(() => s.logs.filter((l) => l.includes('event=sentence ')).length === 3, '三句');
   const lines = s.logs.filter((l) => l.includes('event=sentence '));
   assert.ok(lines[0].includes('lang=zh detectLang=en detectProb=0.42 redetected=true'), lines[0]);
@@ -612,8 +603,6 @@ test('0.11.2 修訂6：event=sentence log 記 lang（最終）、detectLang／de
   assert.equal(items[0].lang, 'zh', '項目的 lang 是最終語言');
 });
 
-// ---- 短的外語段（dropOffLang）----
-// 送幾段結果給活躍會話，回「送去翻譯的原文」清單
 async function feed(s, rows) {
   for (const [text, language, audioMs, extra] of rows) s.whisper.result(1, text, { language, audioMs, ...(extra || {}) });
   await sleep(0); await sleep(0);
@@ -627,11 +616,9 @@ test('短的外語段：主要語言成立前不丟；成立後（最近 6 段�
   assert.equal(DEFAULT_LIMITS.dropOffLang, true, '預設開');
   const s = setup(t);
   const { sessionId } = await s.started({});
-  // 還沒有主要語言（夠長的只有 3 段）：短的外語段照常送翻
   let sent = await feed(s, [...LONG_JA(3), ['You', 'en', 600]]);
   assert.deepEqual(sent, ['長い文0', '長い文1', '長い文2', 'You']);
   assert.equal(dropLogs(s).length, 0);
-  // 第 4 段夠長的日文 → 主要語言＝ja：短的英文、葡文、韓文段丟掉；短的日文段、夠長的英文段不丟
   await feed(s, [...LONG_JA(1, 3), ['Bye.', 'en', 500], ['É isso', 'pt', 1000], ['MBC 뉴스', 'ko', 1999]]);
   sent = await feed(s, [['うん', 'ja', 400], ['This is a real English sentence', 'en', 2000]]);
   assert.deepEqual(sent.slice(4), ['長い文3', 'うん', 'This is a real English sentence']);
@@ -641,7 +628,6 @@ test('短的外語段：主要語言成立前不丟；成立後（最近 6 段�
     'event=drop-offlang lang=ko main=ja audioMs=1999',
   ]);
   for (const txt of ['Bye.', 'É isso', 'MBC', '뉴스']) assert.ok(!s.logs.some((l) => l.includes(txt)), `log 不含文字：${txt}`);
-  // 被丟的段不出字幕
   const { items } = await s.svc.poll({ sessionId });
   assert.ok(items.length > 0 && !items.some((it) => /Bye|isso|MBC/.test(JSON.stringify(it))), '被丟的段不在結果清單裡');
 });
@@ -652,14 +638,13 @@ test('短的外語段：帶語言提示轉出來的不丟；語言在頻道語�
   s.chunk(sessionId, 0, { languages: ['ja', 'ko'] });
   await feed(s, LONG_JA(4));
   const sent = await feed(s, [
-    ['hinted english', 'en', 500, { hint: 'en' }],        // 固定語言轉的
-    ['안녕하세요', 'ko', 500],                             // 頻道語言清單裡有 ko
-    ['no length', 'en', undefined],                        // 長度不明
-    ['Thanks', 'en', 500],                                 // 這個才丟
+    ['hinted english', 'en', 500, { hint: 'en' }],
+    ['안녕하세요', 'ko', 500],
+    ['no length', 'en', undefined],
+    ['Thanks', 'en', 500],
   ]);
   assert.deepEqual(sent.slice(4), ['hinted english', '안녕하세요', 'no length']);
   assert.deepEqual(dropLogs(s).map((l) => l.replace(/^.*event=/, 'event=')), ['event=drop-offlang lang=en main=ja audioMs=500']);
-  // 頻道語言清單以最近一塊音訊帶的為準：之後不帶清單 → ko 的短段也丟
   s.chunk(sessionId, 1);
   const after = await feed(s, [['또 만나요', 'ko', 500]]);
   assert.ok(!after.includes('또 만나요'));
@@ -670,16 +655,13 @@ test('短的外語段：主要語言跟著換（連續多段另一語言的長�
   const s = setup(t);
   await s.started({});
   const en = (n) => Array.from({ length: n }, (_, i) => [`A long English sentence ${i}`, 'en', 3000]);
-  // ja 成立 → 連 3 段長英文：視窗 [ja,ja,ja,en,en,en]，沒有任何語言 ≥ 4 → 暫時不過濾
   await feed(s, LONG_JA(4));
   await feed(s, en(3));
   let sent = await feed(s, [['え', 'ja', 400], ['Yes', 'en', 400]]);
   assert.ok(sent.includes('え') && sent.includes('Yes'), '換語言中：都不丟');
-  // 第 4 段長英文：主要語言＝en → 短的日文段丟、短的英文段不丟
   sent = await feed(s, [['A long English sentence 3', 'en', 3000], ['はい', 'ja', 400], ['OK', 'en', 400]]);
   assert.ok(!sent.includes('はい') && sent.includes('OK'));
   assert.deepEqual(dropLogs(s).map((l) => l.replace(/^.*event=/, 'event=')), ['event=drop-offlang lang=ja main=en audioMs=400']);
-  // 新會話：統計從頭算
   await s.started({});
   s.whisper.result(2, 'はい', { language: 'ja', audioMs: 400 });
   await sleep(0);
@@ -695,7 +677,6 @@ test('短的外語段：主要語言跟著換（連續多段另一語言的長�
 test('短的外語段：連續 3 段短段都是同一種外語 → 第 3 段起當成換語言（不丟、算進統計）；中間夾一段沒被丟的就重算；不同外語不累計', async (t) => {
   const s = setup(t);
   await s.started({});
-  // 一段一段送（一次塞太多會被「排隊上限」丟掉舊的），回這一批裡實際送去翻譯的原文
   const sentOf = async (rows) => {
     const before = s.translator.calls.length;
     for (const row of rows) await feed(s, [row]);
@@ -703,18 +684,13 @@ test('短的外語段：連續 3 段短段都是同一種外語 → 第 3 段起
   };
   const switchLogs = () => s.logs.filter((l) => l.includes('event=offlang-switch')).map((l) => l.replace(/^.*event=/, 'event='));
   await sentOf(LONG_JA(6));
-  // 不同外語輪流出現（雜音）：同一種外語最多連 2 段，全丟
   assert.deepEqual(await sentOf([['You', 'en', 500], ['É isso', 'pt', 500], ['Bye.', 'en', 500], ['OK', 'en', 500], ['Tak', 'pl', 500]]), []);
   assert.equal(dropLogs(s).length, 5);
-  // 英文短段 2 段後夾一段日文短段（沒被丟）→ 重算：再來 2 段英文還是丟
   assert.deepEqual(await sentOf([['Hi', 'en', 500], ['Yes', 'en', 500], ['うん', 'ja', 400], ['No', 'en', 500], ['Why', 'en', 500]]), ['うん']);
   assert.equal(switchLogs().length, 0);
-  // 夾一段空的辨識結果（音樂、雜音常見）也重算：英文 2 段 → 空 → 英文 2 段，都丟
   assert.deepEqual(await sentOf([['え', 'ja', 400], ['Hm', 'en', 500], ['Ah', 'en', 500], ['', 'en', 500], ['Oh', 'en', 500], ['Eh', 'en', 500]]), ['え']);
   assert.equal(switchLogs().length, 0);
-  // 夾一段夠長的日文也重算
   assert.deepEqual(await sentOf([...LONG_JA(1, 6), ['One', 'en', 500], ['Two', 'en', 500]]), ['長い文6']);
-  // 接著第 3 段連續的英文短段 → 不丟、記 offlang-switch；第 4、5 段照樣不丟並算進統計
   assert.deepEqual(await sentOf([['Three', 'en', 500], ['Four', 'en', 500], ['Five', 'en', 500]]), ['Three', 'Four', 'Five']);
   assert.deepEqual(switchLogs(), [
     'event=offlang-switch lang=en main=ja run=3 audioMs=500',
@@ -722,15 +698,12 @@ test('短的外語段：連續 3 段短段都是同一種外語 → 第 3 段起
     'event=offlang-switch lang=en main=ja run=5 audioMs=500',
   ]);
   for (const txt of ['Three', 'Four', 'Five']) assert.ok(!s.logs.some((l) => l.includes('event=offlang-switch') && l.includes(txt)), 'offlang-switch 那行不含文字');
-  // 視窗 [ja,ja,ja,en,en,en]：沒有主要語言 → 短的英文、日文都不丟
   const drops = dropLogs(s).length;
   assert.deepEqual(await sentOf([['Six', 'en', 500], ['はい', 'ja', 400]]), ['Six', 'はい']);
   assert.equal(dropLogs(s).length, drops);
-  // 日文長段回來 4 段以上 → 主要語言又是 ja，英文短段又從頭算（第 1 段丟）
   await sentOf(LONG_JA(4, 10));
   assert.deepEqual(await sentOf([['Again', 'en', 500]]), []);
   assert.equal(dropLogs(s).length, drops + 1);
-  // 新會話：連續計數歸零（前一個會話最後一段是被丟的英文短段；新會話還沒有主要語言，不丟也不記 switch）
   await s.started({});
   s.whisper.result(2, 'Fresh', { language: 'en', audioMs: 500 });
   await sleep(0); await sleep(0);
@@ -768,22 +741,18 @@ test('Haas（Codex#1）：它的結果略過短外語段過濾與主要語言統
   const en = (n, from = 0) => Array.from({ length: n }, (_, i) => [`A long English sentence ${from + i}`, 'en', 3000]);
   const one = async (row) => { const before = s.translator.calls.length; await feed(s, [row]); return s.translator.calls.slice(before).map((c) => c.text); };
   for (const row of en(5)) await one(row);
-  // 對照：這時 Whisper 的短日文段會被丟（主要語言是 en）
   assert.deepEqual(await one(['はい', 'ja', 400]), []);
   assert.equal(dropLogs(s).length, 1);
-  // 使用者把辨識引擎改成 Haas
   const prev = s.cfg.current;
   s.cfg.current = deepMerge(prev, { live: { asrEngine: 'haas' } });
   s.svc.onSettingsChange(prev, s.cfg.current);
   assert.ok(s.logs.some((l) => l.includes('event=asr-switch reason=config')));
   assert.deepEqual(s.svc._active().longLangs, [], '主要語言的統計清掉了');
-  // Haas 的短日文句：一句都不丟（也不寫進統計）
   for (const txt of ['うん', 'よし', 'ねっ', 'はい']) assert.deepEqual(await one([txt, 'ja', 400, HAAS]), [txt]);
   for (let i = 0; i < 6; i++) await one([`長い日本語の文${i}`, 'ja', 3000, HAAS]);
   assert.equal(dropLogs(s).length, 1, 'Haas 的結果沒有任何一段被當成外語丟掉');
   assert.deepEqual(s.svc._active().longLangs, [], 'Haas 的 ja 不算進主要語言的統計');
   assert.equal(s.svc._active().offRun, null);
-  // 切回 Whisper：語言狀態再清一次，主要語言重新累積——還沒湊滿之前短的英文段不丟
   const prev2 = s.cfg.current;
   s.cfg.current = deepMerge(prev2, { live: { asrEngine: 'whisper' } });
   s.svc.onSettingsChange(prev2, s.cfg.current);
@@ -807,7 +776,6 @@ test('Haas（Codex#1）：沒有改設定、同一個會話接連收到不同引
   await one(['Long English sentence from whisper', 'en', 3000]);
   assert.deepEqual(s.svc._active().longLangs, ['en'], '切回 Whisper 的第一筆從空的統計開始');
   assert.equal(s.logs.filter((l) => l.includes('event=asr-switch reason=result')).length, 2);
-  // 會話的第一筆結果不算「換引擎」
   const b = setup(t);
   await b.started({});
   b.whisper.result(1, 'はじめ', { ...HAAS, audioMs: 900 });
@@ -825,7 +793,6 @@ test('Haas（Codex#1）：語言固定開著時，Haas 連續兩筆 ja（機率 
   s.whisper.result(1, 'はい', { ...HAAS });
   assert.equal(lastLang(), undefined, 'Haas 的結果不算進語言固定');
   assert.ok(!s.logs.some((l) => l.includes('event=language-lock')));
-  // 另一個會話：Whisper 先固定成 en，再把引擎改成 Haas
   const k = await lockedSession(t, 'en');
   const prev = k.s.cfg.current;
   k.s.cfg.current = deepMerge(prev, { live: { asrEngine: 'haas' } });
@@ -850,11 +817,9 @@ test('Haas（使用者決定）：服務沒開／找不到模型 → 會話停�
     assert.equal(s.whisper.sent.length, 0);
     assert.equal(s.svc.asrEngine(), 'haas', '沒有偷偷換成 Whisper');
     assert.deepEqual(s.whisper.stops, []);
-    // 使用者重新按開始：以 userInitiated 再試一次
     await s.started({});
     assert.deepEqual(s.whisper.ensure, [{ userInitiated: true }]);
   }
-  // 頻道語言清單不含日文：照樣把音訊交給（Haas 啟動的）worker，不換引擎、不重啟
   const s = setup(t, { cfgPatch: { live: { asrEngine: 'haas' } } });
   const { sessionId } = await s.started({});
   s.whisper.set({ engine: 'haas', device: 'haas' });
@@ -862,7 +827,6 @@ test('Haas（使用者決定）：服務沒開／找不到模型 → 會話停�
   assert.equal(s.chunk(sessionId, 0, { languages: ['en', 'ko'] }).accepted, true);
   assert.deepEqual([s.whisper.ensure, s.whisper.stops], [[], []]);
   assert.equal(s.svc.asrEngine(), 'haas');
-  // 短雜字（不到 2 秒、3 個字以內）不丟
   for (const txt of ['うん', 'ピンポン', 'ここ']) s.whisper.result(1, txt, { ...HAAS, audioMs: 500 });
   await sleep(0); await sleep(0);
   assert.deepEqual(s.translator.calls.map((c) => c.text), ['うん', 'ピンポン', 'ここ']);

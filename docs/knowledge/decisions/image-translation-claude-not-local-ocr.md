@@ -1,19 +1,23 @@
 ---
 type: Decision
-title: 圖片翻譯只用 Claude 讀圖，不用本機找字（OCR）＋機器翻譯
-description: 本機 OCR＋Google／PLaMo 快很多，但在商業網站圖上會把圖示當字、把並排按鈕併成一塊、擦不乾淨描邊大字，短字又容易誤譯；照「9 張至少 6 張合格、0 張不合格」的門檻試過不合格，所以圖片翻譯維持 Claude 讀圖。
+title: 非漫畫圖片的翻譯預設用 Claude 讀圖；只有使用者選了「本機」才走本機
+description: 本機 OCR＋Google／PLaMo 快很多，但在商業網站圖上會把圖示當字、把並排按鈕併成一塊、擦不乾淨描邊大字，短字又容易誤譯，試驗不合格，所以非漫畫圖片（商業網站圖等）預設用 Claude 讀圖；使用者選了「本機」時照樣在本機翻、不交給 Claude，品質沒有保證。
 tags: [image-translation, ocr, rapidocr, plamo, google-translate, claude, local-model]
 status: stable
 sources:
   - plans/done/yakuru-image-ocr-trial.md
   - 實測：9 張商業網站樣本圖的原圖／Claude 版／OCR＋Google／OCR＋PLaMo 並排比對（樣本在 repo 外，不進版控）
+  - branch dispatch/p3-manga-local e00f100（選了「本機」時一般圖片也走本機）
 ---
 
-# 圖片翻譯只用 Claude 讀圖，不用本機找字（OCR）＋機器翻譯
+# 非漫畫圖片的翻譯預設用 Claude 讀圖；只有使用者選了「本機」才走本機
 
 ## 決定
 
-圖片翻譯維持「把圖交給 Claude，一次讀字、分塊、翻譯、給出位置」。不另外提供「本機 OCR 找字 → Google 或 PLaMo 翻譯」的路線，設定頁的圖片翻譯也不出現本機選項。
+- **預設用 Claude**：非漫畫圖片（商業網站圖等）的翻譯是「把圖交給 Claude，一次讀字、分塊、翻譯、給出位置」，因為品質較好。
+- **使用者選了「本機」是例外**：這時所有圖片都在本機翻，一般圖片也一樣，不交給 Claude。「選了本機就完全不靠 Claude」是使用者的決定，優先於品質；不要因為下面的試驗結果把一般圖片偷偷改回 Claude，也不要拿掉這個選項。這個模式的程式在分支 `dispatch/p3-manga-local`，做法見 [manga-local-pipeline](manga-local-pipeline.md)。
+
+漫畫頁不在這個決定的範圍，另見 [manga-two-stage](manga-two-stage.md)，本機管線的選型見 [manga-local-text-detector](manga-local-text-detector.md)、[manga-local-ocr-model](manga-local-ocr-model.md)、[manga-local-inpaint](manga-local-inpaint.md)。
 
 ## 為什麼不用本機 OCR
 
@@ -28,13 +32,22 @@ sources:
 
 Claude 讀圖時會一起判斷「這是圖示不是字」「這兩個是不同按鈕」，這正是 OCR 路線缺的。
 
+## 選了「本機」時，一般圖片會怎樣
+
+本機模式用的是漫畫那一套找字、讀字、擦字模組，不是上面試的 RapidOCR，但一般圖片同樣沒有品質保證：
+
+- 圖示、商標仍會被當成字擦掉或翻掉，和 RapidOCR 的毛病一樣。
+- **最要小心的是「錯了看不出來」**：讀字模型遇到多行或非日文的字，會讀出圖上沒有的內容，日期、金額也會錯，翻出來卻很通順。
+
+各讀字器的差別與實測細節見 [manga-local-pipeline](manga-local-pipeline.md) 的「限制」。
+
 ## 本機路線的優點（重新評估時的依據）
 
 - 快：每張 0.3～1.8 秒，Claude 是 6～11 秒。
 - 表格、整段說明文字這類「字多、排版規整」的圖，OCR＋PLaMo 的品質不輸 Claude。
 - 不送圖出去、不耗 Claude 額度。
 
-## 什麼情況可以重新評估
+## 什麼情況可以重新評估（把預設改成本機）
 
 - 有能分辨「圖示／文字」、能依版面分塊的本機模型（例如本機的多模態模型），而不是純 OCR。本機多模態模型（Qwen3-VL）已經試過，單段式與只讀字的兩段式都不合格，見 [manga-two-stage](manga-two-stage.md)。
 - 或只針對「表格、整段文字」這類圖開本機路線，並能可靠地判斷一張圖屬於這一類。
