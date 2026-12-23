@@ -2101,6 +2101,41 @@ namespace ImtTray
             return name;
         }
 
+        const int KeptConfigBackups = 5;
+        static readonly System.Text.RegularExpressions.Regex ConfigBackupRe = new System.Text.RegularExpressions.Regex(@"\Aconfig\.backup-\d{1,6}\.\d{1,6}\.\d{1,6}-(\d{14})\.json\z");
+
+        void PruneConfigBackups(string keepName)
+        {
+            try
+            {
+                List<KeyValuePair<string, string>> old = new List<KeyValuePair<string, string>>();
+                int keep = KeptConfigBackups;
+                foreach (string file in Directory.GetFiles(p.DataDir))
+                {
+                    string name = Path.GetFileName(file);
+                    System.Text.RegularExpressions.Match m = ConfigBackupRe.Match(name);
+                    if (!m.Success) continue;
+                    if (Same(name, keepName)) keep--;
+                    else old.Add(new KeyValuePair<string, string>(m.Groups[1].Value, name));
+                }
+                old.Sort(delegate(KeyValuePair<string, string> a, KeyValuePair<string, string> b)
+                {
+                    int byTime = string.CompareOrdinal(b.Key, a.Key);
+                    return byTime != 0 ? byTime : string.CompareOrdinal(b.Value, a.Value);
+                });
+                int deleted = 0;
+                for (int i = keep; i < old.Count; i++)
+                {
+                    try { File.Delete(Path.Combine(p.DataDir, old[i].Value)); deleted++; }
+                    catch (SimulatedCrash) { throw; }
+                    catch (Exception e) { Log("刪不掉舊的設定備份 " + old[i].Value + "：" + e.GetType().Name); }
+                }
+                if (deleted > 0) Log("清掉 " + deleted + " 份舊的設定備份");
+            }
+            catch (SimulatedCrash) { throw; }
+            catch (Exception e) { Log("清舊的設定備份出錯：" + e.GetType().Name); }
+        }
+
         // 交接：等對方寫「已接手」（或紀錄已經被別人往下推進／收尾）
         bool WaitHandoff(string token)
         {
@@ -2318,6 +2353,7 @@ namespace ImtTray
                 Save(t);
                 Step("committed");
                 Finalize(t);
+                PruneConfigBackups(t.Backup);
                 OpenSettingsAfterCommit(fromScript, toScript);
                 return UpdateResult.Of(UpdateOutcome.Committed, UpdateText.Committed(t.To.Version), t.To.Version, false, false);
             }

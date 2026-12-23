@@ -201,7 +201,7 @@ powershell -ExecutionPolicy Bypass -File uninstall.ps1
 | 可選元件 | `%LOCALAPPDATA%\Yakuru\` 底下 | 同左 |
 | 伺服器的執行紀錄 | `%LOCALAPPDATA%\Yakuru\logs\server-release.log`（圖示選「看紀錄」可以打開） | 用圖示啟動時在同一個資料夾，檔名是 `server-<一串英數字>.log`；直接執行 `node server.js` 時印在主控台 |
 
-設定備份每次更新前存一份，不會自動刪，不需要的可以自己刪。圖示選單的「還原更新前的設定並啟動 x.y.z」用的就是它；如果通知說找不到備份，請先結束圖示，把 `config.json` 換成能用的設定（例如較早的備份），刪掉 `%LOCALAPPDATA%\Yakuru\app\update.json`，再從開始功能表的 Yakuru 資料夾重新開啟「Yakuru」。
+設定備份每次更新前存一份，更新成功後只留最近 5 份。圖示選單的「還原更新前的設定並啟動 x.y.z」用的就是它；如果通知說找不到備份，請先結束圖示，把 `config.json` 換成能用的設定（例如較早的備份），刪掉 `%LOCALAPPDATA%\Yakuru\app\update.json`，再從開始功能表的 Yakuru 資料夾重新開啟「Yakuru」。
 
 設定檔第一次啟動時自動建立。大部分設定在設定頁改即可；少數進階設定（例如 `userscriptAutoUpdate`、Python 與本機模型的路徑）只能直接改 `config.json`，改之前先停止伺服器，改完再啟動。手動指定的路徑請寫完整的絕對路徑。
 
