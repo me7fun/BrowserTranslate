@@ -778,7 +778,7 @@ def _small_complete(gray, dark_text, inbox, fb, kept, f):
 
 def local_mean(gray, w, sig):
     """灰階的加權平均（權重 w，高斯 σ＝sig）。σ 大時先等比縮小再模糊、放大回來：OpenCV 的 GaussianBlur 記憶體跟著 σ × 視窗長，
-    大字級（σ 上百）在整頁大的視窗會吃 10 GB 以上。縮小後 σ 仍有 INK2_BLOB_SIGMA px 以上，平均本來就很平滑，誤差不到 1 灰階；
+    大字級（σ 上百）在整頁大的視窗會吃 10 GB 以上。縮小後 σ 仍有 INK2_BLOB_SIGMA px 以上，平均本來就很平滑；和原式的差在大字級不到 1 灰階、字級 11～20 px 最多約 17（實測真實頁 724 塊的擦字遮罩只差 1 px）；
     縮不到 2 倍的小字級照原樣算。"""
     k = int(sig / INK2_BLOB_SIGMA)
     h, wd = gray.shape
