@@ -1,8 +1,5 @@
 'use strict';
 // 各功能可選 Google 翻譯（plans/yakuru-google-all-tasks.md 步驟 2、3.1–3.4）的 HTTP 測試：反白、輸入框、寫作輔助的「翻譯」、
-// 影片字幕選 'google' 時回應格式不變、快取鍵分開、不經 Claude 隔離自檢、錯誤碼固定、失敗不改用別的引擎；人名對照表跳過；
-// 設定白名單與 meta.googleTasks（含 live）。Google 用 googleFetch 替身（不連網），claude 用 test-fixtures/fake-claude.js，
-// llama-server 用 test-fixtures/fake-llama-server.js（只為了數「沒有送 PLaMo」）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -37,7 +34,7 @@ async function until(cond, label, timeoutMs = 15000) {
 async function fastKill(child) {
   if (child.exitCode === null && child.signalCode === null) {
     const closed = new Promise((r) => child.once('close', r));
-    try { child.kill(); } catch { /* ignore */ }
+    try { child.kill(); } catch { }
     await Promise.race([closed, sleep(3000)]);
   }
   return { clean: true };
@@ -71,8 +68,6 @@ function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } 
 
 const resp = (status, body) => ({ status, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) });
 
-// Google 替身：g.mode 決定回什麼（ok｜500｜429｜bad｜hang）。ok：每段回「G:」＋原文；原文含 QZBLANK 的段回空字串、含 QZSAME 的段原樣回。
-// 每次請求記 { ep: 'pa'|'free', texts, sl, tl, format }
 function fakeGoogle() {
   const g = { mode: 'ok', calls: [] };
   g.fetch = (url, init) => {
@@ -267,7 +262,6 @@ test('影片字幕（Google）：cues 逐句對應、空白句原樣不送；一
   assert.equal((await s.put({ subtitles: { thinking: false } })).status, 200);
   const hit = await s.post('/translate/subtitles', { ...body, title: 'other', context: [], glossary: [] });
   assert.equal(hit.headers['x-cache'], 'HIT', 'title／context／glossary／思考不影響 Google 的鍵');
-  // 一句空白 → 原文、不寫快取
   const blank = { targetLang: 'zh-TW', cues: [{ id: 1, text: 'fine' }, { id: 2, text: 'QZBLANK line' }] };
   const b = await s.post('/translate/subtitles', blank);
   assert.equal(b.status, 200, b.text);
@@ -275,7 +269,6 @@ test('影片字幕（Google）：cues 逐句對應、空白句原樣不送；一
   const n = s.google.calls.length;
   assert.equal((await s.post('/translate/subtitles', blank)).headers['x-cache'], 'MISS', '有一句空白：整段不寫快取');
   assert.ok(s.google.calls.length > n);
-  // 交件／取件
   const sub = await s.post('/translate/subtitles/submit', { targetLang: 'zh-TW', cues: [{ id: 1, text: 'ticket' }] });
   let cues = sub.json.cues;
   if (sub.status === 202) {
@@ -308,7 +301,6 @@ test('錯誤碼：Google 500 → 各功能 502 GOOGLE_UNAVAILABLE；429 → 503 
   ];
   for (const [mode, status, code] of [['500', 502, 'GOOGLE_UNAVAILABLE'], ['429', 503, 'GOOGLE_RATE_LIMITED'], ['bad', 502, 'GOOGLE_BAD_RESPONSE']]) {
     for (const [p, b] of routes) {
-      // 每個功能各用一個伺服器：429 之後的冷卻不影響下一個
       const s = await startServer(t, { settings: ALL_GOOGLE });
       s.google.mode = mode;
       const r = await s.post(p, b);

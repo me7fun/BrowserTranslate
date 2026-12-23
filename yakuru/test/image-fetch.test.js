@@ -1,7 +1,4 @@
 'use strict';
-// 圖片下載器（SSRF 防護）與檔頭解析的單元測試。
-// 不連外網：DNS 用注入的 lookup；連線用注入的 requestImpl——記下下載器要連的位址與標頭，
-// 再改連到本測試自己開的 127.0.0.1 伺服器（這只是測試的轉接，下載器本身沒有任何回送位址的例外）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -17,7 +14,6 @@ const SAMPLE = fs.readFileSync(path.join(__dirname, 'fixtures', 'image-sample.pn
 const PUBLIC_V4 = '93.184.216.34';
 
 // ---------------------------------------------------------------------------
-// 測試用最小檔頭
 // ---------------------------------------------------------------------------
 
 function pngHeader(w, h) {
@@ -39,7 +35,6 @@ function gifHeader(ver, w, h) {
   return b;
 }
 
-// JPEG：SOI、（可選）APP 區段、SOF（marker）、之後隨便幾個位元組
 function jpegHeader(w, h, { sof = 0xc0, app = 16, fill = 0, sosFirst = false } = {}) {
   const parts = [Buffer.from([0xff, 0xd8])];
   if (app) {
@@ -70,8 +65,8 @@ function riff(fourcc, payload) {
 
 function webpVp8(w, h) {
   const p = Buffer.alloc(10);
-  p[0] = 0x10; p[1] = 0x02; p[2] = 0x00;           // frame tag（關鍵影格）
-  p[3] = 0x9d; p[4] = 0x01; p[5] = 0x2a;           // 起始碼
+  p[0] = 0x10; p[1] = 0x02; p[2] = 0x00;
+  p[3] = 0x9d; p[4] = 0x01; p[5] = 0x2a;
   p.writeUInt16LE(w & 0x3fff, 6);
   p.writeUInt16LE(h & 0x3fff, 8);
   return riff('VP8 ', p);
@@ -93,7 +88,6 @@ function webpVp8x(w, h) {
 }
 
 // ---------------------------------------------------------------------------
-// isBlockedIp
 // ---------------------------------------------------------------------------
 
 test('isBlockedIp：IPv4 的回送／私網／CGNAT／連結本機／保留／文件／基準測試／群播／240/4（含廣播）全擋', () => {
@@ -136,7 +130,6 @@ test('isBlockedIp：不是 IP 的字串一律當成封鎖（寧可擋）', () =>
 });
 
 // ---------------------------------------------------------------------------
-// parseImageHeader
 // ---------------------------------------------------------------------------
 
 test('parseImageHeader：自製測試圖（PNG 1200×800）', () => {
@@ -194,7 +187,6 @@ test('parseImageHeader：單邊超過 4096 或總像素超過 16,000,000 → IMA
 });
 
 // ---------------------------------------------------------------------------
-// normalizeOrigin
 // ---------------------------------------------------------------------------
 
 test('normalizeOrigin：只取 http／https 的來源（去掉路徑與查詢字串）；其他一律 null', () => {
@@ -207,13 +199,12 @@ test('normalizeOrigin：只取 http／https 的來源（去掉路徑與查詢字
 });
 
 // ---------------------------------------------------------------------------
-// fetchImage：測試用的上游伺服器與注入點
 // ---------------------------------------------------------------------------
 
 let upstream;
 let upstreamPort;
-const routes = new Map(); // path → (req, res) => void
-const seen = [];          // 上游收到的請求 { path, headers }
+const routes = new Map();
+const seen = [];
 
 test.before(async () => {
   upstream = http.createServer((req, res) => {
@@ -230,7 +221,6 @@ test.after(async () => {
   await new Promise((r) => upstream.close(r));
 });
 
-// 回 { requestImpl, calls }：calls 記下載器交給 http.request 的選項（要連的位址、標頭、servername）
 function rerouter() {
   const calls = [];
   const requestImpl = (opts) => {
@@ -241,7 +231,6 @@ function rerouter() {
   return { requestImpl, calls };
 }
 
-// 回 { lookup, asked }：names 是 主機名 → 位址陣列（或丟錯、或永遠不回）
 function dnsOf(names) {
   const asked = [];
   const lookup = (host) => {
@@ -448,9 +437,9 @@ test('fetchImage：最多 3 跳（第 3 跳之後拿到圖片成功、第 4 跳 
 
 test('fetchImage：同來源轉址保留 Referer；跨來源轉址、https → http 降級之後都去掉（之後的跳也不再帶）', async () => {
   const base = uniq('refchain');
-  routes.set(`${base}-0`, (req, res) => { res.writeHead(302, { Location: `${base}-1` }); res.end(); });                         // 同來源（相對網址）
-  routes.set(`${base}-1`, (req, res) => { res.writeHead(302, { Location: `https://cdn.example${base}-2` }); res.end(); });       // 跨來源
-  routes.set(`${base}-2`, (req, res) => { res.writeHead(302, { Location: `https://img.example.com${base}-3` }); res.end(); });   // 回到原來源也不再帶
+  routes.set(`${base}-0`, (req, res) => { res.writeHead(302, { Location: `${base}-1` }); res.end(); });
+  routes.set(`${base}-1`, (req, res) => { res.writeHead(302, { Location: `https://cdn.example${base}-2` }); res.end(); });
+  routes.set(`${base}-2`, (req, res) => { res.writeHead(302, { Location: `https://img.example.com${base}-3` }); res.end(); });
   routes.set(`${base}-3`, sendPng());
   const { requestImpl, calls } = rerouter();
   const { lookup } = dnsOf({ 'img.example.com': [PUBLIC_V4], 'cdn.example': ['1.1.1.1'] });
@@ -475,7 +464,6 @@ test('fetchImage：超過 maxBytes——Content-Length 先擋、沒有長度的�
   routes.set(declared, (req, res) => {
     res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': DEFAULT_MAX_BYTES + 1 });
     res.write(SAMPLE.subarray(0, 100), () => { wroteBody = true; });
-    // 不送完：下載器應看標頭就放棄
   });
   const t0 = Date.now();
   await assert.rejects(fetchImage(`http://img.example.com${declared}`, { lookup, requestImpl: rerouter().requestImpl, timeoutMs: 5000 }), isCode('IMAGE_TOO_LARGE'));
@@ -484,13 +472,12 @@ test('fetchImage：超過 maxBytes——Content-Length 先擋、沒有長度的�
 
   const streamed = uniq('streamed');
   routes.set(streamed, (req, res) => {
-    res.writeHead(200, { 'Content-Type': 'image/png' }); // chunked、沒有長度
+    res.writeHead(200, { 'Content-Type': 'image/png' });
     res.write(SAMPLE.subarray(0, 600));
     setTimeout(() => { if (!res.destroyed) res.write(Buffer.alloc(600)); }, 20);
     setTimeout(() => { if (!res.destroyed) res.end(Buffer.alloc(600)); }, 40);
   });
   await assert.rejects(fetchImage(`http://img.example.com${streamed}`, { lookup, requestImpl: rerouter().requestImpl, maxBytes: 1000 }), isCode('IMAGE_TOO_LARGE'));
-  // 剛好等於上限可以
   const exact = uniq('exact');
   routes.set(exact, sendPng(SAMPLE));
   const r = await fetchImage(`http://img.example.com${exact}`, { lookup, requestImpl: rerouter().requestImpl, maxBytes: SAMPLE.length });
@@ -516,11 +503,9 @@ test('fetchImage：非 200 → IMAGE_FETCH_FAILED、不是圖片 → IMAGE_UNSUP
   const e2 = await fetchImage(`http://img.example.com${html}`, { lookup, requestImpl: rerouter().requestImpl }).catch((e) => e);
   isCode('IMAGE_UNSUPPORTED')(e2);
   assert.ok(!`${e2.message}${JSON.stringify(e2)}`.includes('QZUPSTREAM'));
-  // 連線錯誤（上游直接斷線）
   const reset = uniq('reset');
   routes.set(reset, (req) => { req.socket.destroy(); });
   await assert.rejects(fetchImage(`http://img.example.com${reset}`, { lookup, requestImpl: rerouter().requestImpl }), isCode('IMAGE_FETCH_FAILED'));
-  // Content-Length 說 1000、只送 10 個位元組就斷線
   const short = uniq('short');
   routes.set(short, (req, res) => { res.writeHead(200, { 'Content-Length': 1000 }); res.write(SAMPLE.subarray(0, 10)); setTimeout(() => res.socket.destroy(), 20); });
   await assert.rejects(fetchImage(`http://img.example.com${short}`, { lookup, requestImpl: rerouter().requestImpl }), isCode('IMAGE_FETCH_FAILED'));

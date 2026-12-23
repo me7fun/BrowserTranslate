@@ -1,6 +1,5 @@
 'use strict';
 // live/whisper_worker.py 的重轉規則（0.11.2，plans/imt-lite-live-lang.md 步驟 3、修訂 1、4、6）：
-// 用本機 venv 的 python 載入真的 worker 程式碼，換上假模型（test/fixtures/worker_redetect_check.py）；本機沒有 venv 就略過。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,7 +9,6 @@ const { spawnSync } = require('node:child_process');
 const { WORKER_SCRIPT, resolvePythonPath } = require('../live-whisper');
 const { defaultConfig } = require('../config');
 
-// IMT_TEST_PYTHON：測試專用，指定要用哪個 python.exe（例如 Python 環境不在預設位置的開發機）；沒設就用預設位置
 const VENV = process.env.IMT_TEST_PYTHON || resolvePythonPath(defaultConfig());
 const HAS_VENV = process.platform === 'win32' && !!process.env.LOCALAPPDATA && fs.existsSync(VENV);
 const CHECK = path.join(__dirname, 'fixtures', 'worker_redetect_check.py');
@@ -74,7 +72,6 @@ test('0.11.2 Codex#2 真的別語言：標籤語言機率低 → 不重轉（也
   assert.deepEqual([c.noProbs.redetected, c.noProbs.calls], [false, [null]], 'all_language_probs 拿不到＝沒有證據，不重轉');
 });
 
-// ---- 切段（0.14.1 縮短等待）：真的 Segmenter＋真的 get_speech_timestamps，只換假 Silero 模型（test/fixtures/worker_segment_check.py） ----
 const SEG_CHECK = path.join(__dirname, 'fixtures', 'worker_segment_check.py');
 let seg = null;
 function loadSeg() {
@@ -113,7 +110,7 @@ test('0.14.1 單段上限 5 秒：連續 12 秒沒停頓 → 3 段、每段 ≤ 
 test('0.14.1 長句中間有不到門檻的小停頓（200 ms）：到上限時切在小停頓，不切在語音中間；不掉字', { skip }, () => {
   const c = loadSeg().longWithBreath;
   assert.equal(c.pieces.length, 2, JSON.stringify(c.pieces));
-  const firstRunEnd = c.ramp[0] + 0.5 * (3.9 * 16000 - 1) / (6.9 * 16000);   // 第一段語音（3.9 秒）的最後一個樣本值
+  const firstRunEnd = c.ramp[0] + 0.5 * (3.9 * 16000 - 1) / (6.9 * 16000);
   assert.ok(Math.abs(c.pieces[0].last - firstRunEnd) < 1e-5, `第一段要剛好收在小停頓前：${c.pieces[0].last} vs ${firstRunEnd}`);
   assert.ok(c.lossless);
 });
@@ -249,7 +246,6 @@ test('暫定字幕 主迴圈：快的引擎（30 ms）講話中每 0.5 秒一次
 
 test('暫定字幕 主迴圈（修訂 2 第 3 條）：尾端已靜音那一塊不啟動暫定；暫定推論進行中收到句尾音訊 → 定稿的 waitedMs＝剩下的暫定時間（200 ms）；連續兩次超過預算 → 送 interim-backoff 並暫停 5 秒（第二句講話中不做暫定）', { skip }, () => {
   const L = loadInterim().loop;
-  // 尾端：1.3 秒語音＋0.2 秒靜音的那一塊（第 3 塊，1.5 秒時到）不做暫定；前兩塊有做
   assert.ok(!L.tail.starts.includes(1.5), JSON.stringify(L.tail.starts));
   assert.ok(L.tail.starts.includes(0.5) && L.tail.starts.includes(1.0), JSON.stringify(L.tail.starts));
   assert.equal(L.tail.results.length, 1);
@@ -285,7 +281,6 @@ test('暫定字幕 主迴圈（修訂 2 第 2 條）：同一會話 LAG_DROP 清
   const is = u.interimBySession;
   const iIds = is.map((r) => r[1]);
   assert.ok(iIds.every((x, i) => i === 0 || x >= iIds[i - 1]), `暫定編號不倒退：${JSON.stringify(is)}`);
-  // 被 LAG_DROP 清掉的第 2 句（seq 50–51）有暫定、沒有定稿，它的號碼不再出現
   const cut = is.filter((r) => r[2] >= 50 && r[2] < 100).map((r) => r[1]);
   assert.ok(cut.length >= 1);
   assert.ok(cut.every((x) => !ids.includes(x)), '被清掉那句的號碼作廢');
@@ -330,7 +325,6 @@ test('一般影片 span：一般切段、長句到上限硬切、小停頓切開
     for (const r of s[k].rows) assert.deepEqual(Object.keys(r.span).sort(), SPAN_KEYS, k);
   }
   assert.equal(s.longNoPause.n, 3);
-  // 0.3 秒靜音後開口、講 2.1 秒：VAD 以 32 ms 一窗，語音從 0.32 秒算起、往前留白 200 ms；句尾 2.4 秒＋留白 200 ms（第 5 塊的 92 ms）
   assert.deepEqual(s.endOfSentence.rows[0].span, { startSeq: 0, startMs: 120, endSeq: 5, endMs: 92 });
 });
 
@@ -412,7 +406,6 @@ test('一般影片：協定寫在檔頭（vod、seg、flush、span、settled、s
 test('0.11.2 修訂5：worker 以最近一塊音訊帶的 languages 為準（兩個轉文字呼叫點都帶），協定說明寫在檔頭', () => {
   const src = fs.readFileSync(WORKER_SCRIPT, 'utf8');
   assert.match(src, /cur_langs = parse_languages\(msg\.get\('languages'\)\)/);
-  // 每個轉文字呼叫點（一般音訊、短段逾時；一般影片另有換段先切、flush 兩處）都帶 cur_langs
   const calls = src.match(/^\s+transcribe_pieces\(.*$/gm) || [];
   assert.ok(calls.length >= 2, JSON.stringify(calls));
   for (const c of calls) assert.match(c, /, cur_lang, cur_langs\)\r?$/, c);
@@ -432,7 +425,6 @@ test('開發用存檔開關：IMT_ASR_DUMP_DIR 沒設／空／相對路徑／資
   assert.deepEqual(c.rows, [{ file: c.rows[0].file, text: 'こんにちは', language: 'ja', audioMs: 1000, whisperMs: 123 }]);
   assert.equal(c.nameOk, true);
   assert.equal(c.capped, 2, '上限 2：第三段不存');
-  // 預設關閉寫在檔頭，而且只有 main() 一處讀這個開關
   const src = fs.readFileSync(WORKER_SCRIPT, 'utf8');
   assert.ok(src.slice(0, src.indexOf('import ')).includes('IMT_ASR_DUMP_DIR'));
   assert.equal((src.match(/make_dumper\(\)/g) || []).length, 1);
@@ -442,7 +434,7 @@ test('開發用存檔開關：IMT_ASR_DUMP_DIR 沒設／空／相對路徑／資
 test('2c --model-dir（worker）：模型是 large-v3-turbo 時直接用那個資料夾、不找 HF 快取；沒帶或別的大小照舊找 HF 快取；資料夾不是絕對路徑或沒有 model.bin → 例外（WHISPER_MODEL_MISSING）；沒帶時參數解析結果和以前一模一樣', { skip }, (t) => {
   const os = require('node:os');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-modeldir-'));
-  t.after(() => { try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* 留給系統清暫存 */ } });
+  t.after(() => { try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { } });
   const r = spawnSync(VENV, ['-I', '-B', '-X', 'utf8', path.join(__dirname, 'fixtures', 'worker_modeldir_check.py'), WORKER_SCRIPT, tmp], { encoding: 'utf8', timeout: 60000, windowsHide: true });
   assert.equal(r.status, 0, r.stderr);
   const c = JSON.parse(r.stdout.trim().split('\n').pop());
@@ -464,7 +456,7 @@ test('2c --model-dir（worker）：模型是 large-v3-turbo 時直接用那個�
 test('2c --model-dir（真的行程）：資料夾裡的 model.bin 是壞的 → WHISPER_LOAD_FAILED（真的拿那個資料夾去載入，而不是找空的 HF 快取）；同一個資料夾配 --model small → 忽略、照舊 WHISPER_MODEL_MISSING；資料夾沒有 model.bin → WHISPER_MODEL_MISSING', { skip, timeout: 240000 }, async (t) => {
   const os = require('node:os');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-modeldir-run-'));
-  t.after(() => { try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* 留給系統清暫存 */ } });
+  t.after(() => { try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { } });
   const emptyHome = path.join(tmp, 'hf');
   fs.mkdirSync(emptyHome);
   const env = { HF_HOME: emptyHome, HF_HUB_CACHE: path.join(emptyHome, 'hub'), HUGGINGFACE_HUB_CACHE: path.join(emptyHome, 'hub') };
@@ -498,8 +490,7 @@ function loadHaas(t) {
     assert.equal(r.status, 0, r.stderr);
     haas = JSON.parse(r.stdout.trim().split('\n').pop());
   } finally {
-    // Windows 上剛寫完的檔可能還被掃毒程式開著：重試幾次，清不掉也不算測試失敗
-    try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* 留給系統清暫存 */ }
+    try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { }
   }
   return haas;
 }
@@ -609,7 +600,6 @@ test('Haas worker：啟動參數——不帶 --engine＝whisper（其餘預設�
   for (const k of ['--engine', 'HAAS_UNAVAILABLE', 'HAAS_MODEL_MISSING', '不走任何代理', '不跟隨轉址', '回送位址']) assert.ok(head.includes(k), k);
 });
 
-// ---- 真的啟動 worker 行程（main()）：Haas 模式不載入 Whisper 模型。用空的 HF_HOME 讓「找模型」一定失敗來證明 ----
 function runWorker(args, { env = {}, onReady } = {}) {
   const { spawn } = require('node:child_process');
   return new Promise((resolve, reject) => {
@@ -656,20 +646,17 @@ function fakeHaasServer(t, { models = ['Haas-ja-v1.0'] } = {}) {
 test('Haas worker（真的行程）：--engine haas → 模型清單與暖機過了就 ready（device haas、computeType null），不找也不載入 Whisper 模型；對照：同一個空的模型資料夾下，不帶 --engine 與 --engine whisper 都停在 WHISPER_MODEL_MISSING、訊息完全相同', { skip, timeout: 240000 }, async (t) => {
   const os = require('node:os');
   const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-haas-hf-'));
-  t.after(() => { try { fs.rmSync(emptyHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* 留給系統清暫存 */ } });
+  t.after(() => { try { fs.rmSync(emptyHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { } });
   const env = { HF_HOME: emptyHome, HF_HUB_CACHE: path.join(emptyHome, 'hub'), HUGGINGFACE_HUB_CACHE: path.join(emptyHome, 'hub'), HTTP_PROXY: 'http://127.0.0.1:9', ALL_PROXY: 'http://127.0.0.1:9' };
   const srv = await fakeHaasServer(t);
   const base = ['--model', 'large-v3-turbo', '--device', 'auto'];
-  // 一個一個跑（每個行程都要載入相依套件；同時跑會拖慢整套測試裡其他計時類的測試）
   const plain = await runWorker(base, { env });
   const whisper = await runWorker([...base, '--engine', 'whisper'], { env });
   const haasRun = await runWorker([...base, '--engine', 'haas', '--haas-url', `http://127.0.0.1:${srv.port}`, '--haas-model', 'Haas-ja-v1.0'], { env });
-  // 對照組：這個環境下 Whisper 一定找不到模型
   assert.equal(plain.code, 1);
   assert.deepEqual(plain.msgs.map((m) => [m.type, m.code || m.state]), [['status', 'loading'], ['fatal', 'WHISPER_MODEL_MISSING']]);
   assert.deepEqual(whisper.msgs, plain.msgs, '帶 --engine whisper 和不帶：訊息一模一樣');
   assert.equal(whisper.code, 1);
-  // Haas：同一個環境照樣 ready
   assert.equal(haasRun.code, 0, JSON.stringify(haasRun.msgs));
   assert.deepEqual(haasRun.msgs.map((m) => m.type), ['status', 'ready']);
   const ready = haasRun.msgs[1];
@@ -711,7 +698,6 @@ function loadHant() {
   return hantCases;
 }
 const HANT_P = '以下是繁體中文的句子。';
-// 現在傳給模型的參數（沒帶 hant 時要逐字相同：沒有 initial_prompt 鍵）
 const PLAIN_CALL = (language) => ({ language, beam_size: 1, vad_filter: false, condition_on_previous_text: false, no_speech_threshold: 0.6 });
 const PROMPT_CALL = { ...PLAIN_CALL('zh'), initial_prompt: HANT_P };
 const hantPick = (o) => ({ text: o.text, language: o.language, hint: o.hint, detectedLanguage: o.detectedLanguage, redetected: o.redetected, hantRetry: o.hantRetry ?? null });

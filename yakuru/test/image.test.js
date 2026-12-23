@@ -1,6 +1,4 @@
 'use strict';
-// image.js：請求／輸出驗證、提示、快取鍵、內容快取、共用、名額與取消、關機、錯誤與 log 不外流。
-// 下載器與 claude 都用注入的替身（不連網、不啟動行程）；HTTP 端點另見 image-http.test.js。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -21,7 +19,7 @@ const { defaultConfig, deepMerge } = require('../config');
 
 const SAMPLE = fs.readFileSync(path.join(__dirname, 'fixtures', 'image-sample.png'));
 const TRUTH = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'image-sample.truth.json'), 'utf8'));
-const OTHER = (() => { const b = Buffer.from(SAMPLE); b[b.length - 20] ^= 0xff; return b; })(); // 同尺寸、不同內容
+const OTHER = (() => { const b = Buffer.from(SAMPLE); b[b.length - 20] ^= 0xff; return b; })();
 
 let root;
 const allLogs = [];
@@ -37,10 +35,9 @@ async function until(cond, label, timeoutMs = 5000) {
   }
 }
 
-// 可控的下載器替身：behaviors[url] = 'hang'｜Error｜Buffer（預設 SAMPLE）
 function fakeFetcher(behaviors = {}) {
   const calls = [];
-  const pending = new Map(); // url → [{ resolve, signal }]
+  const pending = new Map();
   const fn = (url, opts) => {
     calls.push({ url, opts });
     const b = behaviors[url];
@@ -64,7 +61,6 @@ function fakeFetcher(behaviors = {}) {
   return { fn, calls, release, signals: () => calls.map((c) => c.opts.signal) };
 }
 
-// claude 替身：回 TRUTH 的 8 塊（譯文加前綴）；hold 為 true 時等 open() 才回
 function fakeClaude({ hold = false, data, error } = {}) {
   const calls = [];
   let opened = !hold;
@@ -81,8 +77,6 @@ function fakeClaude({ hold = false, data, error } = {}) {
   return { fn, calls, open: () => { opened = true; for (const r of waiting.splice(0)) r(); } };
 }
 
-// 譯圖產生器替身：成功回固定的 PNG base64（RENDERED_B64）；hold 時等 open()；error 時丟出；unavailable 時 available()=false。
-// 會照 signal 中止（丟 CANCELLED，同真的呼叫器）。
 const RENDERED_B64 = Buffer.from('QZRENDERED-image-bytes').toString('base64');
 function fakeRenderer({ hold = false, error, unavailable = false, stats = {} } = {}) {
   const calls = [];
@@ -107,7 +101,6 @@ function fakeRenderer({ hold = false, error, unavailable = false, stats = {} } =
 let seq = 0;
 function makeDeps({ settings = {}, fetcher = fakeFetcher(), claude = fakeClaude(), renderer = fakeRenderer(), concurrency = 2, ensureIsolation, signal } = {}) {
   seq += 1;
-  // 這個檔測一段式：漫畫路線（image.manga，預設開）在這裡關掉，不跑偵測（漫畫路線與「開著但不是漫畫」見 image-manga.test.js）
   const cfg = deepMerge(deepMerge(defaultConfig(), { image: { manga: false } }), { token: 'x'.repeat(64), ...settings });
   const logs = [];
   allLogs.push(logs);
@@ -133,7 +126,6 @@ const URL_B = 'https://cdn.example.net/other/QZPATH-b.png';
 const body = (url = URL_A, extra = {}) => ({ url, targetLang: 'zh-TW', pageOrigin: 'https://page.example/article/QZPAGEPATH?x=1', ...extra });
 
 // ---------------------------------------------------------------------------
-// 請求驗證
 // ---------------------------------------------------------------------------
 
 test('validateImageRequest：正規化 url（new URL 的 href）、targetLang 預設 zh-TW、pageOrigin 只留來源（不合法或過長 → null）；多的欄位忽略', () => {
@@ -163,7 +155,6 @@ test('validateImageRequest：不合法 → 400 INVALID_REQUEST，錯誤訊息不
 });
 
 // ---------------------------------------------------------------------------
-// 輸出驗證
 // ---------------------------------------------------------------------------
 
 const WH = { width: 1200, height: 800 };
@@ -177,7 +168,6 @@ test('validateImageOutput：合法輸出正規化（只留白名單欄位、建�
   assert.notEqual(out.blocks[0].box, data.blocks[0].box);
   assert.deepEqual(validateImageOutput({ blocks: [] }, WH), { blocks: [], keep: [] });
   assert.equal(validateImageOutput({ blocks: Array.from({ length: MAX_BLOCKS }, () => blk()) }, WH).blocks.length, 200);
-  // 0.14.4：快取裡的內部物件另有 keep（純保護框，只有 box、dir）
   assert.deepEqual(validateImageOutput({ blocks: [blk()], keep: [{ box: [1, 2, 3, 4], dir: 'v' }] }, WH), { blocks: [blk()], keep: [{ box: [1, 2, 3, 4], dir: 'v' }] });
 });
 
@@ -266,7 +256,6 @@ test('imageCacheKey：含圖片雜湊＋目標語言＋模型＋思考開關（�
 });
 
 // ---------------------------------------------------------------------------
-// 流程
 // ---------------------------------------------------------------------------
 
 test('translateImage：未命中 → 下載一次、claude 一次（圖片 base64、像素寬高、思考關、模型與時限照設定）→ 產生譯圖一次；結果 { width, height, blocks, rendered }；寫快取與紀錄', async () => {
@@ -283,7 +272,6 @@ test('translateImage：未命中 → 下載一次、claude 一次（圖片 base6
   assert.equal(out.result.blocks[3].dir, 'v');
   assert.deepEqual(out.result.rendered, { mediaType: 'image/png', base64: RENDERED_B64 });
   assert.deepEqual(Object.keys(out.result).sort(), ['blocks', 'height', 'rendered', 'width']);
-  // 譯圖：原圖位元組、寬高、驗過的塊、目標語言；可取消（signal）
   assert.equal(renderer.calls.length, 1);
   const rc = renderer.calls[0];
   assert.ok(Buffer.isBuffer(rc.buffer) && rc.buffer.equals(SAMPLE));
@@ -341,7 +329,6 @@ test('translateImage：同網址再送 → 重新下載、但內容快取命中�
   assert.equal(afterClear.cached, false);
   assert.equal(fetcher.calls.length, 5);
   assert.equal(claude.calls.length, 2);
-  // 換了模型或目標語言：同一張圖也要重翻
   const ja = await translateImage(body(URL_A, { targetLang: 'ja' }), deps).promise;
   assert.equal(ja.cached, false);
   assert.equal(claude.calls.length, 3);
@@ -390,7 +377,6 @@ test('translateImage：同網址並發 → 共用一份工作（一次下載、�
   assert.notEqual(outs[0].result, outs[1].result, '各自拿到複本');
   assert.equal(logs.filter((l) => /圖片翻譯共用進行中工作/.test(l)).length, 2);
 
-  // 不同網址、同內容
   const f2 = fakeFetcher({});
   const c2 = fakeClaude({ hold: true });
   const d2 = makeDeps({ fetcher: f2, claude: c2 });
@@ -414,7 +400,6 @@ test('translateImage：image.thinking=true → 不帶 MAX_THINKING_TOKENS、快�
   const off = makeDeps({ settings: { image: { enabled: false } } });
   assert.throws(() => translateImage(body(), off.deps), (e) => e.code === 'FEATURE_DISABLED' && e.status === 403 && e.message === '圖片翻譯已在設定裡關閉');
   assert.equal(off.fetcher.calls.length, 0);
-  // 請求不合法同步丟 400（在開關之前）
   assert.throws(() => translateImage({ url: 'ftp://x' }, off.deps), (e) => e.status === 400);
 });
 
@@ -449,10 +434,8 @@ test('translateImage：下載失敗、不是圖片、claude 失敗、輸出不�
 });
 
 // ---------------------------------------------------------------------------
-// 譯圖（render 階段）
 // ---------------------------------------------------------------------------
 
-// 把 SAMPLE 的 IHDR 寬高改掉（parseImageHeader 只看標頭）
 function pngWithSize(w, h) {
   const b = Buffer.from(SAMPLE);
   b.writeUInt32BE(w, 16);
@@ -480,7 +463,6 @@ test('送 Claude 之前就擋：寬×高 > 12,000,000（標頭仍在下載上限
     assert.ok(logs.some((l) => new RegExp(`result=${code}`).test(l)), logs.join('\n'));
     assert.equal(imageStats(deps.queue).jobs, 0);
   }
-  // 剛好 12,000,000 不擋
   const ok = makeDeps({ fetcher: fakeFetcher({ [URL_A]: pngWithSize(4000, 3000) }), claude: fakeClaude({ data: { blocks: [] } }) });
   assert.equal((await translateImage(body(), ok.deps).promise).result.width, 4000);
 });
@@ -494,7 +476,6 @@ test('render 失敗 → 502 IMAGE_RENDER_FAILED（log 有短標記、紀錄一�
   assert.equal(err.message, '產生譯圖失敗');
   assert.ok(logs.some((l) => /譯圖 task=image .*result=IMAGE_RENDER_FAILED.* detail=timeout/.test(l)), logs.join('\n'));
   assert.equal(claude.calls.length, 1);
-  // Codex #5：整條管線只記一筆（claude 成功、render 逾時 → 一筆失敗，不是一成一敗）；各階段時間與用量在 log
   const h = deps.history.list();
   assert.equal(h.length, 1, JSON.stringify(h));
   assert.deepEqual([h[0].ok, h[0].error.code, h[0].cached], [false, 'IMAGE_RENDER_FAILED', false]);
@@ -508,7 +489,6 @@ test('render 失敗 → 502 IMAGE_RENDER_FAILED（log 有短標記、紀錄一�
   assert.equal(good.calls.length, 1);
   assert.equal(out.cached, true, '沒有呼叫 claude 就算快取');
   assert.equal(out.result.rendered.base64, RENDERED_B64);
-  // render 不可用（render 時才發現）→ 503
   const gone = makeDeps({ renderer: fakeRenderer({ error: renderError('IMAGE_RENDER_UNAVAILABLE', 'import') }) });
   const e2 = await translateImage(body(), gone.deps).promise.catch((e) => e);
   assert.equal(e2.code, 'IMAGE_RENDER_UNAVAILABLE');
@@ -535,9 +515,7 @@ test('render 名額 1（與 claude 名額分開）：兩張不同的圖 → 第�
   await until(() => imageStats(deps.queue).renders.waiting === 1, '第二張等 render 名額');
   assert.deepEqual(imageStats(deps.queue).renders, { active: 1, waiting: 1 });
   assert.equal(deps.queue.getStats().active, 0, 'render 不佔 claude 名額');
-  // 哪一張先拿到 render 名額不一定（兩張的 claude 同時跑）：a＝正在 render 的那張、b＝在等的那張
   const [a, b] = renderer.calls[0].buffer.equals(SAMPLE) ? [j1, j2] : [j2, j1];
-  // 正在 render 的那張取消
   const sig = renderer.calls[0].signal;
   assert.equal(a.cancel(), true);
   assert.equal(sig.aborted, true, '中止 render（子行程由呼叫器結束）');
@@ -560,7 +538,6 @@ test('render 中取消但還有別人在等同一份 → 不中止；等 render 
   assert.equal(j1.cancel(), true);
   await assert.rejects(j1.promise, (e) => e.code === 'CANCELLED');
   assert.equal(renderer.calls[0].signal.aborted, false, '還有人在等：不中止');
-  // 另一張圖在等 render 名額 → 取消
   const w = translateImage(body('https://w.example/x.png'), { ...deps, fetchImage: fakeFetcher({ 'https://w.example/x.png': OTHER }).fn });
   await until(() => imageStats(deps.queue).renders.waiting === 1, '等 render 名額');
   assert.equal(w.cancel(), true);
@@ -601,7 +578,6 @@ test('快取：內容不完整（沒有 rendered、rendered 格式不對）的�
 });
 
 // ---------------------------------------------------------------------------
-// 名額、取消、關機
 // ---------------------------------------------------------------------------
 
 const slowUrl = (i) => `https://slow${i}.example/QZPATH-${i}.png`;
@@ -622,7 +598,6 @@ test('名額：8 筆慢圖（等下載名額＋下載中）佔滿 → 第 9 筆�
   assert.throws(() => translateImage(body(slowUrl(8)), deps), (e) => e.code === 'QUEUE_FULL' && e.status === 503);
   const joined = translateImage(body(slowUrl(0)), deps);
   assert.equal(imageStats(deps.queue).jobs, 8);
-  // 收尾：全部放行
   for (let i = 0; i < 8; i++) fetcher.release(slowUrl(i));
   await until(() => fetcher.calls.length === 8, '其餘 4 個也下載');
   for (let i = 0; i < 8; i++) fetcher.release(slowUrl(i));
@@ -640,17 +615,14 @@ test('取消：等下載名額 → 移出等待、名額還回；下載中 → �
   for (const j of jobs) j.promise.catch(() => {});
   await until(() => fetcher.calls.length === 4, '4 個開始下載');
 
-  // 第 6 筆在等下載名額
   assert.equal(jobs[5].cancel(), true);
   await assert.rejects(jobs[5].promise, (e) => e.code === 'CANCELLED');
   assert.deepEqual(imageStats(deps.queue), { jobs: 7, claude: 0, downloads: { active: 4, waiting: 3 }, renders: { active: 0, waiting: 0 } });
   assert.equal(jobs[5].cancel(), false, '取消第二次無效');
-  // 名額還回：可以再交一筆
   const extra = translateImage(body('https://extra.example/x.png'), deps);
   extra.promise.catch(() => {});
   assert.equal(imageStats(deps.queue).jobs, 8);
 
-  // 第 1 筆正在下載
   const sig = fetcher.calls[0].opts.signal;
   assert.equal(sig.aborted, false);
   assert.equal(jobs[0].cancel(), true);
@@ -660,7 +632,6 @@ test('取消：等下載名額 → 移出等待、名額還回；下載中 → �
   await until(() => fetcher.calls.length === 5, '下一位拿到下載名額');
   assert.equal(claude.calls.length, 0);
   assert.equal(deps.history.list().length, 0, '取消不記紀錄');
-  // 收尾
   for (const j of [...jobs, extra]) j.cancel();
   await until(() => imageStats(deps.queue).jobs === 0 && imageStats(deps.queue).downloads.active === 0, '全部收掉');
 });
@@ -668,7 +639,6 @@ test('取消：等下載名額 → 移出等待、名額還回；下載中 → �
 test('取消：等 claude（排隊中）→ 取消排隊、名額還回、claude 不會跑；claude 已在跑（0.14.4 起）→ 最後一位退出就中止 claude、不寫快取', async () => {
   const claude = fakeClaude({ hold: true });
   const { deps } = makeDeps({ claude, concurrency: 1 });
-  // 佔住佇列：urgent 可多跑 1 個（concurrency 1 → 2 個執行中），第三個才會排隊
   const a = translateImage(body('https://a.example/1.png'), deps);
   const b = translateImage(body('https://b.example/2.png', {}), { ...deps, fetchImage: fakeFetcher({ 'https://b.example/2.png': OTHER }).fn });
   await until(() => claude.calls.length === 2, '兩個在跑');
@@ -679,9 +649,7 @@ test('取消：等 claude（排隊中）→ 取消排隊、名額還回、claude
   await assert.rejects(c.promise, (e) => e.code === 'CANCELLED');
   assert.equal(deps.queue.getStats().pending, 0);
   assert.equal(imageStats(deps.queue).jobs, 2);
-  // 執行中、最後一位 → 中止（這個替身不理 signal、照樣回結果：回來時看到已中止就丟掉）
   assert.equal(a.cancel(), true);
-  // a、b 同時下載，誰先呼叫 claude 不固定：只數被中止的那一次（b 之後照常拿到結果）
   assert.equal(claude.calls.filter((x) => x.signal.aborted).length, 1);
   await assert.rejects(a.promise, (e) => e.code === 'CANCELLED');
   claude.open();
@@ -713,7 +681,6 @@ test('取消：多位等待者只取消一位 → 工作繼續（下載不中止
 test('取消：同內容兩張圖共用一次排隊中的 claude，只取消其中一張 → 另一張照常翻完', async () => {
   const claude = fakeClaude({ hold: true });
   const { deps } = makeDeps({ claude, concurrency: 1 });
-  // 先佔滿佇列，讓共用的那次 claude 停在排隊
   const f1 = fakeFetcher({ 'https://x.example/1.png': OTHER });
   const busy1 = translateImage(body('https://x.example/1.png'), { ...deps, fetchImage: f1.fn });
   const t2 = Buffer.from(SAMPLE); t2[t2.length - 40] ^= 0x11;
@@ -768,11 +735,10 @@ test('關機：關機當下還在等自檢的工作，之後醒來也不會開�
 // ---------------------------------------------------------------------------
 
 const image = require('../image');
-// 精簡格式：譯文塊 [x1,y1,x2,y2,dir,原文,譯文]、同文塊 [x1,y1,x2,y2,dir,"same"]（一列 20 塊、每列 30px）
 const cBox = (i) => [10 + (i % 20) * 55, 10 + Math.floor(i / 20) * 30, 60 + (i % 20) * 55, 34 + Math.floor(i / 20) * 30];
 const cBlk = (i) => [...cBox(i), 'h', `原${i}`, `譯${i}`];
 const cSame = (i) => [...cBox(i), 'h', 'same'];
-const NEW_SCRIPT = { maxBlocks: 200 };   // 0.14.4 起的腳本在交件時宣告
+const NEW_SCRIPT = { maxBlocks: 200 };
 
 test('0.14.4 上限 200 四處一致（image.js、renderer、腳本、提示詞）；舊腳本的 80 另有常數', () => {
   assert.equal(MAX_BLOCKS, 200);
@@ -792,24 +758,21 @@ test('0.14.4 decodeImageOutput（單一解碼點）：精簡陣列 → 內部物
     [10, 20, 110, 60, 'h', '原文', '譯文'],
     [0, 0, 1200, 800, 'v', 'same'],
     { box: [1, 2, 3, 4], dir: 'h', src: 'a', dst: 'b' },
-    [0, 0, 1201, 10, 'h', 'QZMODEL', 'x'],          // 框越界：丟掉、不當保護框
-    [5, 5, 50, 50, 'x', 'a', 'b'],                  // dir 不對：丟掉，框留作保護框
-    [5, 6, 50, 51, 'h', '  ', 'b'],                 // 原文空白：丟掉，框留作保護框
-    [1, 1, 2, 2, 'h'],                              // 欄數不對
+    [0, 0, 1201, 10, 'h', 'QZMODEL', 'x'],
+    [5, 5, 50, 50, 'x', 'a', 'b'],
+    [5, 6, 50, 51, 'h', '  ', 'b'],
+    [1, 1, 2, 2, 'h'],
   ] }, WH);
   assert.deepEqual(out.blocks, [{ box: [10, 20, 110, 60], dir: 'h', src: '原文', dst: '譯文' }, { box: [1, 2, 3, 4], dir: 'h', src: 'a', dst: 'b' }]);
   assert.deepEqual(out.keep, [{ box: [0, 0, 1200, 800], dir: 'v' }, { box: [5, 5, 50, 50], dir: 'h' }, { box: [5, 6, 50, 51], dir: 'h' }, { box: [1, 1, 2, 2], dir: 'h' }]);
   assert.deepEqual([out.dropped, out.truncated], [4, 0]);
-  // 合法空結果、全部是同文塊：都合格（不重試）
   assert.deepEqual(image.decodeImageOutput({ blocks: [] }, WH), { blocks: [], keep: [], dropped: 0, truncated: 0 });
   assert.deepEqual(image.decodeImageOutput({ blocks: [cSame(0)] }, WH).keep, [{ box: cBox(0), dir: 'h' }]);
-  // 同文塊只認 6 個值、最後是 "same" 的陣列：物件少了 src／dst 是壞的塊（丟掉並計數、框留作保護框），不當成同文塊
   const lost = image.decodeImageOutput({ blocks: [[10, 20, 110, 60, 'h', '原文', '譯文'], { box: [1, 1, 20, 20], dir: 'h' }, { box: [2, 2, 21, 21], dir: 'h', src: 'a' }] }, WH);
   assert.equal(lost.blocks.length, 1);
   assert.deepEqual(lost.keep, [{ box: [1, 1, 20, 20], dir: 'h' }, { box: [2, 2, 21, 21], dir: 'h' }]);
   assert.deepEqual([lost.dropped, lost.truncated], [2, 0]);
   assert.throws(() => image.decodeImageOutput({ blocks: [{ box: [1, 1, 20, 20], dir: 'h' }] }, WH), /沒有任何一塊合格.*第 1 塊的 src/);
-  // 結構壞掉、或原始回覆非空但一塊都不合格 → 丟錯（走重試）；訊息不帶模型輸出
   for (const [data, re] of [
     [null, /JSON 物件/], [[], /JSON 物件/], [{ items: [] }, /blocks 必須是陣列/], [{ blocks: 'x' }, /blocks 必須是陣列/],
     [{ blocks: [[0, 0, 1201, 10, 'h', 'QZMODEL', 'x']] }, /沒有任何一塊合格.*第 1 塊的 box 必須滿足 0 ≤ x1 < x2 ≤ 1200/],
@@ -854,22 +817,18 @@ test('render-v6 空框回報：renderer 回 missed > 0（有塊被當成空框�
   assert.equal(again.cached, true);
   assert.equal(again.result.partial, true, '從譯圖快取拿也標 partial');
   assert.deepEqual([claude.calls.length, renderer.calls.length], [1, 1], '文字框與譯圖快取都有寫');
-  // 舊腳本（沒宣告 maxBlocks）也一樣標 partial
   assert.equal((await translateImage(body(), deps).promise).result.partial, true);
-  // 對照：missed 是 0 → 不標
   const ok = makeDeps({ claude: fakeClaude({ data: { blocks: [cBlk(0)] } }), renderer: fakeRenderer({ stats: { skipped: 1, missed: 0 } }) });
   assert.equal((await translateImage(body(URL_A, NEW_SCRIPT), ok.deps).promise).result.partial, undefined);
 });
 
 test('0.14.4 合法空結果直接接受（不重試、照常寫快取）；原始回覆非空但全部無效 → 驗證失敗才重試，重試成功照常寫快取；log 記 retried 與各階段耗時', async () => {
-  // 空結果
   const empty = makeDeps({ claude: fakeClaude({ data: { blocks: [] } }) });
   assert.doesNotThrow(() => image.decodeImageOutput({ blocks: [] }, WH));
   const e1 = await translateImage(body(), empty.deps).promise;
   assert.deepEqual(e1.result, { width: 1200, height: 800, blocks: [], rendered: null });
   assert.equal((await translateImage(body(), empty.deps).promise).cached, true);
   assert.equal(empty.claude.calls.length, 1);
-  // 全部無效 → 重試（照 runClaudeImageJson 的兩次規則模擬：validate 丟錯才重試）
   const bad = { blocks: [[0, 0, 5000, 5, 'h', 'a', 'b']] };
   const good = { blocks: [cBlk(0), cSame(1)] };
   const seen = [];
@@ -929,7 +888,6 @@ test('0.14.4 舊腳本相容：沒宣告 maxBlocks（0.14.3 以前）→ 只回�
   assert.equal(n.result.blocks.length, 120);
   assert.equal(n.result.partial, undefined);
   assert.equal(o.result.rendered.base64, n.result.rendered.base64, '同一張譯圖');
-  // 之後從快取拿也一樣
   const o2 = await translateImage(body(), deps).promise;
   assert.deepEqual([o2.cached, o2.result.blocks.length, o2.result.partial], [true, 80, true]);
   const n2 = await translateImage(body(URL_A, NEW_SCRIPT), deps).promise;
@@ -940,7 +898,6 @@ test('0.14.4 舊腳本相容：沒宣告 maxBlocks（0.14.3 以前）→ 只回�
   }
 });
 
-// claude 替身：照 signal 中止（與 runAttempts 相同：丟 SHUTTING_DOWN 的 ClaudeError）；hold 時等 open()
 function abortableClaude({ data } = {}) {
   const calls = [];
   const waiting = [];
@@ -966,7 +923,6 @@ test('0.14.4 取消（步驟 7）：claude 執行中、最後一位等待者退�
   assert.equal(claude.calls[0].signal.aborted, true, '中止 claude（子程序由 runAttempts 結束）');
   await assert.rejects(j.promise, (e) => e.code === 'CANCELLED');
   assert.deepEqual([imageStats(deps.queue).jobs, imageStats(deps.queue).claude], [0, 0]);
-  // 立即重送同一張 → 不接上已取消的那份，重新呼叫 claude
   const again = translateImage(body(), deps);
   await until(() => claude.calls.length === 2, '重送後重新呼叫 claude');
   assert.equal(claude.calls[1].signal.aborted, false);
@@ -979,7 +935,6 @@ test('0.14.4 取消（步驟 7）：claude 執行中、最後一位等待者退�
 });
 
 test('0.14.4 取消：同網址共用、跨網址同內容共用 → 只退出、不中止 claude；取消與完成競態 → 一律 CANCELLED、不寫快取、狀態收乾淨', async () => {
-  // 同網址兩位等待者
   {
     const claude = abortableClaude();
     const { deps } = makeDeps({ claude });
@@ -992,7 +947,6 @@ test('0.14.4 取消：同網址共用、跨網址同內容共用 → 只退出�
     claude.open();
     assert.equal((await b.promise).result.blocks.length, 1);
   }
-  // 不同網址、同一張圖（共用 claude）
   {
     const claude = abortableClaude();
     const { deps } = makeDeps({ claude });
@@ -1007,7 +961,6 @@ test('0.14.4 取消：同網址共用、跨網址同內容共用 → 只退出�
     claude.open();
     assert.equal((await b.promise).result.blocks.length, 1);
   }
-  // 競態：claude 剛回（還沒寫快取）就取消 → CANCELLED、不寫快取
   {
     const claude = abortableClaude();
     const { deps } = makeDeps({ claude });
@@ -1050,7 +1003,6 @@ test('0.14.4 耗時：排隊中的那張 log 記得到排隊時間（queueMs）�
 // 交件直接帶圖片內容（plans/yakuru-page-capture.md A：漫畫閱讀器的 canvas／blob 圖由瀏覽器讀像素交給伺服器）
 // ---------------------------------------------------------------------------
 
-// 真的 JPEG：fixtures 的 render-exif.jpg 拿掉 EXIF（APP1）區段 → 方向 1、render 收得下的 160×120 基線 JPEG
 const JPEG = (() => {
   const b = fs.readFileSync(path.join(__dirname, 'fixtures', 'render-exif.jpg'));
   const parts = [b.subarray(0, 2)];
@@ -1082,23 +1034,23 @@ test('validateImageRequest（內容）：PNG／JPEG 的 base64 解回原位元�
 test('validateImageRequest（內容）：url 與 imageBase64 二選一；mediaType 只收 PNG／JPEG；base64 嚴格（字元集、長度、重新編碼要相同）→ 400 INVALID_REQUEST', () => {
   const good = SAMPLE.toString('base64');
   const bads = [
-    { url: URL_A, imageBase64: good, mediaType: 'image/png' },   // 兩個都有
-    { mediaType: 'image/png' },                                  // 都沒有
-    { imageBase64: good },                                       // 缺 mediaType
+    { url: URL_A, imageBase64: good, mediaType: 'image/png' },
+    { mediaType: 'image/png' },
+    { imageBase64: good },
     { imageBase64: good, mediaType: 'image/gif' },
     { imageBase64: good, mediaType: 'image/webp' },
     { imageBase64: good, mediaType: 'IMAGE/PNG' },
     { imageBase64: '', mediaType: 'image/png' },
     { imageBase64: 5, mediaType: 'image/png' },
-    { imageBase64: 'QUJD\n', mediaType: 'image/png' },          // 換行
-    { imageBase64: 'QU JD', mediaType: 'image/png' },           // 空白
-    { imageBase64: 'QUJ', mediaType: 'image/png' },             // 長度不是 4 的倍數
-    { imageBase64: 'QU*D', mediaType: 'image/png' },            // 字元集外
-    { imageBase64: 'QU-_', mediaType: 'image/png' },            // base64url 字元
-    { imageBase64: 'QR==', mediaType: 'image/png' },            // 非標準尾端（重新編碼是 QQ==）
+    { imageBase64: 'QUJD\n', mediaType: 'image/png' },
+    { imageBase64: 'QU JD', mediaType: 'image/png' },
+    { imageBase64: 'QUJ', mediaType: 'image/png' },
+    { imageBase64: 'QU*D', mediaType: 'image/png' },
+    { imageBase64: 'QU-_', mediaType: 'image/png' },
+    { imageBase64: 'QR==', mediaType: 'image/png' },
     { imageBase64: 'Q===', mediaType: 'image/png' },
     { imageBase64: '=QUJ', mediaType: 'image/png' },
-    { imageBase64: `${good.slice(0, 8)}==${good.slice(8, 14)}`, mediaType: 'image/png' },   // 中間夾 =
+    { imageBase64: `${good.slice(0, 8)}==${good.slice(8, 14)}`, mediaType: 'image/png' },
     { imageBase64: good, mediaType: 'image/png', targetLang: 'fr' },
   ];
   for (const b of bads) {
@@ -1118,7 +1070,6 @@ test('validateImageRequest（內容）：解出來超過下載上限（3.5 MB，
   assert.equal(validateImageRequest(contentBody(at)).content.length, DEFAULT_MAX_BYTES);
   const over = Buffer.alloc(DEFAULT_MAX_BYTES + 1, 0);
   assert.throws(() => validateImageRequest(contentBody(over)), (e) => e.status === 413 && e.code === 'IMAGE_TOO_LARGE');
-  // 字串長度先擋（還沒解碼）：遠超過上限的字串照樣 413
   assert.throws(() => validateImageRequest({ imageBase64: 'A'.repeat(8 * 1024 * 1024), mediaType: 'image/png' }), (e) => e.status === 413 && e.code === 'IMAGE_TOO_LARGE');
 });
 
@@ -1139,7 +1090,6 @@ test('translateImage（內容）：不呼叫下載器；claude 與譯圖拿到�
   assert.equal(imageStats(deps.queue).jobs, 0);
   assert.equal(imageStats(deps.queue).downloads.active, 0);
 
-  // JPEG（160×120：claude 替身回一塊在範圍內的框）
   const j = makeDeps({ claude: fakeClaude({ data: { blocks: [blk()] } }) });
   const jpg = await translateImage(contentBody(JPEG, { mediaType: 'image/jpeg' }), j.deps).promise;
   assert.deepEqual([jpg.result.width, jpg.result.height, jpg.result.blocks.length], [160, 120, 1]);
@@ -1157,7 +1107,7 @@ test('translateImage（網址）：log 行尾多 src=url，其餘欄位不變', 
 
 test('translateImage（內容）：宣告的 mediaType 和內容不符、解不出標頭、GIF 當 PNG 送 → IMAGE_UNSUPPORTED 415（不呼叫 claude）；太大的尺寸 → IMAGE_TOO_LARGE', async () => {
   const gif = Buffer.from('GIF89a\x10\x00\x10\x00\x00\x00\x00;', 'latin1');
-  const huge = Buffer.from(SAMPLE); huge.writeUInt32BE(5000, 16);   // IHDR 寬 5000
+  const huge = Buffer.from(SAMPLE); huge.writeUInt32BE(5000, 16);
   for (const [label, b, code] of [
     ['PNG 宣告成 JPEG', contentBody(SAMPLE, { mediaType: 'image/jpeg' }), 'IMAGE_UNSUPPORTED'],
     ['JPEG 宣告成 PNG', contentBody(JPEG), 'IMAGE_UNSUPPORTED'],
@@ -1189,7 +1139,6 @@ test('translateImage（內容）：同一份內容並發 → 共用一份工作�
   const outs = await Promise.all([...jobs, other].map((j) => j.promise));
   assert.deepEqual(outs[0].result, outs[1].result);
   assert.equal(claude.calls.length, 2);
-  // 網址與內容的去重鍵不相撞：同時一份網址、一份內容是兩份工作；內容快取照樣共用
   const viaUrl = await translateImage(body(), deps).promise;
   assert.equal(viaUrl.cached, true, '同內容走網址命中內容快取');
   assert.equal(fetcher.calls.length, 1);

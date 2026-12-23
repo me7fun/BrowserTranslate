@@ -1,5 +1,4 @@
 'use strict';
-// tools/plamo-check-eval.js（PLaMo 譯文檢查的真模型把關工具，開發用）：只測參數、語料讀取與每筆的推論參數（不啟動 llama-server）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

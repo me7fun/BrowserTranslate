@@ -1,10 +1,5 @@
 'use strict';
 // plans/yakuru-rename.md 包 3：setup.exe 與移除視窗共用的結果檔（install.ps1／uninstall.ps1／uninstall-entry.ps1 的 -ResultFile）、
-// 移除視窗（uninstall-entry.ps1 -Gui）、移除視窗的入口 uninstall.vbs、「最後一步」頁。
-// 隔離方式和 install.test.js 相同：LOCALAPPDATA 指到暫存資料夾、捷徑放暫存資料夾（-StartMenuDir）、開機啟動項讀不存在的登錄路徑（-RunKey）、
-// 解除安裝登記寫到 HKCU:\Software\yakuru-test-<隨機>\…（-UninstallKey；測試結束整個刪掉）、一律 -NoStart、不下載。
-// 「最後一步」頁：測試一律不開瀏覽器——直接執行腳本的測試都是不能互動（輸入被導向、-NonInteractive），auto 不開；
-// 要看「會開」的一律注入 OpenUrl 替身、TEMP 指到暫存資料夾。移除視窗一律注入 Ui 替身，不跳出真的視窗。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -37,7 +32,6 @@ function run(file, args, opts = {}) {
   });
 }
 
-// 點來源載入腳本的函式後執行 script，回標準輸出的最後一行
 async function lib(file, script, env) {
   const full = `$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\n. '${file}'\n${script}`;
   const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', full], { env });
@@ -49,7 +43,7 @@ let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-result-test-')); });
 test.after(() => {
   fs.rmSync(root, { recursive: true, force: true });
-  try { execFileSync('reg.exe', ['delete', `HKCU\\Software\\${KEY_ROOT_NAME}`, '/f'], { stdio: 'ignore', windowsHide: true }); } catch { /* 沒有建過 */ }
+  try { execFileSync('reg.exe', ['delete', `HKCU\\Software\\${KEY_ROOT_NAME}`, '/f'], { stdio: 'ignore', windowsHide: true }); } catch { }
 });
 
 function write(base, rel, content) {
@@ -58,7 +52,6 @@ function write(base, rel, content) {
   fs.writeFileSync(p, content);
 }
 
-// 假的 Release：真的安裝與移除腳本（含 uninstall.vbs，vbs: false 時不放）＋幾個假檔＋release.json
 function fakeRelease(version = '1.2.3', { vbs = true, omit } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'rel-'));
   const files = ['install.ps1', 'uninstall.ps1', 'launch.vbs', 'register.ps1', 'uninstall-entry.ps1', 'uninstall.cmd'];
@@ -102,7 +95,6 @@ function uninstall(L, args = [], file = SRC('uninstall.ps1')) {
   return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file, ...uninstallArgs(L), ...args], { env: envFor(L) });
 }
 
-// 結果檔：UTF-8 沒有 BOM、一個 JSON 物件；同資料夾不留暫存檔
 function readResult(p) {
   const buf = fs.readFileSync(p);
   assert.notDeepEqual([...buf.subarray(0, 3)], [0xef, 0xbb, 0xbf], '沒有 BOM');
@@ -136,7 +128,6 @@ async function regGet(key) {
   return JSON.parse(out);
 }
 
-// 別人的登記（InstallLocation 指向別處）：安裝時登記衝突、不覆寫 → Say-Warn
 function seedForeignRegistration(key) {
   const k = key.replace(/^HKCU:\\/, 'HKCU\\');
   execFileSync('reg.exe', ['add', k, '/v', 'DisplayName', '/d', 'someone else', '/f'], { stdio: 'ignore', windowsHide: true });
@@ -151,7 +142,6 @@ function seedOptional(L) {
 }
 
 // ---------------------------------------------------------------------------
-// 檔案格式
 // ---------------------------------------------------------------------------
 
 test('uninstall.vbs 只有 ASCII（wscript 用系統字碼頁讀）；installer/yakuru.iss 存在、帶 Uninstallable=no、CreateAppDir=no、PrivilegesRequired=lowest 與測試掛鉤 IMT_SETUP_TEST_ARGS', () => {
@@ -176,7 +166,6 @@ test('install.ps1、uninstall.ps1、uninstall-entry.ps1 仍是 UTF-8 BOM、LF、
 });
 
 // ---------------------------------------------------------------------------
-// 安裝的結果檔（install.ps1 -ResultFile）
 // ---------------------------------------------------------------------------
 
 test('安裝結果檔：第一次安裝（-NoStart）＝installed、settingsOpened false、warnings 空、error null；旁邊的 .txt 一行一項；結束代碼照舊 0', { skip: !win, timeout: 180000 }, async () => {
@@ -251,11 +240,9 @@ test('安裝結果檔：Say-Warn 的訊息沒有 IMT_FROM_CMD 也照順序進 wa
     assert.equal(j.outcome, 'installed');
     assert.equal(j.warnings.length, 1, JSON.stringify(j));
     assert.match(j.warnings[0], /登記沒有全部做好/);
-    // 結果檔的警告自己看得懂：不寫「見上面的訊息」（setup.exe 的畫面上沒有上面），改接 register.ps1 印的原因；做好了的那幾行不收
     assert.doesNotMatch(j.warnings[0], /見上面/);
     assert.match(j.warnings[0], /登記時的訊息：已經有另一個同名的項目（登記的名稱「someone else」、安裝位置「C:\\Somewhere\\Else\\app」，不是這個安裝），不覆寫：/);
     assert.doesNotMatch(j.warnings[0], /已建立|已放好|登記沒有全部完成/);
-    // 主控台印的照舊
     assert.ok(r.stdout.includes('開始功能表的捷徑或「設定 → 應用程式」的登記沒有全部做好（見上面的訊息）；Yakuru 本身已經裝好。'), r.stdout);
     assert.ok(r.stdout.includes('已建立開始功能表的捷徑：'), 'register.ps1 印的行照樣印出來');
     assert.equal(j.error, null);
@@ -294,7 +281,6 @@ $t2 = ConvertTo-ResultLines ([ordered]@{ outcome = 'staged'; warnings = @(); err
 });
 
 // ---------------------------------------------------------------------------
-// 移除的結果檔（uninstall.ps1 -ResultFile）與「最後一步」頁
 // ---------------------------------------------------------------------------
 
 test('移除結果檔：removed（warnings 空）；有不是這個安裝的舊捷徑 → removed＋warnings；拿不到更新鎖 → locked（結束代碼 2）；直接執行（不能互動）不開「最後一步」頁', { skip: !win, timeout: 300000 }, async () => {
@@ -370,7 +356,6 @@ $o = Complete-Uninstall -Code 0 -ResultFile '${L.rf}' -FinalPage show -OpenUrl {
   const html = fs.readFileSync(page, 'utf8');
   for (const s of ['Yakuru 已經移除——還剩最後一步', 'Tampermonkey', '管理面板', '垃圾桶', '不刪的話，腳本會留在瀏覽器裡但連不到伺服器，不會有作用', '#7c3aed', 'lang="zh-Hant"', 'charset="utf-8"']) assert.ok(html.includes(s), s);
   assert.doesNotMatch(html, /(src|href)\s*=|@import|url\(/i, '不引用任何外部資源');
-  // removed 但 auto 而不能互動、或 skip → 不寫也不開
   const L2 = newLocal();
   const out2 = await lib(SRC('uninstall.ps1'), `$global:n = 0
 $a = Complete-Uninstall -Code 0 -FinalPage auto -CanAsk { $false } -OpenUrl { $global:n++ }
@@ -381,10 +366,8 @@ $b = Complete-Uninstall -Code 0 -FinalPage skip -CanAsk { $true } -OpenUrl { $gl
 });
 
 // ---------------------------------------------------------------------------
-// 固定入口（uninstall-entry.ps1）：結果檔、-Yes 不開最後一步頁
 // ---------------------------------------------------------------------------
 
-// 假的目標 uninstall.ps1（參數和真的一樣、不認得的參數會報錯）：記下收到的具名參數（排序後）；有 ResultFile 時寫 removed、沒有時不寫；結束代碼 0
 const RECORD_TARGET = `[CmdletBinding()]
 param([string]$Components, [string]$Data, [string]$StartMenuDir, [string]$RunKey, [string]$UninstallKey, [string]$ResultFile, [string]$FinalPage)
 $o = $PSBoundParameters
@@ -392,7 +375,6 @@ $o = $PSBoundParameters
 if ($ResultFile -and -not $env:NO_RESULT) { '{"outcome":"removed","warnings":[],"error":null}' | Set-Content -Encoding ASCII -LiteralPath $ResultFile }
 exit 0
 `;
-// 舊版的目標（包 3 以前的參數，但不認得的參數會報錯——最嚴格的情形）：不認得 -ResultFile、-FinalPage；結束代碼取環境變數 OLD_CODE（預設 0）
 const OLD_TARGET = `[CmdletBinding()]
 param([string]$Components, [string]$Data, [string]$StartMenuDir, [string]$RunKey, [string]$UninstallKey)
 $o = $PSBoundParameters
@@ -454,7 +436,6 @@ test('固定入口：找不到目標（current.json 壞掉）→ failed＋說明
 });
 
 // ---------------------------------------------------------------------------
-// 移除視窗（uninstall-entry.ps1 -Gui）：Ui 替身
 // ---------------------------------------------------------------------------
 
 test('-Gui 的選項 → 轉交給 uninstall.ps1 的參數：勾＝remove、不勾＝keep；一定帶結果檔，FinalPage 預設 show；原本的參數照轉', { skip: !win, timeout: 60000 }, async () => {
@@ -556,7 +537,6 @@ $c = Invoke-UninstallGui -AppDir '${L.app}' -Ui $ui
 });
 
 // ---------------------------------------------------------------------------
-// uninstall.vbs、register.ps1 的第三個固定入口檔、捷徑的所有權
 // ---------------------------------------------------------------------------
 
 test('uninstall.vbs（IMT_LAUNCH_DRYRUN=1）：隱藏執行同資料夾的 uninstall.ps1 -Gui（完整路徑的 powershell、-STA、-WindowStyle Hidden），其他參數原樣往下傳、值加引號', { skip: !win, timeout: 60000 }, async () => {
@@ -629,7 +609,6 @@ test('用新捷徑（uninstall.vbs）登記後移除：「移除 Yakuru」捷徑
 });
 
 // ---------------------------------------------------------------------------
-// 不認得的參數：四支腳本都在綁參數時就報錯（[CmdletBinding()]），什麼都不建；新舊版本的入口與目標互相呼叫不會因此報錯
 // ---------------------------------------------------------------------------
 
 const BOGUS = /Bogus/;
@@ -679,7 +658,6 @@ test('register.ps1 帶不認得的參數 → 結束代碼非 0、畫面寫出是
   assert.deepEqual(fs.readdirSync(L.app).sort(), ['versions'], 'app\\ 裡沒有放固定移除入口');
   assert.deepEqual(fs.readdirSync(L.sm), []);
   assert.equal(await regGet(L.key), null);
-  // 系統匣（ImtTray.cs 的 RegisterArguments）帶的參數照樣認得
   const r2 = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(vdir, 'register.ps1'),
     '-AppDir', L.app, '-VersionDir', '1.2.3', '-Version', '1.2.3', '-ParentPid', String(process.pid), '-StartMenuDir', L.sm, '-UninstallKey', L.key], { env: envFor(L) });
   assert.equal(r2.code, 0, r2.stdout + r2.stderr);
@@ -693,7 +671,6 @@ test('新入口＋舊目標：目標認不得 -ResultFile、-FinalPage（而且�
     assert.equal(called(L), 'Components=keep', '沒有轉交 ResultFile、FinalPage');
     assert.equal(readResult(L.rf).outcome, want, oldCode);
   }
-  // 移除視窗：一樣只轉交認得的，結果照結束代碼推（畫面不會說「沒有拿到移除結果」）
   const L = entryApp(undefined, OLD_TARGET);
   const out = await lib(path.join(L.app, 'uninstall.ps1'), `$global:log = @()
 $ui = @{ Confirm = { @{ confirmed = $true; components = $true; data = $false } }; Busy = { param($p) $p.WaitForExit() }; Result = { param($v) $global:log += $v.text } }

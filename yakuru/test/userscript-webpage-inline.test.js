@@ -1,6 +1,5 @@
 'use strict';
 // 行內元素重排（plans/imt-lite-web-inline-reorder.md 階段 2）的純函式：webInlineEncode／webInlineSplit／webInlineDecode、
-// 分批不混 marks 與 units、回應欄位（inline／noInline）一路帶回。模擬瀏覽器的部分在 userscript-webpage-browser.test.js 檔尾。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -12,18 +11,14 @@ const MK = (n, s) => `⟦${n}⟧${s}⟦/${n}⟧`;
 const flowOf = (d) => d.flow.map((x) => (x.u !== undefined ? x.u : x.s));
 
 test('webInlineEncode：只包行內元素單位、直屬文字在標記外；同一個單位的多個文字節點合成一段；空白照 tmpl、放在標記外面', () => {
-  // <a>Jaguar Cars</a> fielded cars with <a>disc brakes</a> at <a>Le Mans</a>.<sup>[17]</sup> The end.
   const segs = ['Jaguar Cars', 'fielded cars with', 'disc brakes', 'at', 'Le Mans', '.', '[', '17', ']', 'The end.'];
   const tmpl = [0, ' ', 1, ' ', 2, ' ', 3, ' ', 4, 5, 6, 7, 8, ' ', 9];
   const unitOf = [0, -1, 1, -1, 2, -1, 3, 3, 3, -1];
   assert.deepEqual(us.webInlineEncode(tmpl, segs, unitOf), {
     text: `${MK(1, 'Jaguar Cars')} fielded cars with ${MK(2, 'disc brakes')} at ${MK(3, 'Le Mans')}.${MK(4, '[17]')} The end.`, units: 4, esc: false,
   });
-  // 單位裡的節點之間有空白 → 空白在標記裡；單位頭尾的空白在標記外
   assert.equal(us.webInlineEncode([' ', 0, ' ', 1, ' ', 2, ' '], ['New', 'York', 'city'], [0, 0, -1]).text, `${MK(1, 'New York')} city`);
-  // 相鄰兩個單位只隔空白
   assert.equal(us.webInlineEncode([0, ' ', 1], ['Open', 'the menu'], [0, 1]).text, `${MK(1, 'Open')} ${MK(2, 'the menu')}`);
-  // 伺服器的請求驗證（strict）收得下
   const enc = us.webInlineEncode(tmpl, segs, unitOf);
   assert.ok(server.splitInline(enc.text, enc.units, true));
 });
@@ -54,10 +49,9 @@ test('webInlineDecode：譯文裡標記換了先後 → flow 照輸出由左到�
   const src = `${MK(1, 'Jaguar Cars')} fielded three cars equipped with ${MK(2, 'disc brakes')} at ${MK(3, 'Le Mans')} in 1953, where they won.${MK(4, '[17]')} This spelled the end.`;
   const out = `${MK(1, '捷豹汽車')} 於 1953 年在 ${MK(3, '勒芒')} 派出三輛配備 ${MK(2, '碟式煞車')} 的賽車並獲勝。 ${MK(4, '［17］')} 這宣告了終結。`;
   const d = us.webInlineDecode(out, src, false);
-  assert.deepEqual(flowOf(d), [0, '於 1953 年在', 2, '派出三輛配備', 1, '的賽車並獲勝。', 3, ' 這宣告了終結。']);   // 「]」是半形：後面的空白照現行原地換字的規則留著
+  assert.deepEqual(flowOf(d), [0, '於 1953 年在', 2, '派出三輛配備', 1, '的賽車並獲勝。', 3, ' 這宣告了終結。']);
   assert.deepEqual(d.units, ['捷豹汽車', '碟式煞車', '勒芒', '[17]'], '引用編號不採用模型寫的，顯示原文');
   assert.equal(d.text, '捷豹汽車於 1953 年在勒芒派出三輛配備碟式煞車的賽車並獲勝。[17] 這宣告了終結。');
-  // 英文譯文：詞間空白留著（連續空白壓成一個）、整段頭尾的空白不要
   const en = us.webInlineDecode(`  In  ${MK(2, 'Osaka')}  and  ${MK(1, 'Tokyo')} . `, `${MK(1, '東京')}と${MK(2, '大阪')}で。`, false);
   assert.deepEqual(flowOf(en), ['In ', 1, ' and ', 0, ' .']);
   assert.equal(en.text, 'In Osaka and Tokyo .');
@@ -71,11 +65,8 @@ test('webInlineDecode（Codex 第 3 輪）：空白寫在標記裡面 → 先移
     assert.deepEqual(d.units, ['Hello', 'world'], out);
     assert.equal(d.text, 'Hello world', out);
   }
-  // 沒有空白就不補
   assert.deepEqual(flowOf(us.webInlineDecode(`${MK(1, 'Hello')}${MK(2, 'world')}`, src, false)), [0, 1]);
-  // 兩側都是中文：只有空白的那一段不留
   assert.deepEqual(flowOf(us.webInlineDecode(`${MK(1, '你好 ')}${MK(2, '世界')}`, `${MK(1, 'Hello')} ${MK(2, 'world')}`, false)), [0, 1]);
-  // 全形標點旁邊也不留
   assert.deepEqual(flowOf(us.webInlineDecode(`${MK(1, 'A')} 、 ${MK(2, 'B')}`, `${MK(1, 'x')} and ${MK(2, 'y')}`, false)), [0, '、', 1]);
 });
 
@@ -97,22 +88,20 @@ test('webInlineDecode 與伺服器 inlineOk 的判定逐筆相同（含 Codex �
   const tiny = `${MK(1, 'Toyota')} of ${MK(2, 'Europe')}`;
   const only = `${MK(2, '歐洲')}${MK(1, '豐田')}`;
   const samples = [
-    [full, only, false], [tiny, only, true],                                    // 整句被丟掉不合格；只有虛詞可以不寫
+    [full, only, false], [tiny, only, true],
     [full, `${MK(1, '豐田')}在${MK(2, '歐洲')}賣得最多。`, true], [full, `在${MK(2, '歐洲')}，${MK(1, '豐田')}賣得最多。`, true],
     [full, `${MK(1, '豐田')}賣得最多。`, false], [full, `${MK(1, '')}在${MK(2, '歐洲')}賣得最多。`, false],
-    [`${MK(1, 'Model Y')} sold well.${MK(2, '[27]')}`, `${MK(1, 'Model Y')}賣得很好。${MK(2, '')}`, true],   // 原樣單位內容不驗
+    [`${MK(1, 'Model Y')} sold well.${MK(2, '[27]')}`, `${MK(1, 'Model Y')}賣得很好。${MK(2, '')}`, true],
     [`${MK(1, 'Model Y')} sold well.${MK(2, '[27]')}`, `${MK(1, 'Model Y')}賣得很好。${MK(2, '〔27〕')}`, true],
     [`${MK(1, '東京')}と${MK(2, '大阪')}`, `${MK(1, 'Tokyo')}${MK(2, 'Osaka')}`, true],
     [`${MK(1, '東京')}と${MK(2, '大阪')}を結ぶ新しい路線`, `${MK(1, 'Tokyo')}${MK(2, 'Osaka')}`, false],
     [full, `${MK(1, '豐田')}⟦3⟧x⟦/3⟧${MK(2, '歐洲')}`, false], [full, `${MK(1, '豐田')}在⟦02⟧歐洲⟦/02⟧`, false],
     [tiny, `${MK(1, '豐田')}的${MK(2, '歐洲')}${'字'.repeat(4001)}`, false],
-    // 0.15.38：標記外只剩標點＝整句被寫進連結裡 → 不合格
     [`In Morocco, the teapot is essential to make ${MK(1, 'Moroccan mint tea')}.`, `${MK(1, '在摩洛哥，茶壺是製作摩洛哥薄荷茶必不可少的')}。`, false],
     [`In Morocco, the teapot is essential to make ${MK(1, 'Moroccan mint tea')}.`, `在摩洛哥，茶壺是製作${MK(1, '摩洛哥薄荷茶')}必不可少的。`, true],
-    // 0.15.38：原文沒有字母的單位（腳本顯示原文）裡被寫進別的句子、又不含原文 → 不合格；含原文的照收（腳本把多的字移出來）
     [`It was fast.${MK(1, '[27]')} Then it fell down the hill.`, `它很快。${MK(1, '然後它從山坡上掉了下來')}`, false],
     [`It was fast.${MK(1, '[27]')} Then it fell down the hill.`, `它很快。${MK(1, '[27] 然後它掉了下來。')}`, true],
-    [`Errors like ${MK(1, '404')} are not rejected by the promise at all.`, `像${MK(1, '四零四')}這樣的錯誤不會被拒絕。`, false],   // 0.15.39：寫了帶字母的字又找不到原文 → 不合格
+    [`Errors like ${MK(1, '404')} are not rejected by the promise at all.`, `像${MK(1, '四零四')}這樣的錯誤不會被拒絕。`, false],
   ];
   for (const [src, out, expect] of samples) {
     const n = (src.match(/⟦\d+⟧/g) || []).length;
@@ -149,7 +138,7 @@ test('asIs 一致性：Google 路徑伺服器收下的（inlineOk 帶 asIs），
     [bw, [1, 2, 3], `設定${MK(1, '"bandwidth"')}選項，然後${MK(2, "ask_ok('你真的要退出嗎？')")}會詢問。${MK(3, '[註 1]')}`, false],
     [kbd, [1, 2], `要儲存${MK(3, '檔案')}，請按 ${MK(1, 'Ctrl 鍵')} 和 ${MK(2, 'S')}。`, true],
     [kbd, [1, 2], `要儲存${MK(3, '檔案')}，請按 ${MK(1, '控制鍵')} 和 ${MK(2, 'S')}。`, false],
-    [kbd, [], `要儲存${MK(3, '檔案')}，請按 ${MK(1, '控制鍵')} 和 ${MK(2, 'S')}。`, true],   // 沒有原樣單位：兩邊都照收改寫
+    [kbd, [], `要儲存${MK(3, '檔案')}，請按 ${MK(1, '控制鍵')} 和 ${MK(2, 'S')}。`, true],
   ];
   for (const [src, asIs, out, expect] of samples) {
     const n = (src.match(/⟦\d+⟧/g) || []).length;
@@ -171,9 +160,7 @@ test('planWebBatches：帶 units 的段落單位數算進每批標記總數；�
   assert.deepEqual(ids(us.planWebBatches([T('t1'), M('m1', 2), T('t2'), U('u1', 2)])), ['t1,m1,t2', 'u1']);
   assert.deepEqual(ids(us.planWebBatches([U('u1', 12), U('u2', 12), U('u3', 1)])), ['u1,u2', 'u3'], '單位數合計上限同 marks（24）');
   assert.deepEqual(ids(us.planWebBatches([U('u1', 2), U('big', 25), U('u2', 2)])), ['u1', 'big', 'u2'], '單段超過上限自己一批');
-  // 沒有 units 的輸入和以前一樣
   assert.deepEqual(ids(us.planWebBatches([M('m1', 12), M('m2', 12), M('m3', 1)])), ['m1,m2', 'm3']);
-  // urgent 另外成批，兩種照樣分開
   assert.deepEqual(ids(us.planWebBatches([{ ...U('u1', 2), urgent: true }, { ...M('m1', 2), urgent: true }, U('u2', 2)])), ['u1', 'm1', 'u2']);
 });
 
@@ -184,7 +171,6 @@ test('回應欄位一路帶回：matchWebItems 保留 inline:true；webSyncOutco
   assert.deepEqual(us.webSyncOutcome({ status: 200, json: { items: [], noInline: true }, xCache: 'MISS' }), { ok: true, items: [], cached: false, noInline: true });
   assert.deepEqual(us.webSyncOutcome({ status: 200, json: { items: [] }, xCache: 'HIT' }), { ok: true, items: [], cached: true }, '沒有就不多這個鍵');
 
-  // 號碼牌：交件當場結束的 noInline 在回應最外層；取件的在那一張的結果物件裡
   const run = async (replies) => {
     const timers = [];
     const transport = us.createTicketTransport({
@@ -219,7 +205,6 @@ test('設定檢視：webpage.inlineReorder 預設開、明確關著才是 false�
 test('webInlineDecode（Codex 審 diff）：keep 標成原樣的單位（程式碼等）一律用原文，模型改寫了也不採用；沒標的照譯文', () => {
   const src = `Call ${MK(1, 'getValue()')} from the ${MK(2, 'settings page')} or the ${MK(3, 'docs')}.`;
   const out = `從${MK(2, '設定頁')}或${MK(3, '文件')}呼叫${MK(1, '取得值()')}。`;
-  // 0.15.39：改寫成別的字、找不到原文 → 整段不合格（分不出是改寫還是吞了旁邊的字）；原樣寫回來的才用
   assert.equal(us.webInlineDecode(out, src, false, [true, false, false]), null);
   const kept = us.webInlineDecode(out.replace('取得值()', 'getValue ()'), src, false, [true, false, false]);
   assert.deepEqual(kept.units, ['getValue()', '設定頁', '文件']);
@@ -230,32 +215,24 @@ test('webInlineDecode（Codex 審 diff）：keep 標成原樣的單位（程式�
 
 test('0.15.38 webInlineDecode：原樣單位的標記裡被模型寫進旁邊的字 → 含原文：多的字移到標記外、一個字都不丟；找不到原文又寫了別的字：整段不合格（0.15.39 起改寫也算）', () => {
   const textOf = (d) => d.flow.map((x) => (x.s !== undefined ? x.s : `<${d.units[x.u]}>`)).join('');
-  // 程式碼（keep）：後面的字被包進來
   const s1 = `The ${MK(1, 'fetch()')} function will reject the promise on some errors.`;
   const d1 = us.webInlineDecode(`${MK(1, 'fetch() 函式在某些錯誤時會拒絕')}`, s1, false, [true]);
   assert.equal(textOf(d1), '<fetch()> 函式在某些錯誤時會拒絕');
-  // 前後都有
   const d2 = us.webInlineDecode(`${MK(1, '像 404 之類的錯誤狀態')}不會被拒絕。`, `Statuses like ${MK(1, '404')} are not rejected.`, false);
   assert.equal(textOf(d2), '像 <404> 之類的錯誤狀態不會被拒絕。');
-  // 引用編號：後半句被包進來
   const d3 = us.webInlineDecode(`它很快。${MK(1, '[27] 然後它掉了下來。')}`, `It was fast.${MK(1, '[27]')} Then it fell down.`, false);
   assert.equal(textOf(d3), '它很快。<[27]> 然後它掉了下來。');
-  // 不含原文、長得多 → 不合格（走舊格式）
   assert.equal(us.webInlineDecode(`${MK(1, '將其作為正文選項傳遞')}：`, `Pass it as the ${MK(1, 'body')} option:`, false, [true]), null);
   assert.ok(us.webInlineSwallowed('body', '將其作為正文選項傳遞'));
-  // 0.15.39（Codex 審 diff）：改寫成別的字也不合格——長度分不出改寫和吞字（識別字越長能吞的字越多）
   assert.equal(us.webInlineDecode(`把它當作${MK(1, '正文')}選項傳入：`, `Pass it as the ${MK(1, 'body')} option:`, false, [true]), null);
   assert.equal(us.webInlineDecode(`繼續之前，${MK(1, '取得使用者設定並呼叫它')}。`, `Call ${MK(1, 'getUserConfiguration()')} before continuing.`, false, [true]), null);
-  // 只差空白、只有標點／數字的改寫照收
   const d5 = us.webInlineDecode(`繼續之前先呼叫 ${MK(1, 'fetch ()')}。`, `Call ${MK(1, 'fetch()')} before continuing.`, false, [true]);
   assert.equal(textOf(d5), '繼續之前先呼叫 <fetch()>。');
   assert.ok(!us.webInlineSwallowed('[27]', '〔27〕') && !us.webInlineSwallowed('fetch()', 'fetch ()') && !us.webInlineSwallowed('a-b/c', 'a-b/c'));
-  // 原文和輸出都是一對括號包著的短標記：改寫的是標記自己，照收（[note 1] → [註 1]）；括號外還有字、括號裡有句尾標點、原文不是括號標記的都不算
   assert.ok(!us.webInlineSwallowed('[note 1]', '[註 1]') && !us.webInlineSwallowed('[17]', '〔十七〕'));
   assert.ok(us.webInlineSwallowed('[17]', '〔十七〕然後它掉了') && us.webInlineSwallowed('[17]', '〔它掉了。十七〕') && us.webInlineSwallowed('getUser()', '（取得使用者）'));
   const d7 = us.webInlineDecode(`它很快。${MK(1, '[註 1]')}`, `It was fast.${MK(1, '[note 1]')}`, false, [true]);
   assert.equal(textOf(d7), '它很快。<[note 1]>');
-  // 可翻單位（沒標 keep、有字母）不受影響
   const d6 = us.webInlineDecode(`閱讀${MK(1, '這份很長很長很長的指南文件')}。`, `Read ${MK(1, 'it')} now please today ok.`, false);
   assert.deepEqual(d6.units, ['這份很長很長很長的指南文件']);
 });
