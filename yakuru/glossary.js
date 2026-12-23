@@ -5,6 +5,8 @@ const path = require('node:path');
 
 const { makeKey } = require('./cache');
 const { runClaudeJson } = require('./claude');
+const { AI_DEFAULT_MODEL, AI_DISABLED_MODEL, PLAMO_MODEL, aiProviderOf, aiAccepted } = require('./config');
+const { runnerFor } = require('./ai-cli');
 const { HttpError } = require('./security');
 const {
   LANG_NAMES, MAX_GLOSSARY_ENTRIES, MAX_GLOSSARY_SOURCE_LENGTH, MAX_GLOSSARY_TARGET_LENGTH, BRACKET_RE,
@@ -20,6 +22,15 @@ const MAX_SPEAKERS_CHARS = 3000;
 const GLOSSARY_MAX_TIMEOUT_MS = 30000;
 // 快取鍵也用它（plans/imt-lite-plamo-all.md 修訂 2）
 const GLOSSARY_FALLBACK_MODEL = 'sonnet';
+
+// 對照表跟著字幕的模型；字幕用 PLaMo 時用目前所選 AI 的模型（plans/yakuru-other-ai.md「作品譯名（P7）」）
+function glossaryModelOf(settings) {
+  const model = settings.models.subtitles;
+  if (model !== PLAMO_MODEL) return model;
+  const provider = aiProviderOf(settings);
+  if (provider === 'claude') return GLOSSARY_FALLBACK_MODEL;
+  return aiAccepted(settings, provider) ? AI_DEFAULT_MODEL[provider] : AI_DISABLED_MODEL;
+}
 
 let systemPromptCache = null;
 function loadSystemPrompt() {
@@ -172,13 +183,13 @@ async function runSharedJob(entry, ctx) {
 function translateGlossary(body, deps) {
   const req = validateGlossaryRequest(body);
   const { store, cache, queue, ensureIsolation, claudeOptions = {} } = deps;
-  const runClaude = deps.runClaude || runClaudeJson;
   const log = deps.log || { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
 
   const settings = store.get();
-  const model = settings.models.subtitles === 'plamo' ? GLOSSARY_FALLBACK_MODEL : settings.models.subtitles;
+  const model = deps.engine || glossaryModelOf(settings);
   // 影片字幕選 Google 時 server.js 直接回空表、不會走到這裡（plans/yakuru-google-all-tasks.md 2.1）；防禦：不把 'google' 當 Claude 模型名
   if (model === 'google') throw new HttpError(500, 'INTERNAL_ERROR', '影片字幕選了 Google 翻譯時不使用人名對照表');
+  const runClaude = runnerFor(model, deps, runClaudeJson);
   const timeoutMs = Math.min(settings.timeouts.subtitles * 1000, GLOSSARY_MAX_TIMEOUT_MS);
   const count = req.speakers.length;
 
@@ -257,6 +268,7 @@ module.exports = {
   MAX_GLOSSARY_TARGET_LENGTH,
   GLOSSARY_MAX_TIMEOUT_MS,
   GLOSSARY_FALLBACK_MODEL,
+  glossaryModelOf,
   validateGlossaryRequest,
   makeGlossaryValidator,
   buildGlossaryPrompt,

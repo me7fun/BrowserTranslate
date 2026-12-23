@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 
 const { makeKey } = require('./cache');
 const { runClaudeJsonStream, NOT_LOGGED_IN_MESSAGE, NOT_FOUND_MESSAGE } = require('./claude');
+const { runnerFor, isCliAi, aiPublic } = require('./ai-cli');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
 const { PLAMO_MODEL, PLAMO_PUBLIC, publicCode, glossaryFingerprint, plamoGlossaryOf, checkCachedPlamo } = require('./plamo-translate');
@@ -221,13 +222,14 @@ const PUBLIC_MARK = Symbol('yakuru.selection.publicError');
 function publicError(err, log) {
   if (err && err[PUBLIC_MARK]) return err;
   const raw = err && typeof err.code === 'string' ? publicCode(err) : null;
-  const known = raw !== null && Object.prototype.hasOwnProperty.call(PUBLIC_ERRORS, raw);
+  const ai = aiPublic(err);
+  const known = ai !== null || (raw !== null && Object.prototype.hasOwnProperty.call(PUBLIC_ERRORS, raw));
   const code = known ? raw : 'INTERNAL_ERROR';
   if (!known && log) {
     const frames = String((err && err.stack) || '').split('\n').filter((l) => /^\s+at /.test(l)).join('\n');
     log.warn(`[yakuru] ${ts()} 警告：反白翻譯未預期的錯誤（${(err && err.name) || typeof err}）${frames ? `\n${frames}` : ''}`);
   }
-  const [status, message] = PUBLIC_ERRORS[code];
+  const [status, message] = ai || PUBLIC_ERRORS[code];
   const e = new Error(message);
   e.name = 'SelectionError';
   e.code = code;
@@ -371,18 +373,18 @@ async function waitForTerms(lookup, cancelled, maxMs) {
 function translateSelection(body, deps) {
   const { pageTitle, ...req } = validateSelectionRequest(body);
   const { store, cache, queue, history, ensureIsolation, claudeOptions = {} } = deps;
-  const runClaude = deps.runClaude || runClaudeJsonStream;
   const log = deps.log || { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
 
   const settings = store.get();
   // deps.engine：server.js 在 Claude Code 沒裝／沒登入時暫時改用的引擎（plans/yakuru-claude-onboarding.md；不改設定檔）；沒給＝照設定
   const model = deps.engine || settings.models.selection;
+  const runClaude = runnerFor(model, deps, runClaudeJsonStream);
   const timeoutMs = settings.timeouts.selection * 1000;
   // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列；思考開關不適用（plans/imt-lite-plamo-all.md 修訂 7）
   if (model === PLAMO_MODEL) return translateSelectionPlamo(req, deps, { settings, timeoutMs, log });
   // Google 翻譯：同樣不經 Claude 隔離自檢與佇列（plans/yakuru-google-all-tasks.md 3.1）
   if (model === GOOGLE_MODEL) return translateSelectionGoogle(req, deps, { timeoutMs, log });
-  const thinking = Boolean(settings.selection && settings.selection.thinking === true);
+  const thinking = !isCliAi(model) && Boolean(settings.selection && settings.selection.thinking === true);
   const inflight = getInflightMap(queue);
   const desc = `chars=${req.text.length} hasContext=${req.context !== null}`;
 

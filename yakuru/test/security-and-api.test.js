@@ -308,7 +308,7 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
   await t.test('GET /api/settings 形狀', async () => {
     const r = await s.req({ path: '/api/settings', headers: s.auth() });
     assert.deepEqual(Object.keys(r.json).sort(), ['meta', 'settings']);
-    assert.deepEqual(Object.keys(r.json.settings).sort(), ['concurrency', 'floatingBall', 'general', 'image', 'input', 'live', 'models', 'plamo', 'port', 'selection', 'subtitles', 'ticketMode', 'timeouts', 'token', 'userscriptAutoUpdate', 'webpage', 'write']);
+    assert.deepEqual(Object.keys(r.json.settings).sort(), ['ai', 'concurrency', 'floatingBall', 'general', 'image', 'input', 'live', 'models', 'plamo', 'port', 'selection', 'subtitles', 'ticketMode', 'timeouts', 'token', 'userscriptAutoUpdate', 'webpage', 'write']);
     assert.equal(r.json.settings.ticketMode, false);
     assert.equal(r.json.settings.token, s.token);
     assert.equal(r.json.settings.claude, undefined);
@@ -324,6 +324,10 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
       webpageModels: ['opus', 'sonnet', 'haiku', 'google'], // 測試機沒有 PLaMo 檔 → 不列 plamo
       inlineMinUnits: 1, // 行內重排最少收幾個單位（腳本看到 1 才把單一連結段落送成 units）
       imageContent: true, // 圖片交件收畫面內容（腳本看到才挑 canvas／blob 圖／blob 背景）
+      ai: {
+        provider: 'claude', accepted: { gpt: false, gemini: false }, fallback: { webpage: null, selection: null, input: null, write: null, subtitles: null },
+        providers: { gpt: { state: null, reasonCode: null, loginMethod: null, probing: false }, gemini: { state: null, reasonCode: null, loginMethod: null, probing: false } },
+      },
       webpageEngine: 'haiku', // 網頁翻譯現在實際會用的引擎（Claude 可用 → 設定值）
     });
     assert.deepEqual(r.json.settings.subtitles, defaultConfig().subtitles);

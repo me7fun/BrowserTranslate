@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { runClaudeJson, NOT_LOGGED_IN_MESSAGE, NOT_FOUND_MESSAGE } = require('./claude');
+const { runnerFor, isCliAi, aiPublic } = require('./ai-cli');
 const { WRITE_TARGET_LANGS, WRITE_TONES, GOOGLE_MODEL } = require('./config');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, safeJson } = require('./subtitles');
@@ -107,13 +108,14 @@ const PUBLIC_MARK = Symbol('yakuru.write.publicError');
 
 function publicError(err, log) {
   if (err && err[PUBLIC_MARK]) return err;
-  const known = err && typeof err.code === 'string' && Object.prototype.hasOwnProperty.call(PUBLIC_ERRORS, err.code);
+  const ai = aiPublic(err);
+  const known = ai !== null || (err && typeof err.code === 'string' && Object.prototype.hasOwnProperty.call(PUBLIC_ERRORS, err.code));
   const code = known ? err.code : 'INTERNAL_ERROR';
   if (!known && log) {
     const frames = String((err && err.stack) || '').split('\n').filter((l) => /^\s+at /.test(l)).join('\n');
     log.warn(`[yakuru] ${ts()} 警告：寫作輔助未預期的錯誤（${(err && err.name) || typeof err}）${frames ? `\n${frames}` : ''}`);
   }
-  const [status, message] = PUBLIC_ERRORS[code];
+  const [status, message] = ai || PUBLIC_ERRORS[code];
   const e = new Error(message);
   e.name = 'WriteAssistError';
   e.code = code;
@@ -125,15 +127,15 @@ function publicError(err, log) {
 
 function writeText(body, deps) {
   const { store, queue, ensureIsolation, claudeOptions = {} } = deps;
-  const runClaude = deps.runClaude || runClaudeJson;
   const log = deps.log || { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
 
   const settings = store.get();
   const block = settings.write || {};
   if (block.enabled === false) throw new HttpError(403, 'FEATURE_DISABLED', '寫作輔助已在設定裡關閉');
   const req = validateWriteRequest(body, { targetLang: block.targetLang, tone: block.tone });
-  const thinking = block.thinking === true;
-  const model = settings.models.write;
+  const model = deps.engine || settings.models.write;
+  const runClaude = runnerFor(model, deps, runClaudeJson);
+  const thinking = !isCliAi(model) && block.thinking === true;
   const timeoutMs = settings.timeouts.write * 1000;
   const head = `task=${TASK} action=${req.action} model=${model} chars=${req.text.length} refChars=${req.reference ? req.reference.length : 0}`;
   if (model === GOOGLE_MODEL) {
