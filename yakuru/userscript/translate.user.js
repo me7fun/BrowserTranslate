@@ -21057,12 +21057,17 @@ function startSelection(diag, loaderHost, web) {
     return { left: finiteOr(b.left, 0), top: finiteOr(b.top, 0), right: finiteOr(b.right, 0), bottom: finiteOr(b.bottom, 0) };
   }
 
+  function selectable(textNode) {
+    const cs = computed(elementOf(textNode));
+    return !cs || (cs.userSelect || cs.webkitUserSelect) !== 'none';
+  }
+
   function inkEndRange(range) {
     try {
       const { startContainer, startOffset, endContainer, endOffset, commonAncestorContainer: common } = range;
       const inked = (n, from, to) => /\S/.test(String(n.nodeValue || '').slice(from, to));
       const fromOf = (n) => (n === startContainer ? startOffset : 0);
-      if (endContainer.nodeType === 3 && inked(endContainer, fromOf(endContainer), endOffset)) return null;
+      if (endContainer.nodeType === 3 && inked(endContainer, fromOf(endContainer), endOffset) && selectable(endContainer)) return null;
       if (typeof range.cloneRange !== 'function' || endContainer.isConnected === false) return null;
       let n = endContainer;
       let down = false;
@@ -21070,7 +21075,7 @@ function startSelection(diag, loaderHost, web) {
       for (let step = 0; n && step < 512; step++) {
         if (down) {
           while (n.lastChild && step < 512) { n = n.lastChild; step++; }
-          if (n.nodeType === 3 && inked(n, fromOf(n))) {
+          if (n.nodeType === 3 && inked(n, fromOf(n)) && selectable(n)) {
             const probe = range.cloneRange();
             probe.setStart(n, fromOf(n));
             probe.setEnd(n, n.nodeValue.length);
@@ -21091,8 +21096,9 @@ function startSelection(diag, loaderHost, web) {
     return null;
   }
 
-  function rectOf(range) {
-    const measured = inkEndRange(range) || range;
+  function shownRange(range) { return inkEndRange(range) || range; }
+
+  function rectOf(measured) {
     let all = null;
     let last = null;
     try { all = measured.getBoundingClientRect(); } catch (_) { all = null; }
@@ -21362,11 +21368,13 @@ function startSelection(diag, loaderHost, web) {
     if (!cur) return;
     if (normalizeSelectionText(cur.raw) !== pending.text) { hideIcon(); return; }
     const r = cur.range;
-    pending.anchor = r.commonAncestorContainer;
+    const shown = shownRange(r);
+    pending.anchor = shown.commonAncestorContainer;
+    pending.contextRoot = r.commonAncestorContainer;
     pending.start = { node: r.startContainer, offset: r.startOffset };
-    pending.langHint = langOf(r.commonAncestorContainer) || attrOfEl(doc.documentElement, 'lang') || '';
+    pending.langHint = langOf(pending.anchor) || attrOfEl(doc.documentElement, 'lang') || '';
     home.homeFor(pending.anchor);
-    const rect = rectOf(r);
+    const rect = rectOf(shown);
     pending.rect = rect;
     const a = rect.all;
     if (!(a.bottom > 0 && a.top < viewH() && a.right > 0 && a.left < viewW())) { hideIcon(); return; }
@@ -21379,7 +21387,7 @@ function startSelection(diag, loaderHost, web) {
     const cur = currentSelection();
     if (!cur || normalizeSelectionText(cur.raw) !== pending.text) return null;
     if (cur.range.startContainer !== reqStart.node || cur.range.startOffset !== reqStart.offset) return null;
-    const a = rectOf(cur.range).all;
+    const a = rectOf(shownRange(cur.range)).all;
     return a.bottom > 0 && a.top < viewH() && a.right > 0 && a.left < viewW() ? a : null;
   }
 
@@ -21535,12 +21543,14 @@ function startSelection(diag, loaderHost, web) {
       skip(site);
       return;
     }
-    const langHint = langOf(r.commonAncestorContainer) || attrOfEl(doc.documentElement, 'lang') || '';
+    const shown = shownRange(r);
+    const anchor = shown.commonAncestorContainer;
+    const langHint = langOf(anchor) || attrOfEl(doc.documentElement, 'lang') || '';
     const why = selectionSkipReason(text, { targetLang: cacheView.targetLang, translateSameLang: cacheView.translateSameLang, langHint });
     if (why) { skip(why); return; }
     const key = `${location.href}\u0000${text}`;
     if (phase === 'icon' && key === lastKey) { repositionIcon(); return; }
-    pending = { text, anchor: r.commonAncestorContainer, start: { node: r.startContainer, offset: r.startOffset }, langHint, rect: rectOf(r), href: location.href, partial: cur.partial || null };
+    pending = { text, anchor, contextRoot: r.commonAncestorContainer, start: { node: r.startContainer, offset: r.startOffset }, langHint, rect: rectOf(shown), href: location.href, partial: cur.partial || null };
     lastKey = key;
     if (cacheView.trigger === 'direct') {
       if (key === lastDirectKey) return;
@@ -21637,7 +21647,7 @@ function startSelection(diag, loaderHost, web) {
       closeAll('hidden');
       return;
     }
-    const para = paraTextOf(p.anchor, p.start, p.partial);
+    const para = paraTextOf(p.contextRoot, p.start, p.partial);
     const context = buildSelectionContext(para.text, p.text, SELECTION_CONTEXT_MAX_CHARS, para.offset);
     const body = noProto();
     body.text = p.text;

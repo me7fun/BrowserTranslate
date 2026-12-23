@@ -347,6 +347,10 @@ function makeEnv({ href = 'https://example.com/article', gmStore = {}, page = ar
       visibility: (() => { for (let n = el; n; n = n.parentNode || n.host || null) if (n.css && n.css.visibility) return n.css.visibility; return 'visible'; })(),
       cursor: (() => { for (let n = el; n; n = n.parentNode || n.host || null) if (n.css && n.css.cursor) return n.css.cursor; return 'auto'; })(),
       contentVisibility: (el.css && el.css.contentVisibility) || 'visible',
+      ...Object.fromEntries(['userSelect', 'webkitUserSelect'].flatMap((k) => {
+        for (let n = el; n; n = n.parentNode || n.host || null) if (n.css && n.css[k]) return [[k, n.css[k]]];
+        return [];
+      })),
       fontSize: '16px', lineHeight: '24px',
     }),
     location: loc,
@@ -2849,7 +2853,12 @@ function fakeRange(env, root, start, startOffset, end, endOffset, { strayWidth =
     return (o < n.childNodes.length ? order.indexOf(n.childNodes[o]) : after(n)) - 0.001;
   };
   const make = (sc, so, ec, eo, original) => ({
-    startContainer: sc, startOffset: so, endContainer: ec, endOffset: eo, commonAncestorContainer: root,
+    startContainer: sc, startOffset: so, endContainer: ec, endOffset: eo,
+    get commonAncestorContainer() {
+      let n = this.startContainer;
+      while (!insideOf(this.endContainer, n)) n = n.parentNode;
+      return n;
+    },
     get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; },
     cloneRange() { return make(this.startContainer, this.startOffset, this.endContainer, this.endOffset, false); },
     setStart(n, o) {
@@ -2945,6 +2954,91 @@ test('結尾在文字中間（一般拖曳選字）：位置照舊、不建副�
   const range = fakeRange(env, d.main, d.text, 0, d.text, 8);
   range.cloneRange = () => assert.fail('不該建副本');
   assert.deepEqual(measured(range, d.p1, env), AT_SELECTED);
+});
+
+function modalPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', {},
+    h('button', { id: 'launch' }, 'Launch the bank demo modal'),
+    h('div', { id: 'modal', role: 'dialog', lang: 'fr' },
+      h('p', { id: 'mp' }, 'The bank inside the modal.'),
+      h('button', { id: 'close' }, 'Close')),
+    h('button', { id: 'launch2' }, 'Launch the centered bank modal'),
+    h('pre', { id: 'pre' }, 'const bank = 1;')));
+}
+
+function modalEnv(prop = 'userSelect', value = 'none') {
+  const env = makeEnv({ gmStore: paired(), page: modalPage });
+  const box = (id, left, top) => { byId(env, id).childNodes[0].box = { left, right: left + 210, top, bottom: top + 20, width: 210, height: 20 }; };
+  box('mp', 640, 74);
+  box('close', 700, 140);
+  box('launch2', 300, 440);
+  box('pre', 300, 500);
+  if (prop) for (const id of ['launch', 'close', 'launch2']) byId(env, id).css[prop] = value;
+  const text = byId(env, 'mp').childNodes[0];
+  const rangeTo = (end, offset) => fakeRange(env, env.dom.body, text, 0, end, offset);
+  return { env, mp: byId(env, 'mp'), toPre: () => rangeTo(byId(env, 'pre'), 0), toButton: () => rangeTo(byId(env, 'launch2').childNodes[0], 25) };
+}
+
+test('三連點小視窗內文、結尾在視窗外的 <pre> offset 0 → 往回找時跳過不能選的按鈕文字（user-select、-webkit-user-select）', () => {
+  for (const prop of ['userSelect', 'webkitUserSelect']) {
+    const m = modalEnv(prop);
+    assert.deepEqual(measured(m.toPre(), m.mp, m.env), AT_SELECTED, prop);
+  }
+});
+
+test('三連點小視窗內文、結尾落在視窗外不能選的按鈕文字中間 → 圖示仍在選到的字尾', () => {
+  for (const prop of ['userSelect', 'webkitUserSelect']) {
+    const m = modalEnv(prop);
+    assert.deepEqual(measured(m.toButton(), m.mp, m.env), AT_SELECTED, prop);
+  }
+});
+
+test('結尾落在能選的按鈕文字中間 → 照舊以那個結尾為準', () => {
+  const m = modalEnv('');
+  assert.deepEqual(measured(m.toButton(), m.mp, m.env).iconAt, ['512px', '462px']);
+});
+
+test('選取結尾跑出小視窗：宿主仍搬進選到的字所在的小視窗，捲動重新定位、點圖示後都還在裡面、小視窗不被當成點外面', () => {
+  for (const end of ['toPre', 'toButton']) {
+    const m = modalEnv();
+    const { env } = m;
+    const dlg = byId(env, 'modal');
+    const closed = closesOnOutside(env, dlg);
+    selectRange(env, m.mp, m[end]());
+    const hEl = host(env);
+    assert.equal(hEl.parentNode, m.mp, end);
+    fireWin(env, 'scroll');
+    assert.equal(hEl.parentNode, m.mp, `${end} 捲動後`);
+    clickIcon(env);
+    assert.ok(panelShown(env), end);
+    assert.equal(hEl.parentNode, m.mp, `${end} 面板`);
+    assert.deepEqual(closed, [], end);
+    assert.deepEqual(env.by('sel-host'), [{ action: 'mount' }, { action: 'into', kind: 'role' }], end);
+  }
+});
+
+test('選取結尾跑出小視窗：送翻的文字與前後文和修正終點前一樣（前後文仍取自原本的選取範圍）', async () => {
+  for (const end of ['toPre', 'toButton']) {
+    const m = modalEnv();
+    const { env } = m;
+    selectRange(env, m.mp, m[end](), 'The bank inside the modal.');
+    fireWin(env, 'scroll');
+    clickIcon(env);
+    reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+    await settle(env);
+    const { text, context } = lastLive(env, SEL_PATH).body;
+    assert.equal(text, 'The bank inside the modal.');
+    assert.equal(context, 'Launch the bank demo modalThe bank inside the modal.CloseLaunch the centered bank modalconst bank = 1;', end);
+  }
+});
+
+test('選取結尾跑出小視窗：同語言判斷用選到的字所在元素的 lang，不用外層的', () => {
+  const m = modalEnv();
+  m.env.dom.html.setAttribute('lang', 'zh-TW');
+  byId(m.env, 'modal').setAttribute('lang', 'ja');
+  selectRange(m.env, m.mp, m.toPre(), '勉強');
+  assert.ok(iconShown(m.env));
 });
 
 test('退回原量法：cloneRange 丟例外、沒有文字節點、往回超過上限、選取開頭之後沒有字', () => {
