@@ -10,6 +10,7 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 
 const { createServer } = require('../server');
+const { fastKill } = require('../test-fixtures/process-check');
 const { defaultConfig, deepMerge, ISOLATION_FLAGS } = { ...require('../config'), ...require('../claude') };
 const { ImageError } = require('../image-fetch');
 const { imageStats } = require('../image');
@@ -81,7 +82,7 @@ async function startServer(t, { env = {}, settings = {}, fetcher = fakeFetcher()
   const log = { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) };
   const srv = await createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: path.join(dir, 'settings.html'), userscriptPath: scriptPath,
-    port: 0, log, submitGraceMs, claudeCwd: path.join(dir, 'cwd'),
+    port: 0, log, submitGraceMs, claudeCwd: path.join(dir, 'cwd'), killTree: fastKill,
     fetchImage: useRealFetch ? undefined : fetcher.fn,
     childEnv: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: 'fake-1.0.0', FAKE_CLAUDE_IMAGE_BLOCKS: JSON.stringify(BLOCKS), ...env },
   });
@@ -277,7 +278,7 @@ test('名額：8 筆慢圖佔滿 → 第 9 筆 503 QUEUE_FULL 且不佔號碼牌
 });
 
 test('隔離：圖片那次 claude 的 init 不合格 → 取件拿到 503 ISOLATION_CHECK_FAILED（啟動自檢照常通過）', async (t) => {
-  const s = await startServer(t, { env: { FAKE_CLAUDE_IMAGE_INIT: '{"tools":["Read"]}' } });
+  const s = await startServer(t, { submitGraceMs: 0, env: { FAKE_CLAUDE_IMAGE_INIT: '{"tools":["Read"]}' } });
   const r = await s.submit(req(imgUrl('iso')));
   assert.equal(r.status, 202, r.text);
   const res = await s.pollUntilDone(r.json.ticket);

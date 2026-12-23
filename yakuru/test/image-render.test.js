@@ -7,6 +7,7 @@ const path = require('node:path');
 
 const ir = require('../image-render');
 const { parseImageHeader } = require('../image-fetch');
+const { createPidWatch } = require('../test-fixtures/process-check');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-render.js');
 const FIX = (n) => fs.readFileSync(path.join(__dirname, 'fixtures', n));
@@ -18,7 +19,7 @@ let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-render-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const procs = createPidWatch();
 async function until(cond, label, ms = 8000) {
   const end = Date.now() + ms;
   while (!cond()) {
@@ -145,8 +146,8 @@ test('逾時 → IMAGE_RENDER_FAILED（reason=timeout），子行程被結束', 
   const { r } = fake({ FAKE_RENDER_MODE: 'hang', FAKE_RENDER_PIDFILE: pidFile }, { timeoutMs: 800 });
   const err = await rejectsCode(r.render(req()), 'IMAGE_RENDER_FAILED');
   assert.equal(err.reason, 'timeout');
-  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
-  await until(() => !alive(pid), '子行程結束');
+  const [pid] = procs.addPidFile(pidFile);
+  await procs.waitGone(pid, 8000, '子行程結束');
   assert.equal(ir.RENDER_TIMEOUT_MS, 20000);
 });
 
@@ -157,8 +158,8 @@ test('輸出超過上限（串流計數）→ 立即結束子行程、IMAGE_REND
   const err = await rejectsCode(r.render(req()), 'IMAGE_RENDER_FAILED');
   assert.equal(err.reason, 'overflow');
   assert.ok(Date.now() - t0 < 10000);
-  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
-  await until(() => !alive(pid), '子行程結束');
+  const [pid] = procs.addPidFile(pidFile);
+  await procs.waitGone(pid, 8000, '子行程結束');
   assert.equal(ir.MAX_STDOUT_BYTES, 16 * 1024 * 1024);
 });
 
@@ -167,11 +168,11 @@ test('取消（signal）→ 丟 code=CANCELLED，子行程被結束', async () =
   const { r } = fake({ FAKE_RENDER_MODE: 'hang', FAKE_RENDER_PIDFILE: pidFile }, { timeoutMs: 15000 });
   const ctl = new AbortController();
   const p = r.render(req({ signal: ctl.signal }));
-  await until(() => fs.existsSync(pidFile), '子行程啟動');
+  await until(() => fs.existsSync(pidFile) && fs.statSync(pidFile).size > 0, '子行程啟動');
   ctl.abort();
   await rejectsCode(p, 'CANCELLED');
-  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
-  await until(() => !alive(pid), '子行程結束');
+  const [pid] = procs.addPidFile(pidFile);
+  await procs.waitGone(pid, 8000, '子行程結束');
   const pre = new AbortController();
   pre.abort();
   await rejectsCode(r.render(req({ signal: pre.signal })), 'CANCELLED');

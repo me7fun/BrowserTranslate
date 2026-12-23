@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 
 const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
+const { fastKill } = require('../test-fixtures/process-check');
 const H = require('../test-fixtures/components-harness');
 const U = require('../update-check');
 
@@ -69,7 +70,7 @@ async function startServer(t, { release = '1.0.0', releaseText, pkg = JSON.strin
   if (pkg !== null) fs.writeFileSync(packageJsonPath, pkg);
   const srv = await createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: path.join(dir, 'settings.html'),
-    userscriptPath: path.join(dir, 'translate.user.js'), port: 0, log: quietLog, claudeCwd: path.join(dir, 'cwd'),
+    userscriptPath: path.join(dir, 'translate.user.js'), port: 0, log: quietLog, claudeCwd: path.join(dir, 'cwd'), killTree: fastKill,
     childEnv: { FAKE_CLAUDE_VERSION: 'fake-1.0.0' }, releaseJsonPath, packageJsonPath,
     updateCheck: { get: fake.get, timeoutMs }, ...(minScriptVersion ? { minScriptVersion } : {}),
   });

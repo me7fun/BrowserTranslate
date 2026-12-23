@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 
 const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
+const { killTreeFor, CLEAN_SHUTDOWN } = require('../test-fixtures/process-check');
 const { ISOLATION_FLAGS } = require('../claude');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
@@ -35,7 +36,7 @@ async function until(cond, label, timeoutMs = 8000) {
 let holdSeq = 0;
 const holdPath = () => path.join(root, `hold-${process.pid}-${Date.now()}-${(holdSeq += 1)}`);
 
-async function startServer(t, { env = {}, settings = {}, maxPending } = {}) {
+async function startServer(t, { env = {}, killTree = killTreeFor(env), shutdownWaitMs, settings = {}, maxPending } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'srv-'));
   const configPath = path.join(dir, 'config.json');
   const cacheDir = path.join(dir, 'cache');
@@ -51,7 +52,7 @@ async function startServer(t, { env = {}, settings = {}, maxPending } = {}) {
   const log = { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) };
   const srv = await createServer({
     configPath, cacheDir, settingsHtmlPath: path.join(dir, 'settings.html'), userscriptPath: scriptPath,
-    port: 0, log, maxPending, claudeCwd: path.join(dir, 'cwd'),
+    port: 0, log, maxPending, claudeCwd: path.join(dir, 'cwd'), killTree, shutdownWaitMs,
     childEnv: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: 'fake-1.0.0', ...env },
   });
   t.after(() => srv.close());
@@ -354,7 +355,7 @@ for (const mode of LEAK_MODES) {
 
 test('關機：執行中的輸入框翻譯拿到 503 SHUTTING_DOWN；子行程清掉', async (t) => {
   const hold = holdPath();
-  const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold } });
+  const s = await startServer(t, { ...CLEAN_SHUTDOWN, env: { FAKE_CLAUDE_HOLD_FILE: hold } });
   const running = s.rawInp(msg());
   await until(() => s.launches().length === 1, '執行中');
   await s.srv.close();

@@ -19,6 +19,7 @@ const { createCache } = require('../cache');
 const { TaskQueue } = require('../queue');
 const { TranslationHistory } = require('../history');
 const { defaultConfig, deepMerge } = require('../config');
+const { fastKill, createPidWatch } = require('../test-fixtures/process-check');
 
 const {
   DETECT_VERSION, MANGA_PROMPT_VERSION, MANGA_RENDER_VERSION, decodeMangaOutput, buildMangaPrompt,
@@ -44,7 +45,8 @@ test.after(() => {
   imageManga.setMangaForTests(null);
 });
 
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const procs = createPidWatch();
+const pidFileReady = (file) => fs.existsSync(file) && fs.statSync(file).size > 0;
 async function until(cond, label, timeoutMs = 8000) {
   const end = Date.now() + timeoutMs;
   while (!(await cond())) {
@@ -817,7 +819,8 @@ test('偵測行程（fake-manga.js）：逾時 → 結束行程、走一段式�
   const r = await run(body(), t.deps);
   assert.deepEqual(r.result.rendered, { mediaType: 'image/png', base64: RENDERED_B64 });
   assert.match(t.logs.join('\n'), /漫畫偵測 .*result=failed detail=timeout/);
-  await until(() => !alive(Number(fs.readFileSync(pidFile, 'utf8'))), '偵測行程結束');
+  const [pid] = procs.addPidFile(pidFile);
+  await procs.waitGone(pid, 8000, '偵測行程結束');
   assert.equal(await has(t.deps.cache, keysOf().route), false);
   for (const [mode, detail] of [['version', 'detector-version'], ['bad-regions', 'bad-regions'], ['crash', 'exit-3'], ['garbage', 'exit-0'], ['error:DETECT_FAILED', 'fake'], ['error:DETECT_UNAVAILABLE', 'fake']]) {
     const u = makeDeps({ manga: { detector: mk({ FAKE_MANGA_DETECT: mode }), renderer: fakeMangaRenderer().r } });
@@ -1063,8 +1066,8 @@ test('偵測中取消（最後一位等待者）→ 結束偵測行程、還回�
   const det = createDetector({ command: process.execPath, args: [FAKE_MANGA, 'detect'], env: { FAKE_MANGA_DETECT: 'hang', FAKE_MANGA_PIDFILE: pidFile } });
   const t = makeDeps({ manga: { detector: det, renderer: fakeMangaRenderer().r } });
   const a = translateImage(body(), t.deps);
-  await until(() => fs.existsSync(pidFile), '偵測行程啟動');
-  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  await until(() => pidFileReady(pidFile), '偵測行程啟動');
+  const [pid] = procs.addPidFile(pidFile);
   assert.equal(imageStats(t.deps.queue).renders.active, 1, '偵測佔 render 名額');
   const other = Buffer.from(SAMPLE);
   other[other.length - 20] ^= 0xff;
@@ -1077,7 +1080,7 @@ test('偵測中取消（最後一位等待者）→ 結束偵測行程、還回�
   assert.equal(imageStats(t.deps.queue).renders.waiting, 0);
   assert.equal(a.cancel(), true);
   await rejectsCode(a.promise, 'CANCELLED');
-  await until(() => !alive(pid), '偵測行程結束');
+  await procs.waitGone(pid, 8000, '偵測行程結束');
   await until(() => imageStats(t.deps.queue).renders.active === 0, '名額還回');
   assert.equal(imageStats(t.deps.queue).jobs, 0);
   assert.equal(t.claude.calls.length, 0);
@@ -1091,8 +1094,8 @@ test('關機：偵測中的行程被結束、等名額的被清掉，都回 SHUT
   const ctl = new AbortController();
   const t = makeDeps({ manga: { detector: det, renderer: fakeMangaRenderer().r }, signal: ctl.signal });
   const a = translateImage(body(), t.deps);
-  await until(() => fs.existsSync(pidFile), '偵測行程啟動');
-  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  await until(() => pidFileReady(pidFile), '偵測行程啟動');
+  const [pid] = procs.addPidFile(pidFile);
   const other = Buffer.from(SAMPLE);
   other[other.length - 21] ^= 0xff;
   const url2 = newUrl();
@@ -1102,7 +1105,7 @@ test('關機：偵測中的行程被結束、等名額的被清掉，都回 SHUT
   const pb = rejectsCode(b.promise, 'SHUTTING_DOWN');
   ctl.abort();
   await Promise.all([pa, pb]);
-  await until(() => !alive(pid), '偵測行程結束');
+  await procs.waitGone(pid, 8000, '偵測行程結束');
   assert.equal(imageStats(t.deps.queue).jobs, 0);
   assert.equal(imageStats(t.deps.queue).claude, 0);
   assert.throws(() => translateImage(body(), t.deps), (e) => e.code === 'SHUTTING_DOWN');
@@ -1292,7 +1295,7 @@ test('HTTP：預設開著漫畫路線，假 claude（行程）讀標號圖、回
   const logs = [];
   const srv = await createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: path.join(dir, 'settings.html'), userscriptPath: scriptPath,
-    port: 0, log: { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) }, claudeCwd: path.join(dir, 'cwd'),
+    port: 0, log: { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) }, claudeCwd: path.join(dir, 'cwd'), killTree: fastKill,
     fetchImage: fakeFetcher().fn,
     childEnv: { FAKE_CLAUDE_LOG: claudeLog, FAKE_CLAUDE_VERSION: 'fake-1.0.0', FAKE_CLAUDE_MODE: 'schema-once' },
   });
