@@ -1,6 +1,6 @@
 # Yakuru
 
-**English summary.** Yakuru is a Windows tool that translates web pages, selected text, text you type into input boxes, Prime Video subtitles, images, and Twitch / YouTube live streams inside Microsoft Edge or Google Chrome. It consists of a small Node.js server that runs on your own computer and a Tampermonkey user script. Translation runs through Claude Code on your computer (your own Claude account), Google Translate (for the writing assistant only plain translation; for images only in local mode; through unofficial endpoints), or a local PLaMo translation model on an NVIDIA graphics card. Images are handled by Claude by default; in local mode your own computer reads the text and redraws the image, and Google Translate or PLaMo translates the text. To install, download the zip from [Releases](https://github.com/me7fun/BrowserTranslate/releases), unzip it, run `powershell -ExecutionPolicy Bypass -File install.ps1`, and follow "Get started" on the settings page that opens. The rest of this document is in Traditional Chinese. Licensed under MIT.
+**English summary.** Yakuru is a Windows tool that translates web pages, selected text, text you type into input boxes, Prime Video subtitles, images, and Twitch / YouTube live streams inside Microsoft Edge or Google Chrome. It consists of a small Node.js server that runs on your own computer and a Tampermonkey user script. Translation runs through Claude Code on your computer (your own Claude account), Google Translate (for the writing assistant only plain translation; for images only in local mode; through unofficial endpoints), or a local PLaMo translation model on an NVIDIA graphics card. Images are handled by Claude by default; in local mode your own computer reads the text and redraws the image, and Google Translate or PLaMo translates the text. Local mode is experimental, and its translations may be inaccurate. To install, download the zip from [Releases](https://github.com/me7fun/BrowserTranslate/releases), unzip it, run `powershell -ExecutionPolicy Bypass -File install.ps1`, and follow "Get started" on the settings page that opens. The rest of this document is in Traditional Chinese. Licensed under MIT.
 
 ---
 
@@ -9,7 +9,7 @@ Yakuru 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chrome
 - **本機伺服器**：一支在你自己電腦上執行的 Node.js 程式，右下角有圖示，可以看狀態、啟動、停止。翻譯都由它處理。
 - **瀏覽器腳本**：裝在 Tampermonkey 裡的使用者腳本，負責在網頁上顯示按鈕與譯文，只和你電腦上的伺服器溝通。
 
-翻譯引擎有三種，可以依功能分別選：Claude（透過你電腦上的 Claude Code）、Google 翻譯（寫作輔助只有「翻譯」）、本機翻譯模型 PLaMo（要 NVIDIA 顯示卡；寫作輔助不能用）。圖片翻譯預設用 Claude；改選「本機」時由你的電腦讀字、畫譯圖，讀出來的文字交給 Google 翻譯或 PLaMo 翻。
+翻譯引擎有三種，可以依功能分別選：Claude（透過你電腦上的 Claude Code）、Google 翻譯（寫作輔助只有「翻譯」）、本機翻譯模型 PLaMo（要 NVIDIA 顯示卡；寫作輔助不能用）。圖片翻譯預設用 Claude；改選「本機」時由你的電腦讀字、畫譯圖，讀出來的文字交給 Google 翻譯或 PLaMo 翻。「本機」還在試用中，翻譯可能不準。
 
 本專案不是 Anthropic、Google 或 Preferred Networks 的產品，和它們沒有關係。
 
