@@ -3018,6 +3018,29 @@ test('選取結尾跑出小視窗：宿主仍搬進選到的字所在的小視�
   }
 });
 
+test('面板在小視窗裡（可能落在原選取範圍內）：譯文不跟著被塗成選取色；在譯文上按下就能選；不在小視窗裡的面板照舊', () => {
+  const m = modalEnv();
+  selectRange(m.env, m.mp, m.toPre());
+  clickIcon(m.env);
+  const style = panel(m.env).style;
+  assert.equal(style.getPropertyValue('user-select'), 'none');
+  let cleared = 0;
+  m.env.sel.removeAllRanges = () => { cleared++; };
+  dispatch(m.env, copyBtn(m.env), 'pointerdown');
+  assert.equal(style.getPropertyValue('user-select'), 'none', '按複製鈕不改');
+  assert.equal(cleared, 0);
+  dispatch(m.env, panelBody(m.env), 'pointerdown');
+  dispatch(m.env, panelBody(m.env), 'pointerdown');
+  assert.equal(cleared, 1, '第一次按下放掉網頁上的選取，之後不清掉在譯文上選的字');
+  assert.equal(style.getPropertyValue('user-select'), '');
+  assert.ok(panelShown(m.env));
+
+  const plain = makeEnv({ gmStore: paired() });
+  mouseSelect(plain, byId(plain, 'p1'), { text: 'bank' });
+  clickIcon(plain);
+  assert.equal(panel(plain).style.getPropertyValue('user-select'), '');
+});
+
 test('選取結尾跑出小視窗：送翻的文字與前後文和修正終點前一樣（前後文仍取自原本的選取範圍）', async () => {
   for (const end of ['toPre', 'toButton']) {
     const m = modalEnv();

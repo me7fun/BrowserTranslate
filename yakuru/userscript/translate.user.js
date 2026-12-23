@@ -21266,6 +21266,7 @@ function startSelection(diag, loaderHost, web) {
     icon.addEventListener('blur', g(onIconBlur, 'sel-icon-blur'));
     icon.addEventListener('keydown', g(onIconKey, 'sel-icon-key'));
     copy.addEventListener('click', g(onCopyClick, 'sel-copy-click'));
+    body.addEventListener('pointerdown', g(onBodyDown, 'sel-body-down'));
     for (const type of SEL_HOST_STOP_EVENTS) listen(h, type, home.keepClickInside);
     host = h;
     rootEl = root;
@@ -21407,6 +21408,17 @@ function startSelection(diag, loaderHost, web) {
     const m = 8;
     const clamp = (v, lo, hi) => Math.round(Math.min(Math.max(v, lo), Math.max(lo, hi)));
     place(panelEl, { left: clamp(panelAt.left, m, viewW() - w - m), top: clamp(panelAt.top, m, viewH() - h - m) });
+  }
+
+  function panelSelectable(on) {
+    if (on) panelEl.style.removeProperty('user-select');
+    else panelEl.style.setProperty('user-select', 'none');
+  }
+
+  function onBodyDown() {
+    if (panelEl.style.getPropertyValue('user-select') !== 'none') return;
+    panelSelectable(true);
+    try { getSel.call(win).removeAllRanges(); } catch (_) { }
   }
 
   function openPanel() {
@@ -21601,6 +21613,7 @@ function startSelection(diag, loaderHost, web) {
     phase = 'panel';
     watchScroll();
     openHref = location.href;
+    panelSelectable(!home.inside());
     renderLoading();
     diag('sel-trigger', { source, chars: p.text.length });
     callHost(loaderHost, 'notifyPlayerOpen');
