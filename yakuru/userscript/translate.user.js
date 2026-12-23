@@ -15895,9 +15895,13 @@ function startWebpage(diag, loaderHost, live) {
     try { return mo && typeof mo.takeRecords === 'function' ? mo.takeRecords() : []; } catch (_) { return []; }
   }
 
-  function orderBroken(el, P) {
+  function orderLoose(el) {
     const rec = ordered.get(el);
-    return !!rec && (!P || rec.P === P) && !sameList(el.childNodes || [], rec.applied);
+    return !!rec && !sameList(el.childNodes || [], rec.applied);
+  }
+
+  function orderBroken(P) {
+    return P.boxes.some((el) => orderLoose(el) && ordered.get(el).parts.has(P));
   }
 
   function movedKids(el) {
@@ -16251,7 +16255,19 @@ function startWebpage(diag, loaderHost, live) {
     }
     while (si < seq.length) mid.push(seq[si++]);
     for (const k of spacers) mid.push(kids[k]);
-    return { target: [...kids.slice(0, a), ...mid, ...kids.slice(b + 1)], writes, make };
+    return { from: a, to: b + 1, nodes: mid, writes, make };
+  }
+
+  // 一個元素的搬動紀錄（plans/yakuru-web-backlog4.md 批 2）：orig＝原本的子節點全列；parts＝段落 → 它佔 orig 的 [from, to) 與搬完後的先後，彼此不重疊
+  function orderTarget(rec, skip) {
+    const out = [];
+    let at = 0;
+    for (const [P, x] of [...rec.parts].sort((m, n) => m[1].from - n[1].from)) {
+      if (P === skip) continue;
+      out.push(...rec.orig.slice(at, x.from), ...x.nodes);
+      at = x.to;
+    }
+    return out.concat(rec.orig.slice(at));
   }
 
   function arrange(parent, target) {
@@ -16271,16 +16287,20 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function writeInline(P, r) {
+    if (P.piece) flushMo();
     restoreBox(P);
+    if (P.piece && orderLoose(P.el)) evictOrder(P.el, P);
     const q = inlineEligible(P);
     const inl = r.inl;
-    const held = q.ok && ordered.has(q.box);
+    const shared = q.ok ? ordered.get(q.box) : null;
+    const held = !!shared;
     let why = '';
     if (!q.ok) why = q.why;
     else if (held && !P.piece) why = 'busy';
     else if (!isObj(inl) || !sameList(q.els, inl.els) || !sameList(q.unitOf, inl.unitOf) || !sameList(q.tn, inl.tn)) why = 'changed';
     let plan = why ? null : planInline(P, q, r);
-    if (plan && held && (plan.make.length || !sameList(plan.target, q.kids))) { why = 'busy'; plan = null; }
+    const still = !!plan && !plan.make.length && sameList(plan.nodes, q.kids.slice(plan.from, plan.to));
+    if (plan && held && !still && (q.kids !== shared.orig || [...shared.parts.values()].some((x) => plan.from < x.to && x.from < plan.to))) { why = 'busy'; plan = null; }
     if (!plan) { inlineRetreat(P, { stale: 1, why: why || 'plan' }); return false; }
     for (const [node] of plan.writes) {
       const o = owned.get(node);
@@ -16298,13 +16318,12 @@ function startWebpage(diag, loaderHost, live) {
     const touched = new Set(touch);
     for (const node of P.wrote) if (!touched.has(node)) restoreNode(node, P);
     P.wrote = touch;
-    const rec = { orig: q.kids.slice(), applied: [], made: [], P };
+    const rec = shared || { orig: q.kids.slice(), applied: [], parts: new Map() };
+    const part = { from: plan.from, to: plan.to, nodes: [], made: [] };
     let moved = 0;
     let wrote = 0;
-    const pending = takeMo();
-    if (pending.length) onMutations(pending);
+    flushMo();
     try {
-      if (!held) { ordered.set(el, rec); P.box = el; }
       for (const [node, val] of plan.writes) {
         const o = owned.get(node);
         const orig = o ? o.orig : srcOf(node);
@@ -16317,15 +16336,19 @@ function startWebpage(diag, loaderHost, live) {
       for (const val of plan.make) {
         const t = docOf(el).createTextNode(val);
         madeText.add(t);
-        rec.made.push(t);
+        part.made.push(t);
       }
-      if (!held) {
-        moved = arrange(el, plan.target.map((x) => (x.nodeType ? x : rec.made[x.make])));
+      if (!still) {
+        part.nodes = plan.nodes.map((x) => (x.nodeType ? x : part.made[x.make]));
+        rec.parts.set(P, part);
+        ordered.set(el, rec);
+        P.boxes.push(el);
+        moved = arrange(el, orderTarget(rec));
         rec.applied = Array.from(el.childNodes);
       }
     } catch (e) {
       takeMo();
-      const back = held ? true : restoreOrder(el);
+      const back = dropPart(el, P, true);
       if (!back) {
         giveUp(P);
         diag('web-inline', { abort: 1, err: errName(e), undo: 0 });
@@ -16335,8 +16358,7 @@ function startWebpage(diag, loaderHost, live) {
       return false;
     }
     takeMo();
-    if (!held && !moved) ordered.delete(el);
-    diag('web-inline', held ? { use: 1, units: q.els.length, moved: 0, made: 0, shared: 1 } : { use: 1, units: q.els.length, moved, made: rec.made.length });
+    diag('web-inline', { use: 1, units: q.els.length, moved, made: part.made.length, ...(held ? { shared: 1 } : {}) });
     return wrote > 0 || moved > 0;
   }
 
@@ -16352,15 +16374,54 @@ function startWebpage(diag, loaderHost, live) {
     enqueue(P, P.urgent);
   }
 
+  function flushMo() {
+    const pending = takeMo();
+    if (pending.length) onMutations(pending);
+  }
+
+  function dropPart(el, P, midway) {
+    if (!midway && ordered.has(el) && ordered.get(el).parts.size > 1) flushMo();
+    const rec = ordered.get(el);
+    const part = rec ? rec.parts.get(P) : null;
+    if (!part) return true;
+    if (rec.parts.size === 1) return restoreOrder(el);
+    if (!midway && orderLoose(el)) return evictOrder(el, P);
+    try {
+      for (const n of part.made) if (n.parentNode) n.parentNode.removeChild(n);
+      const target = orderTarget(rec, P);
+      arrange(el, target);
+      if (!sameList(el.childNodes, target)) throw new Error('order');
+      rec.parts.delete(P);
+      rec.applied = target;
+    } catch (_) {
+      takeMo();
+      return evictOrder(el, P);
+    }
+    takeMo();
+    return true;
+  }
+
+  function evictOrder(el, P) {
+    const rec = ordered.get(el);
+    const ok = restoreOrder(el);
+    for (const Q of rec.parts.keys()) {
+      if (Q === P) continue;
+      removeTr(Q);
+      if (Q.state === 'done') Q.state = 'idle';
+      if (mo) changedParas.add(Q);
+    }
+    if (mo && changedParas.size && mutTimer === null) mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
+    return ok;
+  }
+
   function restoreOrder(el) {
     const rec = ordered.get(el);
     if (!rec) return true;
     ordered.delete(el);
-    const pending = takeMo();
-    if (pending.length) onMutations(pending);
+    flushMo();
     let ok = true;
     try {
-      const made = new Set(rec.made);
+      const made = new Set([...rec.parts.values()].flatMap((x) => x.made));
       const orig = new Set(rec.orig);
       const lead = new Map();
       let group = [];
@@ -16369,7 +16430,7 @@ function startWebpage(diag, loaderHost, live) {
         if (!orig.has(n)) { group.push(n); continue; }
         if (group.length) { lead.set(n, group); group = []; }
       }
-      for (const n of rec.made) if (n.parentNode) n.parentNode.removeChild(n);
+      for (const n of made) if (n.parentNode) n.parentNode.removeChild(n);
       const target = [];
       for (const n of rec.orig) {
         if (n.parentNode !== el) continue;
@@ -16612,7 +16673,7 @@ function startWebpage(diag, loaderHost, live) {
     const P = {
       id: `p${++seq}`, el, key: frag ? c.key : el, frag, nodes: frag ? c.nodes.slice() : null, prefix, ctx, text: '', tn: [], tmpl: [],
       skip: null, state: 'idle', urgent: false, trEl: null, wrote: [], ver: 0, split: false, noInline: false, res: null, batch: null,
-      ph, opt: ph ? null : optionUp(el), tctx: null, piece: frag && !!c.piece,
+      ph, opt: ph ? null : optionUp(el), tctx: null, piece: frag && !!c.piece, boxes: [],
     };
     paras.set(P.key, P);
     byId.set(P.id, P);
@@ -16960,10 +17021,7 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function restoreBox(P) {
-    const box = P.box || P.el;
-    P.box = null;
-    const rec = ordered.get(box);
-    return rec && rec.P === P ? restoreOrder(box) : true;
+    for (const el of P.boxes.splice(0)) dropPart(el, P);
   }
 
   function restoreOwned(P) {
@@ -17601,7 +17659,7 @@ function startWebpage(diag, loaderHost, live) {
     if (P.state === 'sending') return;
     if (P.skip === 'fight') return;
     if (inEditor(P.el)) { if (P.skip !== 'editable') lockPara(P); return; }
-    if (orderBroken(P.box || P.el, P)) {
+    if (orderBroken(P)) {
       inlineTick(P);
       removeTr(P);
     } else {
@@ -17960,8 +18018,11 @@ function startWebpage(diag, loaderHost, live) {
       }
     }
     const seen = new Set();
-    for (const P of [...changedParas]) if (byId.get(P.id) === P && !seen.has(P)) { seen.add(P); onParaChanged(P); }
-    changedParas.clear();
+    for (const P of changedParas) {
+      if (seen.has(P)) continue;
+      changedParas.delete(P);
+      if (byId.get(P.id) === P) { seen.add(P); onParaChanged(P); }
+    }
     for (const node of changed) {
       const P = paraOf(node);
       if (P && !seen.has(P)) { seen.add(P); onParaChanged(P); }

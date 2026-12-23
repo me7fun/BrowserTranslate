@@ -299,3 +299,200 @@ test('等 3 秒的時候伺服器改由 Google 翻 → 不改送法，照舊原�
   assert.deepEqual(env.live().map((r) => r.body.items), [live[0].body.items]);
   assert.deepEqual(env.by('web-ease'), []);
 });
+
+// ---- 批 2：同一個元素裡好幾個句段各自搬動（plans/yakuru-web-backlog4.md 批 2）----
+const NAMES = ['Alpha', 'Beta', 'Gamma', 'Delta'];
+const M = (n, s) => `⟦${n}⟧${s}⟦/${n}⟧`;
+const piecePara = (h) => h('p', { id: 'p' }, ...NAMES.map((name, i) => {
+  const k = name[0].toLowerCase();
+  return [`${i ? ' ' : ''}${name} `, h('a', { href: `/${k}1`, id: `${k}1` }, `${name} first`), ' and ', h('a', { href: `/${k}2`, id: `${k}2` }, `${name} second`), ' here.',
+    ...[1, 2, 3, 4, 5].map((n) => h('sup', { class: 'reference' }, h('a', { href: `#c${i * 5 + n}` }, h('span', {}, '['), String(i * 5 + n), h('span', {}, ']'))))];
+}).flat(), ' Omega ', h('span', { class: 'texhtml' }, h('i', {}, 'N'), h('sub', {}, 'A')), ' closes.');
+const pieceServer = (rec, still = []) => ({ items: rec.body.items.map((it) => {
+  if (!it.units) return good(it);
+  const units = [...it.text.matchAll(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g)];
+  if (units.length !== 7) return { id: it.id, text: it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧|[A-Za-z]+/g, (m, n, x) => (!n ? `譯:${m}` : (it.asIs || []).includes(Number(n)) ? m : M(n, `譯:${x}`))), inline: true };
+  const [x, y] = units.map((m) => `譯:${m[2]}`);
+  const cites = units.slice(2).map((m) => m[0]).join('');
+  return { id: it.id, inline: true, text: still.some((w) => it.text.startsWith(w)) ? `前${M(1, x)}中${M(2, y)}後${cites}` : `前${M(2, y)}中${M(1, x)}後${cites}尾` };
+}) });
+const answerPieces = (env, still) => rounds(env, (r) => reply(r, 200, pieceServer(r, still)));
+const bodyText = (el) => el.textContent.replace(/ (譯:)?Omega .*$/, '');
+const linkIds = (el) => el.childNodes.filter((c) => c.nodeType === 1 && /^[abgd][12]$/.test(c.id)).map((c) => c.id).join(' ');
+const cites5 = (i) => [1, 2, 3, 4, 5].map((n) => `[${i * 5 + n}]`).join('');
+const shownPiece = (i) => `${i ? ' ' : ''}前譯:${NAMES[i]} second中譯:${NAMES[i]} first後${cites5(i)}尾`;
+const srcPiece = (i, name = NAMES[i]) => `${i ? ' ' : ''}${name} ${NAMES[i]} first and ${NAMES[i]} second here.${cites5(i)}`;
+const pieceEnv = async (still, extra = []) => {
+  const env = makeEnv({ gmStore: paired(), page: page(piecePara, ...extra) });
+  const p = byId(env, 'p');
+  const o = { env, p, before: pageSnap(env), kids: [...p.childNodes] };
+  assert.ok(textsUnder(p).length > 60, '前提：會切成句段');
+  await trigger(env, MODEL('plamo'));
+  await answerPieces(env, still);
+  assert.deepEqual(env.by('web-piece').map((d) => d.pieces), [5], '前提：5 個句段');
+  return o;
+};
+const restored = async ({ env, p, before, kids }) => {
+  click(env);
+  assert.equal(env.clock.timers.size, 0);
+  await settle(env);
+  assert.deepEqual([...p.childNodes], kids, '子節點逐一相同');
+  assert.equal(pageSnap(env), before);
+  assert.deepEqual(env.by('web-error'), []);
+};
+const busy = (env) => env.by('web-inline').filter((d) => d.why === 'busy').length;
+
+test('同一段的 4 個句段都要搬、都有新建的字（交界也有）→ 各送一次、都照譯文語序；還原逐節點相同；再點不重送', async () => {
+  const o = await pieceEnv();
+  const { env, p } = o;
+  assert.equal(bodyText(p), NAMES.map((_, i) => shownPiece(i)).join(''));
+  assert.equal(linkIds(p), 'a2 a1 b2 b1 g2 g1 d2 d1');
+  assert.equal(busy(env), 0);
+  assert.equal(sentItems(env).length, 5);
+  assert.deepEqual(sentItems(env).slice(0, 4).map((it) => it.units), [7, 7, 7, 7]);
+  await restored(o);
+  const n = env.syncs().length;
+  click(env);
+  await settle(env);
+  assert.equal(bodyText(p), NAMES.map((_, i) => shownPiece(i)).join(''));
+  assert.equal(env.syncs().length, n);
+  await restored(o);
+});
+
+test('不用搬的句段夾在要搬的句段中間 → 只寫字、照原順序；還原相同', async () => {
+  const o = await pieceEnv(['Beta']);
+  assert.equal(linkIds(o.p), 'a2 a1 b1 b2 g2 g1 d2 d1');
+  assert.equal(busy(o.env), 0);
+  await restored(o);
+});
+
+for (const i of [0, 1, 3]) {
+  test(`網站改了第 ${i + 1} 個句段的字 → 只有它還原、重送、再搬；其他句段的節點一個都沒被碰`, async () => {
+    const o = await pieceEnv();
+    const { env, p, kids } = o;
+    const others = NAMES.map((_, k) => shownPiece(k));
+    const mine = new Set(kids.slice(i * 10, i * 10 + 10));
+    const touched = [];
+    const real = p.insertBefore.bind(p);
+    p.insertBefore = (c, ref) => { touched.push(c); return real(c, ref); };
+    const n = env.syncs().length;
+    const head = kids[i * 10];
+    head.nodeValue = `${i ? ' ' : ''}Changed `;
+    await settle(env);
+    const wait = others.slice();
+    wait[i] = srcPiece(i, 'Changed');
+    assert.equal(bodyText(p), wait.join(''), '在路上：這一段是原文原順序，其他段照樣是搬過的譯文');
+    assert.equal(env.live().flatMap((r) => r.body.items).length, 1);
+    await answerPieces(env);
+    assert.equal(bodyText(p), others.join(''));
+    assert.equal(env.syncs().length, n + 1);
+    assert.ok(touched.every((c) => mine.has(c) || (c.nodeType === 3 && c.nodeValue === '尾')), '只動自己的節點');
+    click(env);
+    await settle(env);
+    assert.deepEqual([...p.childNodes], kids);
+    assert.equal(bodyText(p), NAMES.map((_, k) => srcPiece(k, k === i ? 'Changed' : undefined)).join(''));
+    assert.deepEqual(env.by('web-error'), []);
+  });
+}
+
+const SITE = {
+  在兩段之間插入: (env, p, kids) => { const x = env.h('span', { id: 'new' }, ' Inserted words here.'); p.insertBefore(x, kids[10]); return { added: x }; },
+  刪掉第一段的連結: (env, p, kids) => { p.removeChild(kids[1]); return { gone: kids[1] }; },
+  把第一段的連結換成新的: (env, p, kids) => { const x = env.h('a', { href: '/new', id: 'new' }, 'Replaced link'); p.replaceChild(x, kids[1]); return { added: x, gone: kids[1] }; },
+  把第一段的連結搬去別段: (env, p, kids) => { byId(env, 'q').appendChild(kids[3]); return { gone: kids[3] }; },
+};
+for (const [what, act] of Object.entries(SITE)) {
+  for (const early of [true, false]) {
+    test(`第二個句段還在路上時網站${what}，${early ? '譯文馬上回來' : '網頁變動處理完譯文才回來'} → 全部重新翻好、沒有殘留；還原後原本的節點照原順序、沒有新建的字`, async () => {
+      const { env, p, kids } = await pieceEnv([], [textPara('q', 'Another paragraph stands here.')]);
+      kids[10].nodeValue = ' Changed ';
+      await settle(env);
+      const r = env.live()[0];
+      const { added, gone } = act(env, p, kids);
+      if (!early) await settle(env);
+      if (!r.aborted) reply(r, 200, pieceServer(r));
+      await settle(env);
+      env.ioFire();
+      await answerPieces(env);
+      assert.deepEqual(hasEn(env, 'm'), []);
+      assert.match(linkIds(p), /b2 b1 g2 g1 d2 d1$/, '其他句段都照譯文語序');
+      for (const k of [1, 2, 3]) assert.ok(p.textContent.includes(shownPiece(k)), `第 ${k + 1} 段完整`);
+      assert.equal(p.textContent.split('尾').length - 1, p.childNodes.filter((c) => c.nodeType === 3 && c.nodeValue === '尾').length, '沒有黏在別的字上');
+      assert.deepEqual(env.by('web-inline').filter((d) => d.fight), []);
+      click(env);
+      assert.equal(env.clock.timers.size, 0);
+      await settle(env);
+      const now = [...p.childNodes];
+      assert.deepEqual(now.filter((c) => c !== added), kids.filter((c) => c !== gone));
+      if (added) assert.ok(now.includes(added) && now.indexOf(added) <= now.indexOf(kids[10]), '網站插進來的留在附近');
+      assert.ok(!/[譯前中後尾]/.test(byId(env, 'm').textContent));
+      assert.deepEqual(env.by('web-error'), []);
+    });
+  }
+}
+
+test('網站把整段排回原順序 → 每個句段都從對照表再搬一次、不重送、一次變動只算一次相爭；一直排回去最後會停', async () => {
+  const o = await pieceEnv();
+  const { env, p, kids } = o;
+  const n = env.syncs().length;
+  const back = () => { for (const c of [...p.childNodes]) if (!kids.includes(c)) p.removeChild(c); for (const c of kids) p.appendChild(c); };
+  back();
+  await settle(env);
+  assert.equal(bodyText(p), NAMES.map((_, i) => shownPiece(i)).join(''));
+  assert.equal(env.syncs().length, n);
+  assert.deepEqual(env.by('web-inline').filter((d) => d.fight), []);
+  for (let i = 0; i < 12; i++) { back(); await settle(env); await answerPieces(env); }
+  assert.deepEqual([...p.childNodes], kids, '不再搬');
+  assert.deepEqual(hasEn(env, 'p'), []);
+  await restored(o);
+});
+
+test('網站弄亂順序之後馬上還原 → 沒有留下計時器與譯文，節點照原順序', async () => {
+  const o = await pieceEnv();
+  o.p.appendChild(o.kids[1]);
+  await restored(o);
+});
+
+test('第二個句段搬到一半丟例外 → 只有它退回原順序、改舊格式；其他句段照樣是搬過的；還原相同', async () => {
+  const env = makeEnv({ gmStore: paired(), page: page(piecePara) });
+  const p = byId(env, 'p');
+  const o = { env, p, before: pageSnap(env), kids: [...p.childNodes] };
+  const real = p.insertBefore.bind(p);
+  let armed = true;
+  p.insertBefore = (c, ref) => {
+    if (armed && c === o.kids[12]) { armed = false; throw new Error('boom'); }
+    return real(c, ref);
+  };
+  await trigger(env, MODEL('plamo'));
+  for (const r of env.live()) reply(r, 200, pieceServer(r));
+  await settle(env);
+  assert.equal(armed, false, '前提：真的丟過');
+  assert.equal(bodyText(p), NAMES.map((_, i) => (i === 1 ? srcPiece(i) : shownPiece(i))).join(''));
+  await answerPieces(env);
+  assert.equal(linkIds(p), 'a2 a1 b1 b2 g2 g1 d2 d1');
+  assert.deepEqual(hasEn(env, 'p'), []);
+  assert.deepEqual(env.by('web-inline').filter((d) => d.abort), [{ abort: 1, err: 'Error' }]);
+  await restored(o);
+});
+
+test('第二個句段搬到一半丟例外、退也退不回去 → 只放棄它；其他句段重新搬好', async () => {
+  const env = makeEnv({ gmStore: paired(), page: page(piecePara) });
+  const p = byId(env, 'p');
+  const kids = [...p.childNodes];
+  const real = p.insertBefore.bind(p);
+  let broken = false;
+  p.insertBefore = (c, ref) => {
+    if (c === kids[12]) broken = true;
+    if (broken && kids.indexOf(c) >= 10 && kids.indexOf(c) < 20) throw new Error('boom');
+    return real(c, ref);
+  };
+  await trigger(env, MODEL('plamo'));
+  await answerPieces(env);
+  for (const i of [0, 2, 3]) assert.ok(p.textContent.includes(shownPiece(i)), `第 ${i + 1} 段`);
+  assert.equal(env.by('web-fight').length, 1);
+  assert.deepEqual(env.by('web-error'), []);
+  click(env);
+  await settle(env);
+  assert.ok(!/[譯前中後尾]/.test(p.textContent));
+  assert.equal(p.childNodes.length, kids.length);
+});
