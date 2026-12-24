@@ -765,8 +765,12 @@ test('移除：-Components remove → 換環境時保留的舊 Python 環境不�
   const kept = await uninstall(L, ['-Components', 'keep', '-Data', 'keep']);
   assert.ok(!kept.stdout.includes(name), kept.stdout);
   assert.equal((await install(dir, L)).code, 0);
-  const u = await uninstall(L, ['-Components', 'remove', '-Data', 'keep']);
+  const resultFile = path.join(L.local, 'uninstall-result.json');
+  const u = await uninstall(L, ['-Components', 'remove', '-Data', 'keep', '-ResultFile', resultFile]);
   assert.equal(u.code, 0, u.stdout + u.stderr);
+  const result = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+  assert.equal(result.outcome, 'removed');
+  assert.ok(result.warnings.some((w) => w.includes(path.join(r, name))), JSON.stringify(result.warnings));
   const lines = u.stdout.split(/\r?\n/).filter((l) => l.includes(name));
   assert.equal(lines.length, 1, u.stdout);
   assert.ok(lines[0].includes(path.join(r, name)), lines[0]);
