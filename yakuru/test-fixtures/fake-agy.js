@@ -2,6 +2,7 @@
 // 假的 agy：輸出形狀照實測；攔截（hooks.json）真的用 shell 執行（plans/yakuru-other-ai.md「agy（ai-agy.js）」）
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
@@ -15,6 +16,10 @@ const MARK = 'QZCLITEXT';
 const RETRY_MARKER = '【上一次的回覆無法使用】';
 const KEY_VARS = ['OPENAI_API_KEY', 'CODEX_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_GENAI_USE_VERTEXAI', 'ANTHROPIC_API_KEY'];
 const id = env.FAKE_AGY_ID || crypto.randomUUID();
+const homeIsTemp = () => {
+  const rel = path.relative(os.tmpdir(), os.homedir());
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+};
 
 setTimeout(() => process.exit(9), 60000).unref();
 
@@ -113,6 +118,8 @@ function translate(prompt) {
   }
   if (argv[0] === 'conversations') {
     log({ clean: argv.slice(3) });
+    // 測試的家目錄不在暫存資料夾就不說「清掉了」，呼叫端才不會接著去刪真的資料夾（plans/yakuru-other-ai.md「實作時定案」）
+    if (!homeIsTemp()) { process.stderr.write('家目錄不在暫存資料夾'); process.exitCode = 1; return; }
     if (argv[1] !== 'clean' || argv[2] !== '--yes' || argv.length !== 4) { process.stderr.write(`Error: conversation "${argv[3]}" not found\n`); process.exitCode = 1; return; }
     if (env.FAKE_AGY_CLEAN === 'fail') { process.stderr.write(MARK); process.exitCode = 1; return; }
     if (env.FAKE_AGY_CLEAN === 'gone') { process.stderr.write(`Error: conversation "${argv[3]}" not found\n`); process.exitCode = 1; return; }

@@ -2,6 +2,7 @@
 // agy 每次都會留下對話：編號先記進待刪清單，結束後只清自己記過的編號（plans/yakuru-other-ai.md「對話紀錄」）
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const { spawnOnce } = require('./claude');
@@ -11,6 +12,36 @@ const CONVERSATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 const CLEAN_TIMEOUT_MS = 30 * 1000;
 const isConversationId = (id) => typeof id === 'string' && CONVERSATION_ID_RE.test(id);
 
+function brainDir(env, { platform = process.platform, homedir = os.homedir } = {}) {
+  const given = (env || process.env)[platform === 'win32' ? 'USERPROFILE' : 'HOME'];
+  const home = given === undefined ? homedir() : given;
+  return typeof home === 'string' && path.isAbsolute(home) ? path.join(home, '.gemini', 'antigravity-cli', 'brain') : null;
+}
+
+function lstatIfExists(file) {
+  try { return fs.lstatSync(file); } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  }
+}
+
+// clean 只刪對話檔，原文還在 brain/<編號>：只刪自己那一個真的資料夾，是連結或名稱對不上就不碰（plans/yakuru-other-ai.md「實作時定案」）
+async function removeBrain(id, { env, signal }) {
+  const brain = brainDir(env);
+  if (!brain) return false;
+  const parent = lstatIfExists(brain);
+  if (!parent) return true;
+  if (!parent.isDirectory()) return false;
+  const target = path.join(brain, id);
+  const found = lstatIfExists(target);
+  if (!found) return true;
+  if (!found.isDirectory()) return false;
+  if (fs.realpathSync.native(target) !== path.join(fs.realpathSync.native(brain), id)) return false;
+  if (signal && signal.aborted) return false;
+  await fs.promises.rm(target, { recursive: true });
+  return lstatIfExists(target) === null;
+}
+
 async function cleanConversation(id, { config, resolveCommand, env, log, killTree, track, signal, cwd, timeoutMs = CLEAN_TIMEOUT_MS }) {
   if (!isConversationId(id)) return false;
   let resolved;
@@ -19,7 +50,8 @@ async function cleanConversation(id, { config, resolveCommand, env, log, killTre
     resolved, args: ['conversations', 'clean', '--yes', id], timeoutMs, env: cliEnv(env), log, killTree, track, signal, cwd, maxOutputBytes: 256 * 1024,
   });
   if (r.kind !== 'exit') return false;
-  return r.code === 0 || `${r.stdout}\n${r.stderr}`.includes(`conversation "${id}" not found`);
+  if (r.code !== 0 && !`${r.stdout}\n${r.stderr}`.includes(`conversation "${id}" not found`)) return false;
+  try { return await removeBrain(id, { env, signal }); } catch { return false; }
 }
 
 function createConversationList({ file, clean = cleanConversation }) {
@@ -92,4 +124,4 @@ function conversationsFor(dir) {
   return lists.get(file);
 }
 
-module.exports = { isConversationId, cleanConversation, createConversationList, conversationsFor };
+module.exports = { isConversationId, brainDir, cleanConversation, createConversationList, conversationsFor };

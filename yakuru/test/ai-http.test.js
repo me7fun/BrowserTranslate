@@ -11,6 +11,7 @@ const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
 const { ClaudeError } = require('../claude');
 const { PA_ENDPOINT } = require('../google-translate');
+const { useTempHome } = require('../test-fixtures/temp-home');
 
 const FIX = path.join(__dirname, '..', 'test-fixtures');
 const NEW = { 'X-Imt-Script': '0.15.79' };
@@ -21,7 +22,11 @@ const TASKS = ['webpage', 'selection', 'input', 'write', 'subtitles'];
 const PLAIN = { general: { workTerms: false } };
 
 let root;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-ai-http-')); });
+let homeEnv;
+test.before(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-ai-http-'));
+  homeEnv = useTempHome(root);
+});
 test.after(async () => {
   for (let i = 0; ; i += 1) {
     try { fs.rmSync(root, { recursive: true, force: true }); return; } catch (e) { if (i >= 40) throw e; }
@@ -95,7 +100,7 @@ async function start(t, { settings = PLAIN, env = {}, dir = fs.mkdtempSync(path.
     liveLimits: { plamo: { healthIntervalMs: 10 } },
     livePlamoAvailability: () => ({ serverPath: 'x', modelPath: 'x', serverFound: plamo, modelFound: plamo }),
     childEnv: {
-      CODEX_HOME: path.join(dir, 'home'), FAKE_CODEX_LOG: file('codex'), FAKE_AGY_LOG: file('agy'), FAKE_CLAUDE_LOG: file('claude'), FAKE_CLAUDE_VERSION: 'fake-1.0.0',
+      ...homeEnv, CODEX_HOME: path.join(dir, 'home'), FAKE_CODEX_LOG: file('codex'), FAKE_AGY_LOG: file('agy'), FAKE_CLAUDE_LOG: file('claude'), FAKE_CLAUDE_VERSION: 'fake-1.0.0',
       FAKE_CODEX_LOGIN_FILE: path.join(dir, 'login'), ...env,
     },
   });

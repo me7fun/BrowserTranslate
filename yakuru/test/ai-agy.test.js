@@ -9,6 +9,7 @@ const { spawnSync } = require('node:child_process');
 const { runAiJson, createRateGate } = require('../ai-cli');
 const agy = require('../ai-agy');
 const { createConversationList, conversationsFor, cleanConversation, isConversationId } = require('../ai-agy-conversations');
+const { useTempHome } = require('../test-fixtures/temp-home');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-agy.js');
 const CONFIG = Object.freeze({ agy: { command: process.execPath, argsPrefix: [FAKE] } });
@@ -17,8 +18,12 @@ const ID = '11111111-2222-4333-8444-555555555555';
 const ID2 = '66666666-7777-4888-9999-aaaaaaaaaaaa';
 
 let root;
+let homeEnv;
 let n = 0;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru agy 測試-')); });
+test.before(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru agy 測試-'));
+  homeEnv = useTempHome(root);
+});
 test.after(async () => {
   for (let i = 1; i <= n; i += 1) await conversationsFor(path.join(root, `dir ${i}`)).idle();
   for (let i = 0; ; i += 1) {
@@ -32,7 +37,7 @@ function setup(env = {}) {
   const dir = path.join(root, `dir ${n}`);
   const logFile = path.join(root, `log-${n}.jsonl`);
   const warns = [];
-  const opts = { dir, config: CONFIG, version: '1.6.3', log: { info() {}, warn: (m) => warns.push(String(m)) }, env: { FAKE_AGY_LOG: logFile, ...env } };
+  const opts = { dir, config: CONFIG, version: '1.6.3', log: { info() {}, warn: (m) => warns.push(String(m)) }, env: { ...homeEnv, FAKE_AGY_LOG: logFile, ...env } };
   const rows = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   return {
     opts, warns, rows, dir,

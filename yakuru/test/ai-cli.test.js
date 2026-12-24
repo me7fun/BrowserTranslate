@@ -9,6 +9,7 @@ const config = require('../config');
 const { ClaudeError, RETRY_MARKER } = require('../claude');
 const { runAiJson, providerOf, CLI_MODELS, AI_ERRORS, createRateGate, RATE_LIMIT_COOLDOWN_MS } = require('../ai-cli');
 const { conversationsFor } = require('../ai-agy-conversations');
+const { useTempHome } = require('../test-fixtures/temp-home');
 
 const FIX = path.join(__dirname, '..', 'test-fixtures');
 const CONFIG = Object.freeze({
@@ -22,9 +23,20 @@ const PROMPT = `請翻譯\n<input>\n${JSON.stringify({ cues: CUES })}\n</input>`
 const EXPECTED = { cues: CUES.map((c) => ({ id: c.id, text: `譯:${c.text}` })) };
 const MODEL = { gpt: 'gpt-luna', gemini: 'gemini-helium' };
 
+function writeCatalog(codexHome) {
+  fs.mkdirSync(codexHome, { recursive: true });
+  const slug = (s) => ({ slug: s, tool_mode: 'code_mode_only', experimental_supported_tools: ['clock'], supports_search_tool: true });
+  fs.writeFileSync(path.join(codexHome, 'models_cache.json'), JSON.stringify({ models: [slug('gpt-5.6-luna'), slug('gpt-6-astra')] }));
+}
+
 let root;
+let homeEnv;
 let n = 0;
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru ai 測試-')); });
+test.before(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru ai 測試-'));
+  homeEnv = useTempHome(root);
+  writeCatalog(path.join(homeEnv.USERPROFILE, '.codex'));
+});
 test.after(async () => {
   for (let i = 1; i <= n; i += 1) await conversationsFor(path.join(root, String(i))).idle();
   for (let i = 0; ; i += 1) {
@@ -51,9 +63,7 @@ function run(provider, mode, extra = {}) {
   n += 1;
   const dir = extra.dir || path.join(root, String(n));
   const home = path.join(root, `home-${n}`);
-  fs.mkdirSync(home, { recursive: true });
-  const slug = (s) => ({ slug: s, tool_mode: 'code_mode_only', experimental_supported_tools: ['clock'], supports_search_tool: true });
-  fs.writeFileSync(path.join(home, 'models_cache.json'), JSON.stringify({ models: [slug('gpt-5.6-luna'), slug('gpt-6-astra')] }));
+  writeCatalog(home);
   const logFile = path.join(root, `log-${n}.jsonl`);
   const lines = [];
   const events = [];
@@ -62,7 +72,7 @@ function run(provider, mode, extra = {}) {
     log: { info: (m) => lines.push(String(m)), warn: (m) => lines.push(String(m)) }, rateGate: createRateGate(),
     onText: (t) => events.push(['text', t]), onReset: () => events.push(['reset']),
     ...extra, dir,
-    env: { CODEX_HOME: home, FAKE_CODEX_MODE: mode, FAKE_AGY_MODE: mode, FAKE_CODEX_LOG: logFile, FAKE_AGY_LOG: logFile, ...extra.env },
+    env: { ...homeEnv, CODEX_HOME: home, FAKE_CODEX_MODE: mode, FAKE_AGY_MODE: mode, FAKE_CODEX_LOG: logFile, FAKE_AGY_LOG: logFile, ...extra.env },
   });
   return { p, dir, lines, events, launches: () => readLog(logFile).filter((r) => r.prompt !== undefined) };
 }
