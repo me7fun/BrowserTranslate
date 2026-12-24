@@ -6404,7 +6404,7 @@
     credit: null,         // 最近一次 GET /api/claude-credit（舊伺服器沒有 → null；plans/yakuru-api-credit.md）
     ai: null,             // 最近一次 GET /api/ai（舊伺服器沒有 → null；plans/yakuru-other-ai.md）
     comp: null,           // 最近一次成功的 GET /api/components（環境頁）
-    compAt: 0,            // comp 是什麼時候收到的（毫秒；秒數從這裡往上加）
+    compAt: 0,
     compErr: null,        // 最近一次 GET /api/components 的錯誤（成功就清掉）
     compBusy: null,       // 送出中的 POST /api/components/*：{ id, action }
     compConfirm: null,    // 打開中的確認框：{ id, action }（install｜remove）
