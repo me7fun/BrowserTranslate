@@ -72,9 +72,10 @@ function chatPhraseOf(text) {
   return Object.hasOwn(CHAT_PHRASES, key) ? CHAT_PHRASES[key] + bangs : null;
 }
 
-function withChatPhrases(body, job) {
+function withChatPhrases(body, job, glossary = []) {
   if (normalizeTargetLang(body.targetLang) !== 'zh-TW') return job;
-  const fixed = new Map(body.items.map((it) => [it.id, chatPhraseOf(it.text)]));
+  const own = new Set(glossary.map((g) => normalizeChatPhrase(g.source).key));
+  const fixed = new Map(body.items.map((it) => [it.id, own.has(normalizeChatPhrase(it.text).key) ? null : chatPhraseOf(it.text)]));
   const apply = (out) => ({ ...out, items: out.items.map((it) => (fixed.get(it.id) === null ? it : { id: it.id, text: fixed.get(it.id) })) });
   return { ...job, promise: job.promise.then(apply) };
 }

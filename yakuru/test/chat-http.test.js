@@ -205,6 +205,15 @@ test('translateChat 短句表：引擎翻不出來的命中句拿掉 fallback；
   await assert.rejects(stopped.promise);
 });
 
+test('translateChat 短句表：引擎是 plamo 而使用者對照表有同一原文 → 保留引擎結果；google 不看這張表', async () => {
+  const items = [{ id: 'a', text: 'gg!!' }, { id: 'b', text: 'Me  Too.' }, { id: 'c', text: 'lol' }];
+  for (const [engine, want] of [['plamo', ['梅:gg!!', '梅:Me  Too.', '笑死']], ['google', ['GG！！', '我也是', '笑死']]]) {
+    const u = unitDeps(deepMerge(withChat({ enabled: true, engine }), { live: { plamoGlossary: [{ source: 'GG', target: '打得漂亮' }, { source: 'me too.', target: '俺也一樣' }] } }));
+    const out = await translateChat({ items }, u.deps).promise;
+    assert.deepEqual(out.items.map((it) => it.text), want, engine);
+  }
+});
+
 test('聊天短句表：每一句腳本都送得出來、而且鍵已經是正規化後的樣子', () => {
   const { CHAT_PHRASES, normalizeChatPhrase } = require('../chat-phrases');
   const { chatTextPlan } = require('../userscript/translate.user.js');
