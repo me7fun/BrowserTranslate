@@ -203,7 +203,7 @@ function resolveClaudeCommand(config, deps = {}) {
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 
-function buildArgs({ model, systemPrompt, jsonSchema, outputFormat = 'json', partial = false, inputFormat, env }) {
+function buildArgs({ model, systemPrompt, jsonSchema, outputFormat = 'json', partial = false, inputFormat, env, bare = false }) {
   if (!ALLOWED_MODELS.includes(model)) throw new ClaudeError('SPAWN_ERROR', `不允許的模型：${model}`);
   if (typeof systemPrompt !== 'string' || systemPrompt === '') throw new ClaudeError('SPAWN_ERROR', '缺少系統提示');
   const args = ['-p', '--output-format', outputFormat];
@@ -212,7 +212,10 @@ function buildArgs({ model, systemPrompt, jsonSchema, outputFormat = 'json', par
     if (partial === true) args.push('--include-partial-messages');
   }
   if (inputFormat === 'stream-json') args.push('--input-format', 'stream-json');
-  args.push('--model', model, ...ISOLATION_FLAGS);
+  args.push('--model', model);
+  // 省掉 CLI 附的環境說明；只吃 API 金鑰、不讀月費登入（plans/yakuru-api-credit.md「實作補充」）
+  if (bare === true) args.push('--bare');
+  args.push(...ISOLATION_FLAGS);
   // Haiku 不理 MAX_THINKING_TOKENS，關思考要另帶旗標（docs/knowledge/integrations/claude-cli-headless-isolation.md）
   if (model === 'haiku' && env && env.MAX_THINKING_TOKENS === '0') args.push('--effort', 'low');
   args.push('--system-prompt', systemPrompt);
@@ -716,7 +719,7 @@ function retryPrompt(prompt, hint) {
 async function runClaudeJson(opts) {
   const { model, systemPrompt, jsonSchema, validate } = opts;
   return runAttempts(opts, {
-    makeArgs: () => buildArgs({ model, systemPrompt, jsonSchema, env: opts.env }),
+    makeArgs: ({ bare }) => buildArgs({ model, systemPrompt, jsonSchema, env: opts.env, bare }),
     newAttempt: () => ({ onLine: undefined, interpret: (r) => interpretExit(r, validate) }),
   });
 }
@@ -729,8 +732,8 @@ async function runClaudeJsonFast(opts) {
   const safe = (fn, ...a) => { if (typeof fn === 'function') { try { fn(...a); } catch { } } };
   let attempts = 0;
   return runAttempts(opts, {
-    makeArgs: () => buildArgs({ model, systemPrompt, jsonSchema, outputFormat: 'stream-json', partial: true,
-      inputFormat: pooled ? 'stream-json' : undefined, env: opts.env }),
+    makeArgs: ({ bare }) => buildArgs({ model, systemPrompt, jsonSchema, outputFormat: 'stream-json', partial: true,
+      inputFormat: pooled ? 'stream-json' : undefined, env: opts.env, bare }),
     makeInput: pooled ? userMessageLine : undefined,
     takeWarm: pooled ? (spec) => pool.take(spec) : undefined,
     newAttempt: () => {
@@ -814,7 +817,7 @@ async function runClaudeJsonStream(opts) {
   const safe = (fn, ...a) => { if (typeof fn === 'function') { try { fn(...a); } catch { } } };
   let attempts = 0;
   return runAttempts(opts, {
-    makeArgs: () => buildArgs({ model, systemPrompt, jsonSchema, outputFormat: 'stream-json', partial: true, env: opts.env }),
+    makeArgs: ({ bare }) => buildArgs({ model, systemPrompt, jsonSchema, outputFormat: 'stream-json', partial: true, env: opts.env, bare }),
     newAttempt: () => {
       attempts += 1;
       if (attempts > 1) safe(onReset);
@@ -859,7 +862,7 @@ async function runClaudeImageJson(opts) {
   }
   const imageBlock = { type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.base64 } };
   return runAttempts(opts, {
-    makeArgs: () => buildArgs({ model, systemPrompt, outputFormat: 'stream-json', inputFormat: 'stream-json', env: opts.env }),
+    makeArgs: ({ bare }) => buildArgs({ model, systemPrompt, outputFormat: 'stream-json', inputFormat: 'stream-json', env: opts.env, bare }),
     makeInput: (text) => `${JSON.stringify({
       type: 'user',
       message: { role: 'user', content: [imageBlock, { type: 'text', text }] },
@@ -982,7 +985,6 @@ async function runAttempts({
   } catch (e) {
     throw e instanceof ClaudeError ? e : new ClaudeError('SPAWN_ERROR', `無法決定 claude 的啟動方式：${e.message}`);
   }
-  const args = makeArgs();
   const timeoutSec = Math.round(timeoutMs / 100) / 10;
 
   let currentPrompt = prompt;
@@ -1000,6 +1002,7 @@ async function runAttempts({
 
     const lease = billing ? billing.lease({ subscriptionOnly }) : null;
     const credit = Boolean(lease && lease.source === 'credit');
+    const args = makeArgs({ bare: credit && lease.bare === true });
     const attemptEnv = lease && lease.env ? { ...lease.env, ...env } : env;
     const run = newAttempt();
     const warm = takeWarm && !(signal && signal.aborted) ? takeWarm({ resolved, args, env: attemptEnv, cwd }) : null;
@@ -1101,7 +1104,7 @@ const ISOLATION_REASON_CODES = Object.freeze([
 async function checkIsolation({
   config, resolveCommand = resolveClaudeCommand, killTree: killFn = killTree,
   timeoutMs = ISOLATION_TIMEOUT_MS, log = defaultLog, env, track, signal, version = null, cwd,
-  maxOutputBytes, inputFormat,
+  maxOutputBytes, inputFormat, bare = false,
 } = {}) {
   const fail = (reasonCode, reason, init = null) => ({ ok: false, reason, reasonCode, checkedVersion: version, init });
   let resolved;
@@ -1109,8 +1112,8 @@ async function checkIsolation({
   let args;
   try {
     args = inputFormat === 'stream-json'
-      ? buildArgs({ model: 'haiku', systemPrompt: '只回覆 OK。', outputFormat: 'stream-json', partial: true, inputFormat: 'stream-json' })
-      : buildArgs({ model: 'haiku', systemPrompt: '只回覆 OK。', outputFormat: 'stream-json' });
+      ? buildArgs({ model: 'haiku', systemPrompt: '只回覆 OK。', outputFormat: 'stream-json', partial: true, inputFormat: 'stream-json', bare })
+      : buildArgs({ model: 'haiku', systemPrompt: '只回覆 OK。', outputFormat: 'stream-json', bare });
   } catch (e) { return fail('CHECK_ERROR', e.message); }
 
   const r = await spawnOnce({

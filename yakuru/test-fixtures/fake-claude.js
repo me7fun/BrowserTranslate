@@ -23,6 +23,9 @@ const KEY_ERRORS = {
   connection: { result: 'API Error: Connection error. QZCLITEXT', api_error_status: null, api_error: 'connection_failed' },
 };
 
+// 只影響帶 --bare 的隔離自檢（plans/yakuru-api-credit.md「實作補充」）：FAKE_CLAUDE_BARE_INIT（文字輸入）、FAKE_CLAUDE_BARE_POOL_INIT（stream-json 輸入）、FAKE_CLAUDE_BARE_HOLD_FILE（等檔案出現才回 init）
+const BARE = argv.includes('--bare');
+
 function logLaunch(extra) {
   if (!env.FAKE_CLAUDE_LOG) return;
   fs.appendFileSync(env.FAKE_CLAUDE_LOG, JSON.stringify({ pid: process.pid, aliveAt: Date.now(), argv, ...extra, ...(KEY_SCENARIO ? { apiKey: HAS_KEY } : {}) }) + '\n');
@@ -260,7 +263,8 @@ async function main() {
 
   if (format === 'stream-json' && !streaming) {
     logLaunch({ kind: 'stream-json' });
-    const spec = env.FAKE_CLAUDE_INIT || '{}';
+    if (BARE && env.FAKE_CLAUDE_BARE_HOLD_FILE) await waitForFile(env.FAKE_CLAUDE_BARE_HOLD_FILE);
+    const spec = (BARE && env.FAKE_CLAUDE_BARE_INIT) || env.FAKE_CLAUDE_INIT || '{}';
     if (spec === 'exit') {
       process.stderr.write('fake: exiting before init\n');
       process.exit(4);
@@ -279,7 +283,7 @@ async function main() {
   const prompt = pooled ? pooledPrompt(await readStdin()) : await readStdin();
   if (pooled && !prompt.includes('<input>')) {
     logLaunch({ kind: 'pool-check' });
-    const spec = env.FAKE_CLAUDE_POOL_INIT || '{}';
+    const spec = (BARE && env.FAKE_CLAUDE_BARE_POOL_INIT) || env.FAKE_CLAUDE_POOL_INIT || '{}';
     if (spec !== 'none') {
       process.stdout.write(JSON.stringify({
         type: 'system', subtype: 'init', cwd: process.cwd(), session_id: 'fake-session',

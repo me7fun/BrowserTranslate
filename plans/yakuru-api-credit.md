@@ -67,6 +67,8 @@ childEnv 兩種模式；額度不足三種路（一般、快速／預熱、串�
 - 登入狀態只加一個判斷式（勾著且有金鑰 → not-logged-in 當可用），engineFor、gatedIsolation、glossary 共用，網頁翻譯不能因此被換成 Google。
 - 畫面驗收：暫存 config.json 的 claude.command 指向 test-fixtures/fake-claude.js（要過自檢與登入檢查），假程式回實測到的外殼，並只記「有沒有金鑰變數」的布林值；不用真 CLI，免得月費重送扣到真的月費、或打到真的 API。
 - 金鑰模式下上網查（WebSearch）能不能用、費用有沒有算進去，只有真金鑰驗得到：寫進報告「還沒驗」與 T1 步驟。
+- 省掉 CLI 附的環境說明（約 430 token、照快取寫入價計費，約佔一頁花費兩成）：用額度的那次嘗試多帶 --bare，隔離旗標整組照舊。--bare 只吃 API 金鑰、不讀月費登入，所以旗標改成每次嘗試各自決定：沒勾、用完改月費重送、上網查作品譯名、直播都不帶。
+  要先過 --bare 自己的隔離自檢才用：server.js 在主要自檢通過後，額度勾著時驗文字與 stream-json 兩種輸入（子行程不帶金鑰），兩種都過，額度的 lease 才多帶 bare: true。啟動、勾選、CLI 版本變更時各驗一次；不擋翻譯，還沒驗完、沒過、出錯都照原本旗標跑，只記一行代碼。重驗時先當作沒過，過期的結果作廢；通過時收掉預熱池裡沒帶 --bare 的閒置行程。
 
 ## 分段（依序，一次一段，實作與複核分開）
 1. claude.js（childEnv、classifyApiError、runAttempts 的 billing、checkLogin 的 plan）＋ claude-credit.js ＋ fake-claude.js 的新情境 ＋ 單元測試 ＋ .gitignore、make-release 檢查。

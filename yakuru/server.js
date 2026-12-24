@@ -404,9 +404,16 @@ async function createServer(options = {}) {
   });
   await credit.load();
 
+  // 給一般 Claude 呼叫的計費來源：bare 自檢通過後，額度的 lease 多帶 bare: true。直播拿的是原本的 credit，所以不會帶 --bare（plans/yakuru-api-credit.md「實作補充」）
+  let bareReady = false;
+  const leaseWithBare = (opts) => {
+    const lease = credit.lease(opts);
+    return bareReady && lease && lease.source === 'credit' ? { ...lease, bare: true } : lease;
+  };
+
   const claudeOptions = {
     resolveCommand, killTree: killFn, log, env: extraChildEnv, track: children, signal: shutdownCtl.signal,
-    cwd: claudeCwd, billing: credit,
+    cwd: claudeCwd, billing: { ...credit, lease: leaseWithBare },
     // 任何 Claude 路線讀到「沒登入」的外殼（claude.js 的 isNotLoggedIn）→ Claude 狀態立刻改成 not-logged-in（claudeState 在下面建立）
     onNotLoggedIn: () => { if (claudeState) claudeState.markNotLoggedIn(); },
   };
@@ -454,6 +461,8 @@ async function createServer(options = {}) {
     if (isolationPromise) return isolationPromise;
     isolation = { ok: null, reason: null, reasonCode: null, checkedVersion: null, init: null };
     isolationGen += 1;
+    bareReady = false;
+    bareGen += 1;
     warmPool.setEnabled(false); // 重新自檢期間（含 claude 版本變更）預熱池先關，等 poolCheck 再開
     const p = (async () => {
       let res;
@@ -475,6 +484,7 @@ async function createServer(options = {}) {
       if (res.ok) {
         log.info(`[yakuru] ${ts()} 隔離自檢通過（claude ${res.checkedVersion || '版本不明'}；tools=${res.init.tools.length}、mcp_servers=${res.init.mcp_servers.length}、permissionMode=${res.init.permissionMode}）`);
         startPoolCheck(res.checkedVersion);
+        startBareCheck();
       } else if (!shuttingDown) {
         log.warn(`[yakuru] ${ts()} 隔離自檢不通過，翻譯暫停：${res.reason}`);
       }
@@ -511,6 +521,40 @@ async function createServer(options = {}) {
     })();
     poolCheckPromise = p;
     p.finally(() => { if (poolCheckPromise === p) poolCheckPromise = null; });
+  }
+
+  // 帶 --bare 的隔離自檢（plans/yakuru-api-credit.md「實作補充」）：勾著用 API 額度才驗，文字與 stream-json 兩種輸入都過才用；不擋翻譯，log 只記代碼、不放 CLI 原文
+  let bareGen = 0;
+  const bareChecks = new Set();
+  function startBareCheck() {
+    bareReady = false;
+    bareGen += 1;
+    const gen = bareGen;
+    const stale = () => gen !== bareGen || shuttingDown || !isolation.ok || !credit.active();
+    if (stale()) return;
+    const p = (async () => {
+      const env = { ...credit.lease({ subscriptionOnly: true }).env, ...extraChildEnv };
+      let failed = null;
+      for (const inputFormat of [undefined, 'stream-json']) {
+        let res;
+        try {
+          res = await claude.checkIsolation({
+            ...claudeOptions, env, config: store.get(), version: isolation.checkedVersion, timeoutMs: isolationTimeoutMs, inputFormat, bare: true,
+          });
+        } catch { res = { ok: false, reasonCode: 'CHECK_ERROR' }; }
+        if (stale()) return;
+        if (!res.ok) { failed = `${inputFormat || '文字'} 輸入 ${res.reasonCode}`; break; }
+      }
+      if (failed) {
+        log.warn(`[yakuru] ${ts()} 帶 --bare 的隔離自檢不通過，用 API 額度時維持原本的旗標：${failed}`);
+        return;
+      }
+      bareReady = true;
+      warmPool.dropIdle();
+      log.info(`[yakuru] ${ts()} 帶 --bare 的隔離自檢通過，用 API 額度時省略 CLI 附加的環境說明`);
+    })();
+    bareChecks.add(p);
+    p.finally(() => bareChecks.delete(p));
   }
 
   // 版本字串和上次自檢時不同（CLI 自動更新了）→ 重新自檢
@@ -607,6 +651,7 @@ async function createServer(options = {}) {
   function onCreditChange(type) {
     warmPool.dropIdle();
     if (shuttingDown) return;
+    if (type === 'enabled') startBareCheck();
     if (type === 'enabled' && usableState() === 'ok') releasePlamoFallback('claude-ok');
     // 有沒有存過金鑰會改變月費呼叫的環境：重新確認登入（等進行中的那次結束，它用的可能是舊環境）
     if (type === 'key' || type === 'cleared') Promise.resolve(claudeState.pending()).then(() => claudeState.recheck()).catch(() => { });
@@ -2129,7 +2174,7 @@ async function createServer(options = {}) {
       const poolClosed = warmPool.close(); // 閒置的預熱行程不在 children 裡，由它自己殺乾淨
       // 可選元件：取消進行中的安裝（不能取消的階段等到安全點再還原）；期限內沒收完 → 交易紀錄留著，下次啟動時復原
       const componentsClosed = components.close();
-      const pending = [drained, isolationPromise, poolCheckPromise, claudeState.pending(), ...ai.pending(), aiClosed, liveClosed, plamoClosed, haasClosed, mangaLocalClosed, poolClosed, componentsClosed, ...activeHandlers].filter(Boolean);
+      const pending = [drained, isolationPromise, poolCheckPromise, ...bareChecks, claudeState.pending(), ...ai.pending(), aiClosed, liveClosed, plamoClosed, haasClosed, mangaLocalClosed, poolClosed, componentsClosed, ...activeHandlers].filter(Boolean);
       await Promise.race([Promise.allSettled(pending), delay(Math.max(0, deadline - Date.now()))]);
       // 等子程序清單清空（④ 最多等到時限）
       while (children.size > 0 && Date.now() < deadline) await delay(25);
