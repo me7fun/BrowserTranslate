@@ -322,13 +322,13 @@ def case_analyze():
     r = {'imageBase64': png_b64(img), 'mediaType': 'image/png', 'width': 640, 'height': 480}
     word = [425.0, 145.0, 495.0, 335.0]
 
-    def go(page, bubbles, reader=None, **attrs):
+    def go(page, bubbles, reader=None, png=None, **attrs):
         m = FakeModels()
         m.detector = FakeDet({'page': page, 'tiles': [], 'bubbles': bubbles, 'ms': {}})
         m.reader = reader or FakeReader()
         for k, v in attrs.items():
             setattr(m, k, v)
-        return W.analyze(m, dict(r))
+        return W.analyze(m, dict(r, imageBase64=png or r['imageBase64']))
 
     def head(x):
         return [x['ok'], x['why'], x['reader'], len(x['blocks'])]
@@ -348,7 +348,16 @@ def case_analyze():
     fonts = {'few': go(full, []), 'many': go(full, [], reader=FakeReader(text='本日は晴天なり' * 7)),
              'skipped': go(full, [], reader=FakeReader(text='そうです' * 35))}
     fonts = {k: [v['blocks'][0]['font'], v['blocks'][0]['skip']] for k, v in fonts.items()}
-    return {'fonts': fonts, 'bubble': head(bub), 'block': pick(bub), 'freeOnly': head(free), 'freeBlock': pick(free),
+    md = W.manga_render().detector()
+    tinted = img.copy()
+    tinted[:, :160] = (230, 180, 40)
+    clear = np.dstack([tinted, np.where(np.arange(640) < 160, 0, 255).astype(np.uint8)[None, :].repeat(480, axis=0)])
+    colors = {}
+    for name, arr in (('gray', img), ('tinted', tinted), ('transparent', clear)):
+        c = go([], [], png=png_b64(arr))['color']
+        colors[name] = [c, isinstance(c, float), c == round(c, 4)]
+    colors['expect'] = round(md.colorful_frac(tinted), 4)
+    return {'colors': colors, 'fonts': fonts, 'bubble': head(bub), 'block': pick(bub), 'freeOnly': head(free), 'freeBlock': pick(free),
             'empty': head(empty), 'emptyReads': rd.calls, 'lazyReader': lazy['reader'], 'faintByReader': by_reader,
             'mangaField': ['manga' in x for x in (bub, free, empty)]}
 

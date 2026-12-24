@@ -144,6 +144,10 @@ test('(b) analyze：假的找字與讀字；有對話框、只有框外字、完
   assert.ok(c.fonts.many[0] < c.fonts.few[0], '讀完字後修正字級');
   assert.deepEqual(c.fonts.skipped, [c.fonts.few[0], 'runaway'], '被擋的塊不修');
   assert.deepEqual(c.mangaField, [false, false, false], '回應不再有 manga 欄位');
+  assert.deepEqual(c.colors.gray, [0, true, true]);
+  assert.deepEqual(c.colors.tinted, [c.colors.expect, true, true]);
+  assert.ok(Math.abs(c.colors.expect - 0.25) < 0.02, String(c.colors.expect));
+  assert.equal(c.colors.transparent[0], 0, '透明處先合成白底再算');
   assert.equal(c.block.kind, 'bubble');
   assert.equal(c.block.src, 'こんにちは');
   assert.equal(c.block.skip, null);
