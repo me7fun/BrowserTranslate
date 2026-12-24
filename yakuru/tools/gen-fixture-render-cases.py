@@ -12,6 +12,9 @@
   cut-skip     render-cut-skip.png      一行字的最後一筆連到粗大的實心字形（鎖住「沿文字方向碰到實心字就整塊跳過」）
   box-drift    render-box-drift.png     render-v6：電子報活動圖的版面（模型的框整段往上偏時，先把框對齊到那一行字）
   drift-guards render-drift-guards.png  render-v6：框不該被搬的情形（格線表格、密排、注音、膠囊、漸層）與兩行一塊、沒框的一行
+  busy-edges   render-busy-edges.png    render-v8：花底上的粗描邊標題、帶陰影的字、深色海報上字很密的說明
+  busy-medal   render-busy-medal.png    render-v8：金牌（中間暗、外圈亮的圓）上的白字，暗的那塊是底不是字
+  busy-color   render-busy-color.png    render-v8：花底（漸層、照片般的紋理）上的彩色字、淺色字、描邊字、直書、小框（照原字色寫）
 
 用法（只需要 Pillow）：
   python -I tools/gen-fixture-render-cases.py <名稱> [輸出路徑]
@@ -20,6 +23,7 @@
 字型用 Windows 11 內建的 Noto Sans JP（NotoSansJP-VF.ttf，可變字型，用粗細軸取粗細）；找不到就報錯結束，
 不改用別的字型（換字型會讓字的位置與大小跟測試裡寫死的座標對不上）。先畫 4 倍大再縮回來，邊緣有和網頁截圖相近的反鋸齒。
 """
+import math
 import os
 import sys
 
@@ -559,7 +563,101 @@ def drift_guards():
     return im, info
 
 
+BUSY_COLORS = {'red': (190, 25, 35), 'white': WHITE, 'yellow': (255, 230, 0), 'blue': (20, 45, 150)}
+
+
+def busy_color():
+    """花底上的字：上排金屬般的漸層，下排照片般的紋理（幾個正弦波疊起來，不用亂數）。"""
+    w, h = 640, 420
+    im = Image.new('RGB', (w * S, h * S))
+    px = Image.new('RGB', (w, h))
+    pp = px.load()
+    for y in range(h):
+        for x in range(w):
+            if y < 200:   # 金屬光澤：亮暗沿斜向來回，外圈沒有一個主色
+                t = 0.5 + 0.5 * math.sin((x + 1.5 * y) / 38.0)
+                pp[x, y] = (int(round(255 - 40 * t)), int(round(232 - 82 * t)), int(round(160 - 125 * t)))
+            else:         # 照片般：三個色版各自起伏
+                a = math.sin(x / 9.0) * math.sin(y / 8.0) + 0.7 * math.sin((x + y) / 21.0)
+                b = math.sin(x / 14.0 + 1.0) * math.cos(y / 11.0) + 0.7 * math.sin((x - 2 * y) / 27.0)
+                pp[x, y] = (int(round(118 + 42 * a)), int(round(84 + 30 * a + 14 * b)), int(round(66 + 34 * b)))
+    im.paste(px.resize((w * S, h * S), Image.BICUBIC))
+    d = ImageDraw.Draw(im)
+    red, blue, yellow = BUSY_COLORS['red'], BUSY_COLORS['blue'], BUSY_COLORS['yellow']
+    b44, b26, m13 = font(800, 44), font(700, 26), font(500, 13)
+    info = {
+        'red': text_at(d, 24, 30, '年に一度の大感謝祭', b44, red),
+        'blue': text_at(d, 24, 120, '全品半額', b26, blue),
+        'white': text_at(d, 24, 240, '山の朝はとても静かです', b26, WHITE),
+        'outlined': text_at(d, 24, 310, '週末限定セール', b44, yellow, stroke_width=3 * S, stroke_fill=(0, 0, 0)),
+        'small': text_at(d, 400, 246, '税込価格', m13, WHITE),
+    }
+    d.rectangle([540 * S, 230 * S, 620 * S - 1, 396 * S - 1], fill=WHITE)   # 紋理上的白底說明框，字佔滿整框
+    for i, col in enumerate(('朝の光が静', 'かに窓辺を', '照らしてい')):
+        for j, ch in enumerate(col):
+            text_at(d, 594 - 25 * i, 234 + 32 * j, ch, font(800, 22), (0, 0, 0))
+    for i, (ch, c) in enumerate(zip('花火大会', (WHITE, WHITE, (0, 235, 235), (0, 235, 235)))):   # 兩種字色的標題
+        text_at(d, 366 + 40 * i, 325, ch, font(800, 38), c)
+    top = 30
+    cols = []
+    for ch in '春の味覚':
+        cols.append(text_at(d, 560, top, ch, font(800, 34), red))
+        top += 40
+    info['vertical'] = (min(c[0] for c in cols), cols[0][1], max(c[2] for c in cols), cols[-1][3])
+    return im.reduce(S), info
+
+
+def busy_edges():
+    """花底上容易把描邊、陰影、深色底當成字的三種版面。"""
+    w, h = 640, 300
+    im = Image.new('RGB', (w * S, h * S))
+    px = Image.new('RGB', (w, h))
+    pp = px.load()
+    for y in range(h):
+        for x in range(w):
+            pp[x, y] = (int(120 + 100 * math.sin(x / 100.0)), int(90 + 60 * math.cos(y / 64.0)), int(160 + 80 * math.sin((x + y) / 142.0)))
+    im.paste(px.resize((w * S, h * S), Image.BICUBIC))
+    d = ImageDraw.Draw(im)
+    info = {'thick': text_at(d, 280, 20, '超お買得', font(800, 58), WHITE, stroke_width=5 * S, stroke_fill=(20, 40, 160))}
+    text_at(d, 23, 123, '空の旅をもっと身近に', font(500, 28), (0, 0, 0))
+    info['shadow'] = text_at(d, 20, 120, '空の旅をもっと身近に', font(500, 28), WHITE)
+    text_at(d, 24, 200, 'しずかな朝の海', font(800, 30), WHITE)
+    d.rectangle([242 * S, 180 * S, 245 * S - 1, 262 * S - 1], fill=WHITE)   # 畫面的白框線，貼著字的右邊
+    d.rectangle([380 * S, 110 * S, w * S, h * S], fill=(236, 230, 222))
+    ink = Image.new('L', (400 * S, 400 * S))
+    pen = ImageDraw.Draw(ink)
+    for i in range(-3, 14):
+        text_at(pen, 60, 60 + 23 * i, '夏のダメージを徹底ケアまいにちの新しい習慣に', font(500, 13), 255)
+    ink = ink.rotate(20, resample=Image.BICUBIC).crop((110 * S, 110 * S, 290 * S, 280 * S))
+    poster = Image.new('RGB', ink.size, (12, 10, 14))
+    poster.paste(WHITE, (0, 0), ink)
+    im.paste(poster, (380 * S, 116 * S))
+    return im.reduce(S), info
+
+
+def busy_medal():
+    """金牌：中間暗棕、外圈亮金，白字從亮的地方跨到暗的地方。"""
+    w = h = 220
+    dark, light, wall = (146, 108, 46), (250, 232, 170), (120, 120, 126)
+    px = Image.new('RGB', (w, h))
+    pp = px.load()
+    for y in range(h):
+        for x in range(w):
+            t = min(1.0, max(0.0, (math.hypot(x - 122, y - 144) - 70) / 25.0))
+            inside = math.hypot(x - 110, y - 110) < 104
+            pp[x, y] = tuple(int(a + (b - a) * t) for a, b in zip(dark, light)) if inside else wall
+    im = px.resize((w * S, h * S), Image.BICUBIC)
+    d = ImageDraw.Draw(im)
+    info = {'line1': text_at(d, 32, 62, '今年いちばん', font(500, 15.75), WHITE),
+            'line2': text_at(d, 34, 92, 'ハイエンド', font(500, 21), WHITE),
+            'line3': text_at(d, 56, 126, 'モデル', font(500, 21), WHITE)}
+    return im.reduce(S), info
+
+
 CASES = {
+    'busy-medal': ('render-busy-medal.png', busy_medal),
+    'busy-edges': ('render-busy-edges.png', busy_edges),
+    'busy-color': ('render-busy-color.png', busy_color),
     'box-drift': ('render-box-drift.png', box_drift),
     'drift-guards': ('render-drift-guards.png', drift_guards),
     'along-gap': ('render-along-gap.png', along_gap),

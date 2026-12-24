@@ -9,7 +9,7 @@ const path = require('node:path');
 const claude = require('./claude');
 const { parseImageHeader } = require('./image-fetch');
 
-const RENDER_VERSION = 'render-v7';
+const RENDER_VERSION = 'render-v8';
 const RENDER_TIMEOUT_MS = 20000;
 const MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const MAX_OUTPUT_BASE64 = 12 * 1024 * 1024;
