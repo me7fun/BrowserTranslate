@@ -103,8 +103,9 @@ function makeDom() {
   return { html, body, h, Text, El, setHook: (fn) => { hook = fn; } };
 }
 
-function layout(items, offset, scroller) {
-  const rowH = (r) => (r.collapsed ? 0 : ROW_H + (r.querySelector('[data-imt-tr="chat"]') ? TR_H : 0));
+function layout(root, items, offset, scroller) {
+  const hidden = (r) => !!r.querySelector('[data-imt-chat-src]') && root.querySelectorAll('style').some((s) => s.textContent.includes('data-imt-chat-src'));
+  const rowH = (r) => (r.collapsed ? 0 : ROW_H + (r.querySelector('[data-imt-tr="chat"]') && !hidden(r) ? TR_H : 0));
   const total = () => items.children.reduce((a, r) => a + rowH(r), 0);
   const offH = () => (offset.style.props.height ? parseFloat(offset.style.props.height) : 0);
   let top = 0;
@@ -135,7 +136,7 @@ const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) =>
 function makeEnv({ rows = [], cache = cacheOf(), store = {}, href = `${YT}/live_chat?v=x`, topOrigin = YT, nested = false, noScroller = false, hidden = false, size = [300, 600], build } = {}) {
   const dom = makeDom();
   const { h } = dom;
-  const env = { dom, requests: [], mos: [], ios: [], logs: [], timers: new Map() };
+  const env = { dom, requests: [], mos: [], ios: [], logs: [], timers: new Map(), now: Date.now() };
   const gm = { serverOrigin: ORIGIN, token: SECRET, uiLang: 'en', ...(cache === null ? {} : { settingsCache: cache }), ...store };
   env.gm = gm;
   let rowSeq = 0;
@@ -153,7 +154,7 @@ function makeEnv({ rows = [], cache = cacheOf(), store = {}, href = `${YT}/live_
   env.items = items;
   env.scroller = scroller;
   env.offset = offset;
-  env.geo = layout(items, offset, scroller);
+  env.geo = layout(dom.html, items, offset, scroller);
   env.add = (msg, o) => { const r = env.row(msg, o); items.appendChild(r); return r; };
   env.rows = rows.map((m) => env.add(m));
   env.geo.relayout();
@@ -204,6 +205,7 @@ function makeEnv({ rows = [], cache = cacheOf(), store = {}, href = `${YT}/live_
   }
   let timerId = 0;
   const ctx = {
+    Date: class extends Date { static now() { return env.now; } },
     console: { info: (...a) => env.logs.push(a), log() {}, warn() {}, error() {} },
     performance, URL, TextEncoder, TextDecoder, Response, queueMicrotask, crypto: globalThis.crypto,
     setTimeout: (fn, ms) => { env.timers.set(++timerId, { fn, ms: Number(ms) || 0 }); return timerId; },
@@ -233,6 +235,9 @@ function makeEnv({ rows = [], cache = cacheOf(), store = {}, href = `${YT}/live_
   };
   env.tick = async (ms = Infinity) => { for (const [id, x] of [...env.timers]) if (x.ms <= ms) { env.timers.delete(id); x.fn(); } await flush(); };
   env.visible = async (on) => { doc.hidden = !on; for (const fn of doc.listeners.visibilitychange || []) fn({ type: 'visibilitychange' }); await flush(); };
+  env.waits = () => [...env.timers.values()].filter((x) => x.fn.name !== 'check').map((x) => x.ms);
+  env.reads = () => env.requests.filter((r) => r.path === '/api/settings');
+  env.notify = async ({ source = win.top, origin = YT, data = us.frameMsg('ping') } = {}) => { for (const fn of win.listeners.message || []) fn({ type: 'message', source, origin, data }); await flush(); };
   env.sent = (rec) => rec.body.items.map((i) => i.text);
   return env;
 }
@@ -279,10 +284,10 @@ test('文字規則 chatTextPlan：不送的', () => {
 
 test('設定快取：settingsCacheFrom 帶 chat 區塊；沒有區塊 → known=false 當成關；壞引擎當 google；enabled 只認 true', () => {
   const view = (s) => us.chatCacheView(JSON.stringify(us.settingsCacheFrom(s)));
-  assert.deepEqual(us.settingsCacheFrom(SETTINGS()).chat, { enabled: true, engine: 'google' });
+  assert.deepEqual(us.settingsCacheFrom(SETTINGS()).chat, { enabled: true, engine: 'google', display: 'follow' });
   assert.equal(us.settingsCacheFrom({ general: {} }).chat, null);
-  assert.deepEqual(view(SETTINGS({ enabled: true, engine: 'plamo' }, { targetLang: 'ja', disabledSites: ['a.com'] })), { known: true, enabled: true, engine: 'plamo', targetLang: 'ja', disabledSites: ['a.com'] });
-  assert.deepEqual(view(SETTINGS(null)), { known: false, enabled: false, engine: 'google', targetLang: 'zh-TW', disabledSites: [] });
+  assert.deepEqual(view(SETTINGS({ enabled: true, engine: 'plamo' }, { targetLang: 'ja', disabledSites: ['a.com'] })), { known: true, enabled: true, engine: 'plamo', display: 'follow', mode: 'dual', targetLang: 'ja', disabledSites: ['a.com'] });
+  assert.deepEqual(view(SETTINGS(null)), { known: false, enabled: false, engine: 'google', display: 'follow', mode: 'dual', targetLang: 'zh-TW', disabledSites: [] });
   assert.equal(us.chatCacheView('').known, false);
   assert.equal(view(SETTINGS({ enabled: 'yes', engine: 'haiku' })).enabled, false);
   assert.equal(view(SETTINGS({ enabled: true, engine: 'haiku' })).engine, 'google');
@@ -462,7 +467,7 @@ test('失敗：429、5xx、連不上 → 2、4 秒後再送，成功後歸零；
   const e = makeEnv({ rows: ['Hello there'] });
   await e.see(...e.rows);
   await e.reply(e.live()[0], 503, { error: { code: 'GOOGLE_RATE_LIMITED' } });
-  assert.deepEqual([...e.timers.values()].map((x) => x.ms), [2000]);
+  assert.deepEqual(e.waits(), [2000]);
   const r = e.add('Another line');
   await flush();
   await e.see(r);
@@ -471,7 +476,7 @@ test('失敗：429、5xx、連不上 → 2、4 秒後再送，成功後歸零；
   e.live()[0].replied = true;
   e.chats().at(-1).opts.onerror({});
   await flush();
-  assert.deepEqual([...e.timers.values()].map((x) => x.ms), [4000]);
+  assert.deepEqual(e.waits(), [4000]);
   await e.tick();
   await e.reply(e.live()[0]);
   assert.equal(allTr(e), 2);
@@ -479,7 +484,7 @@ test('失敗：429、5xx、連不上 → 2、4 秒後再送，成功後歸零；
   await flush();
   await e.see(r3);
   await e.reply(e.live()[0], 429, {});
-  assert.deepEqual([...e.timers.values()].map((x) => x.ms), [2000], '成功過就從頭算');
+  assert.deepEqual(e.waits(), [2000], '成功過就從頭算');
 });
 
 test('400：那一批放棄、不重送，後面照常', async () => {
@@ -487,7 +492,7 @@ test('400：那一批放棄、不重送，後面照常', async () => {
   await e.see(...e.rows);
   await e.reply(e.live()[0], 400, { error: { code: 'INVALID_REQUEST' } });
   assert.equal(e.live().length, 0);
-  assert.equal(e.timers.size, 0);
+  assert.deepEqual(e.waits(), []);
   const r = e.add('Good line');
   await flush();
   await e.see(r);
@@ -592,7 +597,7 @@ test('快取沒有 chat 區塊：先當成關；讀一次 /api/settings 補上�
   assert.equal(e.ios.length, 0);
   assert.deepEqual(e.requests.map((r) => r.path), ['/api/settings']);
   await e.reply(e.requests[0], 200, { settings: SETTINGS() });
-  assert.deepEqual(JSON.parse(e.gm.settingsCache).chat, { enabled: true, engine: 'google' });
+  assert.deepEqual(JSON.parse(e.gm.settingsCache).chat, { enabled: true, engine: 'google', display: 'follow' });
   await e.see(...e.rows);
   assert.equal(e.live().length, 1);
 
@@ -677,4 +682,224 @@ test('找不到捲動元素：照樣插譯文、不碰高度、不出錯；沒�
   await flush();
   await late.see(r);
   assert.deepEqual(late.sent(late.live()[0]), ['Late arrival']);
+});
+
+// ---------------------------------------------------------------------------
+// 第二輪：開關與顯示方式（plans/yakuru-youtube-chat.md）
+
+const MARK = 'data-imt-chat-src';
+const ON = { enabled: true, engine: 'google' };
+const TR_ONLY = cacheOf(ON, { displayMode: 'translation' });
+const marks = (env) => env.dom.html.querySelectorAll(`[${MARK}]`).length;
+const styles = (env) => env.dom.html.querySelectorAll('style').map((s) => s.textContent);
+const line = (row) => row.querySelector('#content').children.filter((n) => n.tagName !== 'YT-LIVE-CHAT-AUTHOR-CHIP')
+  .map((n) => (n.id === 'message' ? (n.hasAttribute(MARK) ? '(藏)' : '原文') : n.textContent));
+const saved = (chat, general) => ({ settings: SETTINGS(chat, general) });
+
+test('顯示方式：follow 跟著閱讀方式；dual、translation 自己決定；缺或不認得＝follow', () => {
+  const mode = (display, displayMode) => us.chatCacheView(cacheOf({ ...ON, display }, { displayMode })).mode;
+  for (const d of [undefined, 'follow', 'x', null]) assert.deepEqual([mode(d, 'dual'), mode(d, 'translation')], ['dual', 'translation'], String(d));
+  assert.deepEqual([mode('dual', 'translation'), mode('translation', 'dual')], ['dual', 'translation']);
+});
+
+test('只顯示譯文：原文用字級 0 藏起來但讀得到、貼圖不動；貼圖在文字後 → 譯文在前，在文字前或沒有 → 譯文在後；@提及在最前；沒有譯文的照原樣；譯文不縮排不變淡', async () => {
+  const e = makeEnv({ cache: TR_ONLY });
+  const img = e.emoji();
+  const after = e.add(['Nice play', img]);
+  const before = e.add([e.emoji(), 'Good one']);
+  const plain = e.add('@bob, @ann hello there');
+  const both = e.add(['@bob ', e.emoji(), 'Third here']);
+  const none = [e.add('www'), e.add([e.emoji()]), e.add('你好嗎'), e.add('Nintendo')];
+  await flush();
+  await e.see(after, before, plain, both, ...none);
+  assert.equal(marks(e), 0, '還沒翻好＝原文');
+  const req = e.live()[0];
+  await e.reply(req, 200, { items: req.body.items.map((it) => ({ id: it.id, text: it.text === 'Nintendo' ? it.text : `譯:${it.text}` })) });
+  assert.deepEqual(line(after), ['譯:Nice play', '(藏)']);
+  assert.deepEqual(line(before), ['(藏)', '譯:Good one']);
+  assert.deepEqual(line(plain), ['(藏)', '@bob, @ann 譯:hello there']);
+  assert.deepEqual(line(both), ['(藏)', '@bob 譯:Third here']);
+  for (const r of none) assert.deepEqual(line(r), ['原文']);
+  assert.equal(msgOf(after).textContent, 'Nice play');
+  assert.equal(msgOf(after).childNodes[1], img, '貼圖還是原來那個');
+  assert.equal(styles(e).length, 1);
+  assert.match(styles(e)[0], new RegExp(`\\[${MARK}\\].*font-size:0`));
+  const css = msgOf(before).nextSibling.style.props;
+  assert.deepEqual([css['margin-left'], css.opacity], [undefined, undefined]);
+  assert.equal(us.chatCacheView(cacheOf()).mode, 'dual');
+});
+
+test('只顯示譯文：同一句文字換了貼圖 → 畫面上是新貼圖，不重送、譯文不動', async () => {
+  const e = makeEnv({ cache: TR_ONLY });
+  const r = e.add(['Nice play', e.emoji()]);
+  await flush();
+  await e.see(r);
+  await e.reply(e.live()[0]);
+  msgOf(r).childNodes[1].remove();
+  const fresh = e.emoji();
+  msgOf(r).appendChild(fresh);
+  await flush();
+  assert.deepEqual(line(r), ['譯:Nice play', '(藏)']);
+  assert.equal(msgOf(r).childNodes[1], fresh);
+  assert.equal(e.chats().length, 1);
+});
+
+test('只顯示譯文的還原：刪除、元素重用、換掉 #message、譯文被網站拿掉、換語言、關閉，標記與節點都歸零（原文不會變空白）', async () => {
+  const e = makeEnv({ rows: ['Line one', 'Line two', 'Line three', 'Line four'], cache: TR_ONLY });
+  await e.see(...e.rows);
+  await e.reply(e.live()[0]);
+  assert.deepEqual([allTr(e), marks(e)], [4, 4]);
+  e.rows[0].setAttribute('is-deleted', '');
+  e.rows[1].setAttribute('id', 'zzz');
+  msgOf(e.rows[1]).textContent = 'Something else';
+  const old = msgOf(e.rows[2]);
+  e.rows[2].querySelector('#content').insertBefore(e.dom.h('span', { id: 'message' }, 'Brand new'), old);
+  old.remove();
+  await flush();
+  for (const r of e.rows.slice(0, 3)) assert.deepEqual(line(r), ['原文']);
+  await e.unsee(e.rows[3]);
+  msgOf(e.rows[3]).nextSibling.remove();
+  await flush();
+  assert.deepEqual(line(e.rows[3]), ['原文'], '譯文不見了就露出原文');
+  await e.see(e.rows[3]);
+  assert.deepEqual(line(e.rows[3]), ['(藏)', '譯:Line four'], '看得到就用記憶補回');
+  e.gm.settingsCache = cacheOf(ON, { displayMode: 'translation', targetLang: 'ja' });
+  await e.visible(true);
+  assert.deepEqual([allTr(e), marks(e)], [0, 0], '換語言');
+  await e.reply(e.live()[0]);
+  assert.ok(marks(e) > 0);
+  e.gm.settingsCache = cacheOf({ ...ON, enabled: false });
+  await e.visible(true);
+  assert.deepEqual([allTr(e), marks(e), styles(e).length], [0, 0, 0], '關閉');
+});
+
+test('切顯示方式：已顯示的立刻改排、不多送請求；進行中的請求不作廢；切回雙語全部還原；捲動位置不動', async () => {
+  const e = makeEnv({ rows: many(40) });
+  e.scroller.scrollTop = 310;
+  const at = e.rows.findIndex((r) => r.getBoundingClientRect().bottom > 0);
+  const y0 = e.rows[at].getBoundingClientRect().top;
+  await e.see(...e.rows.slice(at, at + 5));
+  await e.reply(e.live()[0]);
+  await e.see(e.rows[at + 5]);
+  const pending = e.live()[0];
+  e.gm.settingsCache = TR_ONLY;
+  await e.tick(2000);
+  assert.deepEqual([allTr(e), marks(e)], [5, 5]);
+  assert.equal(pending.aborted, false);
+  await e.reply(pending);
+  assert.deepEqual([allTr(e), marks(e)], [6, 6]);
+  e.gm.settingsCache = cacheOf(ON);
+  await e.tick(2000);
+  assert.deepEqual([allTr(e), marks(e), styles(e).length], [6, 0, 0]);
+  assert.equal(msgOf(e.rows[at]).nextSibling.style.props.opacity, '.8');
+  assert.equal(e.chats().length, 2);
+  assert.equal(e.rows[at].getBoundingClientRect().top, y0);
+});
+
+test('往上看時從「僅顯示譯文」切成雙語：原文一露出來列就變高，可視範圍第一列的位移仍是 0', async () => {
+  const e = makeEnv({ rows: many(40), cache: TR_ONLY });
+  e.scroller.scrollTop = 310;
+  const at = e.rows.findIndex((r) => r.getBoundingClientRect().bottom > 0);
+  await e.see(...e.rows.slice(at - 5, at + 5));
+  await e.reply(e.live()[0]);
+  assert.deepEqual([allTr(e), marks(e), styles(e).length], [10, 10, 1]);
+  const y0 = e.rows[at].getBoundingClientRect().top;
+  e.gm.settingsCache = cacheOf(ON);
+  await e.tick(2000);
+  assert.deepEqual([allTr(e), marks(e), styles(e).length], [10, 0, 0]);
+  assert.equal(e.rows[at].getBoundingClientRect().top, y0);
+});
+
+test('還沒有任何譯文時切顯示方式：藏原文的樣式照樣掛上、拿掉', async () => {
+  const e = makeEnv({ rows: ['Hello there'] });
+  await flush();
+  e.gm.settingsCache = TR_ONLY;
+  await e.tick(2000);
+  assert.equal(styles(e).length, 1);
+  e.gm.settingsCache = cacheOf(ON);
+  await e.tick(2000);
+  assert.equal(styles(e).length, 0);
+});
+
+test('收到最上層的「設定變了」：立刻向伺服器讀一次（儲存值還是舊的也沒關係）；關 → 原樣、之後 0 次請求；再開 → 重新翻', async () => {
+  const e = makeEnv({ rows: ['Hello there'] });
+  await e.see(...e.rows);
+  await e.reply(e.live()[0]);
+  const sent = e.chats().length;
+  await e.notify();
+  assert.equal(e.reads().length, 1);
+  await e.reply(e.reads()[0], 200, saved({ ...ON, enabled: false }));
+  assert.equal(allTr(e), 0);
+  assert.equal(JSON.parse(e.gm.settingsCache).chat.enabled, false);
+  const r = e.add('Another line');
+  await flush();
+  await e.see(r);
+  assert.equal(e.chats().length, sent);
+  e.now += 5000;
+  await e.notify();
+  await e.reply(e.reads()[1], 200, saved(ON));
+  await e.see(...e.items.children);
+  assert.deepEqual(e.sent(e.live()[0]), ['Another line']);
+  assert.equal(allTr(e), 1);
+});
+
+test('不是最上層、不同源、內容不對的訊息不理；沒配對、舊伺服器（404 或沒有 chat）不讀', async () => {
+  const e = makeEnv({ rows: ['Hello there'] });
+  for (const m of [{ source: {} }, { source: null }, { origin: 'https://evil.example' }, { data: null }, { data: 'frame-ping' }, { data: { imtLite: 'frame-ping', v: 2 } }, { data: { imtLite: 'chat-settings', v: 1 } }, { data: us.frameMsg('hello') }]) await e.notify(m);
+  assert.equal(e.reads().length, 0);
+  const none = makeEnv({ store: { token: '' } });
+  await none.notify();
+  assert.equal(none.requests.length, 0);
+  await e.see(...e.rows);
+  await e.reply(e.live()[0], 404, {});
+  await e.notify();
+  await e.visible(true);
+  assert.equal(e.reads().length, 0);
+  const old = makeEnv({ rows: ['Hello there'] });
+  await old.see(...old.rows);
+  await old.reply(old.live()[0]);
+  await old.notify();
+  await old.reply(old.reads()[0], 200, saved(null));
+  assert.equal(allTr(old), 0);
+  old.now += 5000;
+  await old.notify();
+  assert.equal(old.reads().length, 1);
+});
+
+test('連續灌 100 則通知：每秒最多讀 1 次、最後一次設定有讀到；讀到一半又被通知 → 那份可能是舊的，不套用；讀失敗不自動重試', async () => {
+  const e = makeEnv({ rows: ['Hello there'] });
+  await e.see(...e.rows);
+  await e.reply(e.live()[0]);
+  for (let i = 0; i < 100; i++) await e.notify();
+  assert.equal(e.reads().length, 1);
+  await e.reply(e.reads()[0], 200, saved({ ...ON, enabled: false }));
+  assert.equal(allTr(e), 1, '中途的舊回應不套用');
+  for (let i = 0; i < 100; i++) await e.notify();
+  assert.equal(e.reads().length, 1);
+  assert.deepEqual(e.waits(), [1000]);
+  e.now += 1000;
+  await e.tick(1000);
+  assert.equal(e.reads().length, 2);
+  await e.reply(e.reads()[1], 200, saved(ON, { displayMode: 'translation' }));
+  assert.equal(marks(e), 1, '最後一次有套用');
+  assert.deepEqual(e.waits(), []);
+  e.now += 5000;
+  await e.notify();
+  await e.reply(e.reads()[2], 500, {});
+  assert.deepEqual([e.waits(), e.reads().length, allTr(e)], [[], 3, 1]);
+});
+
+test('從背景回到前景：讀一次伺服器設定；設定頁存檔（儲存值變了）→ 2 秒內套用，不用等新留言', async () => {
+  const e = makeEnv({ rows: ['Hello there'] });
+  await e.see(...e.rows);
+  await e.reply(e.live()[0]);
+  await e.visible(false);
+  assert.equal(e.reads().length, 0);
+  await e.visible(true);
+  assert.equal(e.reads().length, 1);
+  await e.reply(e.reads()[0], 200, saved(ON));
+  assert.equal(allTr(e), 1);
+  e.gm.settingsCache = cacheOf({ ...ON, enabled: false });
+  await e.tick(2000);
+  assert.equal(allTr(e), 0);
 });

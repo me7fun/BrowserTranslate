@@ -394,6 +394,7 @@ function makeEnv({
       Object.defineProperty(handle, 'location', { get: () => handleLoc || loc, set: (v) => { handleLoc = v; }, configurable: true });
     }
     win.top = topHandle;
+    if (parent.direct) win.parent = topHandle;
     win.handle = handle;
     if (!parent.handle) {
       topWin[topWin.length] = handle;
@@ -11427,4 +11428,110 @@ test('GPT／Gemini：面板選單列名稱、選了照送；翻譯中懸浮球�
     await answerAll(e, gEcho);
     assert.equal(bubbleText(e), us.MESSAGES.en[note], model);
   }
+});
+
+const YT_TOP = 'https://www.youtube.com';
+function chatTop({ href = `${YT_TOP}/watch?v=x`, src = `${YT_TOP}/live_chat?continuation=x`, chat = { enabled: true, engine: 'google' } } = {}) {
+  const got = [];
+  const put = (h, dom, url) => {
+    const el = h('iframe', { id: 'chatframe', rect: { width: 400, height: 600 } });
+    const u = new URL(url);
+    el.contentWindow = { closed: false, length: 0, postMessage: (data, to) => got.push({ data: JSON.parse(JSON.stringify(data)), to }), location: { origin: u.origin, hostname: u.hostname, pathname: u.pathname } };
+    dom.body.appendChild(el);
+  };
+  const settings = (patch = {}) => { const s = SETTINGS(patch); if (chat) s.settings.chat = { ...chat, ...(patch.chat || {}) }; return s; };
+  const env = makeEnv({ href, gmStore: paired(), page: (h, dom) => { articlePage(h, dom); if (src) put(h, dom, src); } });
+  return { env, settings, sent: () => got.filter((m) => m.data.imtLite === 'frame-ping'), row: () => inPanel(env, 'chat') };
+}
+const okOf = (s) => { const { token, ...settings } = s.settings; return { ok: true, settings }; }; // eslint-disable-line no-unused-vars
+
+test('面板的「聊天室翻譯」（plans/yakuru-youtube-chat.md）：只在 www.youtube.com、頁面上有聊天室框、伺服器有 chat 設定時顯示', async () => {
+  for (const [label, o, want] of [
+    ['直播', {}, true], ['重播', { src: `${YT_TOP}/live_chat_replay?c=x` }, true], ['沒有聊天室框', { src: null }, false], ['別的框', { src: `${YT_TOP}/embed/x` }, false],
+    ['舊伺服器', { chat: null }, false], ['別的網站', { href: 'https://example.com/a', src: 'https://example.com/live_chat' }, false],
+  ]) {
+    const c = chatTop(o);
+    await openReady(c.env, c.settings());
+    assert.equal(!c.row().hidden, want, label);
+    if (!want) continue;
+    assert.equal(c.row().children[0].textContent, 'Chat translation');
+    assert.equal(c.row().children[1].getAttribute('aria-checked'), 'true');
+  }
+});
+
+test('面板的「聊天室翻譯」：按下送 chatEnabled、整頁不重翻（已翻譯時也是）、開關換成新值；存檔成功（任何一鍵）用框架握手的 ping 通知聊天室框；失敗、沒有聊天室框不通知', async () => {
+  const c = chatTop();
+  const { env } = c;
+  await trigger(env, c.settings());
+  await answerAll(env);
+  await openReady(env, c.settings());
+  const syncs = env.syncs().length;
+  const trs = trCount(env);
+  assert.ok(trs > 0);
+  const sw = () => c.row().children[1];
+  const pings = c.sent().length;
+  tap(sw(), false);
+  assert.equal(quickReqs(env).length, 0, '假的點擊不算');
+  for (const on of [false, true]) {
+    const before = c.sent().length;
+    tap(sw());
+    assert.deepEqual(lastQuick(env).body, { chatEnabled: on });
+    assert.equal(sw().getAttribute('aria-checked'), String(on));
+    assert.equal(sw().disabled, true);
+    assert.equal(c.sent().length, before, '存好才通知');
+    reply(lastQuick(env), 200, okOf(c.settings({ chat: { enabled: on } })));
+    await settle(env);
+    assert.equal(sw().getAttribute('aria-checked'), String(on));
+    assert.deepEqual(c.sent().slice(before), [{ data: us.frameMsg('ping'), to: '*' }]);
+  }
+  assert.deepEqual([env.syncs().length, trCount(env)], [syncs, trs]);
+  tap(sw());
+  reply(lastQuick(env), 500, {});
+  await settle(env);
+  assert.equal(c.sent().length, pings + 2);
+  assert.equal(sw().getAttribute('aria-checked'), 'true');
+  tap(seg(env, 'mode', 'translation'));
+  reply(lastQuick(env), 200, okOf(c.settings({ general: { displayMode: 'translation' } })));
+  await settle(env);
+  assert.equal(c.sent().length, pings + 3);
+
+  const none = chatTop({ src: `${YT_TOP}/embed/x` });
+  await openReady(none.env, none.settings());
+  tap(seg(none.env, 'mode', 'translation'));
+  reply(lastQuick(none.env), 200, okOf(none.settings({ general: { displayMode: 'translation' } })));
+  await settle(none.env);
+  assert.deepEqual(none.sent(), [], '沒有聊天室框就不送');
+});
+
+test('整頁翻譯開著時存面板設定（plans/yakuru-youtube-chat.md）：聊天室框收到 ping 讀一次設定；框架的整頁翻譯不重新啟動、不重送、譯文還在', async () => {
+  const clk = frameClock();
+  const withChat = (enabled = true) => { const s = SETTINGS(); s.settings.chat = { enabled, engine: 'google' }; return s; };
+  const store = paired({ settingsCache: JSON.stringify(us.settingsCacheFrom(withChat().settings)) });
+  const top = makeEnv({ href: `${YT_TOP}/watch?v=x`, gmStore: store, page: frameHost([[400, 600]]), now: clk.now });
+  const frame = makeEnv({
+    href: `${YT_TOP}/live_chat?v=x`, gmStore: top.gmStore, now: clk.now, size: { w: 400, h: 600 }, parent: { env: top, el: top.dom.refs.frames[0], direct: true },
+    page: (h, dom) => { dom.html.setAttribute('lang', 'en'); dom.body.appendChild(h('main', {}, h('p', { id: 'other' }, 'Top chat replay settings'))); },
+  });
+  await settleAll([top, frame]);
+  assert.equal(frame.by('chat-on').length, 1, '前提：聊天室翻譯已啟動');
+  await trigger(top, withChat());
+  await answerAll(top);
+  await serveFrames(top, [frame], withChat());
+  assert.ok(nextTr(byId(frame, 'other')), '前提：框架翻好了');
+  await openReady(top, withChat());
+  clk.t += 1500;
+  const count = () => [frame.syncs().length, frame.by('web-trigger').length, frame.by('web-frame').length, frame.dom.document.querySelectorAll('[data-imt-tr]').length];
+  const before = count();
+  const reads = settingsReqs(frame).length;
+  tap(inPanel(top, 'chat').children[1]);
+  reply(lastQuick(top), 200, okOf(withChat(false)));
+  await settleAll([top, frame]);
+  assert.equal(settingsReqs(frame).length, reads + 1);
+  reply(settingsReqs(frame)[reads], 200, withChat(false));
+  await serveFrames(top, [frame], withChat(false));
+  await frameTicks(top, [frame]);
+  assert.deepEqual(count(), before);
+  assert.equal(JSON.parse(top.gmStore.settingsCache).chat.enabled, false);
+  for (const e of [top, frame]) assert.deepEqual([e.by('web-error'), e.by('chat-error')], [[], []]);
+  msgsClean(top);
 });

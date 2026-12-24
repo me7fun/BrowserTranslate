@@ -19,6 +19,7 @@ const PLAMO_TASKS = Object.freeze(['webpage', 'selection', 'input', 'subtitles']
 const GOOGLE_MODEL = 'google';
 const GOOGLE_TASKS = Object.freeze(['webpage', 'selection', 'input', 'subtitles', 'write']);
 const CHAT_ENGINES = Object.freeze([GOOGLE_MODEL, PLAMO_MODEL]); // plans/yakuru-youtube-chat.md
+const CHAT_DISPLAYS = Object.freeze(['follow', 'dual', 'translation']);
 
 // 改用別家 AI（plans/yakuru-other-ai.md「設定」）：models.<用途> 仍是「現在實際用的模型」，只有 AI_TASKS 能用 GPT／Gemini。
 // ALLOWED_MODELS 不含這些值（claude.js 靠它擋不是 Claude 的型號）
@@ -206,7 +207,7 @@ function defaultConfig() {
       translator: 'claude',      // IMAGE_TRANSLATORS 其中之一（plans/yakuru-image-one-pipeline.md）
     },
     // YouTube 聊天室翻譯（plans/yakuru-youtube-chat.md）：engine＝CHAT_ENGINES 其中之一，刻意沒有 Claude
-    chat: { enabled: true, engine: 'google' },
+    chat: { enabled: true, engine: 'google', display: 'follow' },
     // 直播字幕（Twitch 即時語音翻譯；模型與時限沿用 models.live、timeouts.live）。
     // pythonPath 只能手動改 config.json：/api/settings 不回傳也不接受它（不讓持有通行碼的程式指定伺服器要執行的檔案）。
     // 空字串＝%LOCALAPPDATA%\Yakuru\whisper-venv\Scripts\python.exe
@@ -610,6 +611,7 @@ function validateSettings(input) {
   } else {
     checkBool(errors, 'chat.enabled', ch.enabled);
     checkEnum(errors, 'chat.engine', ch.engine, CHAT_ENGINES);
+    checkEnum(errors, 'chat.display', ch.display, CHAT_DISPLAYS);
   }
 
   const lv = value.live;

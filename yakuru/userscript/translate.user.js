@@ -2086,6 +2086,7 @@ const MESSAGES = Object.freeze({
     webModelGoogle: 'Google 翻譯',
     webPanelResume: '繼續翻譯',
     webAutoSite: '這個網站總是翻譯',
+    webChat: '聊天室翻譯',
     webAutoAll: '所有網站都會自動翻譯，請到設定頁調整',
     webAutoParent: '這個網站由上層網域的規則涵蓋，請到設定頁調整',
     webAutoBlocked: '這個網站在「停用的網站」裡，自動翻譯不會生效',
@@ -2307,6 +2308,7 @@ const MESSAGES = Object.freeze({
     webModelGoogle: 'Google Translate',
     webPanelResume: 'Continue translating',
     webAutoSite: 'Always translate this site',
+    webChat: 'Chat translation',
     webAutoAll: 'All sites are translated automatically. Change this on the settings page.',
     webAutoParent: 'A parent domain rule covers this site. Change it on the settings page.',
     webAutoBlocked: 'This site is in Disabled sites, so automatic translation won\'t run.',
@@ -2528,6 +2530,7 @@ const MESSAGES = Object.freeze({
     webModelGoogle: 'Google 翻訳',
     webPanelResume: '翻訳を続ける',
     webAutoSite: 'このサイトは常に翻訳',
+    webChat: 'チャット翻訳',
     webAutoAll: 'すべてのサイトが自動翻訳されます。設定ページで変更してください',
     webAutoParent: 'このサイトは上位ドメインのルールに含まれています。設定ページで変更してください',
     webAutoBlocked: 'このサイトは「無効にするサイト」に入っているため、自動翻訳は動きません',
@@ -4370,7 +4373,10 @@ const CHAT_MEMO_MAX = 500;
 const CHAT_BACKOFF_MAX_MS = 60 * 1000;
 const CHAT_REQUEST_MS = 120 * 1000;
 const CHAT_SETTINGS_GAP_MS = 60 * 1000;
+const CHAT_READ_GAP_MS = 1000;
 const CHAT_STICK_PX = 15;
+const CHAT_HIDE_ATTR = 'data-imt-chat-src';
+const CHAT_HIDE_CSS = `[${CHAT_HIDE_ATTR}],[${CHAT_HIDE_ATTR}] *{font-size:0 !important}`;
 const CHAT_ZERO_WIDTH_RE = /[\u200b\u2060\ufeff\u00ad]/g;
 const CHAT_MENTION_RE = /^@[\p{L}\p{N}_.-]+[,，、:：]*\s*/u;
 const CHAT_LAUGH_ONLY_RE = /^[wｗ草\s]+$/i;
@@ -4379,19 +4385,30 @@ const CHAT_LINK_RE = /^(?:https?:\/\/|www\.)\S+$/i;
 
 function chatBlockOf(settings) {
   const x = isObj(settings) && isObj(settings.chat) ? settings.chat : null;
-  return x && { enabled: x.enabled === true, engine: x.engine === 'plamo' ? 'plamo' : 'google' };
+  return x && { enabled: x.enabled === true, engine: x.engine === 'plamo' ? 'plamo' : 'google', display: x.display === 'dual' || x.display === 'translation' ? x.display : 'follow' };
 }
 
 function chatCacheView(raw) {
   const v = storedObjectOf(raw);
   const b = settingsCacheView(raw);
   const blk = chatBlockOf(v && v.schema === SETTINGS_CACHE_SCHEMA ? v : null);
-  return { known: !!blk, targetLang: b.targetLang, disabledSites: b.disabledSites, ...(blk || { enabled: false, engine: 'google' }) };
+  const c = blk || { enabled: false, engine: 'google', display: 'follow' };
+  return { known: !!blk, targetLang: b.targetLang, disabledSites: b.disabledSites, mode: c.display === 'follow' ? b.displayMode : c.display, ...c };
+}
+
+function chatClean(raw) {
+  return typeof raw === 'string' ? raw.replace(CHAT_ZERO_WIDTH_RE, '').replace(/\s+/g, ' ').trim() : '';
+}
+
+function chatMentionEnd(s) {
+  let n = 0;
+  for (let m = CHAT_MENTION_RE.exec(s); m; m = CHAT_MENTION_RE.exec(s.slice(n))) n += m[0].length;
+  return n;
 }
 
 function chatTextPlan(raw, targetLang) {
-  let s = typeof raw === 'string' ? raw.replace(CHAT_ZERO_WIDTH_RE, '').replace(/\s+/g, ' ').trim() : '';
-  while (CHAT_MENTION_RE.test(s)) s = s.replace(CHAT_MENTION_RE, '');
+  let s = chatClean(raw);
+  s = s.slice(chatMentionEnd(s));
   if (s === '' || CHAT_LAUGH_ONLY_RE.test(s)) return null;
   const words = s.split(' ');
   if (words.every((w) => CHAT_LINK_RE.test(w))) return null;
@@ -7709,7 +7726,10 @@ function startBrowser(loaderHost) {
       fdiag('web-error', { where: 'frame-extras', message: errMsg(e) });
     }
     try {
-      if (f.chat === true) startChat(fdiag);
+      if (f.chat === true) {
+        const chat = startChat(fdiag);
+        if (fweb) fweb.bindPing(chat.readServer);
+      }
     } catch (e) {
       fdiag('chat-error', { where: 'start', name: errName(e) });
     }
@@ -7860,6 +7880,9 @@ function startChat(diag) {
   let recs = new WeakMap();
   let asking = false;
   let askedAt = -Infinity;
+  let again = false;
+  let readTimer = null;
+  let styleEl = null;
   const visible = new Set();
   const dirty = new Set();
   const memo = new Map();
@@ -7905,7 +7928,32 @@ function startChat(diag) {
     fails = 0;
     recs = new WeakMap();
     const old = Array.from(doc.querySelectorAll('[data-imt-tr="chat"]'));
-    if (old.length > 0) keepScroll(() => { for (const el of old) el.remove(); });
+    const hidden = Array.from(doc.querySelectorAll(`[${CHAT_HIDE_ATTR}]`));
+    if (old.length > 0 || hidden.length > 0) keepScroll(() => clear(old, hidden));
+  }
+
+  function clear(trs, msgs) {
+    for (const el of trs) el.remove();
+    for (const msg of msgs) msg.removeAttribute(CHAT_HIDE_ATTR);
+  }
+
+  function syncStyle() {
+    const want = on && view.mode === 'translation';
+    if (want === !!styleEl) return;
+    if (!want) { styleEl.remove(); styleEl = null; return; }
+    styleEl = doc.createElement('style');
+    styleEl.textContent = CHAT_HIDE_CSS;
+    (doc.head || doc.documentElement).appendChild(styleEl);
+  }
+
+  function relayout() {
+    const shown = (list ? Array.from(list.children) : []).map((row) => recs.get(row)).filter((rec) => rec && rec.tr);
+    if (shown.length === 0) { syncStyle(); return; }
+    keepScroll(() => {
+      syncStyle();
+      clear(shown.map((rec) => rec.tr), shown.map((rec) => rec.msg));
+      for (const rec of shown) insert({ rec, text: rec.text, color: ownColor(rec.msg) });
+    });
   }
 
   function stop(why) {
@@ -7916,6 +7964,7 @@ function startChat(diag) {
     mo = null;
     io = null;
     dropWork();
+    syncStyle();
     visible.clear();
     dirty.clear();
     list = null;
@@ -7925,6 +7974,7 @@ function startChat(diag) {
   function refresh() {
     const next = read();
     const changed = langKey(next) !== langKey(view);
+    const moved = next.mode !== view.mode;
     view = next;
     if (changed) {
       memo.clear();
@@ -7937,26 +7987,41 @@ function startChat(diag) {
       return false;
     }
     if (!on) start();
+    else if (moved) relayout();
     return on;
   }
 
   function askSettings() {
-    if (asking || Date.now() - askedAt < CHAT_SETTINGS_GAP_MS) return;
+    if (!asking && Date.now() - askedAt >= CHAT_SETTINGS_GAP_MS) askServer();
+  }
+
+  function readServer() {
+    if (dead || readTimer !== null || pairedOrigin() === '' || readCredential() === '') return;
+    if (asking) { again = true; return; }
+    const wait = askedAt + CHAT_READ_GAP_MS - Date.now();
+    if (wait <= 0) { askServer(); return; }
+    readTimer = setTimeout(guarded(() => { readTimer = null; if (!dead) askServer(); }, 'read'), Math.min(wait, CHAT_READ_GAP_MS));
+  }
+
+  function askServer() {
     asking = true;
     askedAt = Date.now();
     request('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, (status, json) => {
       asking = false;
+      if (again) { again = false; readServer(); return; }
       const settings = status === 200 && isObj(json) && isObj(json.settings) ? json.settings : null;
       if (!settings) return;
-      if (!chatBlockOf(settings)) { dead = true; return; }
+      if (!chatBlockOf(settings)) { dead = true; refresh(); return; }
       try { GM_setValue(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings))); } catch (_) { }
       refresh();
+      work();
     });
   }
 
   function start() {
     if (!doc.body) return;
     on = true;
+    syncStyle();
     mo = new MutationObserver(guarded(onMutations, 'mutation'));
     io = new IntersectionObserver(guarded(onSeen, 'seen'));
     mo.observe(doc.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['is-deleted', 'id'] });
@@ -7997,7 +8062,8 @@ function startChat(diag) {
     let outside = false;
     for (const r of records) {
       const nodes = r.type === 'childList' ? [...Array.from(r.addedNodes), ...Array.from(r.removedNodes)] : [];
-      if (isOwn(r.target) || (nodes.length > 0 && nodes.every(isOwn))) continue;
+      if (isOwn(r.target)) continue;
+      if (nodes.length > 0 && nodes.every(isOwn)) { lostTr(r.target); continue; }
       if (list && r.target === list) {
         for (const n of nodes) {
           if (n.nodeType !== 1) continue;
@@ -8014,11 +8080,19 @@ function startChat(diag) {
     if (dirty.size > 0) work();
   }
 
-  function messageText(node) {
+  function lostTr(target) {
+    const row = list ? rowOf(target) : null;
+    const rec = row ? recs.get(row) : null;
+    if (!rec || !rec.tr || rec.tr.isConnected) return;
+    rec.tr = null;
+    keepScroll(() => clear([], [rec.msg]));
+  }
+
+  function messageText(node, emoji = ' ') {
     let out = '';
     for (const c of Array.from(node.childNodes)) {
       if (c.nodeType === 3) out += c.nodeValue;
-      else if (c.nodeType === 1 && !isOwn(c)) out += tagOf(c) === 'IMG' ? ' ' : messageText(c);
+      else if (c.nodeType === 1 && !isOwn(c)) out += tagOf(c) === 'IMG' ? emoji : messageText(c, emoji);
     }
     return out;
   }
@@ -8029,11 +8103,11 @@ function startChat(diag) {
     const gone = !msg || attrOfEl(row, 'is-deleted') !== null;
     const raw = gone ? '' : messageText(msg);
     if (old && !gone && old.id === row.id && old.raw === raw && old.msg === msg) {
-      if (old.tr && !old.tr.isConnected) old.tr = null;
+      if (old.tr && !old.tr.isConnected) { drops.push({ tr: old.tr, msg }); old.tr = null; }
       return old;
     }
-    if (old && old.tr) drops.push(old.tr);
-    const rec = { id: row.id, raw, msg, tr: null, plan: gone ? null : chatTextPlan(raw, view.targetLang) };
+    if (old && old.tr) drops.push({ tr: old.tr, msg: old.msg });
+    const rec = { id: row.id, raw, msg, tr: null, text: '', plan: gone ? null : chatTextPlan(raw, view.targetLang) };
     recs.set(row, rec);
     return rec;
   }
@@ -8057,7 +8131,7 @@ function startChat(diag) {
     }
     if (drops.length > 0 || adds.length > 0) {
       keepScroll(() => {
-        for (const el of drops) el.remove();
+        clear(drops.map((d) => d.tr), drops.map((d) => d.msg));
         for (const a of adds) insert(a);
       });
     }
@@ -8079,13 +8153,25 @@ function startChat(diag) {
     const el = doc.createElement('span');
     el.setAttribute('data-imt-tr', 'chat');
     el.setAttribute('lang', view.targetLang);
-    el.style.setProperty('margin-left', '.5em');
-    el.style.setProperty('opacity', '.8');
+    let lead = '';
+    let before = false;
+    if (view.mode === 'translation') {
+      const raw = chatClean(rec.raw);
+      lead = raw.slice(0, chatMentionEnd(raw)).trim();
+      const parts = messageText(rec.msg, '\ufffc').split('\ufffc');
+      const head = chatClean(parts[0]);
+      before = parts.length > 1 && head.length > chatMentionEnd(head);
+      rec.msg.setAttribute(CHAT_HIDE_ATTR, '');
+    } else {
+      el.style.setProperty('margin-left', '.5em');
+      el.style.setProperty('opacity', '.8');
+    }
     el.style.setProperty('overflow-wrap', 'anywhere');
     if (color) el.style.setProperty('color', color);
-    el.textContent = text;
-    rec.msg.parentNode.insertBefore(el, rec.msg.nextSibling);
+    el.textContent = lead ? `${lead} ${text}` : text;
+    rec.msg.parentNode.insertBefore(el, before ? rec.msg : rec.msg.nextSibling);
     rec.tr = el;
+    rec.text = text;
   }
 
   function keepScroll(change) {
@@ -8145,14 +8231,17 @@ function startChat(diag) {
     }
   }
 
+  const apply = () => { refresh(); work(); };
   const wake = guarded(() => {
     if (doc.hidden) return;
-    refresh();
-    work();
+    readServer();
+    apply();
   }, 'wake');
   doc.addEventListener('visibilitychange', wake);
+  watchSettings(guarded(apply, 'saved'));
   if (doc.body) refresh();
   else doc.addEventListener('DOMContentLoaded', guarded(refresh, 'ready'), { once: true });
+  return { readServer: guarded(readServer, 'note') };
 }
 
 function startFrameExtras(diag, host, web) {
@@ -16061,6 +16150,7 @@ function isChatList(n) {
 
 function startWebpage(diag, loaderHost, live) {
   let imageOf = null;
+  let onPing = null;
   const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
   const getStored = GM_getValue;
   const putStored = GM_setValue;
@@ -20300,6 +20390,12 @@ function startWebpage(diag, loaderHost, live) {
     const sw = mk('button', 'sw', '', row);
     sw.setAttribute('role', 'switch');
     sw.setAttribute('aria-label', tx('webAutoSite'));
+    const chat = mk('div', 'row chat', '', p);
+    mk('span', '', tx('webChat'), chat);
+    const chatSw = mk('button', 'sw', '', chat);
+    chatSw.setAttribute('role', 'switch');
+    chatSw.setAttribute('aria-label', tx('webChat'));
+    on(chatSw, () => saveQuick('chatEnabled', !chatSaved().enabled));
     if (live && live.available()) {
       const rk = typeof live.rowKey === 'function' ? live.rowKey() : 'liveTitle';
       const lr = mk('div', 'row', '', p);
@@ -20340,7 +20436,7 @@ function startWebpage(diag, loaderHost, live) {
     p.addEventListener('mousedown', keep);
     ballRoot.appendChild(p);
     panelEl = p;
-    pnl = { sel, msel, mnote, mkey: null, mode, scope, resume, main, sw, note, msg, go: tx('menuTranslatePage') + (lang === 'en' ? ' (Alt+A)' : '（Alt+A）') };
+    pnl = { sel, msel, mnote, mkey: null, mode, scope, resume, main, sw, chat, chatSw, note, msg, go: tx('menuTranslatePage') + (lang === 'en' ? ' (Alt+A)' : '（Alt+A）') };
     listen(panelListeners, win, 'pointerdown', onPanelOutside, true);
     const read = (!liveView || webModels !== null) && !!pairedOrigin() && readCredential() !== '';
     panelMsg = liveView || read ? '' : 'notPaired';
@@ -20390,6 +20486,10 @@ function startWebpage(diag, loaderHost, live) {
     const a = webAutoSiteState(location.hostname, v);
     pnl.sw.setAttribute('aria-checked', String(shown('autoTranslateSite', a.on)));
     pnl.sw.disabled = busy || a.locked;
+    const c = chatSaved();
+    pnl.chat.hidden = !c.known || chatFrames().length === 0;
+    pnl.chatSw.setAttribute('aria-checked', String(shown('chatEnabled', c.enabled)));
+    pnl.chatSw.disabled = busy;
     pnl.note.textContent = a.note ? t(a.note, lang) : '';
     pnl.note.hidden = !a.note;
     pnl.main.textContent = state === 'off' ? pnl.go : t('webShowOriginal', lang);
@@ -20432,6 +20532,22 @@ function startWebpage(diag, loaderHost, live) {
     panelEl.style.setProperty('top', `${pos.top}px`);
   }
 
+  function chatSaved() { return chatCacheView(readStored(SETTINGS_CACHE_KEY, '')); }
+
+  function chatFrames() {
+    if (location.hostname !== 'www.youtube.com') return [];
+    return Array.from(doc.querySelectorAll('iframe')).map((el) => {
+      try {
+        const w = el.contentWindow;
+        return isChatPath(w.location.hostname, w.location.pathname) ? w : null;
+      } catch (_) { return null; }
+    }).filter(Boolean);
+  }
+
+  function tellChat() {
+    if (chatFrames().length > 0) pingFrames();
+  }
+
   function onAutoSwitch() {
     const a = webAutoSiteState(location.hostname, view());
     if (saving || a.locked || a.kind === 'parent') return;
@@ -20444,7 +20560,7 @@ function startWebpage(diag, loaderHost, live) {
   function saveQuick(key, value, shown) {
     const v = view();
     const cur = key === 'targetLang' ? v.targetLang : key === 'displayMode' ? v.displayMode : key === 'scope' ? v.webpage.scope
-      : key === 'webpageModel' ? v.webpageModel : null;
+      : key === 'webpageModel' ? v.webpageModel : key === 'chatEnabled' ? chatSaved().enabled : null;
     const bad = (key === 'targetLang' && TARGET_LANG_LIST.indexOf(value) === -1)
       || (key === 'webpageModel' && (!Array.isArray(webModels) || webModels.indexOf(value) === -1));
     if (saving || cur === value || bad) { syncPanel(); return; }
@@ -20469,6 +20585,7 @@ function startWebpage(diag, loaderHost, live) {
         const got = settingsOutcome({ hasCredential: true, status: rr.status, failure: rr.failure, json: rr.json }).ok;
         if (got) {
           if (!stale) { adoptSettings(rr.json.settings, redo); syncBall(); }
+          tellChat();
         } else panelMsg = 'webSaveFailed';
         settleHeld(got);
         syncPanel();
@@ -20476,7 +20593,7 @@ function startWebpage(diag, loaderHost, live) {
       return;
     }
     saving = null;
-    if (ok) { adoptSettings(r.json.settings, redo); syncBall(); }
+    if (ok) { adoptSettings(r.json.settings, redo); syncBall(); tellChat(); }
     else if (status === 401) panelMsg = 'badToken';
     else panelMsg = status === 0 ? 'serverDown' : 'webSaveFailed';
     settleHeld(ok);
@@ -20985,6 +21102,7 @@ function startWebpage(diag, loaderHost, live) {
   function onFrameSid(e) {
     if (!fs || !e || !isTopWin(e.source)) return;
     const m = frameMsgOf(e.data);
+    if (m && m.type === 'ping' && onPing && e.origin === location.origin) { onPing(); return; }
     if (!m || m.type !== 'sid') return;
     const origin = frameTopOrigin(location.ancestorOrigins, e.origin);
     if (!origin || !frameSessionLive(parseFrameSession(readStored(frameSessKey(m.sid), '')), origin, Date.now())) return;
@@ -21048,6 +21166,7 @@ function startWebpage(diag, loaderHost, live) {
     setFrameLarge: g(setFrameLarge, 'web-frame-large'),
     sourceText: (node) => (dead ? null : sourceText(node)),
     hasOwned: () => !dead && owned.size > 0,
+    bindPing: (fn) => { onPing = typeof fn === 'function' ? fn : null; },
     bindImage: (getImage) => { imageOf = typeof getImage === 'function' ? getImage : null; },
     tip: g((key) => showBubble(key), 'web-tip'),
   };

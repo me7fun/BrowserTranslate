@@ -237,7 +237,7 @@ function validatePollBody(body) {
 const isPlainObjectBody = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 // ---- PATCH /api/settings/quick 的內容檢查（值的列舉交給 validateSettings；這裡只管鍵與形狀）----
-const QUICK_KEYS = ['targetLang', 'displayMode', 'scope', 'autoTranslateSite', 'webpageModel'];
+const QUICK_KEYS = ['targetLang', 'displayMode', 'scope', 'autoTranslateSite', 'webpageModel', 'chatEnabled'];
 const QUICK_SITE_KEYS = ['host', 'enabled'];
 
 // 回傳錯誤明細陣列（空陣列＝可以送進 store）。ctx.webpageModels：當下網頁翻譯可選的模型（在授權檢查之後由呼叫端算好）
@@ -254,6 +254,9 @@ function validateQuickBody(body, ctx = {}) {
     if (typeof body.webpageModel !== 'string' || !list.includes(body.webpageModel)) {
       errors.push({ path: 'webpageModel', message: `必須是目前可選的模型之一（${list.join('、')}）` });
     }
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'chatEnabled') && typeof body.chatEnabled !== 'boolean') {
+    errors.push({ path: 'chatEnabled', message: '必須是布林值（true 或 false）' });
   }
   if (Object.prototype.hasOwnProperty.call(body, 'autoTranslateSite')) {
     const site = body.autoTranslateSite;
@@ -293,6 +296,7 @@ function quickPatch(cur, body) {
   }
   if (Object.keys(webpage).length) patch.webpage = webpage;
   if ('webpageModel' in body) patch.models = { webpage: body.webpageModel };
+  if ('chatEnabled' in body) patch.chat = { enabled: body.chatEnabled };
   return patch;
 }
 
@@ -1499,7 +1503,7 @@ async function createServer(options = {}) {
   }
 
   // 油猴腳本懸浮球面板的窄權限寫入。和 PUT /api/settings 不同：一律要通行碼（沒有同源豁免，網頁裡的腳本
-  // 跑在任意網站上）、只收 QUICK_KEYS 四個鍵，其他鍵整筆 400、不落盤。
+  // 跑在任意網站上）、只收 QUICK_KEYS 列的鍵，其他鍵整筆 400、不落盤。
   //   targetLang → general.targetLang、displayMode → general.displayMode、scope → webpage.scope（值的檢查交給 validateSettings）
   //   autoTranslateSite: { host, enabled } → webpage.autoTranslateSites 單項新增／移除（host 必須已正規化，見 config.isSiteHost）
   // 整筆在 store.mutate 裡依當下最新的清單計算，和其他寫入不會交錯。回應的 settings 不含通行碼；這裡不寫 log。

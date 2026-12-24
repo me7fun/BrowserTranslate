@@ -1248,6 +1248,13 @@ test('PATCH /api/settings/quick：targetLang／displayMode／scope 各自與混�
   assert.equal(r.status, 200, r.text);
   assert.equal(disk().webpage.scope, 'all');
 
+  for (const on of [false, true, false]) {
+    r = await patchQuick(s, { chatEnabled: on });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(disk().chat, { ...defaultConfig().chat, enabled: on });
+    assert.equal(r.json.settings.chat.enabled, on);
+  }
+
   r = await patchQuick(s, { targetLang: 'en', displayMode: 'dual', scope: 'main', autoTranslateSite: { host: 'example.com', enabled: true } });
   assert.equal(r.status, 200, r.text);
   assertNoToken(s, r);
@@ -1273,6 +1280,7 @@ test('PATCH /api/settings/quick：targetLang／displayMode／scope 各自與混�
     [{ scope: 1 }, 'webpage.scope'],
     [{ scope: 'main-and-sidebar', targetLang: 'xx' }, 'general.targetLang'],
     [{ targetLang: 'ja', displayMode: 'nope' }, 'general.displayMode'],
+    ...['true', 1, 0, null, {}].map((v) => [{ chatEnabled: v, targetLang: 'ja' }, 'chatEnabled']),
   ]) {
     r = await patchQuick(s, body);
     assert.equal(r.status, 400, JSON.stringify(body));
