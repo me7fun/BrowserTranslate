@@ -8,7 +8,7 @@
 - [live-speech-pipeline](/decisions/live-speech-pipeline.md) — 從播放器抓聲音，經本機 faster-whisper（GPU）辨識、常駐的 claude 翻譯後疊成字幕；切段用 Whisper 內建 VAD，「邊講邊出字」預設開，Whisper 輸出簡體時只重轉「判成中文且含簡體專用字」的段。
 - [long-paragraph-sentence-split](/decisions/long-paragraph-sentence-split.md) — 長段落在句尾（。！？；：）切小段、只在節點邊界切，公式樣符號還沒原樣搬時比逐節點翻慢約 3 倍但譯文通順，真 PLaMo 27 段有 16 段不用退回逐節點；提高併句上限與跳過舊格式都試過不採用。
 - [managed-components-install](/decisions/managed-components-install.md) — 元件一律用官方免安裝壓縮包安裝到自己的資料夾（不寫登錄、不加 PATH），pip 要加 --no-cache-dir，暫存與備份用專用名稱，暖機放在提交之後，非官方來源要先問使用者並標明；清單改版後，已經裝好的不會自動更新。
-- [manga-local-inpaint](/decisions/manga-local-inpaint.md) — 漫畫本機擦字比過現行 OpenCV 補、LaMa、LaMa 的 512 ONNX 版、manga-image-translator 的漫畫版權重，用漫畫版權重（模型卡寫 MIT、作者另說 Apache-2.0）載進 repo 內建的 LaMa 官方網路定義（輸出逐像素一致），不用 GPL 程式、不下載第三方打包檔；補邊到 8 的倍數不拉伸、遮罩只蓋筆畫、單色底與對話框裡的字直接填色；附模型授權分程式、權重、訓練資料三層查的做法與事實、比對組前處理、量法的坑與驗收停損。
+- [manga-local-inpaint](/decisions/manga-local-inpaint.md) — 漫畫本機擦字比過現行 OpenCV 補、LaMa、LaMa 的 512 ONNX 版、manga-image-translator 的漫畫版權重，用漫畫版權重（模型卡寫 MIT、作者另說 Apache-2.0）載進 repo 內建的 LaMa 官方網路定義（輸出逐像素一致），不用 GPL 程式、不下載第三方打包檔；補邊到 8 的倍數不拉伸、遮罩只蓋筆畫、單色底與對話框裡的字直接填色；附還在分支上的補充規則（平滑底直接補、不擦一半）、模型授權分程式、權重、訓練資料三層查的做法與事實、比對組前處理、量法的坑與驗收停損。
 - [manga-local-ocr-model](/decisions/manga-local-ocr-model.md) — 漫畫本機讀字比過四個模型，PaddleOCR-VL 1.5 與 manga-ocr 差不多準（排版字 2.6% 對 3.2%），RapidOCR、mit48px 約 7% 不用、不混用、讀字前先對套疊的找字框去重；定案 PaddleOCR-VL 為主、沒顯示卡改用 manga-ocr；附切欄、成批送、前處理要在找字框上調、信心分數擋不了非字框等通則。
 - [manga-local-pipeline](/decisions/manga-local-pipeline.md) — 圖片翻譯收成一套：漫畫固定用本機拆字與貼回，只有翻譯可選（預設 Claude、只送整頁文字）；附翻譯引擎比較、拆字與貼字規則，以及沒過的整條驗收結果。
 - [manga-local-ruby-mask](/decisions/manga-local-ruby-mask.md) — 讀字前把標音小字（振假名）塗成底色，標音混進正文從 10 塊降到 0、正文沒少字，採用；代價是偶爾讓讀字器把正文換讀成別的字，底不均勻的塊不塗；附先鎖停損、換沒看過的頁重驗的做法，換讀字器要重驗。
@@ -20,3 +20,4 @@
 - [server-fetches-images](/decisions/server-fetches-images.md) — 腳本只能連 127.0.0.1，所以圖片翻譯的圖由本機伺服器代下載；不帶 cookie、擋內網位址、限大小與型別、可帶 Referer。以後新增任何由伺服器代抓網址的功能都照這套。
 - [short-paragraph-page-title](/decisions/short-paragraph-page-title.md) — 平假名寫的短詞缺主題時 Claude 會誤判，附上頁面標題後 27 格全對、每批多約 135 token；只附給 Claude 的短段落，快取鍵含標題雜湊，推翻了先前網頁翻譯不帶頁面標題的做法。
 - [tab-follow-element-capture](/decisions/tab-follow-element-capture.md) — 分享分頁時譯圖會被拍進串流，舊做法一有點擊、按鍵、滾輪就先藏譯圖再比，譯圖會閃回原圖；改成跟讀開著時用 Element Capture 只拍閱讀器容器、每半秒直接比底下；學 DOM 變動與 cropTo 沒採用，附上線限制。
+- [webtoon-local-pipeline](/decisions/webtoon-local-pipeline.md) — 條漫（直式長圖、韓漫）本機翻譯只切段找字、其餘整張做；日文、韓文都沒過驗收、沒上線，卡在對話框被切在兩張圖中間與短句讀錯；附段高比較、韓文只能用 PaddleOCR-VL，以及先接起相鄰兩張圖、收新樣本重驗的定案。
