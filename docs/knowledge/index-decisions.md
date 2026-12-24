@@ -8,7 +8,7 @@
 - [live-speech-pipeline](/decisions/live-speech-pipeline.md) — 從播放器抓聲音，經本機 faster-whisper（GPU）辨識、常駐的 claude 翻譯後疊成字幕；切段用 Whisper 內建 VAD，「邊講邊出字」預設開，Whisper 輸出簡體時只重轉「判成中文且含簡體專用字」的段；其他影片網站共用的通用介面怎麼挑影片、何時停。
 - [long-image-split](/decisions/long-image-split.md) — 高度超過 4096 的圖切成最高 2576 的橫段分別讀、合併後整張畫一次，4096 以內不切；先找空白帶切，找不到才重疊硬切、重複的字整群留一段；難看多半是畫圖造成，切段修不好。
 - [long-paragraph-sentence-split](/decisions/long-paragraph-sentence-split.md) — 長段落在句尾（。！？；：）切小段、只在節點邊界切，公式樣符號還沒原樣搬時比逐節點翻慢約 3 倍但譯文通順，真 PLaMo 27 段有 16 段不用退回逐節點；提高併句上限與跳過舊格式都試過不採用；各句段各自持有搬動紀錄；本機模型逾時後改送法、不原樣重送。
-- [managed-components-install](/decisions/managed-components-install.md) — 元件一律用官方免安裝壓縮包安裝到自己的資料夾（不寫登錄、不加 PATH），pip 要加 --no-cache-dir，暫存與備份用專用名稱，暖機放在提交之後，非官方來源要先問使用者並標明；清單改版後，已經裝好的不會自動更新。
+- [managed-components-install](/decisions/managed-components-install.md) — 元件一律用官方免安裝壓縮包安裝到自己的資料夾（不寫登錄、不加 PATH），pip 要加 --no-cache-dir，暫存與備份用專用名稱，要換掉使用者自己裝的環境時先在旁邊裝好再改名換上、舊的保留，暖機放在提交之後，非官方來源要先問使用者並標明；清單改版後，已經裝好的不會自動更新。
 - [manga-local-inpaint](/decisions/manga-local-inpaint.md) — 漫畫本機擦字比過現行 OpenCV 補、LaMa、LaMa 的 512 ONNX 版、manga-image-translator 的漫畫版權重，用漫畫版權重（模型卡寫 MIT、作者另說 Apache-2.0）載進 repo 內建的 LaMa 官方網路定義（輸出逐像素一致），不用 GPL 程式、不下載第三方打包檔；補邊到 8 的倍數不拉伸、遮罩只蓋筆畫、單色底與對話框裡的字直接填色；附模型授權分程式、權重、訓練資料三層查的做法與事實、比對組前處理、量法的坑與驗收停損。
 - [manga-local-ocr-model](/decisions/manga-local-ocr-model.md) — 漫畫本機讀字比過四個模型，PaddleOCR-VL 1.5 與 manga-ocr 差不多準（排版字 2.6% 對 3.2%），RapidOCR、mit48px 約 7% 不用、不混用、讀字前先對套疊的找字框去重；定案 PaddleOCR-VL 為主、沒顯示卡改用 manga-ocr；附切欄、成批送、前處理要在找字框上調、信心分數擋不了非字框等通則。
 - [manga-local-pipeline](/decisions/manga-local-pipeline.md) — 圖片翻譯收成一套：漫畫固定用本機拆字與貼回，只有翻譯可選（預設 Claude、只送整頁文字）；附翻譯引擎比較、拆字與貼字規則，以及沒過的整條驗收結果。
