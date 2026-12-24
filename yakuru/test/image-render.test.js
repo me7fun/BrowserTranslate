@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const ir = require('../image-render');
 const { parseImageHeader } = require('../image-fetch');
@@ -1491,6 +1492,27 @@ test('真 renderer（render-v8 花底）：金牌上的白字 → 暗的那塊�
   assert.equal(countNear(before, box, [0, 0, 0]), 0);
   assert.equal(countNear(after, box, [0, 0, 0]), 0, '沒有黑邊');
   assert.ok(countNear(after, box, [255, 255, 255]) > 150, `白字 ${countNear(after, box, [255, 255, 255])}`);
+});
+
+test('真 renderer（render-v8 花底）：找字色的計算量——每塊只算一次、逐像素色差不用 numpy 沿色版加總（慢好幾倍，大圖會超過時限整張失敗）', { skip: !HAS_VENV && '本機沒有 venv' }, () => {
+  const py = [
+    'import sys, json, inspect, base64, importlib.util',
+    "spec = importlib.util.spec_from_file_location('r', sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)",
+    'raw = m.busy_text; boxes = []',
+    'def counted(rgb, box, *a):',
+    '    boxes.append(list(box)); return raw(rgb, box, *a)',
+    "slow = [f.__name__ for f in (raw, m.foreign, m.spilled, m.on_border, m.toward) if '.sum(axis=2)' in inspect.getsource(f) or '.sum(axis=-1)' in inspect.getsource(f)]",
+    'm.busy_text = counted',
+    "blocks = [{'box': b, 'dir': d, 'src': s, 'dst': t} for b, d, s, t in (([22, 28, 421, 75], 'h', '年に一度の大感謝祭', '一年一度大感謝祭'), ([556, 28, 598, 186], 'v', '春の味覚', '春季美味'), ([366, 323, 525, 364], 'h', '花火大会', '煙火大會'))]",
+    "out = m.render({'width': 640, 'height': 420, 'blocks': blocks, 'keep': [], 'targetLang': 'zh-TW', 'imageBase64': base64.b64encode(open(sys.argv[2], 'rb').read()).decode()})",
+    "print(json.dumps({'boxes': boxes, 'slow': slow, 'busy': out['stats']['busy']}))",
+  ].join('\n');
+  const r = spawnSync(VENV, ['-I', '-B', '-c', py, RENDER_SCRIPT, path.join(__dirname, 'fixtures', 'render-busy-color.png')], { encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+  assert.equal(r.status, 0, r.stderr);
+  const got = JSON.parse(r.stdout);
+  assert.ok(got.busy >= 2 && got.boxes.length >= got.busy, r.stdout);
+  assert.equal(new Set(got.boxes.map(String)).size, got.boxes.length, `同一塊重複算：${JSON.stringify(got.boxes)}`);
+  assert.deepEqual(got.slow, [], '這些函式要改用 apart()');
 });
 
 test('譯圖版本：花底照原字色寫是 render-v8，舊版畫的譯圖不再沿用', () => {
