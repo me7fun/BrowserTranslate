@@ -58,6 +58,13 @@
 //   沒有 NVIDIA 顯示卡：manga-local 只提示（gpuHint，CPU 很慢但能跑）、manga-ocr-vl 擋（gpu）。
 //   自檢：狀態查詢只做輕量的 find_spec（不載入 torch）；安裝時另跑一次真的 import torch, torchvision, transformers 的 heavySelftest
 //  （期限 heavySelftestMs，版本要等於鎖定檔裡的 torch，記下 torch.cuda.is_available()；離線、不用 Hub kernels）。
+// - 換環境（action takeover，只收 python-env；plans/yakuru-env-takeover.md）：沒有紀錄的 whisper-venv\（F）換成這裡裝的，舊的改名保留。
+//   新環境整套裝在 whisper-venv.imt-new-<代號>（N）並自檢，這段不鎖 venv；waiting 才上鎖（使用中就放鎖再等），
+//   swap：F 改名成 whisper-venv.old-<日期>-<代號>（K，不符合引擎的暫存規則，不會被清）→ N 改名成 F → 再自檢 → 提交三筆紀錄。
+//   還沒提交的還原（restoreOldEnv）照磁碟上 F／N／K 在不在決定，先確認舊的回到 F 才刪 N 與 python\；F 是不是新的看 newId（資料夾識別碼）。
+//   還原不了而且舊的不在 F → venv 鎖留著（takeoverHoldsLock），下次啟動或再按一次時重試。
+//   工作期間各元件的「有沒有」用開工時的快照（job.snapshot，也寫進交易紀錄）。
+//   asr 的紀錄帶 modelExternal＝模型不是這裡放的（HF 快取）：狀態與移除只看套件，不動模型資料夾。
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -146,7 +153,22 @@ const DEPENDENTS = Object.freeze({
 });
 
 // 只有這幾個階段可以中途取消（下載類）；其他階段的取消延到下一個安全點（暖機另外可以取消：job.warmingUp）
-const CANCELLABLE = new Set(['stopping', 'download', 'pip-download']);
+const CANCELLABLE = new Set(['stopping', 'download', 'pip-download', 'waiting']);
+const COMMITTED_PHASES = new Set(['committing', 'cleanup', 'warmup']);
+const TAKEOVER_ID = 'python-env';
+const TAKEOVER_RESTORES = Object.freeze(['image-render', 'asr']);
+const KEPT_ENV_RE = /^whisper-venv\.old-\d{8}-([0-9a-f]{8})$/;
+const PRESENCES = new Set(['installed', 'external', 'missing', 'damaged', 'external-env', 'occupied']);
+const MODEL_PROBE = [
+  'import json, os, sys',
+  'from faster_whisper.utils import download_model',
+  'try:',
+  '    p = download_model(sys.argv[1], local_files_only=True)',
+  'except Exception:',
+  '    p = None',
+  "ok = isinstance(p, str) and os.path.isfile(os.path.join(p, 'model.bin'))",
+  "print(json.dumps({'path': os.path.normcase(os.path.realpath(p)) if ok else None}))",
+].join('\n');
 // Python 的 NuGet 套件：只取 zip 裡 tools/ 底下（python.exe、Lib（含 pip、venv、ensurepip）…），去掉這一層解到 python\
 const PYTHON_PKG_PREFIX = 'tools/';
 // 元件代號 → 暖機用哪個大小的模型（PLaMo 模型的安裝優先用剛裝的那個）
@@ -173,6 +195,8 @@ const DEFAULT_LIMITS = Object.freeze({
   warmupPollMs: 500,
   warmupHealthRequestMs: 2000,
   warmupKillWaitMs: 15000,  // 暖機結束後等行程收掉的上限
+  takeoverPollMs: 2000,
+  renameRetryMs: 3000,
 });
 
 const ts = () => new Date().toISOString();
@@ -465,6 +489,8 @@ const fileSize = (p) => { try { const s = fs.statSync(p); return s.isFile() ? s.
 const rm = (p) => fs.rmSync(p, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 // 資料夾在而且不是空的（檔案、讀不到都算 false）
 const nonEmptyDir = (p) => { try { return fs.readdirSync(p).length > 0; } catch { return false; } };
+const emptyDir = (p) => { try { return fs.readdirSync(p).length === 0; } catch { return false; } };
+const dirId = (p) => { try { const s = fs.lstatSync(p, { bigint: true }); return `${s.dev}:${s.ino}`; } catch { return null; } };
 // 資料夾裡所有檔案的大小合計（pip download 的進度判斷用；讀不到的略過）
 function dirSize(dir, depth = 0) {
   let total = 0;
@@ -612,7 +638,7 @@ function createComponents(opts = {}) {
     }
     try {
       const j = JSON.parse(text);
-      if (isPlainObject(j) && DEFS[j.id] && (j.action === 'install' || j.action === 'remove') && typeof j.phase === 'string') return j;
+      if (isPlainObject(j) && DEFS[j.id] && (j.action === 'install' || j.action === 'remove' || (j.action === 'takeover' && j.id === TAKEOVER_ID && isPlainObject(j.takeover))) && typeof j.phase === 'string') return j;
     } catch { /* 下面 */ }
     return { bad: true };
   }
@@ -705,8 +731,8 @@ function createComponents(opts = {}) {
     const marker = typeof childMarker === 'function' ? childMarker() : null;
     return ['-I', ...(marker ? ['-X', `imt_instance=${marker}`] : []), '-m', 'pip', ...sub, '--isolated', '--disable-pip-version-check', '--no-input'];
   }
-  async function pipList() {
-    const r = await runTool(P.venvPython, pipArgs(['list', '--format=json']), { timeoutMs: L.pipListMs });
+  async function pipList(py = P.venvPython) {
+    const r = await runTool(py, pipArgs(['list', '--format=json']), { timeoutMs: L.pipListMs });
     if (!ok(r)) throw toolError(r, 'COMPONENT_PIP_FAILED');
     let v;
     try { v = JSON.parse(r.stdout.trim().split(/\r?\n/).pop()); } catch { throw new ComponentError('COMPONENT_PIP_FAILED', 'list-json'); }
@@ -751,7 +777,7 @@ function createComponents(opts = {}) {
     const m = entry('haas-ja');
     return (rec && typeof rec.version === 'string' && rec.version) || (m && m.version) || '';
   }
-  async function runSelftest(key) {
+  async function runSelftest(key, py = P.venvPython) {
     if (key === 'llama-server') return ok(await runTool(P.llamaExe, ['--version'], { timeoutMs: L.selftestMs }));
     if (key === 'haas-ja') {
       // speech.exe --version 印「speech.cpp 0.17.0, C API …」：開頭要是這個版本（版本號後面接逗號、空白或結尾，0.17.0 不會配到 0.17.01）
@@ -761,9 +787,9 @@ function createComponents(opts = {}) {
       const want = `speech.cpp ${v}`;
       return ok(r) && !!v && out.startsWith(want) && !/[0-9A-Za-z.+_-]/.test(out.charAt(want.length));
     }
-    if (!isFile(P.venvPython)) return false;
+    if (!isFile(py)) return false;
     const code = key === 'python-env' ? 'import sys' : DEFS[key].imports;
-    return ok(await runTool(P.venvPython, ['-I', '-c', code], { timeoutMs: L.selftestMs }));
+    return ok(await runTool(py, ['-I', '-c', code], { timeoutMs: L.selftestMs }));
   }
   // 安裝 selftest 的真匯入（DEFS.heavyImports；漫畫本機翻譯）：最後一行是「torch 版本 CUDA 可不可用」，版本要和鎖定檔釘的相同。
   // 不連網（HF_HUB_OFFLINE）、期限另計（heavySelftestMs）。log 只記 CUDA 可不可用（True／False）
@@ -794,9 +820,9 @@ function createComponents(opts = {}) {
     return p;
   }
 
-  function pyvenvHomeOk() {
+  function pyvenvHomeOk(venv = P.venv) {
     try {
-      const text = fs.readFileSync(path.join(P.venv, 'pyvenv.cfg'), 'utf8');
+      const text = fs.readFileSync(path.join(venv, 'pyvenv.cfg'), 'utf8');
       const m = /^\s*home\s*=\s*(.+?)\s*$/m.exec(text);
       if (!m) return false;
       const a = path.resolve(m[1]);
@@ -842,6 +868,7 @@ function createComponents(opts = {}) {
     const f = {
       venv: isFile(P.venvPython),
       pythonDir: exists(P.pythonDir),
+      pythonDirUsed: exists(P.pythonDir) && !emptyDir(P.pythonDir),
       // 換上時會被換掉的資料夾已經有東西（沒有紀錄時 → TARGET_EXISTS；空資料夾不算）
       venvDirUsed: nonEmptyDir(P.venv),
       llamaDirUsed: nonEmptyDir(P.llamaDir),
@@ -880,9 +907,10 @@ function createComponents(opts = {}) {
     if (memo[id]) return memo[id];
     const rec = state.components[id] || null;
     let p;
+    if (job && job.snapshot && !job.committed && PRESENCES.has(job.snapshot[id])) { memo[id] = job.snapshot[id]; return memo[id]; }
     // 這個元件正在安裝（或啟動復原）而且還沒有紀錄：檔案是工作做到一半的樣子（例如 venv 剛建好），不當成 external／occupied——
     // 照工作開始前的「沒有」算，依賴它的元件也就顯示成缺依賴，而不是「已經有了」
-    if (!rec && job && job.id === id) { memo[id] = 'missing'; return 'missing'; }
+    if (!rec && job && job.id === id && job.action !== 'takeover') { memo[id] = 'missing'; return 'missing'; }
     switch (DEFS[id].kind) {
       case 'python':
         if (f.venv) p = rec ? (f.self['python-env'] === false ? 'damaged' : 'installed') : 'external';
@@ -901,7 +929,7 @@ function createComponents(opts = {}) {
         }
         if (envP === 'external') p = pkgs && (!model || model.any) ? 'external' : 'external-env';
         else if (envP === 'installed') {
-          if (rec) p = pkgs && (!model || model.managed) ? 'installed' : 'damaged';
+          if (rec) p = pkgs && (!model || model.managed || rec.modelExternal === true) ? 'installed' : 'damaged';
           else p = pkgs && (!model || model.any) ? 'external' : 'missing';
         } else p = rec ? 'damaged' : 'missing';
         if (p === 'missing' && model && model.foreign) p = 'occupied';
@@ -949,6 +977,37 @@ function createComponents(opts = {}) {
     return (m.downloadSize || 0) + m.files.reduce((s, x) => s + x.size, 0);
   }
 
+  function takeoverSizes(restores) {
+    const ids = [TAKEOVER_ID, ...restores];
+    const m = ids.map(entry);
+    const filesSize = (e) => e.files.reduce((n, x) => n + x.size, 0);
+    const downloadSize = filesSize(m[0]) + m.slice(1).reduce((n, e) => n + (e.downloadSize || 0), 0);
+    const installedSize = m.reduce((n, e, i) => n + Math.max(0, (e.installedSize || 0) - (i ? filesSize(e) : 0)), 0);
+    const retained = retainedBytes(TAKEOVER_ID, m[0])
+      + restores.reduce((n, id, i) => n + Math.min(dirSize(downloadPath(id, 'wheels')), m[i + 1].downloadSize || 0), 0);
+    return { downloadSize, installedSize, retained };
+  }
+  const takeoverPending = () => Boolean(pending && pending.action === 'takeover');
+  function takeoverInfo(f) {
+    const planned = job && job.action === 'takeover' ? job.restores : takeoverPending() ? takeoverRestores(pending) : null;
+    if (!planned && (job || (pending && pending.id === TAKEOVER_ID))) return null;
+    if (!planned && (state.components[TAKEOVER_ID] || !f.venvDirUsed || f.pythonDirUsed)) return null;
+    const usable = f.venv && f.self[TAKEOVER_ID] !== false;
+    const restores = planned || TAKEOVER_RESTORES.filter((id) => !usable || f.self[id] === true);
+    if (![TAKEOVER_ID, ...restores].every((id) => { const m = entry(id); return m && m.available; })) return null;
+    const { downloadSize, installedSize, retained } = takeoverSizes(restores);
+    const blockers = [];
+    if (!planned && f.diskFree !== null
+      && f.diskFree + prunableBytes([TAKEOVER_ID, ...TAKEOVER_RESTORES]) < downloadSize - retained + installedSize + DISK_MARGIN_BYTES) blockers.push('LOW_DISK');
+    return { available: !job && !pendingElsewhere(TAKEOVER_ID) && !stateError && blockers.length === 0, downloadSize, installedSize, restores: [...restores], blockers };
+  }
+  const pendingElsewhere = (id) => Boolean(pending && (pending.bad || pending.id !== id));
+  function keptOldEnv() {
+    const rec = state.components[TAKEOVER_ID];
+    const n = rec && rec.keptOldEnv;
+    return typeof n === 'string' && KEPT_ENV_RE.test(n) && exists(path.join(rootDir, n)) ? n : null;
+  }
+
   // 設定檔的三個路徑鍵有沒有蓋過受管位置（只回旗標，不回路徑）
   function effectiveOf(id) {
     let cfg = {};
@@ -993,7 +1052,7 @@ function createComponents(opts = {}) {
       status = presence;
     } else {
       if (presence === 'external-env') blockers.push('EXTERNAL_ENV');
-      if (presence === 'occupied') blockers.push('TARGET_EXISTS');
+      if (presence === 'occupied' || (presence === 'damaged' && rec && rec.modelExternal === true && f.modelDirForeign)) blockers.push('TARGET_EXISTS');
       for (const d of def.deps) {
         const dp = presenceOf(d, f, memo);
         if (def.kind === 'pip' && dp === 'external') continue; // 已經由 EXTERNAL_ENV 表示
@@ -1001,15 +1060,15 @@ function createComponents(opts = {}) {
       }
       if (def.gpu && !f.gpu) blockers.push('NO_NVIDIA_GPU');
       else if (def.gpu && m && m.minVramMb && f.gpu && Number.isFinite(f.gpu.vramMb) && f.gpu.vramMb < m.minVramMb) blockers.push('LOW_VRAM');
-      if (available && f.diskFree !== null && f.diskFree + prunableBytes(id) < totalDownload(m) - retainedBytes(id, m) + (m.installedSize || 0) + DISK_MARGIN_BYTES) blockers.push('LOW_DISK');
+      if (available && f.diskFree !== null && f.diskFree + prunableBytes([id]) < totalDownload(m) - retainedBytes(id, m) + (m.installedSize || 0) + DISK_MARGIN_BYTES) blockers.push('LOW_DISK');
       if (presence === 'damaged') { status = 'failed'; errorCode = errorCode || 'COMPONENT_DAMAGED'; }
       else if (!available) status = 'unavailable';
       else if (err && err.action === 'install' && err.code !== 'CANCELLED') status = 'failed';
       else status = blockers.length ? 'blocked' : 'missing';
     }
     const hasDependents = (DEPENDENTS[id] || []).some((d) => state.components[d]);
-    const busy = Boolean(job) || Boolean(pending && (pending.bad || pending.id !== id));
-    const canInstall = !busy && !stateError && available && blockers.length === 0
+    const busy = Boolean(job) || pendingElsewhere(id);
+    const canInstall = !busy && !takeoverPending() && !stateError && available && blockers.length === 0
       && (status === 'missing' || status === 'failed');
     const canRemove = !busy && !stateError && Boolean(rec) && !hasDependents
       && (status === 'installed' || status === 'failed');
@@ -1018,7 +1077,7 @@ function createComponents(opts = {}) {
     };
   }
 
-  function publicComponent(d) {
+  function publicComponent(d, f) {
     const m = entry(d.id);
     const out = {
       id: d.id,
@@ -1037,12 +1096,18 @@ function createComponents(opts = {}) {
       warnings: d.warnings,
       errorCode: d.errorCode,
       effective: effectiveOf(d.id),
-      actions: { install: d.canInstall, remove: d.canRemove, cancel: Boolean(job && job.id === d.id && job.action === 'install' && !job.cancelRequested && !job.committed) },
+      actions: { install: d.canInstall, remove: d.canRemove, cancel: Boolean(job && job.id === d.id && isInstalling(job) && !job.cancelRequested && !job.committed) },
       job: job && job.id === d.id ? publicJob() : null,
     };
+    if (d.id === TAKEOVER_ID) {
+      out.takeover = takeoverInfo(f);
+      const kept = keptOldEnv();
+      if (kept) out.keptOldEnv = kept;
+    }
     return out;
   }
 
+  const isInstalling = (jb) => jb.action === 'install' || jb.action === 'takeover';
   function publicJob() {
     if (!job) return null;
     return {
@@ -1051,7 +1116,7 @@ function createComponents(opts = {}) {
       phase: job.phase,
       progress: job.progress ? { ...job.progress } : null,
       cancelRequested: job.cancelRequested,
-      cancellable: job.action === 'install' && cancellableNow(),
+      cancellable: isInstalling(job) && cancellableNow(),
     };
   }
   // 現在收到取消會不會立刻停（下載類階段、暖機中）
@@ -1077,7 +1142,7 @@ function createComponents(opts = {}) {
     if (manifestError) return { manifestError: { code: manifestError.code, details: manifestError.details }, env: envOut, job: null, recovery: null, components: [] };
     const f = await gatherFacts();
     const memo = {};
-    const comps = COMPONENT_IDS.map((id) => publicComponent(derive(id, f, memo)));
+    const comps = COMPONENT_IDS.map((id) => publicComponent(derive(id, f, memo), f));
     return {
       manifestError: null,
       env: envOut,
@@ -1103,11 +1168,13 @@ function createComponents(opts = {}) {
     }
     if (typeof body.id !== 'string' || !COMPONENT_IDS.includes(body.id)) throw httpErr(400, 'COMPONENT_UNKNOWN', '不認得的元件代號');
     if (action !== 'cancel' && body.confirm !== true) throw httpErr(400, 'CONFIRM_REQUIRED', '需要 confirm: true');
+    if (action === 'takeover' && body.id !== TAKEOVER_ID) throw httpErr(400, 'INVALID_REQUEST', '只有 Python 環境可以換成新的');
     return body.id;
   }
 
-  // POST install／remove／cancel。成功回 202 的內容；不行就丟 HttpError
+  // POST install／remove／takeover／cancel。成功回 202 的內容；不行就丟 HttpError
   async function request(action, body) {
+    if (!['install', 'remove', 'takeover', 'cancel'].includes(action)) throw httpErr(400, 'INVALID_REQUEST', '不認得的動作');
     const id = validateBody(action, body);
     if (manifestError) throw httpErr(503, 'COMPONENTS_DISABLED', '元件清單無效或找不到安裝位置，安裝與移除停用');
     if (closing) throw httpErr(503, 'SHUTTING_DOWN', '伺服器正在關閉');
@@ -1118,6 +1185,7 @@ function createComponents(opts = {}) {
     const f = await gatherFacts();
     if (job) throw busyError(); // 等自檢期間別的請求已經開始
     if (closing) throw httpErr(503, 'SHUTTING_DOWN', '伺服器正在關閉');
+    if (action === 'takeover') return requestTakeover(id, f);
     const d = derive(id, f, {});
     if (action === 'install' && !d.canInstall) {
       if (d.status === 'installed' || d.status === 'external') throw httpErr(409, 'COMPONENT_ALREADY_PRESENT', '這個元件已經有了');
@@ -1146,9 +1214,33 @@ function createComponents(opts = {}) {
     return { ok: true, id, action, phase: job.phase };
   }
 
+  function requestTakeover(id, f) {
+    if (!takeoverPending()) assertTakeover(f);
+    lastError.delete(id);
+    const held = takeoverPending() && takeoverHoldsLock(pending);
+    job = {
+      id, action: 'takeover', phase: 'download', progress: null, cancelRequested: false, ctl: new AbortController(), resources: held ? ['venv'] : [],
+      restores: takeoverInfo(f).restores, snapshot: snapshotOf(f),
+    };
+    info(`id=${id} action=takeover event=start`);
+    job.promise = runJob(job);
+    return { ok: true, id, action: 'takeover', phase: job.phase };
+  }
+  function assertTakeover(f) {
+    const t = takeoverInfo(f);
+    if (t && t.available) return;
+    if (state.components[TAKEOVER_ID]) throw httpErr(409, 'COMPONENT_ALREADY_PRESENT', 'Python 環境已經是這裡安裝的');
+    if (t && t.blockers.length) throw httpErr(409, 'COMPONENT_BLOCKED', '前置條件不符', t.blockers.map((b) => ({ path: 'blockers', message: b })));
+    throw httpErr(409, 'COMPONENT_NOT_INSTALLABLE', '現在沒有可以換的 Python 環境');
+  }
+  function snapshotOf(f) {
+    const memo = {};
+    return Object.fromEntries(COMPONENT_IDS.map((id) => [id, presenceOf(id, f, memo)]));
+  }
+
   function cancel(id) {
     if (!job || job.id !== id || job.action === 'recover') throw httpErr(409, 'COMPONENT_NO_JOB', '這個元件沒有進行中的安裝');
-    if (job.action !== 'install') throw httpErr(409, 'COMPONENT_NOT_CANCELLABLE', '移除不能取消');
+    if (!isInstalling(job)) throw httpErr(409, 'COMPONENT_NOT_CANCELLABLE', '移除不能取消');
     // 已經提交（committing 之後，含暖機）：元件已經裝好，不收取消、也不記下延後取消
     if (job.committed) throw httpErr(409, 'COMPONENT_NOT_CANCELLABLE', '已經裝好，正在收尾，不能取消');
     job.cancelRequested = true;
@@ -1201,7 +1293,7 @@ function createComponents(opts = {}) {
 
   async function runJob(jb) {
     const t0 = now();
-    J = { v: 1, id: jb.id, action: jb.action, phase: 'stopping', tag: newTag(), startedAt: new Date(now()).toISOString(), written: false, child: null };
+    J = { v: 1, id: jb.id, action: jb.action, phase: jb.phase, tag: newTag(), startedAt: new Date(now()).toISOString(), written: false, child: null };
     let crashed = false;
     let failCode = null;
     try {
@@ -1211,15 +1303,20 @@ function createComponents(opts = {}) {
         // 上次沒收完的同一個元件：先把它收完（復原），再做這次的動作
         await recover(pending);
         pending = null;
-        J = { v: 1, id: jb.id, action: jb.action, phase: 'stopping', tag: newTag(), startedAt: new Date(now()).toISOString(), written: false, child: null };
+        if (jb.action === 'takeover' && !(await resumeTakeover(jb))) return;
+        J = { v: 1, id: jb.id, action: jb.action, phase: jb.phase, tag: newTag(), startedAt: new Date(now()).toISOString(), written: false, child: null };
       }
-      await setPhase('stopping');
-      await stopIdle(jb.resources);
-      checkpoint();
-      // 上次失敗留下的下載：只留這次要用的（安裝同一個元件時沿用），其他的清掉；移除工作一個都不留
-      pruneDownloads(jb.action === 'install' ? jb.id : null);
-      if (jb.action === 'install') await runInstall(jb);
-      else await runRemove(jb);
+      if (jb.action === 'takeover') await runTakeover(jb);
+      else {
+        await setPhase('stopping');
+        await stopIdle(jb.resources);
+        checkpoint();
+        // 上次失敗留下的下載：只留這次要用的（安裝同一個元件時沿用），其他的清掉；移除工作一個都不留
+        pruneDownloads(jb.action === 'install' ? [jb.id] : []);
+        if (jb.action === 'install') await runInstall(jb);
+        else if (jb.action === 'remove') await runRemove(jb);
+        else throw new ComponentError('COMPONENT_INTERNAL', 'action');
+      }
       info(`id=${jb.id} action=${jb.action} result=ok ms=${now() - t0}`);
     } catch (e) {
       if (e === CRASH) { crashed = true; return; }
@@ -1237,24 +1334,31 @@ function createComponents(opts = {}) {
         J = null;
         selfCache.clear();
         job = null;
-        maintenance.release(jb.resources);
+        releaseAfter(jb.resources);
       }
     }
   }
 
+  function releaseAfter(resources) {
+    if (takeoverPending() && takeoverHoldsLock(pending)) maintenance.acquire(['venv'], 'recovery');
+    else maintenance.release(resources);
+  }
+
   async function handleFailure(jb, code) {
+    const ids = jb.action === 'takeover' ? [jb.id, ...TAKEOVER_RESTORES] : [jb.id];
     if (!J.written) { // 還沒動到磁碟（停常駐行程失敗、取消在最前面）
       if (code !== 'CANCELLED') lastError.set(jb.id, { code, action: jb.action });
-      else { try { clearDownloads(jb.id); } catch { /* 下次開始工作時再清 */ } } // 取消：上次留下的下載也不留
+      else { try { ids.forEach(clearDownloads); } catch { /* 下次開始工作時再清 */ } } // 取消：上次留下的下載也不留
       return;
     }
-    if (jb.action === 'install' && J.phase !== 'committing' && J.phase !== 'cleanup' && J.phase !== 'warmup') {
+    if (isInstalling(jb) && !COMMITTED_PHASES.has(J.phase)) {
       try {
         await setPhase('rollback');
         // 失敗（不是取消）：驗過的下載與 wheels 留著，下次重試沿用；取消：全部清掉
-        await rollback(J, { keepDownloads: code !== 'CANCELLED' });
+        const undo = jb.action === 'takeover' ? rollbackTakeover : rollback;
+        await undo(J, { keepDownloads: code !== 'CANCELLED' });
         removeJobFile();
-        if (code !== 'CANCELLED') lastError.set(jb.id, { code, action: 'install' });
+        if (code !== 'CANCELLED') lastError.set(jb.id, { code, action: jb.action });
         info(`id=${jb.id} event=rolled-back`);
         return;
       } catch (e) {
@@ -1264,7 +1368,7 @@ function createComponents(opts = {}) {
     }
     // 收不完（還原失敗、移除到一半、狀態寫不進去）：紀錄留在磁碟上，之後再試
     pending = { ...J };
-    lastError.set(jb.id, { code: code === 'CANCELLED' ? 'RECOVERY_INCOMPLETE' : code, action: jb.action });
+    lastError.set(jb.id, { code: code === 'CANCELLED' || jb.action === 'takeover' ? 'RECOVERY_INCOMPLETE' : code, action: jb.action });
   }
 
   // ---- 下載 ----
@@ -1382,25 +1486,26 @@ function createComponents(opts = {}) {
       if (n.startsWith(`${id}-`) && (n.endsWith('.part') || n === `${id}-piptmp`)) rm(path.join(P.downloads, n));
     }
   }
-  // 開始新工作：downloads\ 裡不屬於這次清單項目（keepId 的檔案與 wheels）的都清掉；keepId 是 null → 全清
-  function keepNames(keepId) {
+  // 開始新工作：downloads\ 裡不屬於這次清單項目（keepIds 各元件的檔案與 wheels）的都清掉；keepIds 是空的 → 全清
+  function keepNames(keepIds) {
     const keep = new Set();
-    const m = keepId ? entry(keepId) : null;
-    if (m) {
+    for (const keepId of keepIds) {
+      const m = entry(keepId);
+      if (!m) continue;
       for (const f of m.files) keep.add(`${keepId}-${f.name}`);
       if (DEFS[keepId].kind === 'pip') keep.add(`${keepId}-wheels`);
     }
     return keep;
   }
-  // 安裝 id 時 pruneDownloads 會清掉的位元組（磁碟空間的判斷把它算回可用空間）
-  function prunableBytes(id) {
-    const keep = keepNames(id);
+  // 安裝 ids 時 pruneDownloads 會清掉的位元組（磁碟空間的判斷把它算回可用空間）
+  function prunableBytes(ids) {
+    const keep = keepNames(ids);
     let n = 0;
     for (const x of downloadNames()) if (!keep.has(x)) { const p = path.join(P.downloads, x); n += fileSize(p) ?? dirSize(p); }
     return n;
   }
-  function pruneDownloads(keepId) {
-    const keep = keepNames(keepId);
+  function pruneDownloads(keepIds) {
+    const keep = keepNames(keepIds);
     for (const n of downloadNames()) {
       if (keep.has(n)) continue;
       try { rm(path.join(P.downloads, n)); } catch { /* 被占用：下次再清 */ }
@@ -1439,12 +1544,14 @@ function createComponents(opts = {}) {
   }
   // 沒有紀錄、卻已經有東西在要換上的位置（請求時檢查過，之後才冒出來的）→ 不換、不刪（規則同 presenceOf 的 occupied）
   function foreignTarget(id, a) {
-    if (state.components[id]) return false;
+    const rec = state.components[id];
+    if (rec && !(a === P.modelDir && rec.modelExternal === true)) return false;
     if (a === P.modelDir) return nonEmptyDir(a) && !modelMarked();
     // 漫畫的模型資料夾：只認自己的認領記號（manga-local 的資料夾裡放著 manga-ocr-vl 的記號也算別人的）
     const mid = Object.keys(P.modelDirs).find((k) => k !== 'asr' && P.modelDirs[k] === a);
     if (mid) return nonEmptyDir(a) && !modelMarked(mid);
     if (a === P.llamaDir || a === P.venv || a === P.haasDir) return nonEmptyDir(a);
+    if (a === P.pythonDir && J.action === 'takeover') return exists(a) && !emptyDir(a);
     return exists(a); // python、PLaMo 模型檔
   }
   function addTarget(absPath, kind) {
@@ -1525,7 +1632,7 @@ function createComponents(opts = {}) {
 
   // wheels 資料夾沿用上次失敗留下的（pip 對已經在 -d 裡的檔會先驗雜湊，相符才沿用）。
   // pip 下載大檔時先寫到暫存資料夾、整個檔下載完才搬進 -d，所以暫存資料夾指到 downloads\ 底下，兩邊的大小都算進度
-  async function pipDownload(id, m) {
+  async function pipDownload(id, m, py = P.venvPython) {
     const wheels = downloadPath(id, 'wheels');
     const tmp = downloadPath(id, 'piptmp');
     fs.mkdirSync(wheels, { recursive: true });
@@ -1536,7 +1643,7 @@ function createComponents(opts = {}) {
     const extraIndex = DEFS[id].pipExtraIndex ? ['--extra-index-url', DEFS[id].pipExtraIndex] : [];
     let r;
     try {
-      r = await runTool(P.venvPython, pipArgs(['download', '--no-cache-dir', '--require-hashes', '--only-binary=:all:', '--no-deps', ...extraIndex, '-r', req, '-d', wheels]), {
+      r = await runTool(py, pipArgs(['download', '--no-cache-dir', '--require-hashes', '--only-binary=:all:', '--no-deps', ...extraIndex, '-r', req, '-d', wheels]), {
         idleMs: L.pipDownloadIdleMs, probe: () => dirSize(wheels) + dirSize(tmp), env: { TEMP: tmp, TMP: tmp, TMPDIR: tmp },
         signal: job.ctl.signal, onChild: recordChild,
       });
@@ -1554,16 +1661,20 @@ function createComponents(opts = {}) {
     if (conflict) throw new ComponentError('COMPONENT_PIN_CONFLICT', conflict.name);
   }
 
+  async function pipInstallWheels(id, m, py = P.venvPython) {
+    const req = path.join(requirementsDir, m.requirements);
+    // --no-cache-dir：--isolated 不會關掉 pip 的 HTTP 快取（不關的話每次都在使用者的 %LOCALAPPDATA%\pip\Cache 多留一份）
+    const r = await runTool(py, pipArgs(['install', '--no-index', '--no-cache-dir', '--find-links', downloadPath(id, 'wheels'), '--require-hashes', '--no-deps', '-r', req]),
+      { timeoutMs: L.pipInstallMs, onChild: recordChild });
+    if (!ok(r)) throw toolError(r, 'COMPONENT_PIP_FAILED');
+  }
+
   async function pipInstall(id, m) {
     // 安裝前的套件清單先寫進紀錄，才開始改環境（中斷時復原照它解除安裝新增的套件）
     J.pipBefore = await pipList();
     checkPins(id, J.pipBefore); // 下載前檢查過；venv 在工作期間被鎖住，這裡只是保險（擋下時還沒改環境，還原不會動任何套件）
     await setPhase('pip-install');
-    const req = path.join(requirementsDir, m.requirements);
-    // --no-cache-dir：--isolated 不會關掉 pip 的 HTTP 快取（不關的話每次都在使用者的 %LOCALAPPDATA%\pip\Cache 多留一份）
-    const r = await runTool(P.venvPython, pipArgs(['install', '--no-index', '--no-cache-dir', '--find-links', downloadPath(id, 'wheels'), '--require-hashes', '--no-deps', '-r', req]),
-      { timeoutMs: L.pipInstallMs, onChild: recordChild });
-    if (!ok(r)) throw toolError(r, 'COMPONENT_PIP_FAILED');
+    await pipInstallWheels(id, m);
     const after = await pipList();
     const before = new Set(J.pipBefore.map((p) => p.name));
     const prev = state.components[id] && Array.isArray(state.components[id].packages) ? state.components[id].packages : [];
@@ -1576,14 +1687,21 @@ function createComponents(opts = {}) {
 
   // 官方 Python 的 NuGet 套件（zip 格式）：只取 tools/ 底下解到 python\（先解到 python.new、全部成功才換上），
   // 再用它建 whisper-venv。不跑安裝程式、不寫登錄檔，同一個次版本的使用者自己的 Python 完全不受影響；移除＝刪資料夾
+  async function unpackPython(m, files, t) {
+    await extractArchives([files[m.files[0].name]], abs(t.tmp), { prefix: PYTHON_PKG_PREFIX });
+    if (!isFile(path.join(abs(t.tmp), win ? 'python.exe' : path.join('bin', 'python3')))) throw new ComponentError('COMPONENT_BAD_ARCHIVE', 'no-python');
+  }
+  async function createVenv(dir) {
+    const r = await runTool(P.pythonExe, ['-I', '-m', 'venv', dir], { timeoutMs: L.venvMs, onChild: recordChild });
+    if (!ok(r) || !isFile(venvPythonOf(dir))) throw toolError(r.kind === 'exit' && r.code === 0 ? { kind: 'exit', code: 'no-venv' } : r, 'COMPONENT_VENV_FAILED');
+  }
+  const venvPythonOf = (dir) => path.join(dir, path.relative(P.venv, P.venvPython));
   async function installPython(m, files) {
-    const f = m.files[0];
     const t = addTarget(P.pythonDir, 'dir');
     J.python = { venvCreated: false };
     persist();
     await setPhase('python-install');
-    await extractArchives([files[f.name]], abs(t.tmp), { prefix: PYTHON_PKG_PREFIX });
-    if (!isFile(path.join(abs(t.tmp), win ? 'python.exe' : path.join('bin', 'python3')))) throw new ComponentError('COMPONENT_BAD_ARCHIVE', 'no-python');
+    await unpackPython(m, files, t);
     await setPhase('swap');
     swapIn(t);
     checkpoint();
@@ -1591,8 +1709,7 @@ function createComponents(opts = {}) {
     if (foreignTarget('python-env', P.venv)) throw new ComponentError('COMPONENT_BLOCKED', 'target-exists');
     J.python.venvCreated = !nonEmptyDir(P.venv);
     await setPhase('venv');
-    const r = await runTool(P.pythonExe, ['-I', '-m', 'venv', P.venv], { timeoutMs: L.venvMs, onChild: recordChild });
-    if (!ok(r) || !isFile(P.venvPython)) throw toolError(r.kind === 'exit' && r.code === 0 ? { kind: 'exit', code: 'no-venv' } : r, 'COMPONENT_VENV_FAILED');
+    await createVenv(P.venv);
   }
 
   // 模型檔放進這個元件自己的模型資料夾（asr：models\whisper\large-v3-turbo；漫畫：models\manga-local、models\manga-ocr-vl）：
@@ -1712,6 +1829,201 @@ function createComponents(opts = {}) {
       case 'manga-ocr-vl': return modelComplete('manga-ocr-vl');
       default: return fileSize(P.plamoFile(DEFS[id].size)) === m.files[0].size;
     }
+  }
+
+  // ---- 換環境 ----
+  function takeoverRestores(j) {
+    const r = j.takeover && j.takeover.restores;
+    return TAKEOVER_RESTORES.filter((id) => Array.isArray(r) && r.includes(id));
+  }
+  function takeoverDirs(j) {
+    const t = j.takeover;
+    const m = KEPT_ENV_RE.exec(typeof t.kept === 'string' ? t.kept : '');
+    if (!m || m[1] !== j.tag || t.temp !== `whisper-venv.imt-new-${j.tag}`) throw new ComponentError('RECOVERY_INCOMPLETE', 'takeover-path');
+    return { fresh: path.join(rootDir, t.temp), kept: path.join(rootDir, t.kept) };
+  }
+  const isNewEnv = (j, dir) => typeof j.takeover.newId === 'string' && dirId(dir) === j.takeover.newId;
+  function takeoverHoldsLock(j) {
+    if (COMMITTED_PHASES.has(j.phase) && isPlainObject(j.commit)) return false;
+    try { return exists(takeoverDirs(j).kept) || !nonEmptyDir(P.venv) || isNewEnv(j, P.venv); } catch { return true; }
+  }
+  async function renameDir(from, to) {
+    const end = Date.now() + L.renameRetryMs;
+    for (;;) {
+      try { fs.renameSync(from, to); return; } catch (e) {
+        if (!['EPERM', 'EBUSY', 'EACCES'].includes(e && e.code) || Date.now() >= end) throw e;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+  const onRestore = (step) => { if (typeof testHooks.onRestore === 'function') testHooks.onRestore(step); };
+
+  async function restoreOldEnv(j) {
+    const { fresh, kept } = takeoverDirs(j);
+    if (exists(kept)) {
+      if (exists(P.venv)) {
+        if (exists(fresh) || !isNewEnv(j, P.venv)) throw new ComponentError('RECOVERY_INCOMPLETE', 'takeover-unexpected');
+        await renameDir(P.venv, fresh);
+        onRestore('new-aside');
+      }
+      await renameDir(kept, P.venv);
+      onRestore('old-back');
+    }
+    if (!nonEmptyDir(P.venv) || isNewEnv(j, P.venv)) throw new ComponentError('RECOVERY_INCOMPLETE', 'takeover-old-missing');
+    return fresh;
+  }
+  async function rollbackTakeover(j, { keepDownloads = false } = {}) {
+    const fresh = await restoreOldEnv(j);
+    await fs.promises.rm(fresh, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    onRestore('new-removed');
+    for (const t of j.targets || []) revertTarget(t);
+    onRestore('python-removed');
+    for (const id of [TAKEOVER_ID, ...TAKEOVER_RESTORES]) (keepDownloads ? clearPartialDownloads : clearDownloads)(id);
+  }
+  async function resumeTakeover(jb) {
+    maintenance.release(jb.resources);
+    jb.resources = [];
+    selfCache.clear();
+    if (state.components[TAKEOVER_ID]) return false;
+    checkpoint();
+    jb.snapshot = null;
+    const f = await gatherFacts();
+    jb.snapshot = snapshotOf(f);
+    job = null;
+    let t;
+    try { t = takeoverInfo(f); } finally { job = jb; }
+    if (!t || !t.available) throw new ComponentError('COMPONENT_BLOCKED', t ? t.blockers.join(',') : 'takeover');
+    jb.restores = t.restores;
+    return true;
+  }
+
+  function currentWhisperModel() {
+    let cfg = {};
+    try { cfg = getConfig() || {}; } catch { cfg = {}; }
+    const m = isPlainObject(cfg.live) ? cfg.live.whisperModel : null;
+    return typeof m === 'string' && NAME_RE.test(m) ? m : WHISPER_MODEL;
+  }
+  async function locateModel(py, model) {
+    const r = await runTool(py, ['-I', '-B', '-c', MODEL_PROBE, model], { timeoutMs: L.selftestMs, env: { HF_HUB_OFFLINE: '1', HF_HUB_DISABLE_TELEMETRY: '1' } });
+    if (!ok(r)) throw toolError(r, 'COMPONENT_SELFTEST_FAILED');
+    try { return JSON.parse(r.stdout.trim().split(/\r?\n/).pop()).path || null; } catch { throw new ComponentError('COMPONENT_SELFTEST_FAILED', 'model-probe'); }
+  }
+  async function takeoverSelftest(dir, restores, model) {
+    const py = venvPythonOf(dir);
+    for (const id of [TAKEOVER_ID, ...restores]) {
+      if (!(await runSelftest(id, py))) throw new ComponentError('COMPONENT_SELFTEST_FAILED', id);
+    }
+    if (!pyvenvHomeOk(dir)) throw new ComponentError('COMPONENT_SELFTEST_FAILED', 'home');
+    if (model && (await locateModel(py, model.name)) !== model.path) throw new ComponentError('COMPONENT_SELFTEST_FAILED', 'model');
+  }
+  async function modelOfOldEnv(restores, usable) {
+    const name = currentWhisperModel();
+    if (!usable || !restores.includes('asr') || managedModelDirFor({ live: { asrEngine: 'whisper', whisperModel: name } }, rootDir)) return null;
+    const found = await locateModel(P.venvPython, name);
+    return found ? { name, path: found } : null;
+  }
+
+  async function waitForVenv(jb) {
+    for (;;) {
+      checkpoint();
+      if (maintenance.acquire(['venv'], jb.id)) {
+        let inUse = false;
+        try { inUse = typeof hooks.inUse === 'function' && Boolean(hooks.inUse('venv')); } catch { inUse = true; }
+        if (!inUse) { jb.resources = ['venv']; return; }
+        maintenance.release(['venv'], { silent: true });
+      }
+      await new Promise((resolve) => {
+        const { signal } = jb.ctl;
+        const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+        const timer = setTimeout(done, L.takeoverPollMs);
+        signal.addEventListener('abort', done, { once: true });
+        if (signal.aborted) done();
+      });
+    }
+  }
+
+  async function runTakeover(jb) {
+    const id = jb.id;
+    const { restores } = jb;
+    const m = entry(id);
+    const day = new Date(now());
+    const ymd = `${day.getFullYear()}${String(day.getMonth() + 1).padStart(2, '0')}${String(day.getDate()).padStart(2, '0')}`;
+    checkpoint();
+    pruneDownloads([id, ...TAKEOVER_RESTORES]);
+    J.takeover = { restores, temp: `whisper-venv.imt-new-${J.tag}`, kept: `whisper-venv.old-${ymd}-${J.tag}`, snapshot: jb.snapshot };
+    const { fresh, kept } = takeoverDirs(J);
+    const py = venvPythonOf(fresh);
+    await setPhase('download');
+    fs.mkdirSync(P.downloads, { recursive: true });
+    const files = await downloadAll(id, m.files);
+    checkpoint();
+    const t = addTarget(P.pythonDir, 'dir');
+    await setPhase('python-install');
+    await unpackPython(m, files, t);
+    checkpoint();
+    if (foreignTarget(id, P.pythonDir)) throw new ComponentError('COMPONENT_BLOCKED', 'target-exists');
+    swapIn(t);
+    await setPhase('venv');
+    await createVenv(fresh);
+    J.takeover.newId = dirId(fresh);
+    persist();
+    checkpoint();
+    await setPhase('pip-download');
+    for (const r of restores) { checkpoint(); await pipDownload(r, entry(r), py); }
+    checkpoint();
+    await setPhase('pip-install');
+    const added = {};
+    let before = await pipList(py);
+    for (const r of restores) {
+      checkpoint();
+      await pipInstallWheels(r, entry(r), py);
+      const after = await pipList(py);
+      const had = new Set(before.map((p) => p.name));
+      added[r] = after.filter((p) => !had.has(p.name));
+      before = after;
+    }
+    checkpoint();
+    await setPhase('selftest');
+    const model = await modelOfOldEnv(restores, await runSelftest(id));
+    await takeoverSelftest(fresh, restores, model);
+    checkpoint();
+    await setPhase('waiting');
+    await waitForVenv(jb);
+    await setPhase('swap');
+    await stopIdle(jb.resources);
+    await Promise.all(selfInflight.values());
+    checkpoint();
+    if (exists(kept)) throw new ComponentError('COMPONENT_BLOCKED', 'target-exists');
+    await renameDir(P.venv, kept);
+    if (typeof testHooks.afterOldRenamed === 'function') testHooks.afterOldRenamed(rel(P.venv));
+    await renameDir(fresh, P.venv);
+    if (typeof testHooks.afterNewPlaced === 'function') testHooks.afterNewPlaced(rel(P.venv));
+    await takeoverSelftest(P.venv, restores, model);
+    checkpoint();
+    J.commit = takeoverRecords(restores, added, path.basename(kept));
+    job.committed = true;
+    await setPhase('committing');
+    commitTakeover(J);
+    await setPhase('cleanup');
+    cleanupTakeover(J);
+    removeJobFile();
+  }
+  function takeoverRecords(restores, added, kept) {
+    const installedAt = new Date(now()).toISOString();
+    const out = { [TAKEOVER_ID]: { version: entry(TAKEOVER_ID).version, installedAt, keptOldEnv: kept } };
+    for (const r of restores) out[r] = { version: entry(r).version, installedAt, packages: added[r] };
+    if (out.asr && !modelComplete()) out.asr.modelExternal = true;
+    return out;
+  }
+  function commitTakeover(j) {
+    const prev = state;
+    state = { ...state, components: { ...state.components } };
+    dropVenvRecords();
+    for (const id of [TAKEOVER_ID, ...TAKEOVER_RESTORES]) if (isPlainObject(j.commit[id])) state.components[id] = j.commit[id];
+    try { writeState(); } catch (e) { state = prev; throw e; }
+  }
+  function cleanupTakeover(j) {
+    for (const id of [TAKEOVER_ID, ...TAKEOVER_RESTORES]) cleanupAfter({ ...j, id });
   }
 
   // ---- 本機翻譯的暖機 ----
@@ -1835,22 +2147,24 @@ function createComponents(opts = {}) {
   function buildRecord(id, m) {
     const r = { version: m.version, installedAt: new Date(now()).toISOString() };
     if (DEFS[id].kind === 'pip') r.packages = J.added || [];
+    if (id === TAKEOVER_ID && keptOldEnv()) r.keptOldEnv = keptOldEnv();
     if (DEFS[id].kind === 'file') r.size = m.files[0].size;
     if (DEFS[id].kind === 'haas') r.size = m.files.find((f) => /\.gguf$/i.test(f.name)).size; // 模型檔的大小（狀態判斷比對用）
     return r;
   }
 
+  function dropVenvRecords() {
+    const stale = [...DEPENDENTS['python-env']];
+    for (let i = 0; i < stale.length; i++) {
+      for (const d of DEPENDENTS[stale[i]] || []) if (!stale.includes(d)) stale.push(d);
+    }
+    for (const k of stale) delete state.components[k];
+  }
   function commitInstall(id, record, j) {
     state.components[id] = record;
     // 新建的 venv 是空的：舊的套件紀錄（venv 被刪掉後留下的）作廢，連同相依的相依（manga-local → manga-ocr-vl：
     // 它只有模型檔，但依賴的元件沒了；資料夾有自己的認領記號，之後可以重裝）
-    if (id === 'python-env' && j && j.python && j.python.venvCreated) {
-      const stale = [...DEPENDENTS['python-env']];
-      for (let i = 0; i < stale.length; i++) {
-        for (const d of DEPENDENTS[stale[i]] || []) if (!stale.includes(d)) stale.push(d);
-      }
-      for (const k of stale) delete state.components[k];
-    }
+    if (id === 'python-env' && j && j.python && j.python.venvCreated) dropVenvRecords();
     writeState();
   }
 
@@ -1897,6 +2211,7 @@ function createComponents(opts = {}) {
     const def = DEFS[id];
     const rec = state.components[id] || {};
     const plan = { kind: def.kind };
+    if (rec.modelExternal === true) plan.modelExternal = true;
     if (def.kind === 'pip') {
       // 只移除這個元件獨有、而且其他已安裝元件的紀錄與鎖定檔裡都沒有的套件。
       // 因為別的已安裝元件的鎖定檔要它而留下、卻沒記在任何人名下的套件 → 擁有權轉給那個元件（之後移除它時才會一起拿掉）
@@ -1955,7 +2270,7 @@ function createComponents(opts = {}) {
           const present = new Set((await pipList()).map((p) => p.name));
           await pipUninstall(plan.packages.filter((n) => present.has(n)));
         }
-        if (DEFS[j.id].model) removeTarget(P.modelDirs[j.id]);
+        if (DEFS[j.id].model && plan.modelExternal !== true) removeTarget(P.modelDirs[j.id]);
         break;
       case 'models':
         removeTarget(P.modelDirs[j.id]); // 只刪自己的模型資料夾
@@ -2020,17 +2335,24 @@ function createComponents(opts = {}) {
     J = { ...j, written: true, tag, ...(targets ? { targets } : {}) };
     try {
       await settleChild(J);
-      if (J.action === 'install') {
-        if ((J.phase === 'committing' || J.phase === 'cleanup' || J.phase === 'warmup') && J.commit) {
+      if (J.action === 'takeover') {
+        if (COMMITTED_PHASES.has(J.phase) && isPlainObject(J.commit)) {
+          commitTakeover(J);
+          cleanupTakeover(J);
+        } else {
+          await rollbackTakeover(J, { keepDownloads: true });
+        }
+      } else if (J.action === 'install') {
+        if (COMMITTED_PHASES.has(J.phase) && J.commit) {
           commitInstall(J.id, J.commit, J);
           cleanupAfter(J);
         } else {
           await rollback(J, { keepDownloads: true }); // 行程中途死掉＝失敗，不是取消：驗過的下載留著
         }
-      } else {
+      } else if (J.action === 'remove') {
         await doRemove(J);
         commitRemove(J);
-      }
+      } else throw new ComponentError('RECOVERY_INCOMPLETE', 'action');
       removeJobFile();
       info(`id=${j.id} event=recovered`);
     } finally {
@@ -2068,6 +2390,7 @@ function createComponents(opts = {}) {
       if (startupJob.bad) return;
       const resources = DEFS[startupJob.id].resources;
       job = { id: startupJob.id, action: 'recover', recoverAction: startupJob.action, phase: 'recovering', progress: null, cancelRequested: false, ctl: new AbortController(), resources };
+      if (startupJob.action === 'takeover' && isPlainObject(startupJob.takeover.snapshot)) job.snapshot = startupJob.takeover.snapshot;
       try {
         await recover(startupJob);
       } catch (e) {
@@ -2078,7 +2401,7 @@ function createComponents(opts = {}) {
       } finally {
         job = null;
         selfCache.clear();
-        maintenance.release(resources);
+        releaseAfter(resources);
       }
     })();
     return startPromise;
@@ -2087,7 +2410,7 @@ function createComponents(opts = {}) {
   // 伺服器關機：取消進行中的安裝（不能取消的階段等到安全點）；回傳的 promise 在工作結束時完成
   function close() {
     closing = true;
-    if (job && job.action === 'install') {
+    if (job && isInstalling(job)) {
       // 關機：已提交的工作只收掉暖機（warmup 看到中止就停、元件維持已安裝）；還沒提交的照舊取消
       job.cancelRequested = true;
       if (cancellableNow() || job.warmingUp) job.ctl.abort();
