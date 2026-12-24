@@ -14,6 +14,7 @@ const { TaskQueue } = require('../queue');
 const { TranslationHistory } = require('../history');
 const { defaultConfig, deepMerge } = require('../config');
 const { LOCAL_VERSION } = require('../image-local');
+const { notManga } = require('./not-manga');
 
 const FIXDIR = path.join(__dirname, '..', 'test', 'fixtures');
 const SAMPLE = fs.readFileSync(path.join(FIXDIR, 'image-sample.png'));
@@ -172,7 +173,7 @@ const oldRouteKey = () => makeKey({ task: 'image-route', model: 'local', promptV
 let seq = 0;
 function makeDeps({
   settings = {}, host = fakeHost(), google = fakeGoogle(), plamo = fakePlamo(), claude = fakeClaude(), claudeText = fakeClaudeText(),
-  maintenance, ensureIsolation, cache, signal,
+  maintenance, ensureIsolation, cache, signal, builtin = notManga(),
 } = {}) {
   seq += 1;
   const cfg = deepMerge(defaultConfig(), deepMerge({ token: 'x'.repeat(64), image: { translator: 'google' } }, settings));
@@ -195,11 +196,12 @@ function makeDeps({
     runClaudeText: claudeText.fn,
     renderer: renderer.r,
     mangaLocal: host.h,
+    manga: builtin,
     google,
     plamo,
   };
   if (maintenance) deps.maintenance = maintenance;
-  return { deps, cfg, logs, host, google, plamo, claude, claudeText, renderer, ctl, isolation };
+  return { deps, cfg, logs, host, google, plamo, claude, claudeText, renderer, ctl, isolation, builtin };
 }
 
 const req = (extra = {}) => ({ imageBase64: SAMPLE_B64, mediaType: 'image/png', targetLang: 'zh-TW', pageOrigin: 'https://page.example/QZPAGE', maxBlocks: 200, ...extra });

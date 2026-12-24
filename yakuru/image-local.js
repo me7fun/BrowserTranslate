@@ -1,7 +1,7 @@
 'use strict';
 /*
  圖片翻譯的本機那一套：找字讀字 → 翻譯 → 擦字貼字（plans/yakuru-image-one-pipeline.md；worker 與錯誤規則見 plans/yakuru-manga-local.md 第 1、3、5 節）。計畫沒寫到的規則：
- - runLocalRoute 回 true＝已結算；回 false＝這次走一段式（只有翻譯引擎是 claude 才會）。
+ - runLocalRoute 回 true＝已結算；回 false＝這次改由 Claude 讀圖（只有翻譯引擎是 claude 才會）：沒裝元件先走內建漫畫流程（image-manga-job.js），其餘走一段式。
    元件維護中要開新工作時也走一段式：只拿得到它的譯圖快取，沒有的話 image.js 丟 COMPONENT_MAINTENANCE、不叫 Claude。退不退回看哪一段失敗（找字、貼字），不看錯誤碼；
    取消、關機、做到一半才開始的元件維護、Claude 那段的錯誤一律不退回，免得同一張圖再叫一次 Claude。
  - 選 claude 時一段式的譯圖快取不先查：記著「一般圖片」、元件沒裝、元件維護中、或這次本機失敗，回 false 之後才由 image.js 查；先查的話，走過一次一段式的漫畫頁就永遠回不到本機。
@@ -351,6 +351,8 @@ function oneStageRunning({ state, req, model, thinking }, imageHash) {
   return state.claude.has(imageRenderCacheKey({ imageHash, targetLang: req.targetLang, model, thinking }));
 }
 
+const installed = (local) => Boolean(local.host && local.host.available());
+
 async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downloadMs, hooks }) {
   const { state, cache, log, local, req, history } = ctx;
   const byClaude = local.translator === 'claude';
@@ -358,11 +360,11 @@ async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downlo
   const tag = () => `task=image route=local model=${local.model} translator=${local.translator} urlHost=${d.host} bytes=${d.bytes} dims=${d.dims}`;
   const keyArgs = { imageHash, targetLang: req.targetLang, translator: local.translator, reader: local.reader, plamo: local.plamoFp, model: local.model, thinking: local.thinking };
   const renderKey = localRenderCacheKey(keyArgs);
-  const goOneStage = (reason, detail) => {
+  const goOneStage = (reason, detail, route = 'one-stage') => {
     delete d.route;
     entry.stage = 'start';
     entry.claudeRec = null;
-    log.info(`[yakuru] ${ts()} 圖片翻譯路線 ${tag().replace('route=local', 'route=one-stage')} reason=${reason}${detail ? ` detail=${detail}` : ''}`);
+    log.info(`[yakuru] ${ts()} 圖片翻譯路線 ${tag().replace('route=local', `route=${route}`)} reason=${reason}${detail ? ` detail=${detail}` : ''}`);
     return entry.settled;
   };
   try {
@@ -381,7 +383,7 @@ async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downlo
       const known = await hooks.readCacheData(cache, comicRouteKey(imageHash), log);
       if (entry.settled) return true;
       if (known && known.comic === false) return goOneStage('route-cached');
-      if (!local.host || !local.host.available()) return goOneStage('not-installed');
+      if (!installed(local)) return goOneStage('not-installed', null, 'builtin');
       if (oneStageRunning(ctx, imageHash)) return goOneStage('one-stage-running');
     }
     let rec = state.claude.get(renderKey);
@@ -390,7 +392,7 @@ async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downlo
         if (byClaude) return goOneStage('maintenance');
         throw codeError('COMPONENT_MAINTENANCE');
       }
-      if (!local.host || !local.host.available()) throw renderError('MANGA_LOCAL_NOT_INSTALLED', 'not-installed');
+      if (!installed(local)) throw renderError('MANGA_LOCAL_NOT_INSTALLED', 'not-installed');
       const cachedText = parseCachedText(await hooks.readCacheData(cache, localTextCacheKey(keyArgs), log), header);
       if (entry.settled) return true;
       rec = state.claude.get(renderKey);
@@ -602,5 +604,6 @@ module.exports = {
   isComicPage,
   comicRouteKey,
   localContext,
+  installed,
   runLocalRoute,
 };

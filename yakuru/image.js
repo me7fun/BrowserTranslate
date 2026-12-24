@@ -41,6 +41,8 @@ const { LANG_NAMES, ts, formatUsage, settleEntry, normalizeTargetLang } = requir
 const { fetchImage: defaultFetchImage, parseImageHeader, normalizeOrigin, DEFAULT_MAX_BYTES } = require('./image-fetch');
 const imageRender = require('./image-render');
 const imageLocal = require('./image-local');
+const imageManga = require('./image-manga');
+const { runMangaRoute } = require('./image-manga-job');
 const { THINKING_OFF_ENV } = require('./image-text');
 const { SPLIT_VERSION, needsSplit } = require('./image-long');
 const { usableLongCache, startLongRead } = require('./image-long-job');
@@ -379,7 +381,7 @@ const copyResult = (r, limit = MAX_BLOCKS) => {
     rendered: r.rendered ? { mediaType: r.rendered.mediaType, base64: r.rendered.base64 } : null,
   };
   // render-v6：renderer 判定有塊沒畫上去（空框跳過、譯文畫不出，missed）也標 partial；回應不帶 missed 欄位
-  if (r.partial === true || r.blocks.length > limit || r.missed > 0) out.partial = true;
+  if (r.partial === true || r.blocks.length > limit || r.missed > 0 || r.unboxed > 0 || r.cut > 0) out.partial = true;
   return out;
 };
 
@@ -432,6 +434,7 @@ function getState(queue, signal) {
   if (!st) {
     st = {
       jobs: new Map(), claude: new Map(), dl: createSemaphore(MAX_DOWNLOADS), render: createSemaphore(MAX_RENDERS), closed: false, hooked: false,
+      mangaFailed: imageManga.createBoundedSet(imageManga.MANGA_FAIL_MEMORY),
     };
     stateByQueue.set(queue, st);
   }
@@ -598,6 +601,9 @@ async function runImageJob(entry, ctx) {
     if (!long && await imageLocal.runLocalRoute(entry, ctx, {
       buffer: img.buffer, header, imageHash: keyArgs.imageHash, t0, downloadMs, hooks: LOCAL_HOOKS,
     })) return;
+    if (!long && ctx.local.translator === 'claude' && !imageLocal.installed(ctx.local)
+      && await runMangaRoute(entry, ctx, { buffer: img.buffer, header, keyArgs, t0, downloadMs, line, settleCached, kit: MANGA_KIT })) return;
+    if (entry.settled) return;
 
     // ② 用內容雜湊查譯圖快取（同網址再按、不同網址同一張圖都會命中：不呼叫 claude、不 render）
     const hit = await readCachedRender(cache, renderKey, log);
@@ -696,8 +702,8 @@ function enqueueClaude(ctx, rec, { desc, timing, stopped, prompt, systemPrompt, 
 
 // 畫圖階段：等 render 名額 → run(signal)（呼叫器，可用 rec.ctl 中止）→ 記一行 log，回呼叫器的結果。
 // 失敗時替整條管線記一筆紀錄（取消、關機不記）；pipe＝{ start, claudeRan, retried }（整條管線的起點與 claude 階段的結果）。
-// count：log 的 blocks=（要畫的塊數）；statsText(stats)：log 結尾的計數。
-async function renderStage(ctx, rec, { desc, timing, stopped, count, pipe, run, statsText }) {
+// count：log 的 blocks=（要畫的塊數）；statsText(stats)：log 結尾的計數；soft(pub) 回 true 的失敗不記紀錄（呼叫端接著改走一段式）。
+async function renderStage(ctx, rec, { desc, timing, stopped, count, pipe, run, statsText, soft }) {
   const { model, history, log, state } = ctx;
   rec.phase = 'wait-render';
   rec.renderWait = state.render.acquire();
@@ -716,6 +722,7 @@ async function renderStage(ctx, rec, { desc, timing, stopped, count, pipe, run, 
     const pub = publicError(rec.ctl.signal.aborted ? stopped() : err, log);
     if (pub.code !== 'CANCELLED' && pub.code !== 'SHUTTING_DOWN') {
       log.info(`[yakuru] ${ts()} 譯圖 ${rline(pub.code)}${pub.detail ? ` detail=${pub.detail}` : ''}`);
+      if (soft && !rec.ctl.signal.aborted && soft(pub)) throw pub;
       history.add({ task: TASK, model, count: 0, ...routeRow(desc), durationMs: Date.now() - pipe.start, cached: !pipe.claudeRan, retried: pipe.retried, ok: false, error: errorInfo(pub) });
       Object.defineProperty(pub, RECORDED, { value: true });
     }
@@ -750,6 +757,10 @@ const LOCAL_HOOKS = Object.freeze({
   publicError: (err, log) => publicError(err, log),
   markRecorded: (pub) => { if (!pub[RECORDED]) Object.defineProperty(pub, RECORDED, { value: true }); },
   isRecorded: (pub) => Boolean(pub && pub[RECORDED]),
+});
+
+const MANGA_KIT = Object.freeze({
+  task: TASK, readCacheData, readCachedResult, renderedFrom, registerRec, enqueueClaude, renderStage,
 });
 
 const LONG_KIT = Object.freeze({
@@ -896,6 +907,7 @@ function abortEntry(state, entry) {
 // deps: { store, cache, queue, history, log, ensureIsolation, claudeOptions, fetchImage?, runClaude?, runClaudeText?, renderer?（測試注入）,
 //   maintenance?（components.js 的維護鎖：回 true＝不呼叫 claude、不啟動譯圖行程，以 503 COMPONENT_MAINTENANCE 失敗），
 //   mangaLocal?（manga-local-host.js 的 host；沒給＝本機元件不可用）, google?, plamo?（翻譯引擎選它們時用）,
+//   manga?（測試注入內建漫畫流程的 { detector, renderer }）,
 //   engine?（'google'＝暫時改用 Google，蓋過設定；plans/yakuru-image-one-pipeline.md 第 1 節） }
 // opts：與字幕／網頁的號碼牌介面相同（{ urgent }），圖片一律 urgent，所以不用。
 // 回傳 { promise, cancel, promote }：
@@ -950,6 +962,7 @@ function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unuse
     state.jobs.set(jobKey, entry);
     runImageJob(entry, {
       req, content, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, runClaudeText, claudeOptions, fetchImageFn, state, renderer, local,
+      mangaParts: deps.manga || imageManga.defaultManga(),
       maintenance: typeof deps.maintenance === 'function' ? deps.maintenance : null,
     }).catch(() => log.warn(`[yakuru] ${ts()} 警告：圖片翻譯共用工作意外錯誤`));
   }

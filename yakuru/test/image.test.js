@@ -15,6 +15,7 @@ const { ClaudeError } = require('../claude');
 const { createCache } = require('../cache');
 const { TaskQueue } = require('../queue');
 const { TranslationHistory } = require('../history');
+const { notManga } = require('../test-fixtures/not-manga');
 const { defaultConfig, deepMerge } = require('../config');
 
 const SAMPLE = fs.readFileSync(path.join(__dirname, 'fixtures', 'image-sample.png'));
@@ -117,6 +118,7 @@ function makeDeps({ settings = {}, fetcher = fakeFetcher(), claude = fakeClaude(
     fetchImage: fetcher.fn,
     runClaude: claude.fn,
     renderer: renderer.r,
+    manga: notManga(),
   };
   return { deps, logs, fetcher, claude, renderer, ctl };
 }

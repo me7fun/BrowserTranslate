@@ -12,6 +12,10 @@ const { makeKey } = require('../cache');
 const { TaskQueue } = require('../queue');
 const { TranslationHistory } = require('../history');
 const { defaultConfig, deepMerge } = require('../config');
+const { setMangaForTests } = require('../image-manga');
+const { notManga } = require('../test-fixtures/not-manga');
+
+setMangaForTests(notManga());
 
 const VENV = process.env.IMT_TEST_PYTHON || imageRender.defaultInterpreterPath(process.env);
 const SKIP = !(VENV && fs.existsSync(VENV)) && '本機沒有 venv';
@@ -174,7 +178,7 @@ test('高 4096：不切段，整張送一次，用沒有 split 的快取鍵', as
   assert.deepEqual(claude.calls.map((c) => c.image), [{ mediaType: 'image/png', base64: image.toString('base64') }]);
   assert.equal(claude.calls[0].timeoutMs, 120000);
   assert.equal(s.cached.has(s.blocksKey) || s.cached.has(s.renderKey), false);
-  assert.equal(s.cached.size, 2);
+  assert.equal(s.cached.size, 3);
 });
 
 test('高 4097：切段後各段照自己的尺寸送出，合併位移、整張畫一次，只記一筆', async () => {
