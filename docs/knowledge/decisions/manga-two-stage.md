@@ -1,9 +1,9 @@
 ---
 type: Decision
-title: 漫畫頁圖片翻譯：兩段式（本機找對話框＋Claude 讀圖翻譯），已被取代
-description: 已被「本機拆字與貼回、Claude 只收文字」取代，不要照這頁的做法接新功能。留著是因為還用得到：Claude 一次給框、讀字、翻譯時框會偏 40–140 px（沒裝本機元件時漫畫仍走這條），以及規則式找框的坑與 Qwen3-VL 讀字的試驗結果。
+title: 漫畫頁圖片翻譯：兩段式（本機找對話框＋Claude 讀圖翻譯），沒裝本機元件時用
+description: 選 Claude、沒裝「漫畫本機翻譯」元件時，黑白漫畫走這條：本機找對話框、Claude 讀標了編號的圖、照框貼字；Claude 一次給框的話會偏 40–140 px，所以拿掉它之前要用沒裝元件的環境看過畫面。另記規則式找框的坑與 Qwen3-VL 讀字試驗。
 tags: [image-translation, manga, claude, local-detection, two-stage, local-model]
-status: deprecated
+status: stable
 sources:
   - plans/yakuru-manga-two-stage.md
   - plans/done/yakuru-image-vlm-trial.md
@@ -11,23 +11,24 @@ sources:
   - branch yakuru-image-vlm-trial（bab344a）
   - branch yakuru-image-twostage（a13ba03、186af41、5640cee、690cf63）
   - branch dispatch/p3-8a-translate 3d9701e（拿掉這條路線）
+  - branch dispatch/p3-11-manga-claude 0c70e28（加回這條路線）
 ---
 
-# 漫畫頁圖片翻譯：兩段式（已被取代）
+# 漫畫頁圖片翻譯：兩段式（沒裝本機元件時用）
 
-## 現在用什麼
+## 什麼時候走這條
 
-**這條路線由 [manga-local-pipeline](manga-local-pipeline.md) 取代**：找字、讀字、擦字、貼字都用本機模型，Claude 只收整頁文字、不看圖；設定 `image.manga` 也併進翻譯引擎的選項。取代的原因：規則式找框抓不到彩色頁與框外的字，而且沒登入 Claude 就不能用。這條路線的程式（`yakuru/image-manga.js`）已經拿掉。
+| 使用者的情況 | 黑白漫畫怎麼翻 |
+|---|---|
+| 選 Claude，沒裝「漫畫本機翻譯」元件 | 這條兩段式；不是漫畫的圖才照一般圖片處理 |
+| 選 Claude，裝了元件 | [manga-local-pipeline](manga-local-pipeline.md)：本機拆字，Claude 只收文字。這次本機步驟失敗時改走一段式，不走這條 |
+| 選 Google 或 PLaMo | 不走這條 |
 
-這頁還有用的部分：
+長圖不走這條。這裡的「一段式」是 Claude 看整張圖，一次給框、讀字、翻譯。
 
-- 〈為什麼不繼續一段式〉：選 Claude 但沒裝本機元件時，漫畫仍由 Claude 一次給框、讀字、翻譯，框會偏的毛病還在，所以設定頁要提示裝元件。
-- 〈試過但沒採用〉：本機多模態模型讀字、用底色找容器的做法。
-- 〈限制與已知取捨〉：規則式找框的坑與多尺寸驗收法。
+裝了元件就改走本機管線的原因：規則式找框抓不到彩色頁與框外的字，而且這條路線沒登入 Claude 就不能用。
 
-以下的「決定」是當時的做法。
-
-## 決定（當時）
+## 決定
 
 黑白漫畫頁的圖片翻譯拆成兩段：
 
@@ -35,7 +36,15 @@ sources:
 2. Claude 只負責讀字與翻譯，不負責定位。
 3. 用本機找到的框與泡內範圍，由專用的漫畫畫法把譯文畫回去，直書照直書。
 
-進入條件：整頁大致灰階、找到至少一塊台詞框；彩色頁、沒有台詞框、對話密到被判成文件（text-heavy）的頁，照舊走一段式（Claude 一次給框、讀字、翻譯）。偵測或畫法失敗也退回一段式，不讓圖片翻譯整個不能用。設定 `image.manga` 預設開，關掉＝原行為。
+進入條件：整頁大致灰階、找到至少一塊台詞框；彩色頁、沒有台詞框、對話密到被判成文件（text-heavy）的頁，照舊走一段式。偵測或畫法失敗也退回一段式，不讓圖片翻譯整個不能用。這條路線沒有自己的設定開關。
+
+## 為什麼拿掉之後又加回來
+
+本機管線上線時，這條路線曾經整個拿掉。結果沒裝元件的人翻漫畫就被當成一般圖片：字跑出對話框、白塊蓋住畫面、原文殘留。所以加回來，留給沒裝元件的人。
+
+## 拿掉舊路線或備用路線之前
+
+**先用「沒裝選用元件」的環境實際看一次畫面。** 只靠測試不夠：照計畫寫的測試只檢查有沒有照計畫分流，畫面壞了它一樣通過。例：拿掉這條路線那次，驗收都在裝好元件的環境做，「沒裝元件」的測試只檢查會走一般圖片，沒人看過畫面。
 
 ## 為什麼不繼續一段式
 
@@ -64,7 +73,7 @@ sources:
 
 - 偵測規則只用黑白漫畫頁調過，其他風格（韓漫條漫、彩色）沒保證；彩色頁直接不走這條路線。
 - 譯文字級偏保守：小泡字會縮；換欄不拆詞，字級最多比原本小 15%。
-- 整頁一句台詞都沒偵測到（台詞全在框外）退回一段式，那種頁仍是舊的毛病。
+- 整頁一句台詞都沒偵測到（台詞全在框外）退回一段式，那種頁仍有框偏的毛病；彩色頁也一樣，所以裝本機元件才避得開。
 - 偵測器版本進快取鍵；改偵測規則要升版本，否則舊框會留在快取裡。
 - 分享分頁擷取的頁面（少年ジャンプ＋）上，漫畫路線由使用者實際使用過、大致正常；沒有逐頁量過框的偏移。
 - 細的對話框線在頁面縮小後會斷出短碎片，被當成字的話泡牆被打穿、整句被當成「不在對話框裡」丟掉；同一頁的擷取尺寸只差 1 px 就可能從找得到變成漏翻。偵測把「細、而且同時貼著兩大塊白底」的碎片當成框線：不當成字，也不算周圍的雜墨水。
@@ -72,7 +81,7 @@ sources:
 - 改偵測規則的驗收要掃多種擷取尺寸：每頁十幾種縮放 × 四種內插，共數百到數千個變體，新舊兩版逐框配對，列出「改前找得到、改後漏掉」「框變了」「只有改後有」，前兩類全部裁圖並畫成譯圖實際看。只量一種尺寸會得到錯的結論：只量 548×790–810 時看起來每種尺寸都找得到，範圍一擴大，同一版比修改前多漏 15 句。驗收的人另選一組實作時沒用過的尺寸，並把新增取捨規則的每次觸發列出來逐個看。
 - 框線碎片的處理保不住所有型態：很小的泡、橫書斷框、雙瓣泡、被橫切成兩框的直書仍可能漏翻或併框，少數雜線群也會照收。
 - 個別擷取尺寸才出現的退步，試過兩條「換框」的修法都撤回：只看框與成員分不出「大字那一輪的框是殘缺的」或「成員不是字」，換了會把本來好的框換差，或弄丟新判法才找得到的台詞。要再修，得先能分辨這兩件事。
-- 真實漫畫頁不能放進 repo，所以個別尺寸才出現的退步沒有 repo 內的回歸測試，repo 裡只有合成圖測試；改偵測規則要用本機樣本重跑多尺寸掃描。掃描腳本與樣本留在 repo 外的本機資料夾 `C:\Work\SideProject\yakuru-image-samples\manga-detect-sweep\`，用法見該資料夾的 README。
+- 真實漫畫頁不能放進 repo，所以個別尺寸才出現的退步沒有 repo 內的回歸測試，repo 裡只有合成圖測試；改偵測規則要用本機樣本重跑多尺寸掃描。掃描腳本與樣本留在 repo 外的本機資料夾 `yakuru-image-samples\manga-detect-sweep\`，用法見該資料夾的 README。
 
 ## 什麼情況重新評估
 
@@ -82,6 +91,6 @@ sources:
 
 ## 下次從哪接
 
-- 要改漫畫翻譯，從 [manga-local-pipeline](manga-local-pipeline.md) 接，不要從這裡接。
-- 收成一套時拿掉 `yakuru/image-manga.js` 與它的提示詞；`yakuru/render/manga_render.py`（本機貼字在用）與 `yakuru/render/manga_detect.py`（前者載入它，比對工具也用）留著，不要當成沒人用的檔刪掉。當時的計畫是 plans/yakuru-manga-two-stage.md；試驗程式 tools/twostage-trial 留在本機分支 yakuru-image-twostage，本機 VLM 試驗在 yakuru-image-vlm-trial（兩個都沒推上遠端）。
+- 裝了元件時的漫畫翻譯，從 [manga-local-pipeline](manga-local-pipeline.md) 接。沒裝元件時的漫畫翻譯從這裡接：分流在 `yakuru/image.js`，流程在 `yakuru/image-manga-job.js`，偵測與畫法的介面在 `yakuru/image-manga.js`。
+- `yakuru/render/manga_render.py`（本機貼字也在用）與 `yakuru/render/manga_detect.py`（前者載入它，比對工具也用）是兩條路線共用的，不要當成只屬於某一條而刪掉。當時的計畫是 plans/yakuru-manga-two-stage.md；試驗程式 tools/twostage-trial 留在本機分支 yakuru-image-twostage，本機 VLM 試驗在 yakuru-image-vlm-trial（兩個都沒推上遠端）。
 - 本機管線的找字與擦字見 [manga-local-text-detector](manga-local-text-detector.md)、[manga-local-inpaint](manga-local-inpaint.md)。

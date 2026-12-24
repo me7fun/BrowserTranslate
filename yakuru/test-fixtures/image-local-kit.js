@@ -52,7 +52,7 @@ function blk(id, extra = {}) {
   };
 }
 const analyzeOk = (blocks = [blk(1), blk(2), blk(3)], extra = {}) => ({
-  ok: true, rid: 1, version: LOCAL_VERSION, why: 'bubble-text', reader: 'manga-ocr', device: 'cuda', blocks, ms: { detect: 5, ocr: 7, total: 15 }, ...extra,
+  ok: true, rid: 1, version: LOCAL_VERSION, why: 'bubble-text', reader: 'manga-ocr', device: 'cuda', color: 0, blocks, ms: { detect: 5, ocr: 7, total: 15 }, ...extra,
 });
 
 function fakeHost({ available = true, analyze = () => analyzeOk(), render, missed = [], hold = null, reader = 'manga-ocr' } = {}) {

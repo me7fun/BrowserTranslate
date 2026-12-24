@@ -6,7 +6,10 @@
    取消、關機、做到一半才開始的元件維護、Claude 那段的錯誤一律不退回，免得同一張圖再叫一次 Claude。
  - 選 claude 時一段式的譯圖快取不先查：記著「一般圖片」、元件沒裝、元件維護中、或這次本機失敗，回 false 之後才由 image.js 查；先查的話，走過一次一段式的漫畫頁就永遠回不到本機。
    同內容的一段式正在做時直接接上（oneStageRunning 用 image.js 的譯圖快取鍵查；image.js 載入本檔，所以用到時才 require）。
- - 改 isComicPage 的規則要一起換 COMIC_RULE_VERSION，舊的「一般圖片」紀錄才會失效。
+ - COMIC_RULE_VERSION：isComicPage 變寬（多收一些圖）一定要換，舊的「一般圖片」紀錄才會失效；變窄時舊的「一般圖片」紀錄仍可用。
+   v1 加上顏色與對話框條件是變窄、當時還沒有「是漫畫」的紀錄，所以沒換；現在兩種都記，之後變窄也要換，不然舊的「是漫畫」紀錄會留著。
+ - 選 claude 時，本機的譯圖與文字快取要先確定這張是漫畫才用（comicFromCache）：看路線紀錄，沒有紀錄才看文字快取的塊；都看不出來就重跑找字，
+   結果蓋掉舊快取。元件沒裝、維護中沒辦法重跑，看不出來的照舊給譯圖快取。
  - 等 render 名額（state.render）才叫 worker，和既有的譯圖行程共用；翻譯時不佔名額。
  - 沒有要翻的字（找不到字、全是 skip、譯文都等於原文）→ 不叫 render，回 blocks:[]、rendered:null、不標 partial，快取照寫；
    腳本據此顯示「這張圖沒有需要翻譯的文字」。
@@ -38,6 +41,8 @@ const LOCAL_VERSION = 'manga-local-v4';
 const LOCAL_RENDER_VERSION = 'manga-local-render-v6';
 const LOCAL_MODEL = 'local';
 const COMIC_RULE_VERSION = 'comic-rule-v1';
+const MAX_GRAY_COLOR = 0.05;
+const MIN_VERTICAL_BUBBLES = 2;
 const PLAMO_MODE = 'page-v1';
 const PLAMO_GROUP_CHARS = 280;
 const TRANSLATORS = new Set(['google', 'plamo', 'claude']);
@@ -55,7 +60,7 @@ const MAX_NEIGHBORS = 16;
 const MAX_HISTORY = 3;
 const MAX_WHY = 40;
 const BLOCK_KEYS = new Set(['id', 'box', 'parts', 'kind', 'bubble', 'dir', 'font', 'score', 'neighbors', 'src', 'conf', 'hitLimit', 'skip']);
-const ANALYZE_KEYS = new Set(['ok', 'rid', 'version', 'why', 'reader', 'device', 'blocks', 'ms', 'degraded']);
+const ANALYZE_KEYS = new Set(['ok', 'rid', 'version', 'why', 'reader', 'device', 'color', 'blocks', 'ms', 'degraded']);
 const LOCAL_STAT_KEYS = [
   'items', 'planned', 'drawn', 'missed', 'unmatched', 'tooLong', 'unrenderable', 'vertical', 'shrunk', 'enlarged', 'free', 'stroked',
   'level2', 'glyphFallback', 'missingGlyphs', 'filled', 'inpainted', 'fallback', 'msFill', 'msLama', 'msPlan', 'msErase', 'msPaint', 'msTotal',
@@ -106,11 +111,12 @@ function checkAnalyzeOutput(res, wh) {
   if (res.version !== LOCAL_VERSION) throw bad('worker-version');
   const why = typeof res.why === 'string' && /^[\w-]{1,40}$/.test(res.why) ? res.why.slice(0, MAX_WHY) : null;
   if (!READERS.has(res.reader) || !DEVICES.has(res.device)) throw bad('bad-output');
+  if (!unit(res.color)) throw bad('bad-color');
   const blocks = checkBlocks(res.blocks, wh);
   const m = isPlainObject(res.ms) ? res.ms : {};
   const ms = {};
   for (const k of ['detect', 'ocr', 'total']) ms[k] = isInt(m[k]) && m[k] >= 0 ? m[k] : 0;
-  return { why, reader: res.reader, device: res.device, degraded: res.degraded === true, blocks, ms };
+  return { why, reader: res.reader, device: res.device, degraded: res.degraded === true, color: res.color, blocks, ms };
 }
 
 function checkRenderOutput(res, { width, height, itemIds }) {
@@ -130,12 +136,16 @@ function checkRenderOutput(res, { width, height, itemIds }) {
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 
-function isComicPage(analysis) {
-  const vertical = analysis.blocks.filter((b) => b.dir === 'v').length;
-  return vertical > 0 && vertical * 2 >= analysis.blocks.length;
+function isComicPage({ blocks, color }) {
+  const vertical = blocks.filter((b) => b.dir === 'v');
+  if (vertical.length === 0 || vertical.length * 2 < blocks.length) return false;
+  return color < MAX_GRAY_COLOR || vertical.filter((b) => b.kind === 'bubble').length >= MIN_VERTICAL_BUBBLES;
 }
 function comicRouteKey(imageHash) {
   return makeKey({ task: 'image-route', model: LOCAL_MODEL, promptVersion: COMIC_RULE_VERSION, input: { imageHash, detector: LOCAL_VERSION } });
+}
+function comicRouteEntry(comic) {
+  return { task: 'image-route', model: LOCAL_MODEL, promptVersion: COMIC_RULE_VERSION, data: { comic } };
 }
 
 function localInput({ imageHash, targetLang, translator, reader, plamo, model, thinking }) {
@@ -353,6 +363,16 @@ function oneStageRunning({ state, req, model, thinking }, imageHash) {
 
 const installed = (local) => Boolean(local.host && local.host.available());
 
+async function comicFromCache({ cache, log }, { imageHash, textKey, header, hooks }) {
+  const routeKey = comicRouteKey(imageHash);
+  const known = await hooks.readCacheData(cache, routeKey, log);
+  if (known && typeof known.comic === 'boolean') return known.comic;
+  const text = parseCachedText(await hooks.readCacheData(cache, textKey, log), header);
+  if (!text || !isComicPage({ blocks: text.blocks, color: 1 })) return null;
+  await cacheSet(cache, routeKey, comicRouteEntry(true), log);
+  return true;
+}
+
 async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downloadMs, hooks }) {
   const { state, cache, log, local, req, history } = ctx;
   const byClaude = local.translator === 'claude';
@@ -360,6 +380,7 @@ async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downlo
   const tag = () => `task=image route=local model=${local.model} translator=${local.translator} urlHost=${d.host} bytes=${d.bytes} dims=${d.dims}`;
   const keyArgs = { imageHash, targetLang: req.targetLang, translator: local.translator, reader: local.reader, plamo: local.plamoFp, model: local.model, thinking: local.thinking };
   const renderKey = localRenderCacheKey(keyArgs);
+  const textKey = localTextCacheKey(keyArgs);
   const goOneStage = (reason, detail, route = 'one-stage') => {
     delete d.route;
     entry.stage = 'start';
@@ -368,7 +389,11 @@ async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downlo
     return entry.settled;
   };
   try {
-    const base = await hooks.readCachedResult(cache, renderKey, log, true);
+    const comic = byClaude ? await comicFromCache(ctx, { imageHash, textKey, header, hooks }) : true;
+    if (entry.settled) return true;
+    if (comic === false) return goOneStage('route-cached');
+    const maintained = () => Boolean(ctx.maintenance && ctx.maintenance());
+    const base = comic || !installed(local) || maintained() ? await hooks.readCachedResult(cache, renderKey, log, true) : null;
     const hit = base ? hooks.renderedFrom(base) : null;
     if (entry.settled) return true;
     if (hit) {
@@ -380,25 +405,22 @@ async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downlo
       return true;
     }
     if (byClaude) {
-      const known = await hooks.readCacheData(cache, comicRouteKey(imageHash), log);
-      if (entry.settled) return true;
-      if (known && known.comic === false) return goOneStage('route-cached');
       if (!installed(local)) return goOneStage('not-installed', null, 'builtin');
       if (oneStageRunning(ctx, imageHash)) return goOneStage('one-stage-running');
     }
     let rec = state.claude.get(renderKey);
     if (!rec) {
-      if (ctx.maintenance && ctx.maintenance()) {
+      if (maintained()) {
         if (byClaude) return goOneStage('maintenance');
         throw codeError('COMPONENT_MAINTENANCE');
       }
       if (!installed(local)) throw renderError('MANGA_LOCAL_NOT_INSTALLED', 'not-installed');
-      const cachedText = parseCachedText(await hooks.readCacheData(cache, localTextCacheKey(keyArgs), log), header);
+      const cachedText = comic ? parseCachedText(await hooks.readCacheData(cache, textKey, log), header) : null;
       if (entry.settled) return true;
       rec = state.claude.get(renderKey);
       if (!rec) {
         rec = startLocal(ctx, {
-          keys: { render: renderKey, text: localTextCacheKey(keyArgs) }, cachedText, buffer, header, desc: { ...d, route: 'local' }, routeKey: comicRouteKey(imageHash), hooks,
+          keys: { render: renderKey, text: textKey }, cachedText, buffer, header, desc: { ...d, route: 'local' }, routeKey: comicRouteKey(imageHash), hooks,
         });
       }
     }
@@ -492,13 +514,15 @@ function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, routeKey
         ({ blocks } = a);
         device = a.device;
         const skipped = blocks.filter((b) => b.skip !== null).length;
-        log.info(`[yakuru] ${ts()} 漫畫本機找字 ${tag} durationMs=${timing.analyzeMs} result=ok${a.why ? ` why=${a.why}` : ''} blocks=${blocks.length} skipped=${skipped} `
+        log.info(`[yakuru] ${ts()} 漫畫本機找字 ${tag} durationMs=${timing.analyzeMs} result=ok${a.why ? ` why=${a.why}` : ''} color=${a.color} blocks=${blocks.length} skipped=${skipped} `
           + `reader=${a.reader} device=${a.device}${a.degraded ? ' degraded=true' : ''} detectMs=${a.ms.detect} ocrMs=${a.ms.ocr}`);
         if (a.degraded || a.reader !== local.reader) noCache = true;
         if (rec.ctl.signal.aborted) throw stopped();
-        if (byClaude && !isComicPage(a)) {
-          if (!a.degraded) await cacheSet(cache, routeKey, { task: 'image-route', model: LOCAL_MODEL, promptVersion: COMIC_RULE_VERSION, data: { comic: false } }, log);
-          throw oneStage('not-comic');
+        if (byClaude) {
+          const comic = isComicPage(a);
+          if (!a.degraded) await cacheSet(cache, routeKey, comicRouteEntry(comic), log);
+          if (!comic) throw oneStage('not-comic');
+          if (rec.ctl.signal.aborted) throw stopped();
         }
         rec.phase = 'translating';
         const t2 = Date.now();

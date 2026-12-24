@@ -79,7 +79,7 @@ function handle(req) {
       if (has('bad-analyze') && blocks.length) blocks[0].box = [0, 0, req.width + 5, 10];
       out({
         rid, ok: true, version, why: blocks.length ? 'bubble-text' : 'no-bubble', reader: process.env.FAKE_ML_READER || wantReader,
-        device: has('degraded') ? 'cpu' : (process.env.FAKE_ML_DEVICE || 'cuda'), blocks, ms: { detect: 5, ocr: 7, total: 15 },
+        device: has('degraded') ? 'cpu' : (process.env.FAKE_ML_DEVICE || 'cuda'), color: 0, blocks, ms: { detect: 5, ocr: 7, total: 15 },
         ...(has('degraded') ? { degraded: true } : {}),
       });
     };
