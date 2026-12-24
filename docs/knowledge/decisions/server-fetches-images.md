@@ -6,6 +6,7 @@ tags: [ssrf, security, image-translation, fetch, userscript, connect]
 status: stable
 sources:
   - plans/done/imt-lite-m7-image.md
+  - plans/yakuru-image-long.md（長圖改在伺服器端切）
 ---
 
 # 圖片由本機伺服器代下載，並照 SSRF 的規矩擋內網、限大小、不帶 cookie

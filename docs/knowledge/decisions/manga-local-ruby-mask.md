@@ -6,7 +6,7 @@ tags: [manga, local-model, ocr, furigana, ruby, paddleocr-vl, manga-ocr, preproc
 status: stable
 sources:
   - branch dispatch/p3-8b-lettering 08467d7（yakuru/render/mangalocal/ruby.py 與接進流程）
-  - plans/yakuru-manga-lettering.md（步驟 6，同分支）
+  - plans/yakuru-manga-lettering.md（步驟 6）
   - 實測：repo 外 yakuru-image-samples\manga-p38b\out\ruby\（量法 METHOD.md）、rubynew\（沒看過的頁）、reread\（塗前塗後重讀）
   - 使用者決定：留著
 ---
@@ -49,6 +49,6 @@ sources:
 
 ## 下次從哪接
 
-- 程式在分支 `dispatch/p3-8b-lettering` 的 `yakuru/render/mangalocal/ruby.py`，門檻值的理由寫在常數旁。
+- 程式在 `yakuru/render/mangalocal/ruby.py`，門檻值的理由寫在常數旁。
 - **換讀字模型要重驗**：好處幾乎都在 PaddleOCR-VL，換一個本來就不讀標音的模型，就只剩換讀的風險。
 - **要放寬規則（例如想多塗網點底）時，照同一套驗**：先鎖停損，看過的頁不能再當驗證，每次改完都要換一批沒看過的頁；除了看塗得對不對，還要塗前塗後各重讀一次比字。

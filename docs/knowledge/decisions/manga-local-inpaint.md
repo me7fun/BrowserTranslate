@@ -116,6 +116,6 @@ sources:
 
 ## 下次從哪接
 
-- 試驗腳本在分支 `dispatch/p3-4-inpaint` 的 `yakuru/tools/manga-inpaint-models/`（挑要擦的塊、六種遮罩、crop 與貼回、各做法的執行、量法、並排頁、權重結構比對與黑盒比對、框內字填色試驗），環境、模型來源與 sha256、用法、量法與完整數字寫在同資料夾的 README；最後一節「漫畫版權重不用它的程式也能跑」是接進產品的要點（含不在權重裡但影響輸出的行為表）。這些是試驗腳本，接進產品的程式在分支 `dispatch/p3-manga-local` 的 `yakuru/render/mangalocal/`，整條怎麼接見 [manga-local-pipeline](manga-local-pipeline.md)。
+- 試驗腳本在 `yakuru/tools/manga-inpaint-models/`（挑要擦的塊、六種遮罩、crop 與貼回、各做法的執行、量法、並排頁、權重結構比對與黑盒比對、框內字填色試驗），環境、模型來源與 sha256、用法、量法與完整數字寫在同資料夾的 README；最後一節「漫畫版權重不用它的程式也能跑」是接進產品的要點（含不在權重裡但影響輸出的行為表）。這些是試驗腳本，接進產品的程式在 `yakuru/render/mangalocal/`，整條怎麼接見 [manga-local-pipeline](manga-local-pipeline.md)。
 - 樣本與結果在 repo 外 `C:\Work\SideProject\yakuru-image-samples\manga-local\`（結果在 `out\p34-inpaint\`、框內字填色在 `out\p34-boxed\`）；模型檔在 `manga-local-models\p34-inpaint\`，manga-image-translator 的 clone 也在那裡、不進 repo。
 - 換擦字模型時：照 README 用同一批塊、同一份遮罩、同樣補邊跑，並排頁逐塊看（粗網點、頭髮上的大字、集中線、彩色泡、黑底各挑幾塊），數字只當輔助。
