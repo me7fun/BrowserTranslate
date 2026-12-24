@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Yakuru
 // @namespace    yakuru
-// @version      0.15.79
+// @version      0.15.83
 // @name:zh-TW   Yakuru - 網頁、字幕、圖片翻譯
 // @name:zh-CN   Yakuru - 网页、字幕、图片翻译
 // @name:ja      Yakuru - ウェブ・字幕・画像翻訳
@@ -26,7 +26,7 @@
 
 // 純邏輯段
 
-const VERSION = '0.15.79';
+const VERSION = '0.15.83';
 const SHELL_NEEDED = 3;
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const SUBTITLE_PATH_RE = /\.ttml2(?:$|[?#])/i;
@@ -907,7 +907,18 @@ const STOP_REASON_BY_CODE = Object.freeze({
   PLAMO_CRASHED: 'plamo',
   GOOGLE_UNAVAILABLE: 'google',
   GOOGLE_BAD_RESPONSE: 'google',
+  AI_NOT_FOUND: 'aiNotFound',
+  AI_NOT_LOGGED_IN: 'aiNotLoggedIn',
+  AI_MODEL_UNAVAILABLE: 'aiModel',
+  AI_QUOTA: 'aiQuota',
+  AI_RATE_LIMITED: 'aiRateLimited',
+  AI_NOT_ACCEPTED: 'aiNotAccepted',
+  AI_DISABLED: 'aiDisabled',
 });
+// GPT／Gemini（plans/yakuru-other-ai.md「使用者看到的」）：停止原因就是提示鍵；限流與額度也停下，不自動重送
+const AI_STOP_REASONS = Object.freeze(['aiNotFound', 'aiNotLoggedIn', 'aiModel', 'aiQuota', 'aiRateLimited', 'aiNotAccepted', 'aiDisabled']);
+// 換掉這個用途的模型就會消失的停止原因：換了模型要解除停止（plans/yakuru-settings-live-apply.md）；連不上、通行碼、版本太舊不算
+const MODEL_STOP_REASONS = Object.freeze([...AI_STOP_REASONS, 'claudeLogin', 'claudeMissing', 'isolation', 'plamo', 'google']);
 const PLAMO_UNAVAILABLE_CODES = Object.freeze(['PLAMO_MISSING', 'PLAMO_LOAD_FAILED', 'PLAMO_CRASHED', 'PLAMO_NOT_READY']);
 // 反白、輸入框、寫作輔助選了 Google 翻譯（plans/yakuru-google-all-tasks.md）：錯誤碼 → 提示鍵；其他回 null
 function googleIssueKey(code) {
@@ -923,15 +934,33 @@ function claudeIssueKey(codeOrReason) {
   return null;
 }
 
+function aiIssueKey(code) {
+  if (code === 'AI_FAILED') return 'aiFailed';
+  const key = Object.prototype.hasOwnProperty.call(STOP_REASON_BY_CODE, code) ? STOP_REASON_BY_CODE[code] : '';
+  return AI_STOP_REASONS.indexOf(key) !== -1 ? key : null;
+}
+
+function aiOfModel(model) {
+  const m = /^(gpt|gemini)-/.exec(typeof model === 'string' ? model : '');
+  return m ? m[1] : '';
+}
+
+function taskModelOf(settings, task) {
+  const m = isObj(settings) && isObj(settings.models) ? settings.models[task] : '';
+  return typeof m === 'string' && /^[a-z0-9-]{1,32}$/.test(m) ? m : '';
+}
+
 function fallbackEngineOf(v) {
   const f = isObj(v) ? v.fallback : null;
   return f === 'google' || f === 'plamo' ? f : '';
 }
 
-function fallbackNoteKey(engine) {
-  if (engine === 'google') return 'fallbackGoogle';
-  if (engine === 'plamo') return 'fallbackPlamo';
-  return null;
+// model＝這個功能設定的模型：GPT／Gemini 換成它的名字，空字串（拿不到）就不指名（plans/yakuru-other-ai.md）
+function fallbackNoteKey(engine, model) {
+  const key = engine === 'google' ? 'fallbackGoogle' : engine === 'plamo' ? 'fallbackPlamo' : null;
+  if (!key || model === undefined) return key;
+  if (model === '' || model === null) return `${key}Ai`;
+  return key + ({ gpt: 'Gpt', gemini: 'Gemini' }[aiOfModel(model)] || '');
 }
 
 function stopReasonOf(err) {
@@ -1973,14 +2002,28 @@ const MESSAGES = Object.freeze({
     serverDown: '連不上翻譯伺服器，請確認它已經開啟。如果已經移除 Yakuru，請到 Tampermonkey 刪除這個腳本。',
     badToken: '通行碼不對，請開一次設定頁重新配對',
     notPaired: '還沒配對，請開一次設定頁',
-    isolationFailed: '伺服器的 Claude 檢查沒過，請看設定頁',
+    isolationFailed: 'AI 的安全檢查沒過，請看設定頁',
     plamoUnavailable: '本機翻譯模型無法使用，請到設定頁「模型」分頁查看，或改回 Claude',
     googleUnavailable: 'Google 翻譯目前無法使用，可到設定頁「模型」分頁換回 Claude',
     googleRateLimited: 'Google 翻譯暫時限制了請求次數，請稍後再試',
     claudeNotLoggedIn: 'Claude Code 還沒登入：請在終端機執行 claude，照提示登入（登入後會自動恢復）',
     claudeMissing: '找不到 Claude Code，請看設定頁的安裝說明',
     fallbackGoogle: 'Claude Code 目前無法使用，暫時用 Google 翻譯',
+    fallbackGoogleGpt: 'GPT 目前無法使用，暫時用 Google 翻譯',
+    fallbackGoogleGemini: 'Gemini 目前無法使用，暫時用 Google 翻譯',
+    fallbackGoogleAi: '選的 AI 目前無法使用，暫時用 Google 翻譯',
     fallbackPlamo: 'Claude Code 目前無法使用，暫時用本機模型翻譯',
+    fallbackPlamoGpt: 'GPT 目前無法使用，暫時用本機模型翻譯',
+    fallbackPlamoGemini: 'Gemini 目前無法使用，暫時用本機模型翻譯',
+    fallbackPlamoAi: '選的 AI 目前無法使用，暫時用本機模型翻譯',
+    aiNotFound: '找不到選的 AI，請看設定頁「模型」分頁',
+    aiNotLoggedIn: '選的 AI 還沒登入，請看設定頁「模型」分頁',
+    aiModel: '目前不能用這個模型，請到設定頁換一個',
+    aiQuota: 'AI 額度用完了，等重置或換一個 AI',
+    aiRateLimited: '請求太多，請稍後再試',
+    aiFailed: 'AI 翻譯失敗，請再試一次',
+    aiNotAccepted: '還沒確認使用這個 AI，請到設定頁「模型」分頁選擇',
+    aiDisabled: '這個功能還沒選模型，請到設定頁「模型」分頁選擇',
     // 字幕開始時提示這次用哪個引擎（plans/yakuru-engine-hint.md）；{engine} 是 engineLabel 的結果
     engHintSubs: '字幕：{engine}',
     engHintLive: '直播字幕：{engine}',
@@ -2016,6 +2059,7 @@ const MESSAGES = Object.freeze({
     langJa: '日文',
     langKo: '韓文',
     webTranslating: '翻譯中…',
+    webTranslatingGpt: '翻譯中…GPT 會整批翻完再顯示',
     webTranslated: '已翻譯',
     webShowOriginal: '顯示原文',
     serverOutdated: '本機伺服器需要更新（請重新啟動伺服器）',
@@ -2042,6 +2086,7 @@ const MESSAGES = Object.freeze({
     webModelGoogle: 'Google 翻譯',
     webPanelResume: '繼續翻譯',
     webAutoSite: '這個網站總是翻譯',
+    webChat: '聊天室翻譯',
     webAutoAll: '所有網站都會自動翻譯，請到設定頁調整',
     webAutoParent: '這個網站由上層網域的規則涵蓋，請到設定頁調整',
     webAutoBlocked: '這個網站在「停用的網站」裡，自動翻譯不會生效',
@@ -2049,6 +2094,7 @@ const MESSAGES = Object.freeze({
     webSaveFailed: '沒有存成功，請稍後再試',
     selTranslate: '翻譯選取的文字',
     selLoading: '翻譯中…',
+    selLoadingGpt: '翻譯中…GPT 會整批翻完再顯示',
     selCopy: '複製譯文',
     selCopied: '已複製',
     selCopyFailed: '無法複製',
@@ -2098,7 +2144,7 @@ const MESSAGES = Object.freeze({
     wrtRegenerate: '重新產生',
     wrtClose: '關閉',
     wrtHint: '按 Ctrl+Enter 產生，按 Esc 關閉',
-    wrtGoogleOnlyTranslate: '寫作輔助選了 Google 翻譯：只能用「翻譯」，潤飾與照要點寫需要 Claude；參考內容不會送出。',
+    wrtGoogleOnlyTranslate: '寫作輔助選了 Google 翻譯：只能用「翻譯」，潤飾與照要點寫要改選 AI 模型；參考內容不會送出。',
     wrtChecking: '正在確認設定…',
     wrtLoading: '產生中…',
     wrtDone: '已產生，可以修改後再複製或插入',
@@ -2132,9 +2178,12 @@ const MESSAGES = Object.freeze({
     imgWorking: '翻譯中…',
     imgSlow: '圖片字多，翻譯中…（已等 {sec} 秒）',
     imgPartial: '部分文字未翻譯',
+    imgClaudeLogin: 'Claude Code 還沒登入：在終端機執行 claude 登入後就能翻。沒登入時，裝了「漫畫本機翻譯」元件（在設定頁安裝）就會改用 Google 翻譯，很長的圖除外',
+    imgClaudeMissing: '找不到 Claude Code，請看設定頁的安裝說明。沒有它時，裝了「漫畫本機翻譯」元件（在設定頁安裝）就會改用 Google 翻譯，很長的圖除外',
     imgBlocked: '這個網站不允許顯示譯圖',
     imgRenderOff: '無法產生譯圖：伺服器那台電腦需要 Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv，含 opencv 與 pillow）',
     imgRenderFail: '產生譯圖失敗',
+    imgMangaMissing: '缺「漫畫本機翻譯」元件，請到設定頁安裝，或把圖片翻譯改成 Claude',
     imgPageUnreadable: '這個網站把畫面保護起來，讀不到內容',
     imgPageNone: '畫面上沒有找到可以翻的圖',
     imgTabAsk: '請在瀏覽器跳出的視窗按「允許」，讓 Yakuru 讀這個分頁的畫面',
@@ -2176,14 +2225,28 @@ const MESSAGES = Object.freeze({
     serverDown: "Can't reach the translation server. Make sure it's running. If you have uninstalled Yakuru, remove this script in Tampermonkey.",
     badToken: 'Access token rejected. Open the settings page once to pair again.',
     notPaired: 'Not paired yet. Open the settings page once.',
-    isolationFailed: "The server's Claude check failed. See the settings page.",
+    isolationFailed: 'The AI safety check failed. See the settings page.',
     plamoUnavailable: 'The local translation model is unavailable. Check the Models page in settings, or switch back to Claude.',
     googleUnavailable: 'Google Translate is unavailable right now. You can switch back to Claude on the Models page in settings.',
     googleRateLimited: 'Google Translate is limiting requests for now. Please try again later.',
     claudeNotLoggedIn: 'Claude Code is not signed in. Run claude in a terminal and follow the prompts to sign in (translation resumes automatically afterwards).',
     claudeMissing: 'Claude Code was not found. See the setup instructions on the settings page.',
     fallbackGoogle: 'Claude Code is unavailable right now; using Google Translate for the time being.',
+    fallbackGoogleGpt: 'GPT is unavailable right now; using Google Translate for the time being.',
+    fallbackGoogleGemini: 'Gemini is unavailable right now; using Google Translate for the time being.',
+    fallbackGoogleAi: 'The selected AI is unavailable right now; using Google Translate for the time being.',
     fallbackPlamo: 'Claude Code is unavailable right now; using the local model for the time being.',
+    fallbackPlamoGpt: 'GPT is unavailable right now; using the local model for the time being.',
+    fallbackPlamoGemini: 'Gemini is unavailable right now; using the local model for the time being.',
+    fallbackPlamoAi: 'The selected AI is unavailable right now; using the local model for the time being.',
+    aiNotFound: 'The selected AI was not found. See the Models page in settings.',
+    aiNotLoggedIn: 'The selected AI is not signed in. See the Models page in settings.',
+    aiModel: 'This model is not available. Choose another in settings.',
+    aiQuota: 'AI quota used up. Wait for the reset or switch AI.',
+    aiRateLimited: 'Too many requests. Try again later.',
+    aiFailed: 'AI translation failed. Try again.',
+    aiNotAccepted: 'You have not confirmed this AI. Choose it on the Models page in settings.',
+    aiDisabled: 'No model is chosen for this feature. Choose one on the Models page in settings.',
     engHintSubs: 'Subtitles: {engine}',
     engHintLive: 'Live captions: {engine}',
     engHintVod: 'Video speech captions: {engine}',
@@ -2218,6 +2281,7 @@ const MESSAGES = Object.freeze({
     langJa: 'Japanese',
     langKo: 'Korean',
     webTranslating: 'Translating…',
+    webTranslatingGpt: 'Translating… GPT shows each batch all at once',
     webTranslated: 'Translated',
     webShowOriginal: 'Show original',
     serverOutdated: 'The local server needs an update (restart the server)',
@@ -2244,6 +2308,7 @@ const MESSAGES = Object.freeze({
     webModelGoogle: 'Google Translate',
     webPanelResume: 'Continue translating',
     webAutoSite: 'Always translate this site',
+    webChat: 'Chat translation',
     webAutoAll: 'All sites are translated automatically. Change this on the settings page.',
     webAutoParent: 'A parent domain rule covers this site. Change it on the settings page.',
     webAutoBlocked: 'This site is in Disabled sites, so automatic translation won\'t run.',
@@ -2251,6 +2316,7 @@ const MESSAGES = Object.freeze({
     webSaveFailed: "Couldn't save. Try again in a moment.",
     selTranslate: 'Translate selection',
     selLoading: 'Translating…',
+    selLoadingGpt: 'Translating… GPT shows the result all at once',
     selCopy: 'Copy translation',
     selCopied: 'Copied',
     selCopyFailed: "Couldn't copy",
@@ -2300,7 +2366,7 @@ const MESSAGES = Object.freeze({
     wrtRegenerate: 'Generate again',
     wrtClose: 'Close',
     wrtHint: 'Press Ctrl+Enter to generate, Esc to close',
-    wrtGoogleOnlyTranslate: 'Writing assistant is set to Google Translate: only "Translate" works. "Polish" and "Write / reply from notes" need Claude. Reference text isn\'t sent.',
+    wrtGoogleOnlyTranslate: 'Writing assistant is set to Google Translate: only "Translate" works. For "Polish" and "Write / reply from notes", choose an AI model. Reference text isn\'t sent.',
     wrtChecking: 'Checking settings…',
     wrtLoading: 'Generating…',
     wrtDone: 'Done. You can edit it, then copy or insert it',
@@ -2334,9 +2400,12 @@ const MESSAGES = Object.freeze({
     imgWorking: 'Translating…',
     imgSlow: 'Lots of text in this image, still translating… ({sec}s)',
     imgPartial: "Some text wasn't translated",
+    imgClaudeLogin: 'Claude Code is not signed in. Run claude in a terminal to sign in. Until then, Google Translate is used if the "Local manga translation" component is installed (settings page), except for very long images.',
+    imgClaudeMissing: 'Claude Code was not found. See the setup instructions on the settings page. Without it, Google Translate is used if the "Local manga translation" component is installed (settings page), except for very long images.',
     imgBlocked: "This site doesn't allow showing the translated image",
     imgRenderOff: "Can't make translated images: the server's computer needs the Python environment (%LOCALAPPDATA%\\Yakuru\\whisper-venv, with opencv and pillow)",
     imgRenderFail: "Couldn't make the translated image",
+    imgMangaMissing: 'The "Local manga translation" component isn\'t installed. Install it on the settings page, or switch image translation to Claude.',
     imgPageUnreadable: "This site protects what's on screen, so it can't be read",
     imgPageNone: 'No images to translate on screen',
     imgTabAsk: 'Press "Allow" in the browser\'s pop-up so Yakuru can read this tab',
@@ -2378,14 +2447,28 @@ const MESSAGES = Object.freeze({
     serverDown: '翻訳サーバーに接続できません。起動しているか確認してください。Yakuru をアンインストール済みの場合は、Tampermonkey でこのスクリプトを削除してください。',
     badToken: 'アクセストークンが正しくありません。設定ページを一度開いて、ペアリングし直してください',
     notPaired: 'まだペアリングされていません。設定ページを一度開いてください',
-    isolationFailed: 'サーバーの Claude チェックに合格しませんでした。設定ページを確認してください',
+    isolationFailed: 'AI の安全チェックに合格しませんでした。設定ページを確認してください',
     plamoUnavailable: 'ローカル翻訳モデルを使えません。設定ページの「モデル」タブを確認するか、Claude に戻してください',
     googleUnavailable: 'Google 翻訳を現在使えません。設定ページの「モデル」タブで Claude に戻せます',
     googleRateLimited: 'Google 翻訳のリクエスト回数が一時的に制限されています。しばらくしてからもう一度お試しください',
     claudeNotLoggedIn: 'Claude Code にログインしていません。ターミナルで claude を実行し、表示に従ってログインしてください（ログイン後は自動で再開します）',
     claudeMissing: 'Claude Code が見つかりません。設定ページのインストール手順を確認してください',
     fallbackGoogle: 'Claude Code を現在使えないため、一時的に Google 翻訳を使っています',
+    fallbackGoogleGpt: 'GPT を現在使えないため、一時的に Google 翻訳を使っています',
+    fallbackGoogleGemini: 'Gemini を現在使えないため、一時的に Google 翻訳を使っています',
+    fallbackGoogleAi: '選択中の AI を現在使えないため、一時的に Google 翻訳を使っています',
     fallbackPlamo: 'Claude Code を現在使えないため、一時的にローカルモデルを使っています',
+    fallbackPlamoGpt: 'GPT を現在使えないため、一時的にローカルモデルを使っています',
+    fallbackPlamoGemini: 'Gemini を現在使えないため、一時的にローカルモデルを使っています',
+    fallbackPlamoAi: '選択中の AI を現在使えないため、一時的にローカルモデルを使っています',
+    aiNotFound: '選択中の AI が見つかりません。設定ページの「モデル」タブを確認してください',
+    aiNotLoggedIn: '選択中の AI は未ログインです。設定ページの「モデル」タブを確認してください',
+    aiModel: 'このモデルは使えません。設定ページで別のモデルを選んでください',
+    aiQuota: 'AI の利用枠を使い切りました。リセットを待つか、別の AI に切り替えてください',
+    aiRateLimited: 'リクエストが多すぎます。しばらくしてからお試しください',
+    aiFailed: 'AI の翻訳に失敗しました。もう一度お試しください',
+    aiNotAccepted: 'この AI の使用が未確認です。設定ページの「モデル」タブで選んでください',
+    aiDisabled: 'この機能のモデルが未選択です。設定ページの「モデル」タブで選んでください',
     engHintSubs: '字幕翻訳：{engine}',
     engHintLive: 'ライブ字幕：{engine}',
     engHintVod: '動画の音声字幕：{engine}',
@@ -2420,6 +2503,7 @@ const MESSAGES = Object.freeze({
     langJa: '日本語',
     langKo: '韓国語',
     webTranslating: '翻訳中…',
+    webTranslatingGpt: '翻訳中…GPT はまとまりごとに表示します',
     webTranslated: '翻訳済み',
     webShowOriginal: '原文を表示',
     serverOutdated: 'ローカルサーバーの更新が必要です（サーバーを再起動してください）',
@@ -2446,6 +2530,7 @@ const MESSAGES = Object.freeze({
     webModelGoogle: 'Google 翻訳',
     webPanelResume: '翻訳を続ける',
     webAutoSite: 'このサイトは常に翻訳',
+    webChat: 'チャット翻訳',
     webAutoAll: 'すべてのサイトが自動翻訳されます。設定ページで変更してください',
     webAutoParent: 'このサイトは上位ドメインのルールに含まれています。設定ページで変更してください',
     webAutoBlocked: 'このサイトは「無効にするサイト」に入っているため、自動翻訳は動きません',
@@ -2453,6 +2538,7 @@ const MESSAGES = Object.freeze({
     webSaveFailed: '保存できませんでした。しばらくしてからもう一度お試しください',
     selTranslate: '選択したテキストを翻訳',
     selLoading: '翻訳中…',
+    selLoadingGpt: '翻訳中…GPT はまとめて表示します',
     selCopy: '訳文をコピー',
     selCopied: 'コピーしました',
     selCopyFailed: 'コピーできませんでした',
@@ -2502,7 +2588,7 @@ const MESSAGES = Object.freeze({
     wrtRegenerate: 'もう一度生成',
     wrtClose: '閉じる',
     wrtHint: 'Ctrl+Enter で生成、Esc で閉じます',
-    wrtGoogleOnlyTranslate: '文章作成アシストは Google 翻訳を選んでいます：「翻訳」だけ使えます。「推敲する」と「要点から作成／返信」には Claude が必要です。参考内容は送られません。',
+    wrtGoogleOnlyTranslate: '文章作成アシストは Google 翻訳を選んでいます：「翻訳」だけ使えます。「推敲する」と「要点から作成／返信」を使うには AI モデルを選んでください。参考内容は送られません。',
     wrtChecking: '設定を確認しています…',
     wrtLoading: '生成中…',
     wrtDone: '生成しました。編集してからコピーまたは挿入できます',
@@ -2536,9 +2622,12 @@ const MESSAGES = Object.freeze({
     imgWorking: '翻訳中…',
     imgSlow: '文字が多い画像です。翻訳中…（{sec} 秒経過）',
     imgPartial: '一部の文字は翻訳していません',
+    imgClaudeLogin: 'Claude Code にログインしていません。ターミナルで claude を実行してログインしてください。未ログインの間は、「漫画のローカル翻訳」コンポーネント（設定ページ）があれば Google 翻訳を使います（とても長い画像を除く）',
+    imgClaudeMissing: 'Claude Code が見つかりません。設定ページのインストール手順を確認してください。ない間は、「漫画のローカル翻訳」コンポーネント（設定ページ）があれば Google 翻訳を使います（とても長い画像を除く）',
     imgBlocked: 'このサイトでは翻訳した画像を表示できません',
     imgRenderOff: '翻訳画像を作れません：サーバーのパソコンに Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv、opencv と pillow 入り）が必要です',
     imgRenderFail: '翻訳画像を作れませんでした',
+    imgMangaMissing: '「漫画のローカル翻訳」コンポーネントがインストールされていません。設定ページでインストールするか、画像翻訳を Claude に切り替えてください。',
     imgPageUnreadable: 'このサイトは画面を保護しているため、内容を読み取れません',
     imgPageNone: '画面に翻訳できる画像が見つかりません',
     imgTabAsk: 'ブラウザーに表示される画面で「許可」を押して、Yakuru がこのタブの画面を読めるようにしてください',
@@ -2960,6 +3049,7 @@ function toastKeyForStatus(st) {
     if (s.stopReason === 'auth') return 'badToken';
     if (s.stopReason === 'isolation') return 'isolationFailed';
     if (s.stopReason === 'claudeLogin' || s.stopReason === 'claudeMissing') return claudeIssueKey(s.stopReason);
+    if (AI_STOP_REASONS.indexOf(s.stopReason) !== -1) return s.stopReason;
     if (s.stopReason === 'plamo') return 'plamoUnavailable';
     if (s.stopReason === 'google') return 'googleUnavailable';
     if (s.stopReason === 'scriptOld') return 'scriptTooOld';
@@ -3119,7 +3209,7 @@ function planWebBatches(items, opts) {
     const n = Number.isInteger(it.n) && it.n > 1 ? it.n : 1;
     const units = Number.isInteger(it.units) && it.units > 0 ? it.units : 0;
     const marks = units || (Number.isInteger(it.marks) && it.marks > 0 ? it.marks : 0);
-    (it.urgent === true ? urgentList : normalList).push({ id: it.id, chars, n, marks, fmt: units ? 'u' : marks ? 'm' : '' });
+    (it.urgent === true ? urgentList : normalList).push({ id: it.id, chars, n, marks, fmt: units ? 'u' : marks ? 'm' : '', alone: it.alone === true });
   }
   const batches = [];
   for (const [list, urgent] of [[urgentList, true], [normalList, false]]) {
@@ -3135,7 +3225,7 @@ function planWebBatches(items, opts) {
       fmt = '';
     };
     for (const x of list) {
-      if (x.chars > maxChars || x.n > maxItems || x.marks > maxMarks) {
+      if (x.alone || x.chars > maxChars || x.n > maxItems || x.marks > maxMarks) {
         close();
         batches.push({ ids: [x.id], chars: x.chars, urgent });
         continue;
@@ -3163,6 +3253,7 @@ function matchWebItems(sent, res) {
     if (!isObj(r) || !isObj(s) || String(r.id) !== String(s.id) || typeof r.text !== 'string') return null;
     const o = r.fallback === true ? { id: s.id, text: r.text, fallback: true } : { id: s.id, text: r.text };
     if (r.inline === true && r.fallback !== true) o.inline = true;
+    if (r.fallback === true && r.slow === true) o.slow = true;
     out.push(o);
   }
   return out;
@@ -3204,6 +3295,8 @@ function isSameWebTranslation(src, tr) {
 const WEB_MARK_MAX = 60;
 // 行內單位裡又夾格式、整個當一個可翻單位時（plans/yakuru-inline-nested-unit.md），PLaMo 的單位文字最多幾個字：
 const WEB_PLAMO_UNIT_MAX = 200;
+// PLaMo 逾時後分句送，每筆的目標字數＝伺服器 plamo-translate.js 的 CALLER_LIMITS.webpage.maxChunkChars（plans/yakuru-web-backlog4.md 批 1）
+const WEB_PLAMO_CHUNK_MAX = 400;
 const WEB_MARK_TOKEN_RE = /⟦(\/?)(\d{1,3})⟧/g;
 const WEB_MARK_CHAR_RE = /[⟦⟧]/;
 const WEB_MARK_ESC_RE = /[〚〛]/;
@@ -3382,6 +3475,7 @@ const WEB_SENT_ABBR = new Set(['dr', 'mr', 'mrs', 'ms', 'prof', 'st', 'no', 'vs'
   'sog', 'vgl', 'inkl', 'zzgl', 'evtl', 'ggf', 'bzgl', 'engl', 'lat', 'geb', 'gest',
   'им', 'ул', 'пл', 'проф', 'акад', 'св', 'см', 'др', 'тыс']);
 const WEB_SENT_END_RE = /([.!?。！？]+)(["'”’)\]」』）]*)$/;
+const WEB_SENT_STOP_RE = new RegExp(WEB_SENT_END_RE.source.replace(/\$$/, '(\\s*)'), 'g');
 
 function webSentAbbr(word) {
   const len = Array.from(word).length;
@@ -3400,6 +3494,39 @@ function webSentEnd(text, next, gap) {
   if (/^\p{N}{1,2}$/u.test(w)) return false;
   if (w.indexOf('.') !== -1 && w.length <= 6) return false;
   return !webSentAbbr(w.split('.').pop());
+}
+
+function webSentChunks(text, max) {
+  const s = String(text);
+  const parts = [];
+  const tmpl = [];
+  let cur = '';
+  let gapBefore = '';
+  let gap = '';
+  let from = 0;
+  const close = () => {
+    if (gapBefore && parts.length) tmpl.push(' ');
+    tmpl.push(parts.length);
+    parts.push(cur);
+  };
+  const add = (sentence, gapAfter) => {
+    if (cur && cur.length + gap.length + sentence.length <= max) cur += gap + sentence;
+    else {
+      if (cur) { close(); gapBefore = gap; }
+      cur = sentence;
+    }
+    gap = gapAfter;
+  };
+  for (const m of s.matchAll(WEB_SENT_STOP_RE)) {
+    const end = m.index + m[1].length + m[2].length;
+    const next = end + m[3].length;
+    if (next >= s.length || !webSentEnd(s.slice(from, end), s.slice(next, next + 8), m[3])) continue;
+    add(s.slice(from, end), m[3]);
+    from = next;
+  }
+  if (from < s.length) add(s.slice(from), '');
+  if (cur) close();
+  return parts.length >= 2 ? { parts, tmpl } : null;
 }
 
 // （plans/yakuru-web-sentence-split.md「使用者意見後的調整」）。stat（可省略）填 { soft, gap }：用到逗號類、空白切點的次數
@@ -3733,6 +3860,7 @@ function webStopMessageKey(reason) {
   if (reason === 'auth') return 'badToken';
   if (reason === 'isolation') return 'isolationFailed';
   if (reason === 'claudeLogin' || reason === 'claudeMissing') return claudeIssueKey(reason);
+  if (AI_STOP_REASONS.indexOf(reason) !== -1) return reason;
   if (reason === 'plamo') return 'plamoUnavailable';
   if (reason === 'google') return 'googleUnavailable';
   if (reason === 'scriptOld') return 'scriptTooOld';
@@ -3906,7 +4034,7 @@ const {
   FRAME_SESS_PREFIX, FRAME_MAX, FRAME_MIN_PX, FRAME_STALE_MS, FRAME_RESIZE_MS, FRAME_SID_RE, FRAME_CAPS,
   FRAME_LARGE_RATIO, FRAME_NULL_SID,
   isFrameSid, isFrameSlot, frameSessKey, frameSizeOk, frameAreaOk, frameCapsOf, frameCapsHas, frameMsg, frameMsgOf,
-  parseFrameSession, frameSessionLive, frameTopOrigin,
+  parseFrameSession, frameSessionLive, frameTopOrigin, isChatPath,
 } = frameProto();
 const FRAME_STAT_PREFIX = 'webFrameStat:';
 const FRAME_NOTICE_PREFIX = 'webFrameNotice:';
@@ -4018,6 +4146,10 @@ function frameProto() {
       && now - sess.ts <= FRAME_STALE_MS && sess.ts - now <= FRAME_STALE_MS;
   }
 
+  function isChatPath(host, pathname) {
+    return host === 'www.youtube.com' && (pathname === '/live_chat' || pathname === '/live_chat_replay');
+  }
+
   function frameTopOrigin(ancestors, msgOrigin) {
     if (!isWebOrigin(msgOrigin)) return '';
     let last = null;
@@ -4029,7 +4161,7 @@ function frameProto() {
     FRAME_SESS_PREFIX, FRAME_MAX, FRAME_MIN_PX, FRAME_STALE_MS, FRAME_RESIZE_MS, FRAME_SID_RE, FRAME_CAPS,
     FRAME_LARGE_RATIO, FRAME_NULL_SID,
     isFrameSid, isFrameSlot, frameSessKey, frameSizeOk, frameAreaOk, frameCapsOf, frameCapsHas, frameMsg, frameMsgOf,
-    parseFrameSession, frameSessionLive, frameTopOrigin, isWebOrigin,
+    parseFrameSession, frameSessionLive, frameTopOrigin, isWebOrigin, isChatPath,
   };
 }
 
@@ -4102,11 +4234,15 @@ function siteListOf(v) {
   return Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice(0, 500) : [];
 }
 
-const WEB_MODEL_LIST = ['opus', 'sonnet', 'haiku', 'plamo', 'google'];
+const AI_MODEL_NAMES = {
+  'gpt-luna': 'GPT 5.6 Luna', 'gpt-astra': 'GPT 6 Astra',
+  'gemini-helium': 'Gemini Helium', 'gemini-carbon': 'Gemini Carbon', 'gemini-neon': 'Gemini Neon',
+};
+const WEB_MODEL_LIST = ['opus', 'sonnet', 'haiku', ...Object.keys(AI_MODEL_NAMES), 'plamo', 'google'];
 const WEB_MODEL_NAMES = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' };
 const WEB_MODEL_KEYS = { plamo: 'webModelPlamo', google: 'webModelGoogle' };
 
-// 回應的 engine（伺服器這次實際用的引擎，plans/yakuru-engine-hint.md；伺服器只回給這一版以後的腳本）→ 認得的五個值之一；沒有或不認得回 ''
+// 回應的 engine（伺服器這次實際用的引擎，plans/yakuru-engine-hint.md；伺服器只回給這一版以後的腳本）→ WEB_MODEL_LIST 的值之一；沒有或不認得回 ''
 function engineNameOf(v) {
   const e = isObj(v) ? v.engine : null;
   return typeof e === 'string' && WEB_MODEL_LIST.indexOf(e) !== -1 ? e : '';
@@ -4114,6 +4250,7 @@ function engineNameOf(v) {
 
 function engineLabel(engine, lang) {
   if (Object.prototype.hasOwnProperty.call(WEB_MODEL_NAMES, engine)) return t('engClaude', lang, { model: WEB_MODEL_NAMES[engine] });
+  if (Object.prototype.hasOwnProperty.call(AI_MODEL_NAMES, engine)) return AI_MODEL_NAMES[engine];
   if (engine === 'plamo') return t('engPlamo', lang);
   if (engine === 'google') return t('webModelGoogle', lang);
   return '';
@@ -4207,6 +4344,7 @@ function settingsCacheFrom(settings) {
     write: writeBlockOf(settings),
     image: imageBlockOf(settings),
     live: liveBlockOf(settings),
+    chat: chatBlockOf(settings),
   };
 }
 
@@ -4226,6 +4364,66 @@ function webSiteDecision(hostname, view) {
 
 function webAutoWanted(hostname, w) {
   return isObj(w) && (w.autoTranslate === true || siteDisabled(hostname, w.autoTranslateSites));
+}
+
+// ---- YouTube 聊天室翻譯（plans/yakuru-youtube-chat.md） ----
+const CHAT_PATH = '/translate/chat';
+const CHAT_BATCH_MAX = 20;
+const CHAT_MEMO_MAX = 500;
+const CHAT_BACKOFF_MAX_MS = 60 * 1000;
+const CHAT_REQUEST_MS = 120 * 1000;
+const CHAT_SETTINGS_GAP_MS = 60 * 1000;
+const CHAT_READ_GAP_MS = 1000;
+const CHAT_STICK_PX = 15;
+const CHAT_HIDE_ATTR = 'data-imt-chat-src';
+const CHAT_HIDE_CSS = `[${CHAT_HIDE_ATTR}],[${CHAT_HIDE_ATTR}] *{font-size:0 !important}`;
+const CHAT_ZERO_WIDTH_RE = /[\u200b\u2060\ufeff\u00ad]/g;
+const CHAT_MENTION_RE = /^@[\p{L}\p{N}_.-]+[,，、:：]*\s*/u;
+const CHAT_LAUGH_ONLY_RE = /^[wｗ草\s]+$/i;
+const CHAT_LAUGH_TAIL_RE = /(?:\s*[wｗ])+$/;
+const CHAT_LINK_RE = /^(?:https?:\/\/|www\.)\S+$/i;
+
+function chatBlockOf(settings) {
+  const x = isObj(settings) && isObj(settings.chat) ? settings.chat : null;
+  return x && { enabled: x.enabled === true, engine: x.engine === 'plamo' ? 'plamo' : 'google', display: x.display === 'dual' || x.display === 'translation' ? x.display : 'follow' };
+}
+
+function chatCacheView(raw) {
+  const v = storedObjectOf(raw);
+  const b = settingsCacheView(raw);
+  const blk = chatBlockOf(v && v.schema === SETTINGS_CACHE_SCHEMA ? v : null);
+  const c = blk || { enabled: false, engine: 'google', display: 'follow' };
+  return { known: !!blk, targetLang: b.targetLang, disabledSites: b.disabledSites, mode: c.display === 'follow' ? b.displayMode : c.display, ...c };
+}
+
+function chatClean(raw) {
+  return typeof raw === 'string' ? raw.replace(CHAT_ZERO_WIDTH_RE, '').replace(/\s+/g, ' ').trim() : '';
+}
+
+function chatMentionEnd(s) {
+  let n = 0;
+  for (let m = CHAT_MENTION_RE.exec(s); m; m = CHAT_MENTION_RE.exec(s.slice(n))) n += m[0].length;
+  return n;
+}
+
+function chatTextPlan(raw, targetLang) {
+  let s = chatClean(raw);
+  s = s.slice(chatMentionEnd(s));
+  if (s === '' || CHAT_LAUGH_ONLY_RE.test(s)) return null;
+  const words = s.split(' ');
+  if (words.every((w) => CHAT_LINK_RE.test(w))) return null;
+  let tail = '';
+  const m = CHAT_LINK_RE.test(words[words.length - 1]) ? null : CHAT_LAUGH_TAIL_RE.exec(s);
+  if (m && !/[a-z]$/i.test(s.slice(0, m.index))) {
+    tail = m[0];
+    s = s.slice(0, m.index);
+  }
+  if (!HAS_LETTER_RE.test(s.replace(EMOJI_PARTS_RE, '')) || isTargetLanguageText(s, targetLang)) return null;
+  return { text: s, tail };
+}
+
+function chatBackoffMs(fails) {
+  return Math.min(CHAT_BACKOFF_MAX_MS, 1000 * 2 ** Math.min(fails, 10));
 }
 
 // ---- 懸浮球小面板（plans/imt-lite-ball-panel.md「審查後修訂」B） ----
@@ -4292,6 +4490,7 @@ function selectionSettingsView(settings) {
     disabledSites: base.disabledSites,
     ...selectionBlockOf(s),
     timeoutMs: sec * 1000 + SELECTION_TIMEOUT_EXTRA_MS,
+    model: taskModelOf(s, 'selection'),
   };
 }
 
@@ -4408,6 +4607,7 @@ function selectionOutcome(raw) {
   if (code === 'QUEUE_FULL') return fail('selBusy', status, code);
   if (code === 'ISOLATION_CHECK_FAILED') return fail('isolationFailed', status, code);
   if (claudeIssueKey(code)) return fail(claudeIssueKey(code), status, code);
+  if (aiIssueKey(code)) return fail(aiIssueKey(code), status, code);
   if (PLAMO_UNAVAILABLE_CODES.indexOf(code) !== -1) return fail('plamoUnavailable', status, code);
   if (googleIssueKey(code)) return fail(googleIssueKey(code), status, code);
   if (code === 'SHUTTING_DOWN') return fail('serverDown', status, code);
@@ -4519,6 +4719,7 @@ function inputSettingsView(settings) {
     shortcut: blk ? blk.shortcut : D.shortcut,
     blockedSites: blk ? blk.blockedSites : [],
     timeoutMs: sec * 1000 + INPUT_TIMEOUT_EXTRA_MS,
+    model: taskModelOf(s, 'input'),
   };
 }
 
@@ -4685,6 +4886,7 @@ function inputOutcome(raw) {
   if (code === 'QUEUE_FULL') return fail('inpBusy', status, code);
   if (code === 'ISOLATION_CHECK_FAILED') return fail('isolationFailed', status, code);
   if (claudeIssueKey(code)) return fail(claudeIssueKey(code), status, code);
+  if (aiIssueKey(code)) return fail(aiIssueKey(code), status, code);
   if (PLAMO_UNAVAILABLE_CODES.indexOf(code) !== -1) return fail('plamoUnavailable', status, code);
   if (googleIssueKey(code)) return fail(googleIssueKey(code), status, code);
   if (code === 'SHUTTING_DOWN') return fail('serverDown', status, code);
@@ -4719,10 +4921,7 @@ function writeBlockOf(settings) {
   };
 }
 
-const writeModelOf = (settings) => {
-  const m = isObj(settings) && isObj(settings.models) ? settings.models.write : '';
-  return typeof m === 'string' && /^[a-z0-9-]{1,32}$/.test(m) ? m : '';
-};
+const writeModelOf = (settings) => taskModelOf(settings, 'write');
 
 // model＝models.write（'google' 時面板只能用「翻譯」，plans/yakuru-google-all-tasks.md）
 function writeSettingsView(settings) {
@@ -4807,6 +5006,7 @@ function writeOutcome(raw) {
   if (code === 'QUEUE_FULL') return fail('wrtBusy', status, code);
   if (code === 'ISOLATION_CHECK_FAILED') return fail('isolationFailed', status, code);
   if (claudeIssueKey(code)) return fail(claudeIssueKey(code), status, code);
+  if (aiIssueKey(code)) return fail(aiIssueKey(code), status, code);
   if (googleIssueKey(code)) return fail(googleIssueKey(code), status, code);
   if (code === 'SHUTTING_DOWN') return fail('serverDown', status, code);
   if (status === 504 || code === 'TIMEOUT') return fail('wrtTimeout', status, code);
@@ -4961,6 +5161,7 @@ const IMAGE_ERROR_KEYS = Object.freeze({
   FEATURE_DISABLED: 'imgOff', IMAGE_FETCH_FAILED: 'imgFetch', IMAGE_FETCH_TIMEOUT: 'imgFetch', IMAGE_URL_BLOCKED: 'imgFetch',
   IMAGE_TOO_LARGE: 'imgTooLarge', IMAGE_UNSUPPORTED: 'imgFormat', QUEUE_FULL: 'selBusy', ISOLATION_CHECK_FAILED: 'isolationFailed',
   SHUTTING_DOWN: 'serverDown', TIMEOUT: 'selTimeout', IMAGE_RENDER_UNAVAILABLE: 'imgRenderOff', IMAGE_RENDER_FAILED: 'imgRenderFail',
+  MANGA_LOCAL_NOT_INSTALLED: 'imgMangaMissing',
   SCRIPT_TOO_OLD: 'scriptTooOld',
   CLAUDE_NOT_LOGGED_IN: 'claudeNotLoggedIn', CLAUDE_NOT_FOUND: 'claudeMissing',
 });
@@ -5227,9 +5428,9 @@ function tabUserAct(e) {
   if (e.type === 'keydown') {
     if (TAB_MOD_KEYS.includes(String(e.key || '')) || pageKeyMatch(e)) return false;
   } else if (e.type !== 'pointerdown' && e.type !== 'wheel') return false;
-  for (let n = e.target, d = 0; n && d < 64; d++, n = n.parentNode || n.host || null) {
-    if (typeof n.id === 'string' && /^yakuru-/.test(n.id)) return false;
-  }
+  const own = (n) => !!n && typeof n.id === 'string' && /^yakuru-/.test(n.id);
+  for (let n = e.target, d = 0; n && d < 64; d++, n = n.parentNode || n.host || null) if (own(n)) return false;
+  try { if (typeof e.composedPath === 'function' && Array.prototype.some.call(e.composedPath(), own)) return false; } catch (_) { }
   return true;
 }
 
@@ -5933,6 +6134,9 @@ const pure = {
   stopReasonOf,
   STOP_REASON_BY_CODE,
   claudeIssueKey,
+  aiIssueKey,
+  aiOfModel,
+  taskModelOf,
   fallbackEngineOf,
   fallbackNoteKey,
   engineNameOf,
@@ -6077,6 +6281,7 @@ const pure = {
   isSameWebTranslation,
   WEB_MARK_MAX,
   WEB_PLAMO_UNIT_MAX,
+  WEB_PLAMO_CHUNK_MAX,
   webMarkEncode,
   webMarkDecode,
   webMarkJoin,
@@ -6086,6 +6291,7 @@ const pure = {
   WEB_FORMULA_WORDS,
   WEB_SENT_ABBR,
   webSentencePieces,
+  webSentChunks,
   webSigCode,
   webInlineEncode,
   webInlineSplit,
@@ -6164,6 +6370,10 @@ const pure = {
   webSettingsView,
   webModelsOf,
   settingsCacheFrom,
+  isChatPath,
+  chatCacheView,
+  chatTextPlan,
+  chatBackoffMs,
   uiLangToStore,
   settingsCacheView,
   webSiteDecision,
@@ -6416,15 +6626,307 @@ function callHost(host, name, arg) {
 
 const WRITE_HOST_ID = 'yakuru-write';
 function isWriteHost(n) {
-  return !!n && n.nodeType === 1 && n.id === WRITE_HOST_ID;
+  for (let a = n, d = 0; a && a.nodeType === 1 && d < 32; d++) {
+    if (a.id === WRITE_HOST_ID) return true;
+    a = a.shadowRoot ? a.shadowRoot.activeElement : null;
+  }
+  return false;
 }
 const IMAGE_HOST_ID = 'yakuru-image';
+
+function elementOf(node) {
+  if (!node) return null;
+  return node.nodeType === 1 ? node : node.parentNode;
+}
+
+// 網站小視窗裡的宿主：搬進使用者剛操作的元素、放最上層，關掉就搬回 <html>（plans/yakuru-sel-dialog.md A–E、plans/yakuru-hosts-in-dialogs.md）
+const HOME_CHECK_MS = 250;
+const HOME_NO_CHILD_TAGS = new Set(['IMG', 'PICTURE', 'CANVAS', 'VIDEO']);
+const HOME_BOX_SELECTOR = 'dialog[open],[popover],[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
+const HOME_LAYER_MAX_NODES = 300;
+function createDialogHome({ doc, computed, host: hostOf, diag, name, onLost, topLayerOnly }) {
+  let hostHome = null;
+  let homeBox = null;
+  let homeFresh = false;
+  const homeBan = new WeakSet();
+  let lostTimer = null;
+  let hadFocus = false;
+
+  function dialogKind(n) {
+    const tag = tagOf(n);
+    if (tag === 'HTML' || tag === 'BODY') return '';
+    if (tag === 'DIALOG' && attrOfEl(n, 'open') !== null && (!topLayerOnly || isModal(n))) return 'dialog';
+    if (attrOfEl(n, 'popover') !== null) {
+      let open = false;
+      try { open = typeof n.matches === 'function' && n.matches(':popover-open') === true; } catch (_) { open = false; }
+      if (open) return 'popover';
+    }
+    if (topLayerOnly) return '';
+    const role = String(attrOfEl(n, 'role') || '').toLowerCase();
+    if (role === 'dialog' || role === 'alertdialog') return 'role';
+    if (attrOfEl(n, 'aria-modal') === 'true') return 'modal';
+    return '';
+  }
+
+  function isModal(n) {
+    try { return n.matches(':modal') === true; } catch (_) { return false; }
+  }
+
+  function boxOf(node) {
+    for (let n = node, d = 0; n && d < 256; d++, n = n.parentNode || n.host || null) if (n.nodeType === 1 && dialogKind(n)) return n;
+    return null;
+  }
+
+  function actsOnClick(n) {
+    const tag = tagOf(n);
+    if (tag === 'A' && attrOfEl(n, 'href') !== null) return true;
+    if (SEL_ACTION_TAGS.has(tag)) return true;
+    if (SEL_ACTION_ROLES.has(String(attrOfEl(n, 'role') || '').toLowerCase())) return true;
+    if (attrOfEl(n, 'onclick') !== null || n.isContentEditable === true) return true;
+    const cs = computed(n);
+    return !!cs && cs.cursor === 'pointer';
+  }
+
+  function dialogHomeOf(node) {
+    let found = null;
+    let act = null;
+    const start = elementOf(node);
+    let n = start;
+    for (let depth = 0; n; depth++) {
+      if (depth >= 256) return null;
+      if (n.nodeType === 11) {
+        if (n.mode === 'closed') return null;
+        n = n.host || null;
+        continue;
+      }
+      if (n.nodeType !== 1) break;
+      if (!found) {
+        const kind = dialogKind(n);
+        if (kind) found = { parent: act ? act.parentNode : start, kind, box: n };
+        else if (HOME_NO_CHILD_TAGS.has(tagOf(n)) || actsOnClick(n)) act = n;
+      }
+      n = n.parentNode;
+    }
+    return found && found.parent ? found : null;
+  }
+
+  function rootOf(node) {
+    try { return (node && typeof node.getRootNode === 'function' && node.getRootNode()) || doc; } catch (_) { return doc; }
+  }
+
+  function hitAt(root, x, y) {
+    let list = [];
+    try { list = root.elementsFromPoint(x, y) || []; } catch (_) { list = []; }
+    return Array.prototype.find.call(list, (e) => !/^yakuru-/.test(e.id)) || null;
+  }
+
+  function fillsView(el) {
+    const r = el.getBoundingClientRect();
+    return r.left <= 2 && r.top <= 2 && r.right >= window.innerWidth - 20 && r.bottom >= window.innerHeight - 20;
+  }
+
+  function floats(el) {
+    for (let n = el; n && n.nodeType === 1 && n !== doc.body; n = n.parentNode) {
+      const cs = computed(n);
+      if (cs && (cs.position === 'fixed' || cs.position === 'absolute')) return true;
+    }
+    return false;
+  }
+
+  function onlyHolds(layer, box) {
+    const todo = Array.prototype.slice.call(layer.childNodes || []);
+    for (let seen = 0; todo.length; seen++) {
+      if (seen >= HOME_LAYER_MAX_NODES) return false;
+      const n = todo.pop();
+      if (n === box) continue;
+      if (n.nodeType === 3 && String(n.nodeValue || '').trim()) return false;
+      if (n.nodeType !== 1 || /^(STYLE|SCRIPT|TEMPLATE|NOSCRIPT)$/.test(tagOf(n))) continue;
+      if (/^(INPUT|TEXTAREA|SELECT|IMG|VIDEO|IFRAME)$/.test(tagOf(n))) return false;
+      todo.push(...Array.prototype.slice.call(n.childNodes || []));
+    }
+    return true;
+  }
+
+  function blocksPage(box, view) {
+    if (isModal(box)) return true;
+    const claim = attrOfEl(box, 'aria-modal');
+    if (claim === 'false') return false;
+    if (claim === 'true' && view[0].box === box) return true;
+    let back = null;
+    for (const h of view) {
+      if (h.box) continue;
+      if (!h.el || (back && h.el !== back)) return false;
+      back = h.el;
+    }
+    if (!back) return view.every((h) => h.box === box);
+    if (back === doc.body || back === doc.documentElement || !fillsView(back) || !floats(back)) return false;
+    return claim === 'true' || ((view[0].box === box || view.every((h) => !h.box || h.box === box)) && onlyHolds(back, box));
+  }
+
+  function frontBoxIn(scope) {
+    const root = rootOf(scope);
+    const look = (x, y) => { const el = hitAt(root, x, y); return { el, box: el ? boxOf(el) : null }; };
+    let boxes = [];
+    try { boxes = Array.prototype.filter.call((scope || doc).querySelectorAll(HOME_BOX_SELECTOR), (n) => dialogKind(n) && !/^yakuru-/.test(n.id)); } catch (_) { return null; }
+    if (!boxes.length) return null;
+    const [w, h] = [window.innerWidth, window.innerHeight];
+    const view = [[w / 2, h / 2], [8, 8], [w / 2, 8], [w - 24, 8], [8, h / 2], [w - 24, h / 2], [8, h - 8], [w / 2, h - 8], [w - 24, h - 8]].map(([x, y]) => look(x, y));
+    let front = null;
+    for (const box of boxes) {
+      let faded = false;
+      try { faded = typeof box.checkVisibility === 'function' && !box.checkVisibility({ opacityProperty: true, visibilityProperty: true }); } catch (_) { faded = false; }
+      if (faded) continue;
+      const r = box.getBoundingClientRect();
+      const [l, t, rr, b] = [Math.max(r.left, 0), Math.max(r.top, 0), Math.min(r.right, w), Math.min(r.bottom, h)];
+      const over = rr > l && b > t ? [[.5, .5], [.25, .25], [.75, .25], [.25, .75], [.75, .75]].map(([x, y]) => look(l + (rr - l) * x, t + (b - t) * y)) : view;
+      const own = [...over, ...view].filter((k) => k.box === box);
+      if (!own.length || !(blocksPage(box, view) || (scope && onlyHolds(scope, box)))) continue;
+      if (front && over.some((k) => k.box === front.box) && !front.over.some((k) => k.box === box)) continue;
+      front = { box, over, at: (own.find((k) => !fillsView(k.el)) || own[0]).el };
+    }
+    return front;
+  }
+
+  function anchorOf(node) {
+    const el = node && node !== doc.body && node !== doc.documentElement ? node : null;
+    if (el && boxOf(el)) return node;
+    const front = frontBoxIn(el);
+    if (!front) return node;
+    let n = front.at;
+    while (n !== front.box && (/^(IFRAME|OBJECT|EMBED)$/.test(tagOf(n)) || /svg$/.test(String(n.namespaceURI || '')))) n = n.parentNode;
+    return n;
+  }
+
+  function popoverOpen() {
+    const host = hostOf();
+    try { return typeof host.matches === 'function' && host.matches(':popover-open') === true; } catch (_) { return false; }
+  }
+
+  function homeReset() {
+    const host = hostOf();
+    try { if (typeof host.hidePopover === 'function') host.hidePopover(); } catch (_) { }
+    host.removeAttribute('popover');
+    if (host.parentNode !== doc.documentElement && doc.documentElement) doc.documentElement.appendChild(host);
+    hostHome = null;
+    homeBox = null;
+    homeFresh = false;
+    clearTimeout(lostTimer);
+    lostTimer = null;
+  }
+
+  function homeEvicted() {
+    const host = hostOf();
+    if (!host || hostHome === null || host.isConnected !== false) return false;
+    const banned = hostHome.isConnected !== false;
+    if (banned) homeBan.add(hostHome);
+    homeReset();
+    diag(`${name}-host`, { action: 'evicted', banned });
+    return true;
+  }
+
+  function homeBack() {
+    const host = hostOf();
+    if (!host || homeEvicted()) return;
+    if (hostHome === null && attrOfEl(host, 'popover') === null) return;
+    homeReset();
+    diag(`${name}-host`, { action: 'back' });
+  }
+
+  function homeHost(home) {
+    const host = hostOf();
+    const p = home ? home.parent : null;
+    if (!p || homeBan.has(p) || typeof host.showPopover !== 'function') { homeBack(); return; }
+    if (hostHome === p && host.isConnected !== false && host.parentNode === p && popoverOpen()) return;
+    hostHome = p;
+    homeBox = home.box;
+    let ok = false;
+    try {
+      p.appendChild(host);
+      host.setAttribute('popover', 'manual');
+      host.showPopover();
+      ok = popoverOpen();
+    } catch (_) { ok = false; }
+    if (ok) {
+      homeFresh = true;
+      diag(`${name}-host`, { action: 'into', kind: home.kind });
+      return;
+    }
+    homeBan.add(p);
+    homeReset();
+    diag(`${name}-host`, { action: 'refused' });
+  }
+
+  function homeFor(anchor) {
+    const host = hostOf();
+    homeEvicted();
+    homeHost(dialogHomeOf(anchor));
+    if (!homeFresh) return;
+    homeFresh = false;
+    if (!drawn(host)) {
+      homeBan.add(hostHome);
+      homeBack();
+    } else if (onLost) {
+      hadFocus = true;
+      watchLost();
+    }
+  }
+
+  function drawn(host) {
+    try { return typeof host.getClientRects !== 'function' || host.getClientRects().length > 0; } catch (_) { return true; }
+  }
+
+  function watchLost() {
+    clearTimeout(lostTimer);
+    lostTimer = setTimeout(() => {
+      lostTimer = null;
+      const host = hostOf();
+      if (!host || hostHome === null) return;
+      if (host.isConnected !== false && drawn(host)) {
+        hadFocus = focused();
+        watchLost();
+        return;
+      }
+      homeBack();
+      onLost(hadFocus);
+    }, HOME_CHECK_MS);
+  }
+
+  function keepClickInside(e) {
+    if (e && (hostHome !== null || cameFromHome(e)) && typeof e.stopPropagation === 'function') e.stopPropagation();
+  }
+
+  function cameFromHome(e) {
+    const host = hostOf();
+    try {
+      const path = e.composedPath();
+      const i = path.indexOf(host);
+      return i !== -1 && path[i + 1] !== doc.documentElement;
+    } catch (_) { return false; }
+  }
+
+  function focused() {
+    const host = hostOf();
+    if (!host) return false;
+    let r = doc;
+    try { if (typeof host.getRootNode === 'function') r = host.getRootNode() || doc; } catch (_) { r = doc; }
+    return r.activeElement === host;
+  }
+
+  function isLive() {
+    const host = hostOf();
+    return !!host && hostHome !== null && host.isConnected !== false && dialogKind(homeBox) !== '' && popoverOpen() && drawn(host);
+  }
+
+  function holds(node) { return hostHome !== null && boxOf(node) === homeBox; }
+
+  return { boxOf, holds, isLive, anchorOf, actsOnClick, rootOf, homeFor, back: homeBack, evicted: homeEvicted, inside: () => hostHome !== null, focused, keepClickInside };
+}
 
 // 框架裡（plans/imt-lite-web-embedded.md 第 4 項）：平常只向最上層打一聲招呼、聽它的回覆，其他什麼都不做
 //
 function frameBootMain(host, proto) {
   const { frameMsg, frameMsgOf, frameSizeOk, frameTopOrigin, parseFrameSession, frameSessionLive, frameSessKey, FRAME_RESIZE_MS } = proto;
-  const { frameAreaOk, isWebOrigin, FRAME_NULL_SID } = proto;
+  const { frameAreaOk, isWebOrigin, FRAME_NULL_SID, isChatPath } = proto;
   const top = window.top;
   const realTop = host.realTop || null;
   const sameTop = () => {
@@ -6471,7 +6973,16 @@ function frameBootMain(host, proto) {
     booted = true;
     host.boot({ sid: FRAME_NULL_SID, n: 1, origin: t.origin, large: true, caps: peerCaps.slice() });
   };
+  const tryChat = () => {
+    let chat = false;
+    try { chat = isChatPath(location.hostname, location.pathname) && !!window.parent && (window.parent === top || window.parent === realTop); } catch (_) { chat = false; }
+    const t = chat ? sameTop() : null;
+    if (!t) return;
+    booted = true;
+    host.boot({ sid: FRAME_NULL_SID, n: 1, origin: t.origin, chat: true, caps: peerCaps.slice() });
+  };
   hello();
+  tryChat();
   tryLarge();
   let ready = 'complete';
   try { ready = document.readyState; } catch (_) { ready = 'complete'; }
@@ -7214,6 +7725,14 @@ function startBrowser(loaderHost) {
     } catch (e) {
       fdiag('web-error', { where: 'frame-extras', message: errMsg(e) });
     }
+    try {
+      if (f.chat === true) {
+        const chat = startChat(fdiag);
+        if (fweb) fweb.bindPing(chat.readServer);
+      }
+    } catch (e) {
+      fdiag('chat-error', { where: 'start', name: errName(e) });
+    }
     callHost(host, 'bootOk', VERSION);
     return;
   }
@@ -7240,12 +7759,17 @@ function startBrowser(loaderHost) {
     if (wrt) wrt.setSitePlayerOpen(open);
     if (img) img.setSitePlayerOpen(open);
   };
+  let siteControls = false;
+  const onSiteControls = (shown) => {
+    siteControls = shown;
+    if (web) web.setSiteControls(shown);
+  };
   const href = location.href;
   const settingsPage = isSettingsPage(href);
   try {
     if (settingsPage) startSettingsPage(diag);
     else if (isPrimeVideoPage(href)) {
-      pv = startPrimeVideo(diag, host, onSitePlayerOpen);
+      pv = startPrimeVideo(diag, host, onSitePlayerOpen, onSiteControls);
       started = pv.started === true;
     }
   } catch (e) {
@@ -7262,6 +7786,7 @@ function startBrowser(loaderHost) {
     try {
       web = startWebpage(diag, host, live);
       if (sitePlayerOpen) web.setSitePlayerOpen(true);
+      if (siteControls) web.setSiteControls(true);
       web.bindImage(() => img);
     } catch (e) {
       web = null;
@@ -7333,6 +7858,396 @@ function frameTopIdOf(t) {
     const v = t && t.win ? t.win.document.documentElement.getAttribute(FRAME_TOP_ATTR) : '';
     return isFrameSid(v) ? v : '';
   } catch (_) { return ''; }
+}
+
+// YouTube 聊天室翻譯（plans/yakuru-youtube-chat.md）
+function startChat(diag) {
+  const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
+  const toJson = JSON.stringify;
+  const fromJson = JSON.parse;
+  const doc = document;
+  const read = () => chatCacheView(safeGet(SETTINGS_CACHE_KEY, ''));
+  const langKey = (v) => `${v.targetLang}|${v.engine}`;
+  const guarded = (fn, where) => (...args) => {
+    try { return fn(...args); } catch (e) { diag('chat-error', { where, name: errName(e) }); return undefined; }
+  };
+  const isOwn = (n) => n.nodeType === 1 && attrOfEl(n, 'data-imt-tr') !== null;
+
+  let view = read();
+  let on = false;
+  let dead = false;
+  let gen = 0;
+  let flight = null;
+  let timer = null;
+  let fails = 0;
+  let list = null;
+  let mo = null;
+  let io = null;
+  let recs = new WeakMap();
+  let asking = false;
+  let askedAt = -Infinity;
+  let again = false;
+  let readTimer = null;
+  let styleEl = null;
+  const visible = new Set();
+  const dirty = new Set();
+  const memo = new Map();
+
+  function request(method, path, body, timeoutMs, cb) {
+    let finished = false;
+    const done = guarded((status, text) => {
+      if (finished) return;
+      finished = true;
+      let json;
+      try { json = fromJson(text); } catch (_) { json = undefined; }
+      cb(status, json);
+    }, 'reply');
+    const headers = Object.create(null);
+    headers['X-Token'] = readCredential();
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const opts = Object.create(null);
+    opts.method = method;
+    opts.url = pairedOrigin() + path;
+    opts.headers = headers;
+    if (body !== undefined) opts.data = toJson(body);
+    opts.timeout = timeoutMs;
+    opts.anonymous = true;
+    opts.onload = (r) => done(r && r.status, r && r.responseText);
+    opts.onerror = () => done(0);
+    opts.ontimeout = () => done(0);
+    opts.onabort = () => done(0);
+    try { return sendXhr(opts); } catch (_) { done(0); return null; }
+  }
+
+  function remember(text, value) {
+    memo.delete(text);
+    memo.set(text, value);
+    if (memo.size > CHAT_MEMO_MAX) memo.delete(memo.keys().next().value);
+  }
+
+  function dropWork() {
+    gen++;
+    const f = flight;
+    flight = null;
+    if (f && f.req) { try { f.req.abort(); } catch (_) { } }
+    if (timer !== null) { clearTimeout(timer); timer = null; }
+    fails = 0;
+    recs = new WeakMap();
+    const old = Array.from(doc.querySelectorAll('[data-imt-tr="chat"]'));
+    const hidden = Array.from(doc.querySelectorAll(`[${CHAT_HIDE_ATTR}]`));
+    if (old.length > 0 || hidden.length > 0) keepScroll(() => clear(old, hidden));
+  }
+
+  function clear(trs, msgs) {
+    for (const el of trs) el.remove();
+    for (const msg of msgs) msg.removeAttribute(CHAT_HIDE_ATTR);
+  }
+
+  function syncStyle() {
+    const want = on && view.mode === 'translation';
+    if (want === !!styleEl) return;
+    if (!want) { styleEl.remove(); styleEl = null; return; }
+    styleEl = doc.createElement('style');
+    styleEl.textContent = CHAT_HIDE_CSS;
+    (doc.head || doc.documentElement).appendChild(styleEl);
+  }
+
+  function relayout() {
+    const shown = (list ? Array.from(list.children) : []).map((row) => recs.get(row)).filter((rec) => rec && rec.tr);
+    if (shown.length === 0) { syncStyle(); return; }
+    keepScroll(() => {
+      syncStyle();
+      clear(shown.map((rec) => rec.tr), shown.map((rec) => rec.msg));
+      for (const rec of shown) insert({ rec, text: rec.text, color: ownColor(rec.msg) });
+    });
+  }
+
+  function stop(why) {
+    if (!on) return;
+    on = false;
+    if (mo) mo.disconnect();
+    if (io) io.disconnect();
+    mo = null;
+    io = null;
+    dropWork();
+    syncStyle();
+    visible.clear();
+    dirty.clear();
+    list = null;
+    diag('chat-off', { why });
+  }
+
+  function refresh() {
+    const next = read();
+    const changed = langKey(next) !== langKey(view);
+    const moved = next.mode !== view.mode;
+    view = next;
+    if (changed) {
+      memo.clear();
+      if (on) dropWork();
+    }
+    const paired = pairedOrigin() !== '' && readCredential() !== '';
+    if (dead || !paired || !view.enabled || siteDisabled(location.hostname, view.disabledSites)) {
+      stop('settings');
+      if (!dead && paired && !view.known) askSettings();
+      return false;
+    }
+    if (!on) start();
+    else if (moved) relayout();
+    return on;
+  }
+
+  function askSettings() {
+    if (!asking && Date.now() - askedAt >= CHAT_SETTINGS_GAP_MS) askServer();
+  }
+
+  function readServer() {
+    if (dead || readTimer !== null || pairedOrigin() === '' || readCredential() === '') return;
+    if (asking) { again = true; return; }
+    const wait = askedAt + CHAT_READ_GAP_MS - Date.now();
+    if (wait <= 0) { askServer(); return; }
+    readTimer = setTimeout(guarded(() => { readTimer = null; if (!dead) askServer(); }, 'read'), Math.min(wait, CHAT_READ_GAP_MS));
+  }
+
+  function askServer() {
+    asking = true;
+    askedAt = Date.now();
+    request('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, (status, json) => {
+      asking = false;
+      if (again) { again = false; readServer(); return; }
+      const settings = status === 200 && isObj(json) && isObj(json.settings) ? json.settings : null;
+      if (!settings) return;
+      if (!chatBlockOf(settings)) { dead = true; refresh(); return; }
+      try { GM_setValue(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings))); } catch (_) { }
+      refresh();
+      work();
+    });
+  }
+
+  function start() {
+    if (!doc.body) return;
+    on = true;
+    syncStyle();
+    mo = new MutationObserver(guarded(onMutations, 'mutation'));
+    io = new IntersectionObserver(guarded(onSeen, 'seen'));
+    mo.observe(doc.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['is-deleted', 'id'] });
+    adoptList();
+    diag('chat-on', { engine: view.engine, list: !!list });
+  }
+
+  function adoptList() {
+    const found = doc.querySelector('#items.yt-live-chat-item-list-renderer');
+    if (found === list) return;
+    list = found;
+    io.disconnect();
+    visible.clear();
+    if (list) for (const row of Array.from(list.children)) watchRow(row);
+  }
+
+  function watchRow(row) {
+    if (row.nodeType !== 1 || tagOf(row) === 'YT-LIVE-CHAT-VIEWER-ENGAGEMENT-MESSAGE-RENDERER') return;
+    io.observe(row);
+  }
+
+  function rowOf(node) {
+    let n = node;
+    while (n && n.parentNode !== list) n = n.parentNode;
+    return n || null;
+  }
+
+  function onSeen(entries) {
+    for (const e of entries) {
+      if (e.isIntersecting && e.target.parentNode === list) visible.add(e.target);
+      else visible.delete(e.target);
+    }
+    work();
+  }
+
+  function onMutations(records) {
+    if (!on) return;
+    let outside = false;
+    for (const r of records) {
+      const nodes = r.type === 'childList' ? [...Array.from(r.addedNodes), ...Array.from(r.removedNodes)] : [];
+      if (isOwn(r.target)) continue;
+      if (nodes.length > 0 && nodes.every(isOwn)) { lostTr(r.target); continue; }
+      if (list && r.target === list) {
+        for (const n of nodes) {
+          if (n.nodeType !== 1) continue;
+          if (n.parentNode === list) watchRow(n);
+          else { io.unobserve(n); visible.delete(n); dirty.delete(n); }
+        }
+        continue;
+      }
+      const row = list ? rowOf(r.target) : null;
+      if (row) dirty.add(row);
+      else if (r.type === 'childList') outside = true;
+    }
+    if (outside) adoptList();
+    if (dirty.size > 0) work();
+  }
+
+  function lostTr(target) {
+    const row = list ? rowOf(target) : null;
+    const rec = row ? recs.get(row) : null;
+    if (!rec || !rec.tr || rec.tr.isConnected) return;
+    rec.tr = null;
+    keepScroll(() => clear([], [rec.msg]));
+  }
+
+  function messageText(node, emoji = ' ') {
+    let out = '';
+    for (const c of Array.from(node.childNodes)) {
+      if (c.nodeType === 3) out += c.nodeValue;
+      else if (c.nodeType === 1 && !isOwn(c)) out += tagOf(c) === 'IMG' ? emoji : messageText(c, emoji);
+    }
+    return out;
+  }
+
+  function inspect(row, drops) {
+    const old = recs.get(row);
+    const msg = row.querySelector('#message');
+    const gone = !msg || attrOfEl(row, 'is-deleted') !== null;
+    const raw = gone ? '' : messageText(msg);
+    if (old && !gone && old.id === row.id && old.raw === raw && old.msg === msg) {
+      if (old.tr && !old.tr.isConnected) { drops.push({ tr: old.tr, msg }); old.tr = null; }
+      return old;
+    }
+    if (old && old.tr) drops.push({ tr: old.tr, msg: old.msg });
+    const rec = { id: row.id, raw, msg, tr: null, text: '', plan: gone ? null : chatTextPlan(raw, view.targetLang) };
+    recs.set(row, rec);
+    return rec;
+  }
+
+  function work() {
+    if (!on || !list) return;
+    const drops = [];
+    const adds = [];
+    const wanted = new Set();
+    for (const row of dirty) if (recs.has(row)) inspect(row, drops);
+    dirty.clear();
+    const rows = visible.size > 0 ? Array.from(list.children).filter((r) => visible.has(r)).reverse() : [];
+    for (const row of rows) {
+      const rec = inspect(row, drops);
+      if (!rec.plan || rec.tr) continue;
+      const text = rec.plan.text;
+      if (!memo.has(text)) { if (wanted.size < CHAT_BATCH_MAX) wanted.add(text); continue; }
+      const value = memo.get(text);
+      remember(text, value);
+      if (value) adds.push({ rec, text: value + rec.plan.tail, color: ownColor(rec.msg) });
+    }
+    if (drops.length > 0 || adds.length > 0) {
+      keepScroll(() => {
+        clear(drops.map((d) => d.tr), drops.map((d) => d.msg));
+        for (const a of adds) insert(a);
+      });
+    }
+    if (wanted.size === 0 || flight || timer !== null || doc.hidden) return;
+    const before = gen;
+    if (!refresh()) return;
+    if (gen !== before) { work(); return; }
+    send([...wanted]);
+  }
+
+  function ownColor(msg) {
+    try {
+      const color = getComputedStyle(msg).color;
+      return color !== getComputedStyle(msg.parentNode).color ? color : '';
+    } catch (_) { return ''; }
+  }
+
+  function insert({ rec, text, color }) {
+    const el = doc.createElement('span');
+    el.setAttribute('data-imt-tr', 'chat');
+    el.setAttribute('lang', view.targetLang);
+    let lead = '';
+    let before = false;
+    if (view.mode === 'translation') {
+      const raw = chatClean(rec.raw);
+      lead = raw.slice(0, chatMentionEnd(raw)).trim();
+      const parts = messageText(rec.msg, '\ufffc').split('\ufffc');
+      const head = chatClean(parts[0]);
+      before = parts.length > 1 && head.length > chatMentionEnd(head);
+      rec.msg.setAttribute(CHAT_HIDE_ATTR, '');
+    } else {
+      el.style.setProperty('margin-left', '.5em');
+      el.style.setProperty('opacity', '.8');
+    }
+    el.style.setProperty('overflow-wrap', 'anywhere');
+    if (color) el.style.setProperty('color', color);
+    el.textContent = lead ? `${lead} ${text}` : text;
+    rec.msg.parentNode.insertBefore(el, before ? rec.msg : rec.msg.nextSibling);
+    rec.tr = el;
+    rec.text = text;
+  }
+
+  function keepScroll(change) {
+    let off = null;
+    let box = null;
+    for (let n = list ? list.parentNode : null; n && n.nodeType === 1 && !box; n = n.parentNode) {
+      if (n.id === 'item-offset') off = n;
+      else if (n.id === 'item-scroller') box = n;
+    }
+    if (!off || !box || !(list.offsetHeight > 0)) { change(); return; }
+    const stick = box.scrollHeight - box.clientHeight - box.scrollTop <= CHAT_STICK_PX;
+    const edge = box.getBoundingClientRect().top;
+    const anchor = stick ? null : Array.from(list.children).find((r) => r.getBoundingClientRect().bottom > edge);
+    const top = anchor ? anchor.getBoundingClientRect().top : 0;
+    change();
+    off.style.height = `${list.offsetHeight}px`;
+    if (stick) box.scrollTop = box.scrollHeight;
+    else if (anchor) box.scrollTop += anchor.getBoundingClientRect().top - top;
+  }
+
+  function send(texts) {
+    const f = { req: null };
+    const sentGen = gen;
+    flight = f;
+    const items = texts.map((text, i) => ({ id: String(i), text }));
+    f.req = request('POST', CHAT_PATH, { items, targetLang: view.targetLang }, CHAT_REQUEST_MS, (status, json) => {
+      if (flight !== f) return;
+      flight = null;
+      if (!refresh()) return;
+      if (gen === sentGen) settle(texts, status, json);
+      work();
+    });
+  }
+
+  function settle(texts, status, json) {
+    if (status === 200 && isObj(json) && Array.isArray(json.items)) {
+      const got = new Map(json.items.filter(isObj).map((it) => [it.id, it]));
+      texts.forEach((text, i) => {
+        const it = got.get(String(i));
+        const value = it && !it.fallback && typeof it.text === 'string' ? it.text.trim() : '';
+        remember(text, value === text ? '' : value);
+      });
+      fails = 0;
+      return;
+    }
+    diag('chat-fail', { status, count: texts.length });
+    if (status === 400 || status === 413) {
+      for (const text of texts) remember(text, '');
+    } else if (status === 401 || status === 403) {
+      stop(String(status));
+    } else if (status === 404 || status === 426) {
+      dead = true;
+      stop(String(status));
+    } else {
+      fails++;
+      timer = setTimeout(guarded(() => { timer = null; work(); }, 'retry'), chatBackoffMs(fails));
+    }
+  }
+
+  const apply = () => { refresh(); work(); };
+  const wake = guarded(() => {
+    if (doc.hidden) return;
+    readServer();
+    apply();
+  }, 'wake');
+  doc.addEventListener('visibilitychange', wake);
+  watchSettings(guarded(apply, 'saved'));
+  if (doc.body) refresh();
+  else doc.addEventListener('DOMContentLoaded', guarded(refresh, 'ready'), { once: true });
+  return { readServer: guarded(readServer, 'note') };
 }
 
 function startFrameExtras(diag, host, web) {
@@ -7477,6 +8392,7 @@ function startSettingsPage(diag) {
       if (ok) {
         const ui = settingsView(json.settings).uiLang;
         if (ui) GM_setValue('uiLang', ui);
+        GM_setValue(SETTINGS_STAMP_KEY, `${Date.now()}.${Math.random().toString(36).slice(2)}`);
       }
       diag('settings-cache', { ok, status, why: 'saved' });
     } catch (e) {
@@ -7492,6 +8408,72 @@ function startSettingsPage(diag) {
 }
 
 const SETTINGS_CACHE_KEY = 'settingsCache';
+const SETTINGS_STAMP_KEY = 'settingsStamp';
+const SETTINGS_WATCH_MS = 2000;
+const SETTINGS_RELOAD_MAX = 5;
+const SETTINGS_WATCH = { list: [], mark: '', timer: null };
+
+function settingsStampNow() { return String(safeGet(SETTINGS_STAMP_KEY, '')); }
+
+function settingsMark(stamp, raw) { return `${stamp}\n${raw}`; }
+
+function settingsMarkNow() { return settingsMark(settingsStampNow(), String(safeGet(SETTINGS_CACHE_KEY, ''))); }
+
+function watchSettings(cb) {
+  const w = SETTINGS_WATCH;
+  w.list.push({ cb, again: false });
+  if (w.list.length > 1) return;
+  w.mark = settingsMarkNow();
+  const visible = () => document.visibilityState === 'visible';
+  const check = () => {
+    if (w.timer !== null) clearTimeout(w.timer);
+    w.timer = null;
+    if (!visible()) return;
+    const mark = settingsMarkNow();
+    const changed = mark !== w.mark;
+    w.mark = mark;
+    for (const it of w.list) {
+      if (!changed && !it.again) continue;
+      it.again = false;
+      try { it.again = it.cb(changed) === true; } catch (_) { }
+    }
+    w.timer = setTimeout(check, SETTINGS_WATCH_MS);
+  };
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('focus', check);
+  window.addEventListener('pageshow', check);
+  if (visible()) w.timer = setTimeout(check, SETTINGS_WATCH_MS);
+}
+
+function createSettingsReload({ target, get, use }) {
+  let want = false;
+  let busy = false;
+  let stale = false;
+  let fails = 0;
+  const reload = (changed) => {
+    if (changed) { want = true; fails = 0; stale = busy; }
+    const to = target();
+    if (to === undefined) want = false;
+    if (!want) return false;
+    if (busy || to === null) return true;
+    busy = true;
+    stale = false;
+    get((r) => {
+      busy = false;
+      if (stale) { reload(false); return; }
+      if (target() !== to) return;
+      if (!(r.status === 200 && isObj(r.json) && isObj(r.json.settings))) {
+        fails++;
+        if (fails >= SETTINGS_RELOAD_MAX) want = false;
+        return;
+      }
+      want = false;
+      use(r.json.settings, to);
+    });
+    return want;
+  };
+  return reload;
+}
 
 function storeSettingsCache(settings) {
   try {
@@ -7790,11 +8772,15 @@ function createSubDrag(o) {
   };
 }
 
-function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
+function startPrimeVideo(diag, loaderHost, onPlayerOpenChange, onControlsChange) {
   const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
   const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
   let view = null;
+  let subtitlesModel = '';
+  let failedModel = '';
+  let nextView = null;
+  let ownMark = '';
   let renderEpoch = 0;
   let settingsIssue = null;
   let settingsRetryMode = null;
@@ -7816,6 +8802,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   let player = null;
   let playerOpen = false;
   let reportedOpen = false;
+  let reportedControls = false;
   let video = null;
   let lastVideo = null;
   let host = null;
@@ -8022,6 +9009,10 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
 
   function newGeneration(reason) {
     const old = S;
+    if (nextView) {
+      view = { ...view, ...nextView };
+      nextView = null;
+    }
     if (abortGlossary(old)) diag('glossary-abort', { gen: old.gen, why: reason });
     abortFirstLines(old, reason);
     if (old.scheduler) old.scheduler.stop();
@@ -8221,11 +9212,19 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     } else {
       const st = S.scheduler.getState();
       if (st.state === 'translating') return;
-      if (!force && !(st.state === 'idle' || (st.state === 'stopped' && !st.stopReason))) return;
+      if (!force && !(st.state === 'idle' || (st.state === 'stopped' && (!st.stopReason || modelMoved(st.stopReason))))) return;
     }
     clearHealthPoll();
     clearAuthWatch();
     S.scheduler.start(S.chunks, currentChunk(), { done: S.doneChunks });
+  }
+
+  function modelMoved(reason) {
+    return MODEL_STOP_REASONS.indexOf(reason) !== -1 && subtitlesModel !== '' && subtitlesModel !== 'ai-disabled' && subtitlesModel !== failedModel;
+  }
+
+  function noteFailedModel(gen, err, model) {
+    if (S.gen === gen && MODEL_STOP_REASONS.indexOf(stopReasonOf(err)) !== -1) failedModel = model;
   }
 
   function requestGlossary() {
@@ -8378,6 +9377,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (transport.supported() === false) return sendChunkSync(chunk, gen);
     const body = chunkBody(chunk);
     const t1 = performance.now();
+    const model = subtitlesModel;
     let dead = false;
     let inner = null;
     const wantFirstLines = S.gen === gen && S.firstLinesArmed && !S.firstLinesReq && !adOn
@@ -8411,6 +9411,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         const code = typeof e.code === 'string' && e.code ? e.code : null;
         if (S.gen === gen) S.chunkMeta.set(chunk.index, { ms, xCache: null });
         if (S.gen === gen && stopReasonOf(e) === 'auth' && typeof e.keyHash === 'string') authKeyHash = e.keyHash;
+        noteFailedModel(gen, e, model);
         if (e.kind !== 'abort') {
           diag('chunk-reply', { gen, chunk: chunk.index, status, failure: e.kind === 'http' ? null : e.kind, code, ms, xCache: null, via: 'ticket' });
         }
@@ -8479,7 +9480,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   }
 
   function noteFallback(gen, res) {
-    const key = fallbackNoteKey(fallbackEngineOf(res));
+    const key = fallbackNoteKey(fallbackEngineOf(res), subtitlesModel);
     if (key && S.gen === gen) showToastOnce(key);
   }
 
@@ -8504,6 +9505,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     let ctrl = null;
     let dead = false;
     const sentKeyHash = keyHashNow();
+    const model = subtitlesModel;
     const promise = new Promise((resolve, reject) => {
       ctrl = gmRequest('POST', '/translate/subtitles', body, TRANSLATE_TIMEOUT_MS, 'translate', (r) => {
         if (dead) { reject({ kind: 'abort' }); return; }
@@ -8523,7 +9525,9 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
           noteEngine(gen, r.json);
           resolve({ cues: r.json.cues, cached: r.xCache === 'HIT' });
         } else {
-          reject({ kind: 'http', status: r.status, code: code || '' });
+          const e = { kind: 'http', status: r.status, code: code || '' };
+          noteFailedModel(gen, e, model);
+          reject(e);
         }
       });
     });
@@ -8567,6 +9571,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       ensureTranslating(true);
       return;
     }
+    if (st.state === 'stopped' && modelMoved(st.stopReason) && canTranslate()) { ensureTranslating(false); return; }
     const key = toastKeyForStatus(st);
     if (key && key !== 'translating') showToastOnce(key);
     if (st.state === 'stopped' && (st.stopReason === 'unreachable' || st.stopReason === 'shutdown')) startHealthPoll();
@@ -8664,6 +9669,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
       return;
     }
     settingsInFlight = true;
+    const stamp = settingsStampNow();
     gmRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, 'settings', (r) => {
       settingsInFlight = false;
       const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
@@ -8672,8 +9678,33 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
         return;
       }
       storeSettingsCache(r.json.settings);
+      subtitlesModel = taskModelOf(r.json.settings, 'subtitles');
+      ownMark = settingsMark(stamp, String(safeGet(SETTINGS_CACHE_KEY, '')));
       onSettingsView(settingsView(r.json.settings), r.status, why);
     });
+  }
+
+  const reloadSettings = createSettingsReload({
+    target: () => (view ? 'pv' : null),
+    get: (cb) => gmRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, 'settings', cb),
+    use: (settings) => {
+      const { targetLang, concurrency, skipIfTargetLang, uiLang: ui, displayMode, translationOrder, offsetMs, bottomPercent, translation, source } = settingsView(settings);
+      view = { ...view, uiLang: ui, displayMode, translationOrder, offsetMs, bottomPercent, translation, source };
+      nextView = { targetLang, concurrency, skipIfTargetLang };
+      subtitlesModel = taskModelOf(settings, 'subtitles');
+      renderEpoch++;
+      diag('settings-applied', { gen: S.gen });
+      const st = S.scheduler ? S.scheduler.getState() : null;
+      if (st && st.stopReason === 'aiDisabled' && subtitlesModel === 'ai-disabled') failedModel = subtitlesModel;
+      if (st && st.state === 'stopped' && modelMoved(st.stopReason)) ensureTranslating(false);
+      refresh();
+    },
+  });
+
+  function onSaved(changed) {
+    if (changed && settingsMarkNow() === ownMark) return false;
+    if (!view && !settingsInFlight) { loadSettings('saved'); return false; }
+    return reloadSettings(changed);
   }
 
   function settingsFailed(out, status, failure, credHash, why) {
@@ -8767,6 +9798,17 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (typeof onPlayerOpenChange !== 'function') return;
     reportedOpen = open;
     try { onPlayerOpenChange(open); } catch (_) { }
+  }
+
+  function controlsShown() {
+    return !!player && !!player.querySelector(SEL_CONTROLS_TITLE);
+  }
+
+  function reportControls() {
+    const shown = playerOpen && controlsShown();
+    if (shown === reportedControls || typeof onControlsChange !== 'function') return;
+    reportedControls = shown;
+    try { onControlsChange(shown); } catch (_) { }
   }
 
   function scheduleFrameCheck() {
@@ -8992,7 +10034,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     const vb = video.getBoundingClientRect();
     const cBox = { left: cb.left + (container.clientLeft || 0), top: cb.top + (container.clientTop || 0) };
     const r = layerRect(vb, cBox, video.videoWidth, video.videoHeight);
-    const controls = !!player.querySelector(SEL_CONTROLS_TITLE);
+    const controls = controlsShown();
     let handleTopY = null;
     if (controls) {
       const hd = player.querySelector(SEL_HANDLE);
@@ -9531,6 +10573,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
 
   function refresh() {
     if (life.isDead()) return;
+    reportControls();
     ensureHost();
     updateLayout();
     updateAd();
@@ -9691,6 +10734,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     if (document.readyState !== 'loading') scanDom();
     scheduleScan();
     loadSettings('start');
+    watchSettings(guard(onSaved, 'settings-saved'));
   }, 'init')();
 
   const started = (fetchHooked || hookError === 'fetch-missing') && !life.isDead();
@@ -9729,6 +10773,7 @@ function startLive(diag, loaderHost) {
   const stored = (k, d) => { try { return GM_getValue(k, d); } catch (_) { return d; } };
   const mk = (tag, cls, parent) => { const e = doc.createElement(tag); if (cls) e.className = cls; return parent ? parent.appendChild(e) : e; };
   let view = liveCacheView(stored(SETTINGS_CACHE_KEY, ''));
+  let ownMark = '';
   let dead = false;
   let on = false;
   let run = null;
@@ -10159,6 +11204,7 @@ function startLive(diag, loaderHost) {
       mode: 'live', vodOk: null, capturing: false, seg: 0, rollSeg: -1, view: 'roll', jumped: false, lastT: null, segT1: 0, segRate: 1,
       pend: [], log: noProto(), cutSeg: null, needStart: false, notice: null, behindSeg: -1, inAd: false, resetSeq: 0 };
     run = x;
+    const stamp = settingsStampNow();
     return req('/api/settings', null, (r) => {
       if (run !== x) return undefined;
       if (site.id(true) !== id) return off('nav');
@@ -10166,12 +11212,31 @@ function startLive(diag, loaderHost) {
       if (!out.ok) return off('settings', out.issue);
       view = liveSettingsView(r.json.settings);
       storeSettingsCache(r.json.settings);
+      ownMark = settingsMark(stamp, String(stored(SETTINGS_CACHE_KEY, '')));
+      x.loaded = true;
       if (!view.known) return off('settings', 'serverOutdated');
       if (!view.enabled || siteDisabled(location.hostname, view.disabledSites)) return off('settings', 'liveOff');
       if (sc && sc !== view.shortcut) return off('settings');
       x.wantInterim = liveWantsInterim(r.json.settings);
       return capture(x);
     });
+  }
+
+  const reloadSettings = createSettingsReload({
+    target: () => (run ? (run.loaded ? run : null) : undefined),
+    get: (cb) => req('/api/settings', null, cb),
+    use: (settings, x) => {
+      const { uiLang, displayMode, translation, source, displayLines } = liveSettingsView(settings);
+      view = { ...view, uiLang, displayMode, translation, source, displayLines };
+      x.lines = x.lines.slice(-displayLines);
+      diag('live-settings', { saved: true });
+      if (hostEl && x.video) render(x);
+    },
+  });
+
+  function onSaved(changed) {
+    if (changed && settingsMarkNow() === ownMark) return false;
+    return reloadSettings(changed);
   }
 
   function capture(x) {
@@ -11044,6 +12109,7 @@ function startLive(diag, loaderHost) {
     doc.addEventListener('playing', look, true);
     look();
   }
+  watchSettings(g(onSaved, 'live-saved'));
   // 名稱（D3 a；plans/yakuru-twitch-vod.md D1 a）：選單在 YouTube、Twitch 與其他網站都是「直播／影片語音字幕」；面板那一列照模式
   const rowKey = () => {
     if (tw) return (run && run.mode === 'vod') || site.vodPage() ? 'vodTitle' : 'liveTitle';
@@ -11065,8 +12131,14 @@ const IMG_FAIL_MIN_MS = 1500;
 const IMG_SLOW_MS = 15000;
 const IMG_SLOW_STEP_MS = 5000;
 const IMG_PARTIAL_MS = 3500;
+const IMG_TIP_KEYS = Object.freeze({ claudeNotLoggedIn: 'imgClaudeLogin', claudeMissing: 'imgClaudeMissing' });
+const IMG_TIP_MAX_MS = 4000;
+const IMG_LONG_TIP_MAX_MS = 7000;
+const IMG_LONG_TIPS = Object.freeze(['imgClaudeLogin', 'imgClaudeMissing', 'fallbackGoogle']);
 const IMG_OCC_STEP_PX = 32;
 const IMG_OCC_MAX_POINTS = 430;
+const IMG_SPOT_MS = 250;
+const IMG_SPOTS = 4;
 
 const IMG_CSS = [
   '.btn{position:fixed;z-index:2;box-sizing:border-box;width:26px;height:26px;border-radius:50%;background:#7c3aed;color:#fff;display:flex;'
@@ -11079,7 +12151,7 @@ const IMG_CSS = [
   '.btn.ld::after{position:absolute;}',
   '.st.ld::before{flex:none;}',
   '@keyframes imt-img-spin{to{transform:rotate(360deg);}}',
-  '.st{position:fixed;z-index:3;transform:translate(-50%,-50%);box-sizing:border-box;display:flex;align-items:center;gap:8px;max-width:260px;'
+  '.st{position:fixed;z-index:3;transform:translate(-50%,-50%);box-sizing:border-box;display:flex;align-items:center;gap:8px;width:max-content;max-width:min(260px,calc(100vw - 16px));white-space:pre-line;'
     + 'padding:6px 12px;border-radius:6px;background:rgba(20,20,20,.88);color:#fff;font:13px/1.4 "Segoe UI",system-ui,sans-serif;pointer-events:none;}',
   '.ov{position:fixed;z-index:1;pointer-events:none;margin:0;padding:0;border:0;display:block;}',
   '.off{display:none !important;}',
@@ -11149,6 +12221,8 @@ function startImage(diag, loaderHost) {
   let followPend = null;
   let blindAsk = null;
   let tipFn = null;
+  const home = createDialogHome({ doc, computed, host: () => host, diag, name: 'img', topLayerOnly: true });
+  const spotOfBox = new WeakMap();
 
   function pageKey() { return location.pathname + location.search; }
   function uiLang() { return pickUiLang(view.uiLang || readStored('uiLang', ''), navigatorLang()); }
@@ -11206,6 +12280,7 @@ function startImage(diag, loaderHost) {
 
   function ensureHost() {
     if (host) {
+      if (home.evicted()) return true;
       if (host.isConnected === false && doc.documentElement && readds < SEL_HOST_READD_MAX) {
         readds++;
         doc.documentElement.appendChild(host);
@@ -11219,10 +12294,23 @@ function startImage(diag, loaderHost) {
     setImportant(h, { position: 'fixed', top: '0', left: '0', width: '0', height: '0', display: 'block', overflow: 'visible', 'pointer-events': 'none', 'z-index': '2147483645' });
     rootEl = h.attachShadow({ mode: 'closed' });
     rootEl.appendChild(mk('style', '')).textContent = IMG_CSS;
+    for (const type of SEL_HOST_STOP_EVENTS) listen(h, type, home.keepClickInside);
     host = h;
     doc.documentElement.appendChild(h);
     diag('img-host', { action: 'mount' });
     return true;
+  }
+
+  function homeSync() {
+    if (!host) return;
+    if (tab || tabAsk) { home.back(); return; }
+    const cur = hovered ? ents.get(hovered) : null;
+    const needs = (e) => e === cur || e === onBtn || e.phase === 'loading' || !!e.st || !!e.ov;
+    if (!home.isLive() || ![...ents.values()].some((e) => needs(e) && home.holds(e.img))) home.back();
+    if (cur && !home.holds(cur.img) && home.boxOf(cur.img)) {
+      home.homeFor(cur.img);
+      if (home.inside()) place(cur);
+    }
   }
 
   function mk(tag, cls) {
@@ -11326,10 +12414,11 @@ function startImage(diag, loaderHost) {
       if (prev) unhovered(prev);
       if (!ent) addEnt(found);
       else place(ent);
+      homeSync();
       return wake();
     }
     if (hovered && hideTimer === null) {
-      hideTimer = setTimeout(g(() => { hideTimer = null; const p = hovered; hovered = null; unhovered(p); }, 'img-hide'), 150);
+      hideTimer = setTimeout(g(() => { hideTimer = null; const p = hovered; hovered = null; unhovered(p); homeSync(); }, 'img-hide'), 150);
     }
   }
 
@@ -11433,6 +12522,7 @@ function startImage(diag, loaderHost) {
     hovered = null;
     for (const ent of [...ents.values()]) drop(ent, why);
     if (transport) transport.reset();
+    homeSync();
   }
 
   function check(ent) {
@@ -11449,7 +12539,9 @@ function startImage(diag, loaderHost) {
   function tick(ts) {
     loopRaf = 0;
     if (navCheck()) return;
+    homeSync();
     for (const ent of [...ents.values()]) check(ent);
+    if (!ents.size) homeSync();
     watchTab();
     if (tab && tab.lim) limRound(tab, frameNow(ts));
     else followTick();
@@ -11482,6 +12574,12 @@ function startImage(diag, loaderHost) {
     return [...follow.anchors].some((el) => el.isConnected !== false && followShown(el) && !!followClip(el, vw, vh));
   }
 
+  function tipCenter(c, size, view) {
+    if (!(size > 0 && view > 0)) return c;
+    const edge = size / 2 + 8;
+    return edge * 2 > view ? view / 2 : Math.min(view - edge, Math.max(edge, c));
+  }
+
   function place(ent) {
     const img = ent.img;
     const cs = computed(img);
@@ -11491,17 +12589,59 @@ function startImage(diag, loaderHost) {
     const vh = finiteOr(win.innerHeight, 0);
     const { left: l, top: t, right: rr, bottom: bb } = clipBoxOf(sib || img, box, sib ? computed(sib) : cs);
     const vis = rr > l && bb > t && rr > 0 && bb > 0 && l < vw && t < vh;
-    const bl = Math.min(rr, vw) - 32;
-    const bt = Math.max(t, 0) + 6;
-    show(ent.btn, vis && (ent.phase === 'loading' || hovered === img || !!ent.st));
+    const within = home.holds(img);
+    const under = home.inside() && !within;
+    const on = vis && (!under || hovered === img) && (ent.phase === 'loading' || hovered === img || !!ent.st);
+    const [bl, bt] = spotAt(within && on ? freeSpot(ent, l, t, rr, bb, vw, vh) : 0, l, t, rr, bb, vw, vh);
+    show(ent.btn, on);
     px(ent.btn, 'left', bl);
     px(ent.btn, 'top', bt);
     if (ent.st) {
-      show(ent.st, vis);
-      px(ent.st, 'left', (Math.max(l, 0) + Math.min(rr, vw)) / 2);
-      px(ent.st, 'top', (Math.max(t, 0) + Math.min(bb, vh)) / 2);
+      show(ent.st, vis && !under);
+      const size = ent.st.getBoundingClientRect();
+      const de = doc.compatMode === 'BackCompat' ? null : doc.documentElement;
+      px(ent.st, 'left', tipCenter((Math.max(l, 0) + Math.min(rr, vw)) / 2, size.width, finiteOr(de && de.clientWidth, 0) || vw));
+      px(ent.st, 'top', tipCenter((Math.max(t, 0) + Math.min(bb, vh)) / 2, size.height, finiteOr(de && de.clientHeight, 0) || vh));
     }
-    if (ent.ov) placeOverlay(ent, cs, sib ? null : box, { left: l, top: t, right: rr, bottom: bb }, vis, vw, vh);
+    if (ent.ov) placeOverlay(ent, cs, sib ? null : box, { left: l, top: t, right: rr, bottom: bb }, vis && !under, vw, vh);
+  }
+
+  function spotAt(i, l, t, rr, bb, vw, vh) {
+    return [i < 2 ? Math.min(rr, vw) - 32 : Math.max(l, 0) + 6, i % 2 ? Math.min(bb, vh) - 32 : Math.max(t, 0) + 6];
+  }
+
+  // 燈箱裡「譯」蓋得過網站的工具列：這個角被可點的東西擋住才換，換過就不搬回（plans/yakuru-hosts-in-dialogs.md 步驟 4）
+  function freeSpot(ent, l, t, rr, bb, vw, vh) {
+    const box = home.boxOf(ent.img);
+    const at = [l, t, rr, bb, vw, vh].map(Math.round).join(',');
+    const now = performance.now();
+    const s = ent.spot || (ent.spot = { i: spotOfBox.get(box) || 0, bad: new Set(), at, seen: at, when: -Infinity });
+    const still = s.seen === at;
+    s.seen = at;
+    if (onBtn === ent || !still || now - s.when < IMG_SPOT_MS) return s.i;
+    s.when = now;
+    if (s.at !== at || s.bad.size >= IMG_SPOTS) s.bad.clear();
+    s.at = at;
+    while (s.bad.size < IMG_SPOTS && spotBlocked(ent.img, spotAt(s.i, l, t, rr, bb, vw, vh))) {
+      s.bad.add(s.i);
+      s.i = [0, 1, 2, 3].find((i) => !s.bad.has(i)) || 0;
+    }
+    spotOfBox.set(box, s.i);
+    return s.i;
+  }
+
+  function spotBlocked(img, [x, y]) {
+    const root = home.rootOf(img);
+    return [[13, 13], [2, 2], [24, 2], [2, 24], [24, 24]].some(([dx, dy]) => {
+      let list = [];
+      try { list = root.elementsFromPoint(x + dx, y + dy) || []; } catch (_) { list = []; }
+      for (const el of list) {
+        if (/^yakuru-/.test(el.id)) continue;
+        if (el === img || el.contains(img)) return false;
+        for (let n = el; n && n.nodeType === 1 && !n.contains(img); n = n.parentNode) if (home.actsOnClick(n)) return true;
+      }
+      return false;
+    });
   }
 
   function clipBoxOf(el, box, cs) {
@@ -11640,6 +12780,11 @@ function startImage(diag, loaderHost) {
     return holes;
   }
 
+  function tipMs(ent, keys, min) {
+    const max = keys.some((k) => IMG_LONG_TIPS.includes(k)) ? IMG_LONG_TIP_MAX_MS : IMG_TIP_MAX_MS;
+    return Math.min(max, Math.max(min, ent.st.textContent.length * 70));
+  }
+
   function setStatus(ent, key, loading, params) {
     clearTimeout(ent.stTimer);
     ent.stTimer = null;
@@ -11650,7 +12795,7 @@ function startImage(diag, loaderHost) {
     }
     if (!ent.st) ent.st = rootEl.appendChild(mk('div', 'st'));
     ent.st.classList[loading ? 'add' : 'remove']('ld');
-    ent.st.textContent = t(key, uiLang(), params);
+    ent.st.textContent = [].concat(key).map((k) => t(k, uiLang(), params)).join('\n');
   }
 
   function idle(ent, key) {
@@ -11662,8 +12807,7 @@ function startImage(diag, loaderHost) {
     label(ent);
     setStatus(ent, key || null, false);
     if (key) {
-      const ms = Math.min(4000, Math.max(IMG_FAIL_MIN_MS, ent.st.textContent.length * 70));
-      ent.stTimer = setTimeout(g(() => { setStatus(ent, null); idle(ent); }, 'img-tip'), ms);
+      ent.stTimer = setTimeout(g(() => { setStatus(ent, null); idle(ent); }, 'img-tip'), tipMs(ent, [].concat(key), IMG_FAIL_MIN_MS));
     }
     if (!key && hovered !== ent.img) drop(ent);
     else place(ent);
@@ -11736,6 +12880,7 @@ function startImage(diag, loaderHost) {
     body.targetLang = view.targetLang;
     body.pageOrigin = location.origin;
     body.maxBlocks = IMAGE_MAX_BLOCKS;
+    body.fallbackNotice = true;
     if (ent.kind === 'img') {
       ent.sib = bgSibling(ent.img, computed(ent.img));
       body.url = imageRequestUrl(ent.src);
@@ -11791,17 +12936,19 @@ function startImage(diag, loaderHost) {
       ent.stTimer = null;
       const res = validateImageResult(v.result);
       const partial = !!res && res.partial === true;
-      diag('img-result', { ok: !!res, ms: Math.round(performance.now() - t0), blocks: res ? res.blocks.length : null, cached: v.cached === true, partial });
+      diag('img-result', { ok: !!res, ms: Math.round(performance.now() - t0), blocks: res ? res.blocks.length : null, cached: v.cached === true, partial, ...(v.fallback ? { fallback: v.fallback } : {}) });
       if (!res) return idle(ent, 'selFailed');
-      if (!res.blocks.length) return idle(ent, partial ? 'imgPartial' : 'imgNoText');
+      const borrowed = [fallbackNoteKey(v.fallback)].filter(Boolean);
+      if (!res.blocks.length) return idle(ent, [partial ? 'imgPartial' : 'imgNoText', ...borrowed]);
       if (!res.rendered) return idle(ent, 'serverOutdated');
       ent.handle = null;
-      swapIn(ent, res, live);
+      swapIn(ent, res, live, [...(partial ? ['imgPartial'] : []), ...borrowed]);
     }, 'img-result'), g((err) => {
       if (!live()) return;
       const e = isObj(err) ? err : {};
       diag('img-result', { ok: false, ms: Math.round(performance.now() - t0), kind: e.kind || null, status: e.status || 0, code: e.code || null });
-      idle(ent, imageOutcome(e));
+      const key = imageOutcome(e);
+      idle(ent, IMG_TIP_KEYS[key] || key);
     }, 'img-result'));
   }
 
@@ -11847,18 +12994,18 @@ function startImage(diag, loaderHost) {
     }
   }
 
-  function swapIn(ent, res, live) {
+  function swapIn(ent, res, live, notes) {
     const blob = blobOf(res.rendered);
     const t0 = performance.now();
     if (ent.kind === 'canvas' || ent.kind === 'bg' || ent.kind === 'tab') {
-      if (makeBitmap && blob) return swapCanvas(ent, res, blob, live, t0, 0);
+      if (makeBitmap && blob) return swapCanvas(ent, res, blob, live, t0, 0, notes);
       diag('img-swap', { ok: false, tried: 0, kind: 'canvas' });
       return idle(ent, 'imgBlocked');
     }
     const list = candidates(res.rendered, blob);
     const next = (i) => {
       if (i >= list.length) {
-        if (!ent.sib && makeBitmap && blob) return swapCanvas(ent, res, blob, live, t0, list.length);
+        if (!ent.sib && makeBitmap && blob) return swapCanvas(ent, res, blob, live, t0, list.length, notes);
         diag('img-swap', { ok: false, tried: list.length });
         return idle(ent, 'imgBlocked');
       }
@@ -11869,7 +13016,7 @@ function startImage(diag, loaderHost) {
         if (!alive) { for (const rest of list.slice(i + 1)) if (rest.blob) revoke(rest.url); return; }
         if (!ok) return next(i + 1);
         for (const rest of list.slice(i + 1)) if (rest.blob) revoke(rest.url);
-        applySwap(ent, c, res.width, res.partial === true);
+        applySwap(ent, c, res.width, notes);
         diag('img-swap', { ok: true, kind: c.blob ? 'blob' : 'data', ms: Math.round(performance.now() - t0) });
       });
     };
@@ -11880,7 +13027,7 @@ function startImage(diag, loaderHost) {
     try { if (bmp && typeof bmp.close === 'function') bmp.close(); } catch (_) { }
   }
 
-  function swapCanvas(ent, res, blob, live, t0, tried) {
+  function swapCanvas(ent, res, blob, live, t0, tried, notes) {
     const valid = () => !dead && live() && ent.phase === 'loading' && ent.img.isConnected !== false;
     const moved = g(() => { if (srcChanged(ent, true)) { drop(ent, 'swapped'); return true; } return false; }, 'img-canvas-check');
     const fail = g(() => {
@@ -11895,7 +13042,7 @@ function startImage(diag, loaderHost) {
           const canvas = mk('canvas', 'ov');
           const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
           if (ctx) {
-            applyCanvas(ent, canvas, ctx, bmp, res.partial === true);
+            applyCanvas(ent, canvas, ctx, bmp, notes);
             if (ent.ov && ent.ov.bitmap === bmp) diag('img-swap', { ok: true, kind: 'canvas', ms: Math.round(performance.now() - t0) });
             return undefined;
           }
@@ -11925,7 +13072,7 @@ function startImage(diag, loaderHost) {
     return undefined;
   }
 
-  function applySwap(ent, c, fileW, partial) {
+  function applySwap(ent, c, fileW, notes) {
     const items = [];
     const setAttr = (el, name, value) => {
       const had = el.hasAttribute(name);
@@ -11953,7 +13100,7 @@ function startImage(diag, loaderHost) {
     }
     ent.swap = items;
     ent.blob = c.blob ? c.url : null;
-    finishDone(ent, partial);
+    finishDone(ent, notes);
   }
 
   const OCC_DOC = Object.freeze(['mouseover', 'mouseout']);
@@ -12016,7 +13163,7 @@ function startImage(diag, loaderHost) {
     for (const type of ANIM_END) doc[op](type, onAnimEnd, OCC_OPTS);
   }
 
-  function applyCanvas(ent, canvas, ctx, bitmap, partial) {
+  function applyCanvas(ent, canvas, ctx, bitmap, notes) {
     const img = ent.img;
     let snap = null;
     if (tagOf(img) === 'IMG') {
@@ -12029,15 +13176,15 @@ function startImage(diag, loaderHost) {
     rootEl.appendChild(canvas);
     ent.ov = { canvas, ctx, bitmap, key: '', snap, occ: null };
     watchOcc();
-    finishDone(ent, partial);
+    finishDone(ent, notes);
   }
 
-  function finishDone(ent, partial) {
+  function finishDone(ent, notes) {
     ent.phase = 'done';
     setStatus(ent, null);
-    if (partial) {
-      setStatus(ent, 'imgPartial', false);
-      ent.stTimer = setTimeout(g(() => { setStatus(ent, null); place(ent); }, 'img-partial'), IMG_PARTIAL_MS);
+    if (notes.length) {
+      setStatus(ent, notes, false);
+      ent.stTimer = setTimeout(g(() => { setStatus(ent, null); place(ent); }, 'img-partial'), tipMs(ent, notes, IMG_PARTIAL_MS));
     }
     label(ent);
     place(ent);
@@ -12077,6 +13224,20 @@ function startImage(diag, loaderHost) {
   function setSitePlayerOpen(open) {
     playerOpen = open === true;
     if (playerOpen) { clearAll('player'); followEnd('off'); }
+  }
+
+  function onSaved() {
+    const next = { ...imageCacheView(readStored(SETTINGS_CACHE_KEY, '')), timeoutMs: view.timeoutMs };
+    if (toJson(next) === toJson(view)) return;
+    view = next;
+    const off = view.enabled === false || siteDisabled(location.hostname, view.disabledSites);
+    if (off || view.follow === false) followEnd('off');
+    for (const ent of [...ents.values()]) {
+      if (off && ent.phase === 'idle') {
+        if (hovered === ent.img) hovered = null;
+        drop(ent, 'setting');
+      } else label(ent);
+    }
   }
 
   function scratch(w, h) {
@@ -12685,6 +13846,7 @@ function startImage(diag, loaderHost) {
   function tabRequest(list, trigger) {
     const id = ++tabSeq;
     let pending = null;
+    home.back();
     try {
       pending = askScreen.call(media, TAB_ASK_OPTIONS);
     } catch (e) {
@@ -13857,6 +15019,7 @@ function startImage(diag, loaderHost) {
   listen(win, 'popstate', navCheck);
   listen(doc, 'fullscreenchange', () => { if (doc.fullscreenElement) { clearAll('fullscreen'); tabStop('fullscreen'); followEnd('off'); } });
   listen(win, 'keydown', onPageKey, true);
+  watchSettings(g(onSaved, 'img-saved'));
 
   return {
     isDead: () => dead,
@@ -13960,6 +15123,9 @@ function startWrite(diag, loaderHost, field) {
   };
   const tools = field && typeof field.eligible === 'function' && typeof field.replaceValue === 'function' ? field : null;
   const nowMs = () => performance.now();
+  const computed = (el) => {
+    try { return el && typeof getComputedStyle === 'function' ? getComputedStyle(el) : null; } catch (_) { return null; }
+  };
   let nativeStop = null;
   try {
     const f = typeof Event === 'function' && Event.prototype ? Event.prototype.stopImmediatePropagation : null;
@@ -14023,6 +15189,10 @@ function startWrite(diag, loaderHost, field) {
   let statusKey = '';
   let statusErr = false;
   let hostReadds = 0;
+  let anchor = null;
+  let backTo = null;
+  let escHeld = false;
+  const home = createDialogHome({ doc, computed, host: () => host, diag, name: 'wrt', onLost: g(onHomeLost, 'wrt-home') });
 
   function uiLang() { return pickUiLang((latest && latest.uiLang) || cacheView.uiLang || readStored('uiLang', ''), navigatorLang()); }
   const googleMode = () => panelModel === 'google';
@@ -14174,6 +15344,7 @@ function startWrite(diag, loaderHost, field) {
   function ensureHost() {
     if (host) {
       if (host.isConnected === false && doc.documentElement) {
+        if (home.evicted()) return true;
         if (hostReadds >= WRT_HOST_READD_MAX) return false;
         hostReadds++;
         doc.documentElement.appendChild(host);
@@ -14247,6 +15418,7 @@ function startWrite(diag, loaderHost, field) {
     closeBtn = mkBtn('', btnRow, onCloseClick);
     toastEl = mk('div', 'toast', root);
     toastEl.setAttribute('role', 'status');
+    for (const type of SEL_HOST_STOP_EVENTS) listen(h, type, home.keepClickInside);
     host = h;
     panelEl = panel;
     doc.documentElement.appendChild(h);
@@ -14327,10 +15499,18 @@ function startWrite(diag, loaderHost, field) {
   function hideToast() {
     clearToastTimer();
     if (toastEl) toastEl.className = 'toast';
+    home.back();
   }
 
-  function showToast(key) {
+  function onHomeLost(hadFocus) {
+    const a = doc.activeElement;
+    if (!open || !hadFocus || (a && a !== doc.body)) return;
+    try { draftEl.focus({ preventScroll: true }); } catch (_) { }
+  }
+
+  function showToast(key, from) {
     if (!ensureHost()) return;
+    home.homeFor(from);
     clearToastTimer();
     toastEl.textContent = t(key, uiLang());
     toastEl.style.setProperty('font-family', fontFamilyFor(langTagFor(uiLang())));
@@ -14338,12 +15518,17 @@ function startWrite(diag, loaderHost, field) {
     toastTimer = setTimeout(g(() => {
       toastTimer = null;
       if (toastEl) toastEl.className = 'toast';
+      if (!open) home.back();
     }, 'wrt-toast'), WRT_TOAST_MS);
   }
 
   function openPanel(ctx, shortcut, v, fresh) {
     if (!ensureHost()) return;
     hideToast();
+    const from = ctx.target ? ctx.target.el : activeDeep();
+    backTo = ctx.target || (inAnyField(from) && home.boxOf(from)) ? from : null;
+    anchor = home.anchorOf(from);
+    home.homeFor(anchor);
     open = true;
     const my = ++openSeq;
     genSeq++;
@@ -14381,7 +15566,7 @@ function startWrite(diag, loaderHost, field) {
 
   function closePanel(why, restore) {
     if (!open) return;
-    const hadFocus = !!host && doc.activeElement === host;
+    const hadFocus = home.focused();
     open = false;
     openSeq++;
     genSeq++;
@@ -14395,7 +15580,8 @@ function startWrite(diag, loaderHost, field) {
     abortReq(b);
     latest = null;
     settingsState = 'idle';
-    const tg = target;
+    const el = backTo;
+    backTo = null;
     target = null;
     if (panelEl) {
       panelEl.className = 'panel';
@@ -14405,11 +15591,13 @@ function startWrite(diag, loaderHost, field) {
       resSec.hidden = true;
     }
     setStatus('', false);
-    const refocus = !!(restore && hadFocus && tg && tg.el.isConnected !== false);
+    const refocus = !!(restore && hadFocus && el && el.isConnected !== false);
     diag('wrt-close', { why, refocus });
     if (refocus) {
-      try { tg.el.focus({ preventScroll: true }); } catch (_) { }
+      try { el.focus({ preventScroll: true }); } catch (_) { }
     }
+    anchor = null;
+    home.back();
   }
 
   function navCheck() {
@@ -14445,8 +15633,9 @@ function startWrite(diag, loaderHost, field) {
       const why = !v.known ? 'no-write' : writeSiteReason(location.hostname, v);
       diag('wrt-settings', { ok: true, status: r.status, pass: !why, reason: why || null });
       if (why) {
+        const from = anchor;
         closePanel('settings', true);
-        showToast(v.known ? 'wrtTurnedOff' : 'serverOutdated');
+        showToast(v.known ? 'wrtTurnedOff' : 'serverOutdated', from);
         return;
       }
       latest = v;
@@ -14465,6 +15654,27 @@ function startWrite(diag, loaderHost, field) {
     renderButtons();
     setStatus(issue, true);
   }
+
+  const ENGINE_ERROR_KEYS = [...AI_STOP_REASONS, 'aiFailed', 'claudeNotLoggedIn', 'claudeMissing', 'isolationFailed', 'googleUnavailable', 'googleRateLimited', 'wrtGoogleOnlyTranslate'];
+  // 面板開著時設定頁換了 AI（plans/yakuru-settings-live-apply.md）：只換模式與說明，草稿、參考內容、結果不動；產生中、還在讀第一次設定時先等
+  const reloadSettings = createSettingsReload({
+    target: () => (!open ? undefined : generating || waitingSend || settingsState === 'pending' ? null : openSeq),
+    get: (cb) => wrtRequest('GET', '/api/settings', undefined, REQUEST_TIMEOUT_MS, cb),
+    use: (settings) => {
+      const v = writeSettingsView(settings);
+      if (v.model === panelModel) return;
+      const was = googleMode();
+      const engineError = ENGINE_ERROR_KEYS.indexOf(statusKey) !== -1;
+      if (latest) latest = { ...latest, timeoutMs: v.timeoutMs };
+      applyModel(v.model);
+      if (engineError || (was !== googleMode() && !statusErr)) {
+        statusKey = hintKey();
+        statusErr = false;
+      }
+      diag('wrt-settings', { saved: true, google: googleMode() });
+      applyTexts();
+    },
+  });
 
   function inputProblem(draft, ref) {
     if (!draft.trim()) return 'wrtEmpty';
@@ -14520,6 +15730,7 @@ function startWrite(diag, loaderHost, field) {
       const ms = Math.round(nowMs() - t0);
       const out = writeOutcome(r);
       if (navCheck()) return;
+      reloadSettings(false);
       if (!out.ok) {
         renderButtons();
         if (out.key === null) return;
@@ -14546,6 +15757,7 @@ function startWrite(diag, loaderHost, field) {
     renderButtons();
     setStatus('wrtCancelled', false);
     diag('wrt-cancel', { why });
+    reloadSettings(false);
   }
 
   function toggleGenerate() {
@@ -14691,8 +15903,24 @@ function startWrite(diag, loaderHost, field) {
     stopNow(e);
   }
 
+  function onHomeEsc(e) {
+    const k = String(e.key || '');
+    if ((k !== 'Escape' && k !== 'Esc') || e.isTrusted !== true || e.isComposing === true || composing) return false;
+    if (e.type === 'keydown') {
+      if (open && home.inside()) {
+        escHeld = true;
+        closePanel('esc', true);
+      } else if (e.repeat !== true) escHeld = false;
+    }
+    if (!escHeld) return false;
+    if (e.type === 'keyup') escHeld = false;
+    prevent(e);
+    stopNow(e);
+    return true;
+  }
+
   function onKeyDown(e) {
-    if (!e) return;
+    if (!e || onHomeEsc(e)) return;
     if (open && fromHost(e)) { onPanelKey(e); return; }
     if (open) navCheck();
     if (e.isTrusted !== true || e.repeat === true) return;
@@ -14703,7 +15931,7 @@ function startWrite(diag, loaderHost, field) {
   }
 
   function onKeyOther(e) {
-    if (e && open && fromHost(e)) onPanelKey(e);
+    if (e && !onHomeEsc(e) && open && fromHost(e)) onPanelKey(e);
   }
 
   function onShield(e) {
@@ -14802,6 +16030,7 @@ function startWrite(diag, loaderHost, field) {
   listen(win, 'popstate', onNavEvent);
   listen(win, 'hashchange', onNavEvent);
   listen(doc, 'fullscreenchange', onFullscreen);
+  watchSettings(g(reloadSettings, 'wrt-saved'));
 
   return {
     isDead: () => dead,
@@ -14846,6 +16075,12 @@ const WEB_INLINE_BOX_DEPTH = 3;
 const WEB_INLINE_SCAN_MAX = 300;
 // 行內單位裡又夾格式時（plans/yakuru-inline-nested-unit.md）：單位裡有這些就不合併——畫面上看得到、但不在收集到的文字節點裡
 const WEB_NEST_VISUAL = new Set(['BR', 'RUBY', 'RT', 'RP', 'IMG', 'SVG', 'PICTURE', 'MATH']);
+const WEB_FLAT_NO_WRAP = new Set(['A', 'BUTTON', 'SUMMARY', 'LABEL', 'SLOT', 'SUP', 'SUB']);
+const WEB_FLAT_OPEN = '[\\p{Ps}\\p{Pi}"\'＂＇]';
+const WEB_FLAT_CLOSE = '[\\p{Pe}\\p{Pf}"\'＂＇]';
+const WEB_QUOTE_ONLY_RE = /^[\s"'＂＇“”‘’「」『』]+$/;
+const WEB_QUOTE_OPENER = { '”': '“', '’': '‘', '」': '「', '』': '『' };
+const WEB_FLAT_ROUND = '(?![()（）［］\\[\\]])';
 
 const WEB_SKIP_MEDIA = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'MATH', 'CANVAS', 'IFRAME', 'OBJECT', 'EMBED', 'AUDIO', 'VIDEO']);
 const WEB_NO_RENDER = new Set(['STYLE', 'SCRIPT', 'LINK', 'META', 'TEMPLATE', 'NOSCRIPT']);
@@ -14928,8 +16163,13 @@ function attrOfEl(el, name) {
   try { return el.getAttribute(name); } catch (_) { return null; }
 }
 
+function isChatList(n) {
+  return !!n && n.nodeType === 1 && n.id === 'items' && !!n.classList && n.classList.contains('yt-live-chat-item-list-renderer');
+}
+
 function startWebpage(diag, loaderHost, live) {
   let imageOf = null;
+  let onPing = null;
   const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
   const getStored = GM_getValue;
   const putStored = GM_setValue;
@@ -14968,6 +16208,7 @@ function startWebpage(diag, loaderHost, live) {
   try { realWin = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : null; } catch (_) { realWin = null; }
   try { topWin = win.top; } catch (_) { topWin = null; }
   try { realTop = realWin ? realWin.top : null; } catch (_) { realTop = null; }
+  const chatFrame = !!frame && isChatPath(location.hostname, location.pathname);
   const cryptoObj = typeof crypto === 'object' && crypto ? crypto : null;
   const decide = (v) => {
     const d = webSiteDecision(location.hostname, v);
@@ -14980,6 +16221,8 @@ function startWebpage(diag, loaderHost, live) {
   let dead = false;
   let state = 'off';
   let halted = null;
+  let haltModel = null;
+  let haltCut = [];
   let gen = 0;
   let startSeq = 0;
   let pageKey = '';
@@ -15013,6 +16256,9 @@ function startWebpage(diag, loaderHost, live) {
   const madeText = new WeakSet();
   // 句段（plans/yakuru-web-sentence-split.md）：段落元素 → { kids（切的時候的直屬子節點，依先後）, ps（句段）}。只在僅譯文模式有；
   const pieceGroups = new Map();
+  // PLaMo 逾時後改送法（plans/yakuru-web-backlog4.md 批 1）：要切句的元素；元素 → 原文 → 每種送法用過沒（綁原文，網站重建節點不會從頭再來）
+  const cutEls = new WeakSet();
+  const easeLog = new WeakMap();
   const inlineFights = new WeakMap();
   let inlineOff = '';
   // 主文件以外的文字（plans/imt-lite-web-embedded.md）
@@ -15067,11 +16313,14 @@ function startWebpage(diag, loaderHost, live) {
   let bubbleTimer = null;
   let ballReadds = 0;
   let ballLook = '';
+  let ballFit = '';
   let drag = null;
   const dragListeners = [];
   let suppressClick = false;
   let autoRetried = false;
   let sitePlayerOpen = false;
+  let siteControls = false;
+  let ballHover = false;
   let ballRoot = null;
   let panelEl = null;
   let pnl = null;
@@ -15080,7 +16329,13 @@ function startWebpage(diag, loaderHost, live) {
   let saving = null;
   let settingsEpoch = 0;
   let reading = null;
+  let savedKey = toJson(cacheView);
+  let savedStamp = settingsStampNow();
+  let savedPending = false;
+  let savedHeld = false;
+  let wired = false;
   let memoModel;
+  let memoMixed = false;
   // 引擎世代（plans/yakuru-claude-onboarding.md）：Claude Code 沒裝／沒登入時伺服器暫時改用 Google，設定的模型不變。
   let engineSeen = null;
   let memoEngine;
@@ -15419,17 +16674,27 @@ function startWebpage(diag, loaderHost, live) {
     } catch (_) { }
   }
 
+  function listenFrameLoad(el) {
+    const h = g(() => onFrameLoad(el), 'web-frame-load');
+    try { el.addEventListener('load', h); } catch (_) { return null; }
+    return h;
+  }
+
   function frameAdopt(el, d) {
     if (!mo) return;
     let rec = frameDocs.get(el);
     if (rec && (rec.doc !== d || rec.body !== d.body)) { frameSync(el); rec = frameDocs.get(el); }
-    if (rec) { rec.miss = false; return; }
+    if (rec) {
+      rec.miss = false;
+      watchDoc(d);
+      if (!rec.onLoad) rec.onLoad = listenFrameLoad(el);
+      return;
+    }
     let h = frameCands.get(el);
     if (h !== undefined) {
       frameCands.delete(el);
     } else {
-      h = g(() => onFrameLoad(el), 'web-frame-load');
-      try { el.addEventListener('load', h); } catch (_) { h = null; }
+      h = listenFrameLoad(el);
     }
     frameDocs.set(el, { doc: d, body: d.body, onLoad: h, miss: false });
     docFrames.set(d, el);
@@ -15610,6 +16875,7 @@ function startWebpage(diag, loaderHost, live) {
     if (WEB_SKIP_FORM.has(tag) && !(WEB_FORM_TEXT.has(tag) && inPlace())) return 'form';
     const id = el.id;
     if (attrOfEl(el, 'data-imt-tr') !== null || id === BALL_ID || id === LAYER_ID || id === SELECTION_HOST_ID || id === INPUT_HOST_ID || id === WRITE_HOST_ID || id === IMAGE_HOST_ID || id === LIVE_HOST_ID || id === NOTICE_HOST_ID || id === 'dv-web-player') return 'own';
+    if (chatFrame && isChatList(el.parentNode)) return 'chat';
     if (docLocked(el)) return 'editable';
     const ce = attrOfEl(el, 'contenteditable');
     if (ce !== null && String(ce).toLowerCase() !== 'false') return 'editable';
@@ -15726,14 +16992,49 @@ function startWebpage(diag, loaderHost, live) {
       return {
         el, tag, inSec, i: 0, order: order++, hard, soft, isBlock: parent ? hard || soft : (ctx.self || hard), ctl, inCtl,
         items: disp === 'contents' ? !!(parent && parent.items) : /flex|grid/.test(disp),
-        text: false, blockText: false, lead: false, ownText: false, ctrls: [], seq: [], cur: null,
+        text: false, blockText: false, lead: false, ownText: false, ctrls: [], seq: [], cur: null, gap: false,
       };
     };
     const emit = (el, prefix, ord, inSec) => out.push({ el, prefix, order: ord, scope: ctx.scope, inSec });
     const addRun = (f, m) => {
       if (!f.cur) { f.cur = { kind: 'run', nodes: [], text: false }; f.seq.push(f.cur); }
+      m.gap = f.gap;
+      f.gap = false;
       f.cur.nodes.push(m);
       if (m.hasText) f.cur.text = true;
+    };
+    // 連結之間落單的 1 個字（plans/yakuru-web-backlog4.md 批 3）。安全方向：有疑義就維持各自成段。不處理：2 個字以上的連接詞、包在元素裡的 1 個字；拿字母當分隔的連結列（A x B、ㅣ、ー）會併
+    const joinSpans = (f, ms) => {
+      const w = view().webpage;
+      if (ms.length < 2 || w.minChars < 2 || !ms.some((m) => m.el && m.hasText && (m.ctl || m.ctrls.length))) return [];
+      const alone = (m) => !!m.el && m.hasText && (m.ctl || (!m.ownText && m.ctrls.length > 0));
+      const wall = (m) => !!m.el && (!m.hasText || (alone(m) && (m.ctl ? tagOf(m.el) === 'BUTTON' : m.ctrls.length > 1 || tagOf(m.ctrls[0].el) === 'BUTTON')));
+      const open = (from, to) => { for (let k = from + 1; k <= to; k++) if (ms[k].gap || wall(ms[k - 1]) || wall(ms[k])) return false; return true; };
+      const why = (text, minChars) => webTextSkipReason(text, { minChars, targetLang: view().targetLang, langHint: langOf(f.el) });
+      const cells = [];
+      let text = null;
+      ms.forEach((m, i) => {
+        if (alone(m)) { cells.push({ a: i, b: i, s: null }); text = null; return; }
+        if (!m.hasText) return;
+        if (!text) { text = { a: i, b: i, s: '' }; cells.push(text); }
+        text.b = i;
+        text.s = m.el || text.s === null ? null : text.s + srcOf(m.node);
+      });
+      const spans = [];
+      cells.forEach((c, i) => {
+        if (c.s === null || Array.from(normalizeWebText(c.s)).length !== 1 || why(c.s, 1)) return;
+        if (spans.length && c.b <= spans[spans.length - 1].b) return;
+        let x = i;
+        let y = i;
+        while (x > 0 && open(cells[x - 1].a, cells[x].a)) x--;
+        while (y < cells.length - 1 && open(cells[y].b, cells[y + 1].b)) y++;
+        if (x === y) return;
+        const nodes = ms.slice(cells[x].a, cells[y].b + 1).map((m) => m.node);
+        const t = extractPara(f.el, false, { scope: ctx.scope, inSec: f.inSec }, nodes);
+        if (t.codeOnly || t.iconOnly || t.tnodes.length > WEB_MARK_MAX || t.text.length > WEB_ITEM_MAX_CHARS || why(t.text, w.minChars)) return;
+        spans.push({ a: cells[x].a, b: cells[y].b, nodes });
+      });
+      return spans;
     };
     const emitRun = (f, run) => {
       let group = [];
@@ -15750,7 +17051,16 @@ function startWebpage(diag, loaderHost, live) {
         const nodes = g0.slice(a, b + 1).map((m) => m.node);
         out.push({ el: f.el, prefix: false, order: real[0].order, scope: ctx.scope, inSec: f.inSec, frag: true, key: nodes[0], nodes });
       };
-      for (const m of run.nodes) {
+      const spans = joinSpans(f, run.nodes);
+      for (let i = 0; i < run.nodes.length; i++) {
+        const m = run.nodes[i];
+        if (spans.length && spans[0].a === i) {
+          const { b, nodes } = spans.shift();
+          flush();
+          out.push({ el: f.el, prefix: false, order: m.order, scope: ctx.scope, inSec: f.inSec, frag: true, join: true, key: nodes[0], nodes });
+          i = b;
+          continue;
+        }
         if (m.el && m.ctl && m.hasText) { flush(); emit(m.el, false, m.order, m.inSec); continue; }
         if (m.el && m.hasText && !m.ownText && m.ctrls.length) { flush(); for (const c of m.ctrls) emit(c.el, false, c.order, c.inSec); continue; }
         group.push(m);
@@ -15778,7 +17088,7 @@ function startWebpage(diag, loaderHost, live) {
         const n = kids[f.i++];
         if (n.nodeType === 3) {
           if (madeText.has(n)) continue;
-          const has = /\S/.test(n.nodeValue || '');
+          const has = /\S/.test(srcOf(n));
           if (has) {
             f.text = true;
             f.ownText = true;
@@ -15790,7 +17100,12 @@ function startWebpage(diag, loaderHost, live) {
         if (n.nodeType !== 1) continue;
         const tag = tagOf(n);
         if (fields && WEB_FIELD_TAGS.has(tag) && phWanted(n) && !phSkip(n)) out.push({ el: n, ph: true, prefix: false, order: order++, scope: ctx.scope, inSec: f.inSec });
-        if (tag === 'RT' || tag === 'RP' || skipNote(n) || landmark(n, tag, f.inSec, ctx.scope)) continue;
+        if (tag === 'RT' || tag === 'RP') continue;
+        const why = skipNote(n);
+        if (why || landmark(n, tag, f.inSec, ctx.scope)) {
+          if (f.cur && why !== 'own' && !WEB_NO_RENDER.has(tag) && !hiddenReason(n)) f.gap = true;
+          continue;
+        }
         stack.push(frame(n, tag, f.inSec || WEB_SECTIONING.has(tag), f));
         continue;
       }
@@ -15968,9 +17283,13 @@ function startWebpage(diag, loaderHost, live) {
     try { return mo && typeof mo.takeRecords === 'function' ? mo.takeRecords() : []; } catch (_) { return []; }
   }
 
-  function orderBroken(el, P) {
+  function orderLoose(el) {
     const rec = ordered.get(el);
-    return !!rec && (!P || rec.P === P) && !sameList(el.childNodes || [], rec.applied);
+    return !!rec && !sameList(el.childNodes || [], rec.applied);
+  }
+
+  function orderBroken(P) {
+    return P.boxes.some((el) => orderLoose(el) && ordered.get(el).parts.has(P));
   }
 
   function movedKids(el) {
@@ -15981,9 +17300,11 @@ function startWebpage(diag, loaderHost, live) {
     return Array.from(now).filter((k) => !(k.nodeType === 3 && madeText.has(k)));
   }
 
+  function sharesBox(P) { return P.piece || P.join; }
+
   function inlineEligible(P) {
     const no = (why) => ({ ok: false, why });
-    if (!inPlace() || P.ph || P.opt || (P.frag && !P.piece) || P.prefix) return no('mode');
+    if (!inPlace() || P.ph || P.opt || (P.frag && !sharesBox(P)) || P.prefix) return no('mode');
     if (view().webpage.inlineReorder === false) return no('setting');
     if (inlineOff) return no('off');
     if (P.noInline) return no('para');
@@ -15994,25 +17315,49 @@ function startWebpage(diag, loaderHost, live) {
     return q;
   }
 
-  function inlineAt(P, el) {
-    const no = (why) => ({ ok: false, why });
-    if (tagOf(el) === 'SLOT' || openRoot(el) || rootOf(el)) return no('shadow');
+  function inlineSlots(P, el, list) {
     const kids = movedKids(el) || Array.from(el.childNodes || []);
     const at = new Map();
     kids.forEach((k, i) => at.set(k, i));
     const unitAt = new Map();
-    const free = new Set();
+    const free = new Map();
     let last = -1;
-    for (let i = 0; i < P.tn.length; i++) {
+    for (const i of list) {
       let c = P.tn[i].node;
       for (let hop = 0; c && c.parentNode !== el && hop < 64; hop++) c = c.parentNode;
       const k = c && c.parentNode === el ? at.get(c) : undefined;
-      if (k === undefined || k < last) return no('tree');
+      if (k === undefined || k < last) return null;
       last = k;
-      if (c.nodeType === 3) { free.add(k); continue; }
-      const list = unitAt.get(k);
-      if (list) list.push(i); else unitAt.set(k, [i]);
+      if (c.nodeType === 3) { free.set(k, i); continue; }
+      const own = unitAt.get(k);
+      if (own) own.push(i); else unitAt.set(k, [i]);
     }
+    return { kids, unitAt, free };
+  }
+
+  function inlineGaps({ kids, unitAt, free }, a, b) {
+    const fixed = new Set();
+    const spacers = new Set();
+    for (let k = a; k <= b; k++) {
+      if (free.has(k) || unitAt.has(k)) continue;
+      const c = kids[k];
+      if (c.nodeType === 8 || (c.nodeType === 3 && !/\S/.test(srcOf(c)))) continue;
+      const fill = c.nodeType === 1 ? inlineFiller(c) : '';
+      if (fill === 'hidden') { fixed.add(k); continue; }
+      if (fill === 'blank') { spacers.add(k); continue; }
+      return null;
+    }
+    return { fixed, spacers };
+  }
+
+  function inlineAt(P, el) {
+    const no = (why) => ({ ok: false, why });
+    if (tagOf(el) === 'SLOT' || openRoot(el) || rootOf(el)) return no('shadow');
+    const slots = inlineSlots(P, el, P.tn.keys());
+    if (!slots) return no('tree');
+    const { kids, unitAt, free } = slots;
+    const tops = [];
+    const wraps = [];
     const els = [];
     const kinds = [];
     const hosts = [];
@@ -16020,7 +17365,9 @@ function startWebpage(diag, loaderHost, live) {
     let words = 0;
     let formula = 0;
     const wm = webEngine();
+    const quotes = quotePairs(P, slots);
     for (const [k, list] of unitAt) {
+      if (quotes.has(k)) { tops.push(kids[k]); continue; }
       let real = list.filter((i) => !P.tn[i].code && WEB_LETTER_RE.test(P.tn[i].text));
       if (real.length && list.length !== 1 && webCiteMark(tagOf(kids[k]), list.map((i) => P.tn[i].text))) real = [];
       // 會在伺服器逾時、又整段重送，所以照舊先切句（plans/yakuru-web-sentence-split.md），句段再套這條規則
@@ -16031,10 +17378,26 @@ function startWebpage(diag, loaderHost, live) {
         // 單位裡又夾格式（plans/yakuru-inline-nested-unit.md）：外殼路走得通時照舊往裡走；走不通而且 nestedHost 說安全
         const inner = unitAt.size === 1 && !free.size ? kids[k] : null;
         host = inner ? -1 : nestedHost(P, kids[k], list);
-        if (host === -1) return { ok: false, why: 'nested', inner };
+        const flat = host === -1 && !inner ? flatWrap(P, kids[k], list) : null;
+        if (host === -1 && !flat) return { ok: false, why: 'nested', inner };
+        if (flat) {
+          const units = new Set();
+          for (const x of flat.units) {
+            for (const i of x.list) unitOf[i] = els.length;
+            units.add(els.length);
+            els.push(x.el);
+            kinds.push(x.host === -1 ? 'keep' : 'text');
+            hosts.push(x.host);
+            if (x.host !== -1) words++;
+          }
+          wraps.push({ ...flat.box, units });
+          tops.push(kids[k]);
+          continue;
+        }
       }
       if (real.length) words++;
       for (const i of list) unitOf[i] = els.length;
+      tops.push(kids[k]);
       els.push(kids[k]);
       kinds.push(real.length ? 'text' : 'keep');
       hosts.push(host);
@@ -16047,21 +17410,12 @@ function startWebpage(diag, loaderHost, live) {
     let a = -1;
     let b = -1;
     for (let k = 0; k < kids.length; k++) if (free.has(k) || unitAt.has(k)) { if (a === -1) a = k; b = k; }
-    const fixed = new Set();
-    const spacers = new Set();
-    for (let k = a + 1; k < b; k++) {
-      if (free.has(k) || unitAt.has(k)) continue;
-      const c = kids[k];
-      if (c.nodeType === 8 || (c.nodeType === 3 && !/\S/.test(srcOf(c)))) continue;
-      const fill = c.nodeType === 1 ? inlineFiller(c) : '';
-      if (fill === 'hidden') { fixed.add(k); continue; }
-      if (fill === 'blank') { spacers.add(k); continue; }
-      return no('gap');
-    }
+    const gaps = inlineGaps(slots, a, b);
+    if (!gaps) return no('gap');
     const cs = computed(el);
     if (cs && /flex|grid/.test(String(cs.display || ''))) return no('flex');
     let scanned = 0;
-    for (const u of els) {
+    for (const u of tops) {
       const ucs = computed(u);
       if (ucs && isBlockDisplay(ucs.display)) return no('block');
       const stack = [u];
@@ -16082,10 +17436,137 @@ function startWebpage(diag, loaderHost, live) {
     try { ae = docOf(el).activeElement; } catch (_) { ae = null; }
     for (let n = ae, hop = 0; n && n !== el && hop < 64; n = n.parentNode, hop++) {
       if (n.parentNode !== el) continue;
-      if (els.indexOf(n) !== -1) return no('focus');
+      if (tops.indexOf(n) !== -1) return no('focus');
       break;
     }
-    return { ok: true, box: el, kids, a, b, free, els, kinds, hosts, unitOf, fixed, spacers, tn: P.tn.map((t) => t.node), formula };
+    return { ok: true, box: el, kids, a, b, free, els, kinds, hosts, unitOf, fixed: new Set([...gaps.fixed, ...quotes.keys()]), spacers: gaps.spacers, blanks: markNodes(P, quotes), wraps, tn: P.tn.map((t) => t.node), formula };
+  }
+
+  // 外包一層（plans/yakuru-web-backlog4.md 批 4）：u 的子元素各自當單位送，寫回時留在 u 裡。安全方向：有疑義就回 null（照舊 nested）。不處理：外包兩層以上、兩端有字母數字或符號、單位在譯文裡不相連；外包層的字被譯文搬到兩端之外時，會寫在外包層外面（少了它的樣式）。裡面只有標點的元素不當單位，字當一般文字送、寫回時清空留在原位；會看得出空殼的、讓兩端不再只有標點的，照舊當單位
+  function flatWrap(P, u, list) {
+    const wm = webEngine();
+    if ((wm !== 'google' && wm !== 'plamo') || (!P.piece && P.tn.length > WEB_MARK_MAX)) return null;
+    if (WEB_FLAT_NO_WRAP.has(tagOf(u)) || /^(button|link)$/i.test(String(attrOfEl(u, 'role') || '').trim()) || ownBox(u)) return null;
+    const cs = computed(u);
+    if (!cs || String(cs.display || '').trim() !== 'inline') return null;
+    for (const which of ['::before', '::after']) {
+      const content = pseudoContent(u, which);
+      if (content !== 'none' && content !== 'normal') return null;
+    }
+    if (list.some((i) => P.tn[i].code)) return null;
+    const own = new Set(list.map((i) => P.tn[i].node));
+    const stack = Array.from(u.childNodes || []);
+    for (let seen = 0; stack.length; seen++) {
+      if (seen >= WEB_INLINE_SCAN_MAX) return null;
+      const e = stack.pop();
+      if (e.nodeType === 3) {
+        if (!own.has(e) && !madeText.has(e) && /\S/.test(srcOf(e))) return null;
+        continue;
+      }
+      const tag = tagOf(e);
+      if (e.nodeType !== 1 || WEB_NO_RENDER.has(tag)) continue;
+      const ecs = computed(e);
+      if (attrOfEl(e, 'hidden') !== null || (ecs && ecs.display === 'none')) continue;
+      if (tag === 'SUP' || tag === 'SUB' || WEB_NEST_VISUAL.has(tag) || webIconClass(attrOfEl(e, 'class'))) return null;
+      if (ecs && isBlockDisplay(ecs.display)) return null;
+      for (const n of e.childNodes || []) stack.push(n);
+    }
+    const slots = inlineSlots(P, u, list);
+    if (!slots || slots.unitAt.size < 2) return null;
+    const { kids, unitAt, free } = slots;
+    const b = kids.length - 1;
+    const gaps = inlineGaps(slots, 0, b);
+    if (!gaps) return null;
+    const marks = markUnits(slots);
+    const real = [...unitAt.keys()].filter((k) => !marks.has(k));
+    if (!real.length) return null;
+    const side = (on) => [...free, ...marks].filter(([k]) => on(k)).sort((m, n) => m[0] - n[0]).map(([, i]) => P.tn[i].text).join('');
+    const plain = (s) => /^[\p{P}\s]*$/u.test(s);
+    const before = (k) => k < real[0];
+    const after = (k) => k > real[real.length - 1];
+    for (const on of [before, after]) if (!plain(side(on))) for (const k of [...marks.keys()].filter(on)) marks.delete(k);
+    const units = [];
+    for (const [k, sub] of unitAt) {
+      if (marks.has(k)) continue;
+      const host = sub.length > 1 ? nestedHost(P, kids[k], sub) : WEB_LETTER_RE.test(P.tn[sub[0]].text) ? sub[0] : -1;
+      if (sub.length > 1 && host === -1) return null;
+      units.push({ el: kids[k], list: sub, host });
+    }
+    const at = [...unitAt.keys()].filter((k) => !marks.has(k));
+    const head = side((k) => k < at[0]);
+    const tail = side((k) => k > at[at.length - 1]);
+    if (!plain(head + tail)) return null;
+    const count = (s, set) => (s.match(new RegExp(set, 'gu')) || []).length;
+    let openQ = 0;
+    let closeQ = 0;
+    for (const { k, open } of quoteEnds(P, marks)) {
+      if (open && k > at[0]) openQ++;
+      if (!open && k < at[at.length - 1]) closeQ++;
+    }
+    const blanks = [...gaps.spacers].flatMap((k) => textsIn(kids[k])).concat(markNodes(P, marks));
+    return { units, box: { el: u, kids, a: 0, b, free, fixed: new Set([...gaps.fixed, ...gaps.spacers, ...marks.keys()]), spacers: new Set(), blanks, open: count(head, WEB_FLAT_OPEN), close: count(tail, WEB_FLAT_CLOSE), openQ, closeQ } };
+  }
+
+  function markUnits({ kids, unitAt }) {
+    return new Map([...unitAt].filter(([k, sub]) => sub.length === 1 && markOnly(kids[k])).map(([k, sub]) => [k, sub[0]]));
+  }
+
+  function markNodes(P, marks) { return [...marks.values()].map((i) => P.tn[i].node); }
+
+  function quoteEnds(P, marks) {
+    const out = [];
+    const odd = new Set();
+    for (const [k, i] of marks) {
+      for (const c of P.tn[i].text) {
+        const straight = /["'＂＇]/.test(c);
+        const open = straight ? !odd.has(c) : /[\p{Pi}「『]/u.test(c);
+        if (straight) { if (open) odd.add(c); else odd.delete(c); }
+        if (open || straight || /[\p{Pf}」』]/u.test(c)) out.push({ k, c, open });
+      }
+    }
+    return out;
+  }
+
+  function quotePairs(P, { kids, unitAt, free }) {
+    const none = new Map();
+    const wm = webEngine();
+    if (wm !== 'google' && wm !== 'plamo') return none;
+    const quoted = [...unitAt].filter(([, sub]) => sub.every((i) => !P.tn[i].code && WEB_QUOTE_ONLY_RE.test(P.tn[i].text)));
+    if (quoted.length < 2 || quoted.length === unitAt.size) return none;
+    const marks = markUnits({ kids, unitAt: new Map(quoted) });
+    if (marks.size !== quoted.length) return none;
+    const wordy = [...free, ...[...unitAt].flatMap(([k, sub]) => sub.map((i) => [k, i]))].filter(([, i]) => /[\p{L}\p{N}]/u.test(P.tn[i].text)).map(([k]) => k);
+    const stack = [];
+    for (const { k, c, open } of quoteEnds(P, marks)) {
+      if (open) { stack.push({ k, c }); continue; }
+      const from = stack.pop();
+      if (!from || from.c !== (WEB_QUOTE_OPENER[c] || c) || !wordy.some((x) => x > from.k && x < k)) return none;
+    }
+    return stack.length ? none : marks;
+  }
+
+  function markOnly(u) {
+    if (!/^[\p{P}\p{S}\s]+$/u.test(textsIn(u).map(srcOf).join(''))) return false;
+    for (const stack = [u]; stack.length;) {
+      const e = stack.pop();
+      if (e.nodeType !== 1) continue;
+      const role = attrOfEl(e, 'role');
+      const ce = attrOfEl(e, 'contenteditable');
+      if (role !== null && !/^(presentation|none)$/i.test(String(role).trim())) return false;
+      if (attrOfEl(e, 'tabindex') !== null || attrOfEl(e, 'onclick') !== null || (ce !== null && String(ce).toLowerCase() !== 'false')) return false;
+      if (WEB_FLAT_NO_WRAP.has(tagOf(e)) || ownBox(e)) return false;
+      if (String(computed(e).display || '').trim() !== 'inline') return false;
+      for (const which of ['::before', '::after']) {
+        const content = pseudoContent(e, which);
+        if (content !== 'none' && content !== 'normal') return false;
+      }
+      stack.push(...(e.childNodes || []));
+    }
+    return true;
+  }
+
+  function textsIn(e) {
+    return e.nodeType === 3 ? [e] : Array.from(e.childNodes || []).flatMap(textsIn);
   }
 
   function formulaNodes(P, u, list) {
@@ -16214,7 +17695,7 @@ function startWebpage(diag, loaderHost, live) {
     return normalizeWebText(out);
   }
 
-  function inlineFiller(c) {
+  function inlineFiller(c, depth = 0) {
     const cs = computed(c);
     if (!cs) return '';
     const d = String(cs.display || '').trim();
@@ -16235,8 +17716,12 @@ function startWebpage(diag, loaderHost, live) {
     if (d !== 'inline') return '';
     const ce = attrOfEl(c, 'contenteditable');
     if (ce !== null && String(ce).toLowerCase() !== 'false') return '';
-    if ((c.children || []).length) return '';
-    const text = String(c.textContent || '');
+    const sub = Array.from(c.children || []);
+    if (sub.length) {
+      const wm = webEngine();
+      if ((wm !== 'google' && wm !== 'plamo') || depth >= WEB_INLINE_BOX_DEPTH || sub.some((e) => inlineFiller(e, depth + 1) !== 'blank')) return '';
+    }
+    const text = textsIn(c).map(srcOf).join('');
     if (text === '' || /\S/.test(text)) return '';
     for (const which of ['::before', '::after']) {
       const content = pseudoContent(c, which);
@@ -16257,6 +17742,62 @@ function startWebpage(diag, loaderHost, live) {
     return 'blank';
   }
 
+  function pullWrap(flow, w) {
+    const mine = (x) => x.u !== undefined && w.units.has(x.u);
+    let from = flow.findIndex(mine);
+    let to = from;
+    for (let k = from; k < flow.length; k++) if (mine(flow[k])) to = k;
+    if (flow.slice(from, to + 1).some((x) => x.s === undefined && !mine(x))) return null;
+    const take = (x, re) => {
+      const m = x && x.s !== undefined ? re.exec(x.s) : null;
+      if (!m || m[0].trim() === '') return [];
+      x.s = m.index ? x.s.slice(0, m.index) : x.s.slice(m[0].length);
+      return [{ s: m[0], node: null }];
+    };
+    const head = take(flow[from - 1], new RegExp(`(?:${WEB_FLAT_OPEN}\\s*){0,${w.open}}(?:${WEB_FLAT_ROUND}${WEB_FLAT_OPEN}\\s*){0,${w.openQ}}$`, 'u'));
+    const tail = take(flow[to + 1], new RegExp(`^(?:\\s*${WEB_FLAT_ROUND}${WEB_FLAT_CLOSE}){0,${w.closeQ}}(?:\\s*${WEB_FLAT_CLOSE}){0,${w.close}}`, 'u'));
+    const run = [...head, ...flow.slice(from, to + 1), ...tail];
+    if (from > 0 && flow[from - 1].s === '') from--;
+    if (to + 1 < flow.length && flow[to + 1].s === '') to++;
+    flow.splice(from, to - from + 1, { el: w.el });
+    return run;
+  }
+
+  function layInline(box, flow, els, writes) {
+    const { el, kids, a, b, free, fixed, spacers } = box;
+    const wordy = [];
+    const blank = [];
+    for (let k = a; k <= b; k++) if (kids[k].nodeType === 3) (free.has(k) ? wordy : blank).push(kids[k]);
+    let wi = 0;
+    let bi = 0;
+    for (const x of flow) if (x.s !== undefined && /\S/.test(x.s) && wi < wordy.length) x.node = wordy[wi++];
+    for (const x of flow) {
+      if (x.s === undefined || /\S/.test(x.s)) continue;
+      if (bi < blank.length) x.node = blank[bi++];
+      else if (wi < wordy.length) x.node = wordy[wi++];
+    }
+    const make = [];
+    const seq = [];
+    for (const x of flow) {
+      if (x.s === undefined) { seq.push(x.el || els[x.u]); continue; }
+      if (x.node) { writes.push([x.node, x.s]); seq.push(x.node); continue; }
+      seq.push({ make: make.length });
+      make.push(x.s);
+    }
+    for (; wi < wordy.length; wi++) { writes.push([wordy[wi], '']); seq.push(wordy[wi]); }
+    for (; bi < blank.length; bi++) { writes.push([blank[bi], '']); seq.push(blank[bi]); }
+    const mid = [];
+    let si = 0;
+    for (let k = a; k <= b; k++) {
+      if (spacers.has(k)) continue;
+      mid.push(kids[k].nodeType === 8 || fixed.has(k) ? kids[k] : seq[si++]);
+    }
+    while (si < seq.length) mid.push(seq[si++]);
+    for (const k of spacers) mid.push(kids[k]);
+    const still = !make.length && sameList(mid, kids.slice(a, b + 1));
+    return { el, kids, from: a, to: b + 1, nodes: mid, make, still };
+  }
+
   function planInline(P, q, r) {
     const n = q.els.length;
     if (!isObj(r) || !Array.isArray(r.flow) || !Array.isArray(r.units) || r.units.length !== n) return null;
@@ -16274,33 +17815,20 @@ function startWebpage(diag, loaderHost, live) {
       }
     }
     if (seen.size !== n) return null;
+    const writes = [];
+    const inner = [];
+    for (const w of q.wraps) {
+      const run = pullWrap(flow, w);
+      if (!run) return null;
+      inner.push(layInline(w, run, q.els, writes));
+    }
+    for (const t of [q, ...q.wraps].flatMap((x) => x.blanks)) writes.push([t, '']);
     const { kids, a, b } = q;
     const lead = kids[a].nodeType === 3 ? /^\s*/.exec(srcOf(kids[a]))[0] : '';
     const trail = kids[b].nodeType === 3 ? /\s*$/.exec(srcOf(kids[b]))[0] : '';
-    if (lead) { if (flow[0].u === undefined) flow[0].s = lead + flow[0].s; else flow.unshift({ s: lead, node: null }); }
-    if (trail) { const z = flow[flow.length - 1]; if (z.u === undefined) z.s += trail; else flow.push({ s: trail, node: null }); }
-    const wordy = [];
-    const blank = [];
-    for (let k = a; k <= b; k++) if (kids[k].nodeType === 3) (q.free.has(k) ? wordy : blank).push(kids[k]);
-    let wi = 0;
-    let bi = 0;
-    for (const x of flow) if (x.u === undefined && /\S/.test(x.s) && wi < wordy.length) x.node = wordy[wi++];
-    for (const x of flow) {
-      if (x.u !== undefined || /\S/.test(x.s)) continue;
-      if (bi < blank.length) x.node = blank[bi++];
-      else if (wi < wordy.length) x.node = wordy[wi++];
-    }
-    const writes = [];
-    const make = [];
-    const seq = [];
-    for (const x of flow) {
-      if (x.u !== undefined) { seq.push(q.els[x.u]); continue; }
-      if (x.node) { writes.push([x.node, x.s]); seq.push(x.node); continue; }
-      seq.push({ make: make.length });
-      make.push(x.s);
-    }
-    for (; wi < wordy.length; wi++) { writes.push([wordy[wi], '']); seq.push(wordy[wi]); }
-    for (; bi < blank.length; bi++) { writes.push([blank[bi], '']); seq.push(blank[bi]); }
+    if (lead) { if (flow[0].s !== undefined) flow[0].s = lead + flow[0].s; else flow.unshift({ s: lead, node: null }); }
+    if (trail) { const z = flow[flow.length - 1]; if (z.s !== undefined) z.s += trail; else flow.push({ s: trail, node: null }); }
+    const main = layInline({ ...q, el: q.box }, flow, q.els, writes);
     for (let k = 0; k < n; k++) {
       if (q.kinds[k] !== 'text') continue;
       const host = q.hosts ? q.hosts[k] : q.unitOf.indexOf(k);
@@ -16314,17 +17842,19 @@ function startWebpage(diag, loaderHost, live) {
       const same = normalizeWebText(v) === nestedSrc(P, list);
       for (const i of list) writes.push([P.tn[i].node, same ? null : i === host ? v : '']);
     }
-    const fixed = q.fixed || new Set();
-    const spacers = q.spacers || new Set();
-    const mid = [];
-    let si = 0;
-    for (let k = a; k <= b; k++) {
-      if (spacers.has(k)) continue;
-      mid.push(kids[k].nodeType === 8 || fixed.has(k) ? kids[k] : seq[si++]);
+    return { boxes: [main, ...inner], writes };
+  }
+
+  // 一個元素的搬動紀錄（plans/yakuru-web-backlog4.md 批 2）：orig＝原本的子節點全列；parts＝段落 → 它佔 orig 的 [from, to) 與搬完後的先後，彼此不重疊
+  function orderTarget(rec, skip) {
+    const out = [];
+    let at = 0;
+    for (const [P, x] of [...rec.parts].sort((m, n) => m[1].from - n[1].from)) {
+      if (P === skip) continue;
+      out.push(...rec.orig.slice(at, x.from), ...x.nodes);
+      at = x.to;
     }
-    while (si < seq.length) mid.push(seq[si++]);
-    for (const k of spacers) mid.push(kids[k]);
-    return { target: [...kids.slice(0, a), ...mid, ...kids.slice(b + 1)], writes, make };
+    return out.concat(rec.orig.slice(at));
   }
 
   function arrange(parent, target) {
@@ -16344,16 +17874,21 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function writeInline(P, r) {
+    if (sharesBox(P)) flushMo();
     restoreBox(P);
+    if (sharesBox(P) && orderLoose(P.el)) evictOrder(P.el, P);
     const q = inlineEligible(P);
     const inl = r.inl;
-    const held = q.ok && ordered.has(q.box);
+    const shared = q.ok ? ordered.get(q.box) : null;
+    const held = !!shared;
     let why = '';
     if (!q.ok) why = q.why;
-    else if (held && !P.piece) why = 'busy';
-    else if (!isObj(inl) || !sameList(q.els, inl.els) || !sameList(q.unitOf, inl.unitOf) || !sameList(q.tn, inl.tn)) why = 'changed';
+    else if (held && !sharesBox(P)) why = 'busy';
+    else if (!isObj(inl) || !sameList(q.els, inl.els) || !sameList(q.unitOf, inl.unitOf) || !sameList(q.tn, inl.tn) || !sameList(q.wraps.map((w) => w.el), inl.wraps)) why = 'changed';
     let plan = why ? null : planInline(P, q, r);
-    if (plan && held && (plan.make.length || !sameList(plan.target, q.kids))) { why = 'busy'; plan = null; }
+    const main = plan ? plan.boxes[0] : null;
+    if (plan && held && !main.still && (q.kids !== shared.orig || [...shared.parts.values()].some((x) => main.from < x.to && x.from < main.to))) { why = 'busy'; plan = null; }
+    if (plan && q.wraps.some((w) => ordered.has(w.el))) { why = 'busy'; plan = null; }
     if (!plan) { inlineRetreat(P, { stale: 1, why: why || 'plan' }); return false; }
     for (const [node] of plan.writes) {
       const o = owned.get(node);
@@ -16366,18 +17901,15 @@ function startWebpage(diag, loaderHost, live) {
     P.res = { text: r.text, segs: null, inl: r };
     P.state = 'done';
     if (isSameWebTranslation(P.text, r.text)) { restoreOwned(P); return false; }
-    const el = q.box;
     const touch = plan.writes.map((w) => w[0]);
     const touched = new Set(touch);
     for (const node of P.wrote) if (!touched.has(node)) restoreNode(node, P);
     P.wrote = touch;
-    const rec = { orig: q.kids.slice(), applied: [], made: [], P };
     let moved = 0;
+    let made = 0;
     let wrote = 0;
-    const pending = takeMo();
-    if (pending.length) onMutations(pending);
+    flushMo();
     try {
-      if (!held) { ordered.set(el, rec); P.box = el; }
       for (const [node, val] of plan.writes) {
         const o = owned.get(node);
         const orig = o ? o.orig : srcOf(node);
@@ -16387,18 +17919,27 @@ function startWebpage(diag, loaderHost, live) {
         owned.set(node, { orig, written: val, P, hits: o ? o.hits : 0, t0: o ? o.t0 : 0 });
         wrote++;
       }
-      for (const val of plan.make) {
-        const t = docOf(el).createTextNode(val);
-        madeText.add(t);
-        rec.made.push(t);
-      }
-      if (!held) {
-        moved = arrange(el, plan.target.map((x) => (x.nodeType ? x : rec.made[x.make])));
+      for (const { el, kids, from, to, nodes, make, still } of plan.boxes) {
+        if (still) continue;
+        const rec = ordered.get(el) || { orig: kids.slice(), applied: [], parts: new Map() };
+        const part = { from, to, nodes: [], made: [] };
+        for (const val of make) {
+          const t = docOf(el).createTextNode(val);
+          madeText.add(t);
+          part.made.push(t);
+        }
+        part.nodes = nodes.map((x) => (x.nodeType ? x : part.made[x.make]));
+        rec.parts.set(P, part);
+        ordered.set(el, rec);
+        P.boxes.push(el);
+        moved += arrange(el, orderTarget(rec));
         rec.applied = Array.from(el.childNodes);
+        made += make.length;
       }
     } catch (e) {
       takeMo();
-      const back = held ? true : restoreOrder(el);
+      let back = true;
+      for (const el of P.boxes.splice(0)) back = dropPart(el, P, true) && back;
       if (!back) {
         giveUp(P);
         diag('web-inline', { abort: 1, err: errName(e), undo: 0 });
@@ -16408,8 +17949,7 @@ function startWebpage(diag, loaderHost, live) {
       return false;
     }
     takeMo();
-    if (!held && !moved) ordered.delete(el);
-    diag('web-inline', held ? { use: 1, units: q.els.length, moved: 0, made: 0, shared: 1 } : { use: 1, units: q.els.length, moved, made: rec.made.length });
+    diag('web-inline', { use: 1, units: q.els.length, moved, made, ...(held ? { shared: 1 } : {}), ...(q.wraps.length ? { flat: q.wraps.length } : {}) });
     return wrote > 0 || moved > 0;
   }
 
@@ -16425,32 +17965,78 @@ function startWebpage(diag, loaderHost, live) {
     enqueue(P, P.urgent);
   }
 
+  function flushMo() {
+    const pending = takeMo();
+    if (pending.length) onMutations(pending);
+  }
+
+  function dropPart(el, P, midway) {
+    if (!midway && ordered.has(el) && ordered.get(el).parts.size > 1) flushMo();
+    const rec = ordered.get(el);
+    const part = rec ? rec.parts.get(P) : null;
+    if (!part) return true;
+    if (rec.parts.size === 1) return restoreOrder(el);
+    if (!midway && orderLoose(el)) return evictOrder(el, P);
+    try {
+      for (const n of part.made) if (n.parentNode) n.parentNode.removeChild(n);
+      const target = orderTarget(rec, P);
+      arrange(el, target);
+      if (!sameList(el.childNodes, target)) throw new Error('order');
+      rec.parts.delete(P);
+      rec.applied = target;
+    } catch (_) {
+      takeMo();
+      return evictOrder(el, P);
+    }
+    takeMo();
+    return true;
+  }
+
+  function evictOrder(el, P) {
+    const rec = ordered.get(el);
+    const ok = restoreOrder(el);
+    for (const Q of rec.parts.keys()) {
+      if (Q === P) continue;
+      removeTr(Q);
+      if (Q.state === 'done') Q.state = 'idle';
+      if (mo) changedParas.add(Q);
+    }
+    if (mo && changedParas.size && mutTimer === null) mutTimer = setTimeout(g(mutationTick, 'web-mutation'), WEB_MUTATION_DEBOUNCE_MS);
+    return ok;
+  }
+
+  function backInOrder(now, own) {
+    const mine = new Set(own);
+    const have = new Set(now);
+    const lead = new Map();
+    let group = [];
+    for (const n of now) {
+      if (!mine.has(n)) { group.push(n); continue; }
+      if (group.length) { lead.set(n, group); group = []; }
+    }
+    return own.filter((n) => have.has(n)).flatMap((n) => [...(lead.get(n) || []), n]).concat(group);
+  }
+
   function restoreOrder(el) {
     const rec = ordered.get(el);
     if (!rec) return true;
     ordered.delete(el);
-    const pending = takeMo();
-    if (pending.length) onMutations(pending);
+    flushMo();
     let ok = true;
     try {
-      const made = new Set(rec.made);
-      const orig = new Set(rec.orig);
-      const lead = new Map();
-      let group = [];
-      for (const n of Array.from(el.childNodes || [])) {
-        if (made.has(n)) continue;
-        if (!orig.has(n)) { group.push(n); continue; }
-        if (group.length) { lead.set(n, group); group = []; }
-      }
-      for (const n of rec.made) if (n.parentNode) n.parentNode.removeChild(n);
-      const target = [];
-      for (const n of rec.orig) {
-        if (n.parentNode !== el) continue;
-        const g = lead.get(n);
-        if (g) for (const x of g) target.push(x);
-        target.push(n);
-      }
-      for (const x of group) target.push(x);
+      const made = new Set([...rec.parts.values()].flatMap((x) => x.made));
+      let target = Array.from(el.childNodes || []).filter((n) => !made.has(n));
+      for (const n of made) if (n.parentNode) n.parentNode.removeChild(n);
+      if ([...rec.parts.keys()].every((P) => P.join)) {
+        for (const x of rec.parts.values()) {
+          const own = rec.orig.slice(x.from, x.to);
+          const at = own.map((n) => target.indexOf(n)).filter((k) => k !== -1);
+          if (!at.length) continue;
+          const from = Math.min(...at);
+          const to = Math.max(...at) + 1;
+          target = [...target.slice(0, from), ...backInOrder(target.slice(from, to), own), ...target.slice(to)];
+        }
+      } else target = backInOrder(target, rec.orig);
       arrange(el, target);
     } catch (_) {
       ok = false;
@@ -16519,8 +18105,16 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   // ---- 句段（plans/yakuru-web-sentence-split.md）：僅譯文模式下文字節點超過 WEB_MARK_MAX、送出去會落到逐節點的區塊段落，
+  function pieceHost(P) {
+    return inPlace() && !P.frag && !P.prefix && !P.ph && !P.opt;
+  }
+
+  function cutMarked(P) {
+    return cutEls.has(P.el) && webEngine() === 'plamo';
+  }
+
   function pieceable(P) {
-    return inPlace() && !P.frag && !P.prefix && !P.ph && !P.opt && P.tn.length > WEB_MARK_MAX;
+    return pieceHost(P) && (P.tn.length > WEB_MARK_MAX || cutMarked(P));
   }
 
   function pieceInfo(P) {
@@ -16547,13 +18141,68 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function pieceCuts(P, stat) {
-    if (!pieceable(P)) return null;
+    return pieceable(P) ? sentenceCuts(P, stat) : null;
+  }
+
+  function sentenceCuts(P, stat) {
     const pi = pieceInfo(P);
     return pi ? webSentencePieces(P.tn.map((t) => t.text), P.tmpl, pi.info, stat) : null;
   }
 
   function pieceWanted(P) {
-    return pieceable(P) && !P.skip && byId.get(P.id) === P && formOf(P).kind === 'nodes';
+    return pieceable(P) && !P.skip && byId.get(P.id) === P && (cutMarked(P) || formOf(P).kind === 'nodes');
+  }
+
+  function easeOf(P) {
+    if (webEngine() !== 'plamo') return null;
+    const byText = easeLog.get(P.el);
+    const z = byText ? byText.get(P.text) : null;
+    if (z && z.gen !== gen) { z.gen = gen; z.alone = false; z.nodes = false; z.again = false; }
+    return z || null;
+  }
+
+  function easeMark(P, step) {
+    let z = easeOf(P);
+    if (!z) {
+      z = { gen, alone: false, cut: false, sents: false, nodes: false, again: false };
+      let byText = easeLog.get(P.el);
+      if (!byText) { byText = new Map(); easeLog.set(P.el, byText); }
+      byText.set(P.text, z);
+    }
+    z[step] = true;
+  }
+
+  function easeUsed(P, step) {
+    const z = easeOf(P);
+    return !!z && z[step];
+  }
+
+  function easeStep(P) {
+    if (webEngine() !== 'plamo') return '';
+    if (!(P.provisional && P.provisional.keep)) {
+      const kind = formOf(P).kind;
+      if (kind === 'plain') {
+        if (!P.piece && !P.ph && !P.opt && !easeUsed(P, 'sents') && webSentChunks(P.text, WEB_PLAMO_CHUNK_MAX)) return 'sents';
+      } else if (kind !== 'sents') {
+        if (pieceHost(P) && !easeUsed(P, 'cut') && sentenceCuts(P)) return 'cut';
+        if (kind !== 'nodes') return 'nodes';
+      }
+    }
+    return easeUsed(P, 'again') ? '' : 'again';
+  }
+
+  function easePara(P, urgent) {
+    P.state = 'idle';
+    for (;;) {
+      const step = easeStep(P);
+      diag('web-ease', { step: step || 'stop' });
+      if (!step) return false;
+      easeMark(P, step);
+      if (step !== 'cut') { enqueue(P, urgent); return true; }
+      cutEls.add(P.el);
+      if (splitPara(P, urgent)) return true;
+      cutEls.delete(P.el);
+    }
   }
 
   function splitPara(P, urgent) {
@@ -16622,7 +18271,7 @@ function startWebpage(diag, loaderHost, live) {
     const P = {
       id: `p${++seq}`, el, key: frag ? c.key : el, frag, nodes: frag ? c.nodes.slice() : null, prefix, ctx, text: '', tn: [], tmpl: [],
       skip: null, state: 'idle', urgent: false, trEl: null, wrote: [], ver: 0, split: false, noInline: false, res: null, batch: null,
-      ph, opt: ph ? null : optionUp(el), tctx: null, piece: frag && !!c.piece,
+      ph, opt: ph ? null : optionUp(el), tctx: null, piece: frag && !!c.piece, join: frag && !!c.join, boxes: [],
     };
     paras.set(P.key, P);
     byId.set(P.id, P);
@@ -16670,11 +18319,14 @@ function startWebpage(diag, loaderHost, live) {
 
   function dropInnerButtons(outer) {
     if (outer.frag || outer.ph || !ctlParas.size) return;
-    const stack = [...kidsOf(outer.el)];
+    dropUnder([...kidsOf(outer.el)], outer);
+  }
+
+  function dropUnder(stack, keep) {
     while (stack.length) {
       const n = stack.pop();
       const B = paras.get(n);
-      if (B && B !== outer && ctlParas.has(B)) dropPara(B);
+      if (B && B !== keep && ctlParas.has(B)) dropPara(B);
       if (n.nodeType === 1 && tagOf(n) !== 'IFRAME') { const kids = kidsOf(n); for (let i = 0; i < kids.length; i++) stack.push(kids[i]); }
     }
   }
@@ -16699,9 +18351,13 @@ function startWebpage(diag, loaderHost, live) {
   function formOf(P, marksOnly) {
     const pk = kindOf(P);
     const item = (it) => { if (pk) it.kind = pk; return it; };
-    if (!inPlace() || P.tn.length <= 1) return { kind: 'plain', items: [item({ id: P.id, text: P.text })] };
+    if (!inPlace() || P.tn.length <= 1) {
+      const c = easeUsed(P, 'sents') ? webSentChunks(P.text, WEB_PLAMO_CHUNK_MAX) : null;
+      if (c) return { kind: 'sents', tmpl: c.tmpl, items: c.parts.map((text, k) => item({ id: `${P.id}.${k}`, text })) };
+      return { kind: 'plain', items: [item({ id: P.id, text: P.text })] };
+    }
     let noInl = 'mode';
-    if (!P.split) {
+    if (!P.split && !easeUsed(P, 'nodes')) {
       if (!marksOnly) {
         const q = inlineEligible(P);
         noInl = q.ok ? '' : q.why;
@@ -16713,7 +18369,7 @@ function startWebpage(diag, loaderHost, live) {
             const asIs = [];
             keep.forEach((k, i) => { if (k) asIs.push(i + 1); });
             if (asIs.length) it.asIs = asIs;
-            const f = { kind: 'inline', esc: ie.esc, keep, inl: { els: q.els, unitOf: q.unitOf, tn: q.tn }, items: [item(it)] };
+            const f = { kind: 'inline', esc: ie.esc, keep, inl: { els: q.els, unitOf: q.unitOf, tn: q.tn, wraps: q.wraps.map((w) => w.el) }, items: [item(it)] };
             if (q.formula) f.formula = q.formula;
             return f;
           }
@@ -16738,9 +18394,11 @@ function startWebpage(diag, loaderHost, live) {
     return { kind: 'nodes', idx, noInl, items };
   }
 
+  function manyItems(f) { return f.kind === 'nodes' || f.kind === 'sents'; }
+
   function memoOf(f) {
     const title = webTitleNow();
-    if (f.kind === 'nodes') {
+    if (manyItems(f)) {
       const out = [];
       for (const it of f.items) {
         const k = memoKey(it.text, 0, it.kind, undefined, it.frag, undefined, title);
@@ -16756,6 +18414,7 @@ function startWebpage(diag, loaderHost, live) {
 
   function resultOf(P, f, out) {
     if (f.kind === 'plain') return String(out);
+    if (f.kind === 'sents') return webMarkJoin(f.tmpl, out.map((s) => String(s).trim()));
     if (f.kind === 'inline') {
       const d = webInlineDecode(out, f.items[0].text, f.esc, f.keep);
       return d ? { flow: d.flow, units: d.units, text: d.text, inl: f.inl } : null;
@@ -16963,10 +18622,7 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function restoreBox(P) {
-    const box = P.box || P.el;
-    P.box = null;
-    const rec = ordered.get(box);
-    return rec && rec.P === P ? restoreOrder(box) : true;
+    for (const el of P.boxes.splice(0)) dropPart(el, P);
   }
 
   function restoreOwned(P) {
@@ -17085,20 +18741,20 @@ function startWebpage(diag, loaderHost, live) {
       if (String(node.nodeValue || '') === r.written) { try { node.nodeValue = r.orig; } catch (_) { } }
     }
     try {
-      for (const el of Array.from(doc.querySelectorAll('[data-imt-tr]'))) { el.remove(); removed++; }
+      for (const el of Array.from(doc.querySelectorAll('[data-imt-tr]'))) { if (attrOfEl(el, 'data-imt-tr') === 'chat') continue; el.remove(); removed++; }
     } catch (_) { }
     const st = doc.getElementById(WEB_STYLE_ID);
     if (st) st.remove();
     for (const [sr, rst] of [...rootStyles]) {
       try {
-        for (const el of Array.from(sr.querySelectorAll('[data-imt-tr]'))) { el.remove(); removed++; }
+        for (const el of Array.from(sr.querySelectorAll('[data-imt-tr]'))) { if (attrOfEl(el, 'data-imt-tr') === 'chat') continue; el.remove(); removed++; }
         rst.remove();
       } catch (_) { }
     }
     rootStyles.clear();
     for (const rec of frameDocs.values()) {
       try {
-        for (const el of Array.from(rec.doc.querySelectorAll('[data-imt-tr]'))) { el.remove(); removed++; }
+        for (const el of Array.from(rec.doc.querySelectorAll('[data-imt-tr]'))) { if (attrOfEl(el, 'data-imt-tr') === 'chat') continue; el.remove(); removed++; }
         for (const st of Array.from(rec.doc.querySelectorAll(`#${WEB_STYLE_ID}`))) st.remove();
       } catch (_) { }
     }
@@ -17149,7 +18805,7 @@ function startWebpage(diag, loaderHost, live) {
       if (applyMemo(P)) continue;
       const f = formOf(P);
       items.push({ id: P.id, chars: f.items.reduce((n, it) => n + it.text.length, 0), n: f.items.length,
-        marks: f.items.reduce((n, it) => n + (it.marks || 0), 0), units: f.items.reduce((n, it) => n + (it.units || 0), 0), urgent: P.urgent });
+        marks: f.items.reduce((n, it) => n + (it.marks || 0), 0), units: f.items.reduce((n, it) => n + (it.units || 0), 0), urgent: P.urgent, alone: easeUsed(P, 'alone') });
     }
     if (items.length) {
       const plan = planWebBatches(items);
@@ -17258,7 +18914,7 @@ function startWebpage(diag, loaderHost, live) {
     const texts = new Map(p.items.map((it) => [it.id, it.text]));
     for (const s of rec.sent) {
       const P = s.P;
-      if (s.f.kind === 'nodes' || s.f.kind === 'inline' || P.ph) continue;
+      if (manyItems(s.f) || s.f.kind === 'inline' || P.ph) continue;
       if (P.provisional && P.provisional.keep) continue;
       const prov = P.provisional && P.provisional.rec === rec ? P.provisional : null;
       if ((prov && prov.attempt === p.attempt) || byId.get(P.id) !== P || P.batch !== rec || P.state !== 'sending') continue;
@@ -17323,7 +18979,7 @@ function startWebpage(diag, loaderHost, live) {
     const out = matchWebItems(rec.items, res && res.items);
     const fb = fallbackEngineOf(res);
     noteBatchEngine(rec, fb);
-    const sameGen = rec.model === memoModel && (memoEngine === undefined || (fb || rec.model) === memoEngine);
+    const sameGen = memoMixed || (rec.model === memoModel && (memoEngine === undefined || (fb || rec.model) === memoEngine));
     if (out && sameGen) remember(rec, out);
     if (rec.gen !== gen || state !== 'on') return;
     if (checkNav()) return;
@@ -17350,6 +19006,7 @@ function startWebpage(diag, loaderHost, live) {
       const x = xOf(P);
       if (x.text !== s.text || !sameNodes(x.tnodes, s.nodes)) { stale++; P.state = 'idle'; retranslate(P); continue; }
       P.tctx = s.titled ? rec.pageTitle : null;
+      if (webEngine() === 'plamo' && outs.some((o) => o.slow)) { if (!easePara(P, P.urgent)) P.state = 'failed'; continue; }
       if (s.f.kind === 'inline') {
         const tr = outs[0].fallback || outs[0].inline !== true ? null : resultOf(P, s.f, outs[0].text);
         if (!tr) { inlineFail++; if (!inlineOff) P.noInline = true; P.state = 'idle'; enqueue(P, P.urgent); continue; }
@@ -17363,7 +19020,7 @@ function startWebpage(diag, loaderHost, live) {
         continue;
       }
       if (outs.some((o) => o.fallback)) { if (s.f.kind === 'nodes') nodesFail++; P.state = 'failed'; continue; }
-      const tr = resultOf(P, s.f, s.f.kind === 'nodes' ? outs.map((o) => o.text) : outs[0].text);
+      const tr = resultOf(P, s.f, manyItems(s.f) ? outs.map((o) => o.text) : outs[0].text);
       if (applyTranslation(P, tr)) written++;
     }
     for (const s of rec.sent) if (s.P.provisional && s.P.provisional.keep && s.P.provisional.rec === rec) keepBack(s.P);
@@ -17402,12 +19059,24 @@ function startWebpage(diag, loaderHost, live) {
     const parts = errorParts(e);
     const cls = classifyWebError(e);
     if (cls === 'stop') {
+      const reason = webStopReasonOf(e) || 'unreachable';
+      const now = view().webpageModel;
       retractBatch(rec);
-      halt(webStopReasonOf(e) || 'unreachable', parts);
+      if (now && now !== rec.model && MODEL_STOP_REASONS.indexOf(reason) !== -1) {
+        for (const P of rec.ps) if (P.batch === rec) { P.batch = null; P.state = 'idle'; enqueue(P, rec.urgent); }
+        refreshBall();
+        return;
+      }
+      haltModel = rec.model;
+      halt(reason, parts);
       return;
     }
     let delay = null;
-    if (cls === 'retry' && rec.attempt < WEB_RETRY_MAX) delay = RETRY_DELAY_MS;
+    const easing = cls === 'retry' && rec.engine === 'plamo' && webEngine() === 'plamo';
+    const goAlone = (P) => rec.sent.length > 1 && !easeUsed(P, 'alone');
+    if (easing) {
+      if (rec.ps.some((P) => P.batch === rec && (goAlone(P) || easeStep(P)))) delay = RETRY_DELAY_MS;
+    } else if (cls === 'retry' && rec.attempt < WEB_RETRY_MAX) delay = RETRY_DELAY_MS;
     else if (cls === 'backoff') delay = backoffDelay(rec.attempt + 1, Math.random);
     if (delay !== null) {
       carryBatch(rec);
@@ -17424,7 +19093,8 @@ function startWebpage(diag, loaderHost, live) {
           ps.push(P);
         }
         for (const P of ps) { P.state = 'queued'; P.batch = null; }
-        if (ps.length) {
+        if (easing && webEngine() === 'plamo') easeBatch(ps, rec, goAlone);
+        else if (ps.length) {
           const chars = ps.reduce((n, P) => n + P.text.length, 0);
           batchQueue.unshift({ ids: ps.map((P) => P.id), chars, urgent: rec.urgent, attempt: rec.attempt + 1 });
         }
@@ -17462,8 +19132,25 @@ function startWebpage(diag, loaderHost, live) {
     pump();
   }
 
+  function easeBatch(ps, rec, goAlone) {
+    const singles = [];
+    for (const P of ps) {
+      if (xOf(P).text !== P.text) { P.state = 'idle'; retranslate(P); continue; }
+      if (goAlone(P)) {
+        easeMark(P, 'alone');
+        if (applyMemo(P)) continue;
+        singles.push({ ids: [P.id], chars: P.text.length, urgent: rec.urgent, attempt: 0 });
+      } else if (!easePara(P, rec.urgent)) {
+        P.state = 'failed';
+        dropProvisional(P);
+      }
+    }
+    batchQueue.unshift(...singles);
+  }
+
   function halt(reason, parts) {
     halted = reason;
+    haltCut = [...paras.values()].filter((P) => P.state === 'sending' || P.state === 'queued' || P.state === 'waiting');
     abortInflight();
     for (const P of paras.values()) if (P.provisional) dropProvisional(P);
     clearQueues();
@@ -17474,6 +19161,31 @@ function startWebpage(diag, loaderHost, live) {
     frameNote('halted', String(reason || ''));
     showBubble(webStopMessageKey(reason) || 'serverDown');
     refreshBall();
+  }
+
+  // 停止後這個用途的模型換了（plans/yakuru-settings-live-apply.md）：接回觀察，只接著翻還沒翻成功的；翻好的不動，同一次更換只做一次
+  function resumeHalted() {
+    const to = view().webpageModel;
+    if (halted === 'aiDisabled' && !to) haltModel = null;
+    if (!halted || !to || to === haltModel || !decision.active || MODEL_STOP_REASONS.indexOf(halted) === -1) return;
+    diag('web-resume', { reason: halted, from: haltModel, to });
+    halted = null;
+    const cut = new Set(haltCut);
+    haltCut = [];
+    hideBubble();
+    watchPage();
+    sessBegin();
+    if (checkNav()) return;
+    for (const P of [...paras.values()]) {
+      if (P.state === 'done' || P.state === 'skip') continue;
+      if (!paraAlive(P)) { dropPara(P); continue; }
+      const again = P.state === 'failed' || cut.has(P);
+      P.batch = null;
+      P.state = 'idle';
+      if (again || !ioWatch(P)) enqueue(P, false);
+    }
+    scanAll(false);
+    pump();
   }
 
   function abortInflight() {
@@ -17529,8 +19241,24 @@ function startWebpage(diag, loaderHost, live) {
     if (frameSweepTimer !== null) { clearTimeout(frameSweepTimer); frameSweepTimer = null; }
   }
 
+  function dropOverlap(c, frags) {
+    const old = c.join ? paras.get(c.key) : null;
+    const keep = old && old.join && old.el === c.el ? old : null;
+    if (frags.size) {
+      for (const t of c.nodes || [c.el]) {
+        for (let n = t; n; n = upOf(n)) {
+          const F = frags.get(n);
+          if (F && F !== keep && (c.join || F.join) && F.nodes.includes(n) && byId.get(F.id) === F) dropPara(F);
+        }
+      }
+    }
+    if (c.join) dropUnder(c.nodes.slice(), keep);
+  }
+
   function adopt(found, initial) {
     const w = view().webpage;
+    const frags = new Map();
+    if (found.some((c) => c.join) || [...ctlParas].some((P) => P.join)) for (const P of ctlParas) if (P.frag) for (const n of P.nodes) frags.set(n, P);
     let acc = 0;
     const counts = { found: found.length, queued: 0, observed: 0, skipped: 0, memo: 0, opt: 0, ph: 0 };
     for (const c of found) {
@@ -17541,6 +19269,7 @@ function startWebpage(diag, loaderHost, live) {
         }
         unpiece(c.el);
       }
+      if (!c.ph) dropOverlap(c, frags);
       const old = paras.get(c.frag ? c.key : c.el);
       if (old && old.frag === !!c.frag && old.el === c.el && old.ph === !!c.ph) {
         if (old.frag) old.nodes = c.nodes.slice();
@@ -17582,7 +19311,7 @@ function startWebpage(diag, loaderHost, live) {
     if (P.state === 'sending') return;
     if (P.skip === 'fight') return;
     if (inEditor(P.el)) { if (P.skip !== 'editable') lockPara(P); return; }
-    if (orderBroken(P.box || P.el, P)) {
+    if (orderBroken(P)) {
       inlineTick(P);
       removeTr(P);
     } else {
@@ -17649,6 +19378,7 @@ function startWebpage(diag, loaderHost, live) {
     classify(P);
     if (P.text !== old) {
       P.split = false;
+      if (!P.piece) cutEls.delete(P.el);
       if (P.noInline !== 'fight') P.noInline = false;
     }
     if (P.skip) {
@@ -17940,12 +19670,17 @@ function startWebpage(diag, loaderHost, live) {
       }
     }
     const seen = new Set();
-    for (const P of [...changedParas]) if (byId.get(P.id) === P && !seen.has(P)) { seen.add(P); onParaChanged(P); }
-    changedParas.clear();
+    for (const P of changedParas) {
+      if (seen.has(P)) continue;
+      changedParas.delete(P);
+      if (byId.get(P.id) === P) { seen.add(P); onParaChanged(P); }
+    }
     for (const node of changed) {
       const P = paraOf(node);
       if (P && !seen.has(P)) { seen.add(P); onParaChanged(P); }
     }
+    const touched = new Set(changed);
+    for (const P of [...ctlParas]) if (((P.join && touched.has(P.el)) || P.boxes.some((el) => el !== P.el && touched.has(el))) && !seen.has(P)) { seen.add(P); onParaChanged(P); }
     const root = scopeRoot();
     let added = 0;
     if (root) {
@@ -18048,7 +19783,7 @@ function startWebpage(diag, loaderHost, live) {
     if (fb && fallbackNoted !== pageKey) {
       fallbackNoted = pageKey;
       diag('web-fallback', { engine: fb });
-      showBubble(fallbackNoteKey(fb));
+      showBubble(fallbackNoteKey(fb, rec.model));
     }
     if (actual === webEngine()) return;
     engineSeen = { model: rec.model, engine: actual };
@@ -18189,6 +19924,7 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function start(trigger) {
+    settleSaved();
     state = 'starting';
     halted = null;
     const my = ++startSeq;
@@ -18203,10 +19939,15 @@ function startWebpage(diag, loaderHost, live) {
     const onFallback = memoOnFallback();
     if (liveView && !onFallback) { begin(trigger); return; }
     const had = !!liveView;
-    readSettings((r, stale) => {
+    const got = (r, stale) => {
       if (my !== startSeq || state !== 'starting') return;
       const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
-      if (!out.ok && had && liveView) { begin(trigger); return; }
+      if (out.ok && stale && (savedPending || !liveView)) {
+        savedPending = false;
+        readSettings(got, true, onFallback);
+        return;
+      }
+      if (!out.ok && had && liveView) { begin(trigger); settleSaved(); return; }
       if (!out.ok) {
         startFailed(trigger, out.issue, r.status, r.failure);
         return;
@@ -18224,18 +19965,41 @@ function startWebpage(diag, loaderHost, live) {
         return;
       }
       begin(trigger);
-    }, onFallback, onFallback);
+    };
+    readSettings(got, onFallback, onFallback);
   }
 
   function startFailed(trigger, issue, status, failure) {
     state = 'off';
     diag('web-settings', { ok: false, status: Number(status) || 0, failure: failure || null, issue, trigger });
     if (fs) frameStop('failed', 'halted', String(issue || ''));
+    settleSaved();
     refreshBall();
     if (isUserTrigger(trigger)) showBubble(issue);
   }
 
   function isUserTrigger(trigger) { return trigger === 'ball' || trigger === 'key' || trigger === 'menu'; }
+
+  function watchPage() {
+    if (typeof IntersectionObserver === 'function') {
+      io = new IntersectionObserver(g(onIntersections, 'web-io'), { rootMargin: WEB_IO_MARGIN });
+    }
+    if (typeof MutationObserver === 'function' && doc.body) {
+      mo = new MutationObserver(g(onMutations, 'web-mo'));
+      mo.observe(doc.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: WEB_WATCH_ATTRS });
+      mo.observe(doc.documentElement, { childList: true, attributes: true, attributeFilter: WEB_REVEAL_ATTRS });
+    }
+    titleSeen = webTitleNow();
+    if (!frame && typeof MutationObserver === 'function' && doc.head) {
+      tmo = new MutationObserver(g(onTitleMutation, 'web-title-mo'));
+      tmo.observe(doc.head, { childList: true, characterData: true, subtree: true });
+    }
+    listen(activeListeners, win, 'popstate', checkNav);
+    listen(activeListeners, win, 'hashchange', checkNav);
+    listen(activeListeners, doc, 'toggle', onDetailsToggle, true);
+    listen(activeListeners, doc, 'mouseover', onRevealHint, { capture: true, passive: true });
+    listen(activeListeners, doc, 'focusin', onRevealHint, { capture: true, passive: true });
+  }
 
   function begin(trigger, restart) {
     state = 'on';
@@ -18252,27 +20016,10 @@ function startWebpage(diag, loaderHost, live) {
       if (isUserTrigger(trigger)) addActiveSite();
       else if (trigger === 'continuous') extendActiveSite();
     }
-    if (typeof IntersectionObserver === 'function') {
-      io = new IntersectionObserver(g(onIntersections, 'web-io'), { rootMargin: WEB_IO_MARGIN });
-    }
-    if (typeof MutationObserver === 'function' && doc.body) {
-      mo = new MutationObserver(g(onMutations, 'web-mo'));
-      mo.observe(doc.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: WEB_WATCH_ATTRS });
-      mo.observe(doc.documentElement, { childList: true, attributes: true, attributeFilter: WEB_REVEAL_ATTRS });
-    }
-    titleSeen = webTitleNow();
     titleRounds = 0;
     titleCapped = false;
     titleDiagLen = -1;
-    if (!frame && typeof MutationObserver === 'function' && doc.head) {
-      tmo = new MutationObserver(g(onTitleMutation, 'web-title-mo'));
-      tmo.observe(doc.head, { childList: true, characterData: true, subtree: true });
-    }
-    listen(activeListeners, win, 'popstate', checkNav);
-    listen(activeListeners, win, 'hashchange', checkNav);
-    listen(activeListeners, doc, 'toggle', onDetailsToggle, true);
-    listen(activeListeners, doc, 'mouseover', onRevealHint, { capture: true, passive: true });
-    listen(activeListeners, doc, 'focusin', onRevealHint, { capture: true, passive: true });
+    watchPage();
     diag('web-start', { trigger, scope: w.scope, mode: view().displayMode, memo: memo.size });
     sessBegin();
     hiddenSeen.clear();
@@ -18306,6 +20053,7 @@ function startWebpage(diag, loaderHost, live) {
     if (why === 'user' || why === 'nav') removeActiveSite();
     if (wasOn) diag('web-restore', { why, stray: swept, memo: memo.size });
     hideBubble();
+    if (why !== 'settings' && why !== 'error') settleSaved();
     refreshBall();
   }
 
@@ -18325,21 +20073,99 @@ function startWebpage(diag, loaderHost, live) {
     });
   }
 
-  function adoptSettings(settings) {
+  function mergeSaved(base, next) {
+    return {
+      ...base, uiLang: next.uiLang, concurrency: next.concurrency, webpageModel: next.webpageModel, floatingBall: next.floatingBall,
+      webpage: { ...base.webpage, autoTranslate: next.webpage.autoTranslate, autoTranslateSites: next.webpage.autoTranslateSites },
+    };
+  }
+
+  function mergeOn(next) {
+    liveView = mergeSaved(view(), next);
+    if (memoModel !== liveView.webpageModel) {
+      diag('web-model', { from: memoModel, to: liveView.webpageModel, state, memo: memo.size, kept: true });
+      memoModel = liveView.webpageModel;
+      if (engineSeen && engineSeen.model !== memoModel) engineSeen = null;
+      memoEngine = webEngine();
+      memoMixed = true;
+    }
+    savedPending = memoMixed || toJson(liveView) !== toJson(next);
+  }
+
+  function onSaved() {
+    const next = settingsCacheView(readStored(SETTINGS_CACHE_KEY, ''));
+    if (!wired) { cacheView = next; return; }
+    const key = toJson(next);
+    const stamp = settingsStampNow();
+    const stamped = stamp !== savedStamp;
+    savedStamp = stamp;
+    if (key !== savedKey) {
+      savedKey = key;
+      applySaved(next);
+    } else if (stamped && saving) savedHeld = true;
+    else if (stamped) rereadPanel();
+  }
+
+  // 面板開著時存檔（換 AI）：模型清單只在伺服器的回應裡，快照沒有，要重讀一次（plans/yakuru-settings-live-apply.md）。
+  function rereadPanel() {
+    if (panelEl && webModels !== null && pairedOrigin() && readCredential() !== '') readSettings(onPanelRead, true);
+  }
+
+  function applySaved(next) {
+    if (saving) { savedHeld = true; return; }
+    settingsEpoch++;
+    if (state === 'starting') { savedPending = true; return; }
+    const oldLang = uiLang();
+    if (state === 'on') mergeOn(next);
+    else {
+      cacheView = next;
+      liveView = null;
+      savedPending = false;
+    }
+    decision = decide(view());
+    diag('web-settings', { saved: true, state, pending: savedPending, active: decision.active, ball: decision.showBall });
+    if (uiLang() !== oldLang) relangBall(oldLang);
+    if (doc.readyState !== 'loading') syncBall();
+    refreshBall();
+    if (state === 'on') resumeHalted();
+    rereadPanel();
+  }
+
+  function settleSaved() {
+    if (!savedPending) return;
+    savedPending = false;
+    applySaved(settingsCacheView(readStored(SETTINGS_CACHE_KEY, '')));
+  }
+
+  function settleHeld(adopted) {
+    if (!savedHeld) return;
+    savedHeld = false;
+    if (adopted) readSettings(onPanelRead, true);
+    else applySaved(settingsCacheView(readStored(SETTINGS_CACHE_KEY, '')));
+  }
+
+  function adoptSettings(settings, redo) {
     const old = liveView;
     const oldLang = uiLang();
-    liveView = webSettingsView(settings);
+    const next = webSettingsView(settings);
+    const quiet = state === 'on' && !!old && redo !== true;
+    if (quiet) mergeOn(next);
+    else liveView = next;
+    savedKey = toJson(next);
     settingsEpoch++;
     writeStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings)));
     const uiNow = uiLangToStore(settings, readStored('uiLang', ''));
     if (uiNow) writeStored('uiLang', uiNow);
     decision = decide(liveView);
     if (uiLang() !== oldLang) relangBall(oldLang);
-    if (memoModel !== undefined && memoModel !== liveView.webpageModel) {
+    if (quiet) { syncMemoEngine('settings'); resumeHalted(); return; }
+    if (memoModel !== undefined && (memoModel !== liveView.webpageModel || (memoMixed && state !== 'on'))) {
       diag('web-model', { from: memoModel, to: liveView.webpageModel, state, memo: memo.size });
       memo.clear();
       memoEngine = undefined;
+      memoMixed = false;
     }
+    savedPending = memoMixed;
     memoModel = liveView.webpageModel;
     syncMemoEngine('settings');
     const modelChanged = !!old && old.webpageModel !== liveView.webpageModel;
@@ -18407,6 +20233,14 @@ function startWebpage(diag, loaderHost, live) {
     ball.addEventListener('click', g(onBallClick, 'web-ball-click'));
     ball.addEventListener('pointerdown', g(onBallDown, 'web-ball-down'));
     if (fb.side === 'left') ball.classList.add('left');
+    ballFit = ballFitOf(fb);
+    h.addEventListener('pointerenter', g((e) => { if (trusted(e)) ballHover = true; }, 'web-ball-enter'));
+    h.addEventListener('pointerleave', g((e) => {
+      if (!trusted(e)) return;
+      ballHover = false;
+      applyFullscreen();
+    }, 'web-ball-leave'));
+    ballHover = false;
     ballHost = h;
     ballRoot = root;
     ballEl = ball;
@@ -18447,9 +20281,17 @@ function startWebpage(diag, loaderHost, live) {
     refreshBall();
   }
 
+  function ballFitOf(fb) { return `${fb.side}|${fb.opacity}`; }
+
   function syncBall() {
     if (decision.showBall && !ballHost) mountBall();
     else if (!decision.showBall && ballHost) unmountBall();
+    else if (ballHost && ballFit !== ballFitOf(view().floatingBall)) {
+      const reopen = !!panelEl;
+      unmountBall();
+      mountBall();
+      if (reopen) openPanel();
+    }
   }
 
   function ensureBall() {
@@ -18458,6 +20300,8 @@ function startWebpage(diag, loaderHost, live) {
     if (ballHost.isConnected || !doc.documentElement) return;
     if (ballReadds >= BALL_READD_MAX) return;
     ballReadds++;
+    ballHover = false;
+    applyFullscreen();
     doc.documentElement.appendChild(ballHost);
     diag('web-ball', { action: 'readd', count: ballReadds });
   }
@@ -18477,13 +20321,22 @@ function startWebpage(diag, loaderHost, live) {
 
   function applyFullscreen() {
     if (!ballHost) return;
-    const hide = !!doc.fullscreenElement || sitePlayerOpen;
+    const held = siteControls || !!panelEl || ballHover || !!drag;
+    const hide = !!doc.fullscreenElement || (sitePlayerOpen && !held);
     setImportant(ballHost, { display: hide ? 'none' : 'block' });
-    if (hide) closePanel(doc.fullscreenElement ? 'fullscreen' : 'player');
+    if (!hide) return;
+    ballHover = false;
+    closePanel('fullscreen');
   }
 
   function setSitePlayerOpen(open) {
     sitePlayerOpen = open === true;
+    if (!sitePlayerOpen) siteControls = false;
+    applyFullscreen();
+  }
+
+  function setSiteControls(shown) {
+    siteControls = shown === true;
     applyFullscreen();
   }
 
@@ -18504,6 +20357,7 @@ function startWebpage(diag, loaderHost, live) {
     let titleKey = 'webBallTitle';
     if (state === 'on') titleKey = look === 'paused' ? 'webBudgetPaused' : (look === 'on' ? 'webTranslated' : 'webTranslating');
     else if (state === 'starting') titleKey = 'webTranslating';
+    if (titleKey === 'webTranslating' && aiOfModel(webEngine()) === 'gpt') titleKey = 'webTranslatingGpt';
     ballEl.setAttribute('title', t(titleKey, lang));
   }
 
@@ -18575,6 +20429,12 @@ function startWebpage(diag, loaderHost, live) {
     const sw = mk('button', 'sw', '', row);
     sw.setAttribute('role', 'switch');
     sw.setAttribute('aria-label', tx('webAutoSite'));
+    const chat = mk('div', 'row chat', '', p);
+    mk('span', '', tx('webChat'), chat);
+    const chatSw = mk('button', 'sw', '', chat);
+    chatSw.setAttribute('role', 'switch');
+    chatSw.setAttribute('aria-label', tx('webChat'));
+    on(chatSw, () => saveQuick('chatEnabled', !chatSaved().enabled));
     if (live && live.available()) {
       const rk = typeof live.rowKey === 'function' ? live.rowKey() : 'liveTitle';
       const lr = mk('div', 'row', '', p);
@@ -18615,7 +20475,8 @@ function startWebpage(diag, loaderHost, live) {
     p.addEventListener('mousedown', keep);
     ballRoot.appendChild(p);
     panelEl = p;
-    pnl = { sel, msel, mnote, mkey: null, mode, scope, resume, main, sw, note, msg, go: tx('menuTranslatePage') + (lang === 'en' ? ' (Alt+A)' : '（Alt+A）') };
+    applyFullscreen();
+    pnl = { sel, msel, mnote, mkey: null, mode, scope, resume, main, sw, chat, chatSw, note, msg, go: tx('menuTranslatePage') + (lang === 'en' ? ' (Alt+A)' : '（Alt+A）') };
     listen(panelListeners, win, 'pointerdown', onPanelOutside, true);
     const read = (!liveView || webModels !== null) && !!pairedOrigin() && readCredential() !== '';
     panelMsg = liveView || read ? '' : 'notPaired';
@@ -18631,6 +20492,7 @@ function startWebpage(diag, loaderHost, live) {
     panelEl = null;
     pnl = null;
     diag('web-panel', { action: 'close', why });
+    applyFullscreen();
   }
 
   function onPanelOutside(e) {
@@ -18642,7 +20504,7 @@ function startWebpage(diag, loaderHost, live) {
   function onPanelRead(r, stale) {
     const out = settingsOutcome({ hasCredential: true, status: r.status, failure: r.failure, json: r.json });
     diag('web-panel', { action: 'read', ok: out.ok, status: finiteOr(r.status, 0), stale });
-    if (stale) return;
+    if (stale) { syncPanel(); return; }
     if (out.ok) { adoptSettings(r.json.settings); syncBall(); } else panelMsg = out.issue;
     syncPanel();
   }
@@ -18665,6 +20527,10 @@ function startWebpage(diag, loaderHost, live) {
     const a = webAutoSiteState(location.hostname, v);
     pnl.sw.setAttribute('aria-checked', String(shown('autoTranslateSite', a.on)));
     pnl.sw.disabled = busy || a.locked;
+    const c = chatSaved();
+    pnl.chat.hidden = !c.known || chatFrames().length === 0;
+    pnl.chatSw.setAttribute('aria-checked', String(shown('chatEnabled', c.enabled)));
+    pnl.chatSw.disabled = busy;
     pnl.note.textContent = a.note ? t(a.note, lang) : '';
     pnl.note.hidden = !a.note;
     pnl.main.textContent = state === 'off' ? pnl.go : t('webShowOriginal', lang);
@@ -18685,7 +20551,7 @@ function startWebpage(diag, loaderHost, live) {
       if (!opts.length) mk('option', '', '—', pnl.msel).value = '';
       for (const m of opts) {
         const missing = Array.isArray(webModels) && list.indexOf(m) === -1;
-        mk('option', '', (WEB_MODEL_NAMES[m] || t(WEB_MODEL_KEYS[m], lang)) + (missing ? t('webPanelModelMissing', lang) : ''), pnl.msel).value = m;
+        mk('option', '', (WEB_MODEL_NAMES[m] || AI_MODEL_NAMES[m] || t(WEB_MODEL_KEYS[m], lang)) + (missing ? t('webPanelModelMissing', lang) : ''), pnl.msel).value = m;
       }
     }
     pnl.msel.value = cur || '';
@@ -18707,6 +20573,22 @@ function startWebpage(diag, loaderHost, live) {
     panelEl.style.setProperty('top', `${pos.top}px`);
   }
 
+  function chatSaved() { return chatCacheView(readStored(SETTINGS_CACHE_KEY, '')); }
+
+  function chatFrames() {
+    if (location.hostname !== 'www.youtube.com') return [];
+    return Array.from(doc.querySelectorAll('iframe')).map((el) => {
+      try {
+        const w = el.contentWindow;
+        return isChatPath(w.location.hostname, w.location.pathname) ? w : null;
+      } catch (_) { return null; }
+    }).filter(Boolean);
+  }
+
+  function tellChat() {
+    if (chatFrames().length > 0) pingFrames();
+  }
+
   function onAutoSwitch() {
     const a = webAutoSiteState(location.hostname, view());
     if (saving || a.locked || a.kind === 'parent') return;
@@ -18719,7 +20601,7 @@ function startWebpage(diag, loaderHost, live) {
   function saveQuick(key, value, shown) {
     const v = view();
     const cur = key === 'targetLang' ? v.targetLang : key === 'displayMode' ? v.displayMode : key === 'scope' ? v.webpage.scope
-      : key === 'webpageModel' ? v.webpageModel : null;
+      : key === 'webpageModel' ? v.webpageModel : key === 'chatEnabled' ? chatSaved().enabled : null;
     const bad = (key === 'targetLang' && TARGET_LANG_LIST.indexOf(value) === -1)
       || (key === 'webpageModel' && (!Array.isArray(webModels) || webModels.indexOf(value) === -1));
     if (saving || cur === value || bad) { syncPanel(); return; }
@@ -18733,6 +20615,7 @@ function startWebpage(diag, loaderHost, live) {
   }
 
   function onQuickDone(r, key) {
+    const redo = key === 'targetLang' || key === 'scope' || key === 'webpageModel' || key === 'displayMode';
     const status = finiteOr(r.status, 0);
     const ok = status === 200 && isObj(r.json) && isObj(r.json.settings);
     const timeout = !ok && r.failure === 'timeout';
@@ -18740,17 +20623,21 @@ function startWebpage(diag, loaderHost, live) {
     if (timeout) {
       readSettings((rr, stale) => {
         saving = null;
-        if (settingsOutcome({ hasCredential: true, status: rr.status, failure: rr.failure, json: rr.json }).ok) {
-          if (!stale) { adoptSettings(rr.json.settings); syncBall(); }
+        const got = settingsOutcome({ hasCredential: true, status: rr.status, failure: rr.failure, json: rr.json }).ok;
+        if (got) {
+          if (!stale) { adoptSettings(rr.json.settings, redo); syncBall(); }
+          tellChat();
         } else panelMsg = 'webSaveFailed';
+        settleHeld(got);
         syncPanel();
       }, true);
       return;
     }
     saving = null;
-    if (ok) { adoptSettings(r.json.settings); syncBall(); }
+    if (ok) { adoptSettings(r.json.settings, redo); syncBall(); tellChat(); }
     else if (status === 401) panelMsg = 'badToken';
     else panelMsg = status === 0 ? 'serverDown' : 'webSaveFailed';
+    settleHeld(ok);
     syncPanel();
   }
 
@@ -18778,6 +20665,7 @@ function startWebpage(diag, loaderHost, live) {
     unlistenAll(dragListeners);
     const d = drag;
     drag = null;
+    applyFullscreen();
     if (!d || !d.moved) return;
     suppressClick = true;
     const pct = ballPercentOf(currentTopPx(), viewH(), BALL_SIZE_PX, BALL_EDGE_MARGIN_PX);
@@ -19256,6 +21144,7 @@ function startWebpage(diag, loaderHost, live) {
   function onFrameSid(e) {
     if (!fs || !e || !isTopWin(e.source)) return;
     const m = frameMsgOf(e.data);
+    if (m && m.type === 'ping' && onPing && e.origin === location.origin) { onPing(); return; }
     if (!m || m.type !== 'sid') return;
     const origin = frameTopOrigin(location.ancestorOrigins, e.origin);
     if (!origin || !frameSessionLive(parseFrameSession(readStored(frameSessKey(m.sid), '')), origin, Date.now())) return;
@@ -19292,6 +21181,7 @@ function startWebpage(diag, loaderHost, live) {
     listen(idleListeners, win, 'message', onFrameSid);
     if (frame.sid !== FRAME_NULL_SID) g(() => frameFollow(frame.sid, frame.n, frame.origin), 'web-frame-start')();
   } else if (decision.active || decision.showBall) {
+    wired = true;
     if (decision.active) {
       listen(idleListeners, win, 'message', onFrameHello);
       listen(idleListeners, win, 'pagehide', onPageHide);
@@ -19303,10 +21193,87 @@ function startWebpage(diag, loaderHost, live) {
     if (doc.readyState === 'loading') listen(idleListeners, doc, 'DOMContentLoaded', onReady, { once: true });
     else g(onReady, 'web-ready')();
   }
+  if (!frame) watchSettings(g(onSaved, 'web-saved'));
 
   function sourceText(node) {
     const r = node ? owned.get(node) : null;
     return r && String(node.nodeValue || '') === r.written ? r.orig : null;
+  }
+
+  function sourceTops(P, orders) {
+    if (!orders.has(P.el)) orders.set(P.el, new Map(Array.from(movedKids(P.el) || kidsOf(P.el)).map((k, i) => [k, i])));
+    const at = orders.get(P.el);
+    if (P.frag) return P.nodes.filter((k) => at.has(k)).sort((a, b) => at.get(a) - at.get(b));
+    const kids = [...at.keys()];
+    const end = P.prefix ? kids.findIndex((k) => k.nodeType === 1 && isBlockish(k)) : -1;
+    return end === -1 ? kids : kids.slice(0, end);
+  }
+
+  function outOfOrder(P) {
+    const worded = (k) => (k.nodeType === 1 || k.nodeType === 3) && !madeText.has(k) && textsIn(k).some((t) => /\S/.test(srcOf(t)));
+    return P.boxes.some((el) => {
+      const rec = ordered.get(el);
+      const part = rec ? rec.parts.get(P) : null;
+      return !!part && !sameList(part.nodes.filter(worded), rec.orig.slice(part.from, part.to).filter(worded));
+    });
+  }
+
+  function orderedParaOf(node, tops) {
+    for (let k = node, up = upOf(node); up; k = up, up = upOf(up)) {
+      const rec = ordered.get(up);
+      if (!rec) continue;
+      if (!tops.has(up)) tops.set(up, new Map([...rec.parts].flatMap(([P, part]) => part.nodes.map((n) => [n, P]))));
+      const P = tops.get(up).get(k);
+      if (P) return P;
+    }
+    return null;
+  }
+
+  function parasToWhole(list) {
+    const need = new Set();
+    const once = new Set();
+    const loose = new Map();
+    const tops = new Map();
+    for (const { node, from, to } of list) {
+      const v = String(node.nodeValue || '');
+      if (!/\S/.test(v)) continue;
+      const own = sourceText(node) !== null;
+      const held = orderedParaOf(node, tops);
+      const P = own ? owned.get(node).P : held;
+      if (!P || need.has(P)) continue;
+      if (own ? from !== 0 || to !== v.length : madeText.has(node)) { need.add(P); continue; }
+      if (!held) continue;
+      if (!loose.has(held)) loose.set(held, outOfOrder(held));
+      if (!loose.get(held)) continue;
+      if (once.has(held)) need.add(held);
+      else once.add(held);
+    }
+    return need;
+  }
+
+  function sourceParas(list) {
+    const need = parasToWhole(list);
+    if (!need.size) return null;
+    const orders = new Map();
+    const spot = new Map();
+    const done = new Set();
+    for (const P of need) {
+      if (done.has(P)) continue;
+      const group = P.piece ? pieceGroups.get(P.el) : null;
+      const ps = group && group.ps.has(P) ? [...group.ps] : [P];
+      const rec = ordered.get(P.el);
+      const para = { parts: ps.map((Q) => sourceTops(Q, orders)) };
+      ps.forEach((Q, i) => {
+        done.add(Q);
+        const part = rec ? rec.parts.get(Q) : null;
+        for (const n of part ? para.parts[i].concat(part.made) : para.parts[i]) spot.set(n, { para, i });
+      });
+    }
+    return list.map(({ node }) => {
+      let hit = null;
+      for (let n = node; n; n = upOf(n)) hit = spot.get(n) || hit;
+      return hit;
+    });
   }
 
   return {
@@ -19314,9 +21281,13 @@ function startWebpage(diag, loaderHost, live) {
     isDead: () => dead,
     state: () => state,
     setSitePlayerOpen: g(setSitePlayerOpen, 'web-site-player'),
+    setSiteControls: g(setSiteControls, 'web-site-controls'),
     setFrameLarge: g(setFrameLarge, 'web-frame-large'),
     sourceText: (node) => (dead ? null : sourceText(node)),
+    sourceParas: (list) => (dead ? null : sourceParas(list)),
+    sourceKids: (el) => (dead ? null : movedKids(el) || kidsOf(el)),
     hasOwned: () => !dead && owned.size > 0,
+    bindPing: (fn) => { onPing = typeof fn === 'function' ? fn : null; },
     bindImage: (getImage) => { imageOf = typeof getImage === 'function' ? getImage : null; },
     tip: g((key) => showBubble(key), 'web-tip'),
   };
@@ -19432,10 +21403,7 @@ function startSelection(diag, loaderHost, web) {
   let noteEl = null;
   let copyEl = null;
   let hostReadds = 0;
-  // 對話框類容器（plans/yakuru-sel-dialog.md）：選取在「點外面就關」的小視窗裡時，宿主搬進那個容器（top layer），關掉就搬回 <html>
-  let hostHome = null;
-  let homeFresh = false;
-  const homeBan = new WeakSet();
+  const home = createDialogHome({ doc, computed, host: () => host, diag, name: 'sel' });
 
   function uiLang() { return pickUiLang(cacheView.uiLang || readStored('uiLang', ''), navigatorLang()); }
 
@@ -19551,7 +21519,7 @@ function startSelection(diag, loaderHost, web) {
     let raw = '';
     try { raw = String(s.toString()); } catch (_) { raw = ''; }
     const src = sourceOfRange(range);
-    if (src) return { range, raw: src.text, orig: true, partial: src.partial };
+    if (src) return { range, raw: src.text, orig: true, partial: src.partial, whole: src.whole, picked: raw };
     return { range, raw };
   }
 
@@ -19564,6 +21532,8 @@ function startSelection(diag, loaderHost, web) {
     try { if (!web || typeof web.hasOwned !== 'function' || !web.hasOwned()) return null; } catch (_) { return null; }
     const list = textNodesOfRange(range);
     if (!list) return null;
+    const spots = parasOf(list);
+    if (spots) return wholeSource(list, spots, false);
     const parts = [];
     const partial = new Set();
     let used = false;
@@ -19580,6 +21550,49 @@ function startSelection(diag, loaderHost, web) {
       parts.push(orig !== null ? orig : v.slice(from, to));
     }
     return used ? { text: parts.join(''), partial } : null;
+  }
+
+  function parasOf(list) {
+    try { return typeof web.sourceParas === 'function' ? web.sourceParas(list) : null; } catch (_) { return null; }
+  }
+
+  function pickedTops(list, spots) {
+    const ends = new Map();
+    list.forEach(({ node }, k) => {
+      const hit = spots[k];
+      if (!hit || !/\S/.test(String(node.nodeValue || ''))) return;
+      const e = ends.get(hit.para);
+      ends.set(hit.para, e ? [Math.min(e[0], hit.i), Math.max(e[1], hit.i)] : [hit.i, hit.i]);
+    });
+    return new Map([...ends].map(([p, [lo, hi]]) => [p, p.parts.slice(lo, hi + 1).flat()]));
+  }
+
+  function wholeSource(list, spots, cut) {
+    const picked = cut ? pickedTops(list, spots) : null;
+    const parts = [];
+    const seen = new Set();
+    let at = null;
+    let prevBlock = null;
+    for (const [k, { node, from, to }] of list.entries()) {
+      const p = spots[k] ? spots[k].para : null;
+      if (p && seen.has(p)) continue;
+      const blk = blockOf(node);
+      if (parts.length && blk !== prevBlock) parts.push('\n');
+      prevBlock = blk;
+      if (p) {
+        seen.add(p);
+        const got = textFrom(cut ? picked.get(p) || [] : p.parts.flat(), null, null, null, true);
+        if (!parts.length && got.first) at = { node: got.first, offset: 0 };
+        parts.push(got.text.replace(/\s+/g, ' '));
+        continue;
+      }
+      const v = String(node.nodeValue || '');
+      const orig = from === 0 && to === v.length ? webSource(node) : null;
+      parts.push(orig !== null ? orig : v.slice(from, to));
+    }
+    const text = parts.join('');
+    if (!cut && [...seen].some((p) => p.parts.length > 1) && normalizeSelectionText(text).length > SELECTION_MAX_CHARS) return wholeSource(list, spots, true);
+    return { text, partial: null, whole: { at } };
   }
 
   function blockOf(node) {
@@ -19651,11 +21664,6 @@ function startSelection(diag, loaderHost, web) {
     return false;
   }
 
-  function elementOf(node) {
-    if (!node) return null;
-    return node.nodeType === 1 ? node : node.parentNode;
-  }
-
   function parentOf(n) {
     const p = n.parentNode;
     return p && p.nodeType === 11 ? (p.host || null) : p;
@@ -19699,12 +21707,53 @@ function startSelection(diag, loaderHost, web) {
     return { left: finiteOr(b.left, 0), top: finiteOr(b.top, 0), right: finiteOr(b.right, 0), bottom: finiteOr(b.bottom, 0) };
   }
 
-  function rectOf(range) {
+  function selectable(textNode) {
+    const cs = computed(elementOf(textNode));
+    return !cs || (cs.userSelect || cs.webkitUserSelect) !== 'none';
+  }
+
+  function inkEndRange(range) {
+    try {
+      const { startContainer, startOffset, endContainer, endOffset, commonAncestorContainer: common } = range;
+      const inked = (n, from, to) => /\S/.test(String(n.nodeValue || '').slice(from, to));
+      const fromOf = (n) => (n === startContainer ? startOffset : 0);
+      if (endContainer.nodeType === 3 && inked(endContainer, fromOf(endContainer), endOffset) && selectable(endContainer)) return null;
+      if (typeof range.cloneRange !== 'function' || endContainer.isConnected === false) return null;
+      let n = endContainer;
+      let down = false;
+      if (n.nodeType === 1 && endOffset > 0) { n = n.childNodes[endOffset - 1]; down = true; }
+      for (let step = 0; n && step < 512; step++) {
+        if (down) {
+          while (n.lastChild && step < 512) { n = n.lastChild; step++; }
+          if (n.nodeType === 3 && inked(n, fromOf(n)) && selectable(n)) {
+            const probe = range.cloneRange();
+            probe.setStart(n, fromOf(n));
+            probe.setEnd(n, n.nodeValue.length);
+            if (Array.prototype.some.call(probe.getClientRects(), (b) => b.width > 0)) {
+              const copy = range.cloneRange();
+              copy.setEnd(n, n.nodeValue.length);
+              return copy.collapsed ? null : copy;
+            }
+          }
+          if (n === startContainer) return null;
+        }
+        while (n && n !== common && !n.previousSibling) n = n.parentNode;
+        if (!n || n === common || n.nodeType === 11) return null;
+        n = n.previousSibling;
+        down = true;
+      }
+    } catch (_) { }
+    return null;
+  }
+
+  function shownRange(range) { return inkEndRange(range) || range; }
+
+  function rectOf(measured) {
     let all = null;
     let last = null;
-    try { all = range.getBoundingClientRect(); } catch (_) { all = null; }
+    try { all = measured.getBoundingClientRect(); } catch (_) { all = null; }
     try {
-      const list = typeof range.getClientRects === 'function' ? range.getClientRects() : null;
+      const list = typeof measured.getClientRects === 'function' ? measured.getClientRects() : null;
       if (list && list.length) last = list[list.length - 1];
     } catch (_) { last = null; }
     return { all: boxOf(all || last), last: boxOf(last || all) };
@@ -19763,7 +21812,13 @@ function startSelection(diag, loaderHost, web) {
     return [];
   }
 
-  function paraTextOf(node, at, partial) {
+  function setApart(n) {
+    const cs = computed(n);
+    const up = computed(n.parentNode && n.parentNode.nodeType === 1 ? n.parentNode : null);
+    return (!!cs && !/^(inline|contents|none|ruby|run-in)/.test(String(cs.display || 'inline'))) || (!!up && /flex|grid/.test(String(up.display || '')));
+  }
+
+  function paraTextOf(node, at, partial, whole) {
     const want = at && at.node && Number.isInteger(at.offset) && at.offset >= 0 ? at : null;
     const start = elementOf(node);
     let root = start;
@@ -19772,22 +21827,30 @@ function startSelection(diag, loaderHost, web) {
       if (WEB_BLOCK_TAGS.has(tagOf(n))) { root = n; break; }
     }
     if (!root) return { text: '', offset: want ? -1 : undefined };
+    return textFrom([root], root, want, partial, whole);
+  }
+
+  function textFrom(tops, root, want, partial, whole) {
     const MARK = noProto();
+    const GAP = noProto();
+    let first = null;
     const parts = [];
     let total = 0;
     let offset = -1;
     let visEl = null;
     let visOff = false;
-    const stack = [root];
+    const stack = tops.slice().reverse();
     while (stack.length && total < SEL_PARA_SCAN_MAX) {
       const n = stack.pop();
       if (n === MARK) { if (offset === -1) offset = total; continue; }
+      if (n === GAP) { parts.push(' '); total += 1; continue; }
       if (n.nodeType === 3) {
         if (n.parentNode !== visEl) { visEl = n.parentNode; visOff = visHidden(visEl); }
         if (visOff) continue;
         const o = partial && partial.has(n) ? null : webSource(n);
         const s = o !== null ? o : String(n.nodeValue || '');
         if (want && n === want.node && offset === -1) offset = total + Math.min(want.offset, s.length);
+        if (!first && /\S/.test(s)) first = n;
         parts.push(s);
         total += s.length;
         continue;
@@ -19800,7 +21863,9 @@ function startSelection(diag, loaderHost, web) {
         continue;
       }
       if (n !== root && skipForContext(n, tag)) continue;
-      const kids = visibleKids(n, tag);
+      const seen = visibleKids(n, tag);
+      const kids = (whole && seen === n.childNodes && web.sourceKids(n)) || seen;
+      if (whole && n !== root && setApart(n)) { parts.push(' '); total += 1; stack.push(GAP); }
       const markAt = want && n === want.node && kids === n.childNodes ? Math.min(want.offset, kids.length) : -1;
       if (markAt === kids.length) stack.push(MARK);
       for (let i = kids.length - 1; i >= 0; i--) {
@@ -19808,13 +21873,13 @@ function startSelection(diag, loaderHost, web) {
         if (i === markAt) stack.push(MARK);
       }
     }
-    return { text: parts.join(''), offset: want ? offset : undefined };
+    return { text: parts.join(''), offset: want ? offset : undefined, first };
   }
 
   function ensureHost() {
     if (host) {
       if (host.isConnected === false && doc.documentElement) {
-        if (homeEvicted()) return true;
+        if (home.evicted()) return true;
         if (hostReadds >= SEL_HOST_READD_MAX) return false;
         hostReadds++;
         doc.documentElement.appendChild(host);
@@ -19867,7 +21932,8 @@ function startSelection(diag, loaderHost, web) {
     icon.addEventListener('blur', g(onIconBlur, 'sel-icon-blur'));
     icon.addEventListener('keydown', g(onIconKey, 'sel-icon-key'));
     copy.addEventListener('click', g(onCopyClick, 'sel-copy-click'));
-    for (const type of SEL_HOST_STOP_EVENTS) listen(h, type, keepClickInside);
+    body.addEventListener('pointerdown', g(onBodyDown, 'sel-body-down'));
+    for (const type of SEL_HOST_STOP_EVENTS) listen(h, type, home.keepClickInside);
     host = h;
     rootEl = root;
     iconEl = icon;
@@ -19880,122 +21946,6 @@ function startSelection(diag, loaderHost, web) {
     doc.documentElement.appendChild(h);
     diag('sel-host', { action: 'mount' });
     return true;
-  }
-
-  // ---- 對話框類容器：宿主搬進去／搬回來（plans/yakuru-sel-dialog.md A–D）----
-  function dialogKind(n) {
-    const tag = tagOf(n);
-    if (tag === 'HTML' || tag === 'BODY') return '';
-    if (tag === 'DIALOG' && attrOfEl(n, 'open') !== null) return 'dialog';
-    if (attrOfEl(n, 'popover') !== null) {
-      let open = false;
-      try { open = typeof n.matches === 'function' && n.matches(':popover-open') === true; } catch (_) { open = false; }
-      if (open) return 'popover';
-    }
-    const role = String(attrOfEl(n, 'role') || '').toLowerCase();
-    if (role === 'dialog' || role === 'alertdialog') return 'role';
-    if (attrOfEl(n, 'aria-modal') === 'true') return 'modal';
-    return '';
-  }
-
-  function actsOnClick(n) {
-    const tag = tagOf(n);
-    if (tag === 'A' && attrOfEl(n, 'href') !== null) return true;
-    if (SEL_ACTION_TAGS.has(tag)) return true;
-    if (SEL_ACTION_ROLES.has(String(attrOfEl(n, 'role') || '').toLowerCase())) return true;
-    if (attrOfEl(n, 'onclick') !== null) return true;
-    const cs = computed(n);
-    return !!cs && cs.cursor === 'pointer';
-  }
-
-  function dialogHomeOf(node) {
-    let found = null;
-    let act = null;
-    const start = elementOf(node);
-    let n = start;
-    for (let depth = 0; n; depth++) {
-      if (depth >= 256) return null;
-      if (n.nodeType === 11) {
-        if (n.mode === 'closed') return null;
-        n = n.host || null;
-        continue;
-      }
-      if (n.nodeType !== 1) break;
-      if (!found) {
-        const kind = dialogKind(n);
-        if (kind) found = { parent: act ? act.parentNode : start, kind };
-        else if (actsOnClick(n)) act = n;
-      }
-      n = n.parentNode;
-    }
-    return found && found.parent ? found : null;
-  }
-
-  function popoverOpen() {
-    try { return typeof host.matches === 'function' && host.matches(':popover-open') === true; } catch (_) { return false; }
-  }
-
-  function homeReset() {
-    try { if (typeof host.hidePopover === 'function') host.hidePopover(); } catch (_) { }
-    host.removeAttribute('popover');
-    if (host.parentNode !== doc.documentElement && doc.documentElement) doc.documentElement.appendChild(host);
-    hostHome = null;
-    homeFresh = false;
-  }
-
-  function homeEvicted() {
-    if (!host || hostHome === null || host.isConnected !== false) return false;
-    const banned = hostHome.isConnected !== false;
-    if (banned) homeBan.add(hostHome);
-    homeReset();
-    diag('sel-host', { action: 'evicted', banned });
-    return true;
-  }
-
-  function homeBack() {
-    if (!host || homeEvicted()) return;
-    if (hostHome === null && attrOfEl(host, 'popover') === null) return;
-    homeReset();
-    diag('sel-host', { action: 'back' });
-  }
-
-  function homeHost(home) {
-    const p = home ? home.parent : null;
-    if (!p || homeBan.has(p) || typeof host.showPopover !== 'function') { homeBack(); return; }
-    if (hostHome === p && host.isConnected !== false && host.parentNode === p && popoverOpen()) return;
-    hostHome = p;
-    let ok = false;
-    try {
-      p.appendChild(host);
-      host.setAttribute('popover', 'manual');
-      host.showPopover();
-      ok = popoverOpen();
-    } catch (_) { ok = false; }
-    if (ok) {
-      homeFresh = true;
-      diag('sel-host', { action: 'into', kind: home.kind });
-      return;
-    }
-    homeBan.add(p);
-    homeReset();
-    diag('sel-host', { action: 'refused' });
-  }
-
-  function homeFor(anchor) {
-    homeEvicted();
-    homeHost(dialogHomeOf(anchor));
-    if (!homeFresh) return;
-    homeFresh = false;
-    let boxes = 1;
-    try { boxes = typeof host.getClientRects === 'function' ? host.getClientRects().length : 1; } catch (_) { boxes = 1; }
-    if (boxes === 0) {
-      homeBan.add(hostHome);
-      homeBack();
-    }
-  }
-
-  function keepClickInside(e) {
-    if (hostHome !== null && e && typeof e.stopPropagation === 'function') e.stopPropagation();
   }
 
   function applyLang() {
@@ -20044,7 +21994,7 @@ function startSelection(diag, loaderHost, web) {
 
   function showIcon() {
     if (!pending || !ensureHost()) return;
-    homeFor(pending.anchor);
+    home.homeFor(pending.anchor);
     phase = 'icon';
     openHref = location.href;
     panelEl.classList.remove('show');
@@ -20085,11 +22035,15 @@ function startSelection(diag, loaderHost, web) {
     if (!cur) return;
     if (normalizeSelectionText(cur.raw) !== pending.text) { hideIcon(); return; }
     const r = cur.range;
-    pending.anchor = r.commonAncestorContainer;
+    const shown = shownRange(r);
+    pending.anchor = shown.commonAncestorContainer;
+    pending.contextRoot = r.commonAncestorContainer;
     pending.start = { node: r.startContainer, offset: r.startOffset };
-    pending.langHint = langOf(r.commonAncestorContainer) || attrOfEl(doc.documentElement, 'lang') || '';
-    homeFor(pending.anchor);
-    const rect = rectOf(r);
+    pending.partial = cur.partial || null;
+    pending.whole = cur.whole || null;
+    pending.langHint = langOf(pending.anchor) || attrOfEl(doc.documentElement, 'lang') || '';
+    home.homeFor(pending.anchor);
+    const rect = rectOf(shown);
     pending.rect = rect;
     const a = rect.all;
     if (!(a.bottom > 0 && a.top < viewH() && a.right > 0 && a.left < viewW())) { hideIcon(); return; }
@@ -20102,7 +22056,7 @@ function startSelection(diag, loaderHost, web) {
     const cur = currentSelection();
     if (!cur || normalizeSelectionText(cur.raw) !== pending.text) return null;
     if (cur.range.startContainer !== reqStart.node || cur.range.startOffset !== reqStart.offset) return null;
-    const a = rectOf(cur.range).all;
+    const a = rectOf(shownRange(cur.range)).all;
     return a.bottom > 0 && a.top < viewH() && a.right > 0 && a.left < viewW() ? a : null;
   }
 
@@ -20124,6 +22078,17 @@ function startSelection(diag, loaderHost, web) {
     place(panelEl, { left: clamp(panelAt.left, m, viewW() - w - m), top: clamp(panelAt.top, m, viewH() - h - m) });
   }
 
+  function panelSelectable(on) {
+    if (on) panelEl.style.removeProperty('user-select');
+    else panelEl.style.setProperty('user-select', 'none');
+  }
+
+  function onBodyDown() {
+    if (panelEl.style.getPropertyValue('user-select') !== 'none') return;
+    panelSelectable(true);
+    try { getSel.call(win).removeAllRanges(); } catch (_) { }
+  }
+
   function openPanel() {
     iconEl.classList.remove('show');
     panelEl.classList.add('show');
@@ -20141,7 +22106,7 @@ function startSelection(diag, loaderHost, web) {
     bodyEl.textContent = '';
     const box = el('div', 'loading');
     box.appendChild(el('span', 'spin'));
-    box.appendChild(el('span', '', t('selLoading', uiLang())));
+    box.appendChild(el('span', '', t(aiOfModel(cacheView.model) === 'gpt' ? 'selLoadingGpt' : 'selLoading', uiLang())));
     bodyEl.appendChild(box);
     actionsEl.className = 'actions off';
     noteEl.textContent = '';
@@ -20225,7 +22190,7 @@ function startSelection(diag, loaderHost, web) {
     if (iconEl) iconEl.classList.remove('show');
     if (panelEl) panelEl.classList.remove('show');
     if (was !== 'idle') diag('sel-close', { why, from: was });
-    homeBack();
+    home.back();
   }
 
   function navCheck() {
@@ -20258,12 +22223,14 @@ function startSelection(diag, loaderHost, web) {
       skip(site);
       return;
     }
-    const langHint = langOf(r.commonAncestorContainer) || attrOfEl(doc.documentElement, 'lang') || '';
+    const shown = shownRange(r);
+    const anchor = shown.commonAncestorContainer;
+    const langHint = langOf(anchor) || attrOfEl(doc.documentElement, 'lang') || '';
     const why = selectionSkipReason(text, { targetLang: cacheView.targetLang, translateSameLang: cacheView.translateSameLang, langHint });
     if (why) { skip(why); return; }
-    const key = `${location.href}\u0000${text}`;
+    const key = `${location.href}\u0000${text}${cur.whole ? `\u0000${cur.picked}` : ''}`;
     if (phase === 'icon' && key === lastKey) { repositionIcon(); return; }
-    pending = { text, anchor: r.commonAncestorContainer, start: { node: r.startContainer, offset: r.startOffset }, langHint, rect: rectOf(r), href: location.href, partial: cur.partial || null };
+    pending = { text, anchor, contextRoot: r.commonAncestorContainer, start: { node: r.startContainer, offset: r.startOffset }, langHint, rect: rectOf(shown), href: location.href, partial: cur.partial || null, whole: cur.whole || null };
     lastKey = key;
     if (cacheView.trigger === 'direct') {
       if (key === lastDirectKey) return;
@@ -20292,9 +22259,19 @@ function startSelection(diag, loaderHost, web) {
     });
   }
 
+  function onSaved() {
+    const next = { ...selectionCacheView(readStored(SETTINGS_CACHE_KEY, '')), timeoutMs: cacheView.timeoutMs };
+    if (toJson(next) === toJson(cacheView)) return;
+    cacheView = next;
+    recheckDone = false;
+    if (cacheView.trigger !== 'hover') clearHover();
+    applyLang();
+    if (phase === 'icon' && selectionSiteReason(location.hostname, cacheView)) closeAll('setting');
+  }
+
   function activate(source) {
     if (!pending || !ensureHost()) return;
-    homeFor(pending.anchor);
+    home.homeFor(pending.anchor);
     clearHover();
     stopStream(true);
     abortInflight();
@@ -20304,6 +22281,7 @@ function startSelection(diag, loaderHost, web) {
     phase = 'panel';
     watchScroll();
     openHref = location.href;
+    panelSelectable(!home.inside());
     renderLoading();
     diag('sel-trigger', { source, chars: p.text.length });
     callHost(loaderHost, 'notifyPlayerOpen');
@@ -20350,7 +22328,7 @@ function startSelection(diag, loaderHost, web) {
       closeAll('hidden');
       return;
     }
-    const para = paraTextOf(p.anchor, p.start, p.partial);
+    const para = p.whole ? paraTextOf(p.contextRoot, p.whole.at || p.start, null, true) : paraTextOf(p.contextRoot, p.start, p.partial);
     const context = buildSelectionContext(para.text, p.text, SELECTION_CONTEXT_MAX_CHARS, para.offset);
     const body = noProto();
     body.text = p.text;
@@ -20361,6 +22339,7 @@ function startSelection(diag, loaderHost, web) {
     const href = location.href;
     const t0 = performance.now();
     const ctxChars = context ? context.length : 0;
+    if (aiOfModel(v.model) === 'gpt') renderLoading();
     diag('sel-send', { chars: p.text.length, ctx: ctxChars, timeoutMs: v.timeoutMs, source });
     if (legacyOnly) sendLegacy(my, body, v, t0, href);
     else startStream(my, body, v, t0, href);
@@ -20377,7 +22356,7 @@ function startSelection(diag, loaderHost, web) {
     if (out.ok) {
       diag('sel-result', out.fallback ? { ok: true, status: 200, ms, kind: out.result.kind, cached: out.cached, fallback: out.fallback }
         : { ok: true, status: 200, ms, kind: out.result.kind, cached: out.cached });
-      renderResult(out.result, v.targetLang, fallbackNoteKey(out.fallback));
+      renderResult(out.result, v.targetLang, fallbackNoteKey(out.fallback, v.model));
       return;
     }
     if (out.key === null) return;
@@ -20553,23 +22532,16 @@ function startSelection(diag, loaderHost, web) {
     evaluate('key');
   }
 
-  function focusOnSelf() {
-    if (!host) return false;
-    let r = doc;
-    try { if (typeof host.getRootNode === 'function') r = host.getRootNode() || doc; } catch (_) { r = doc; }
-    return r.activeElement === host;
-  }
-
   function onSelectionChange(e) {
     if (!e || e.isTrusted !== true) return;
     if (lastDirectKey && !currentSelection()) lastDirectKey = '';
-    if (phase !== 'icon' || pressingSelf || focusOnSelf()) return;
+    if (phase !== 'icon' || pressingSelf || home.focused()) return;
     if (!currentSelection()) { closeAll('collapsed'); return; }
     repositionIcon();
   }
 
   function onIconBlur() {
-    if (phase !== 'icon' || pressingSelf || focusOnSelf()) return;
+    if (phase !== 'icon' || pressingSelf || home.focused()) return;
     if (!currentSelection()) closeAll('collapsed');
   }
 
@@ -20616,6 +22588,7 @@ function startSelection(diag, loaderHost, web) {
     listen(win, 'hashchange', onNavEvent);
     listen(doc, 'selectionchange', onSelectionChange);
     listen(doc, 'fullscreenchange', onFullscreen);
+    watchSettings(g(onSaved, 'sel-saved'));
   }
 
   return {
@@ -20671,6 +22644,9 @@ function startInput(diag, loaderHost) {
   const setInputValue = setterOf(typeof HTMLInputElement === 'function' ? HTMLInputElement.prototype : null);
   const setAreaValue = setterOf(typeof HTMLTextAreaElement === 'function' ? HTMLTextAreaElement.prototype : null);
   const nowMs = () => performance.now();
+  const computed = (el) => {
+    try { return el && typeof getComputedStyle === 'function' ? getComputedStyle(el) : null; } catch (_) { return null; }
+  };
 
   let cacheView = inputCacheView(readStored(SETTINGS_CACHE_KEY, ''));
   let dead = false;
@@ -20687,6 +22663,7 @@ function startInput(diag, loaderHost) {
   let msgEl = null;
   let undoBtn = null;
   let hostReadds = 0;
+  const home = createDialogHome({ doc, computed, host: () => host, diag, name: 'inp' });
 
   function uiLang() { return pickUiLang(cacheView.uiLang || readStored('uiLang', ''), navigatorLang()); }
 
@@ -20832,6 +22809,7 @@ function startInput(diag, loaderHost) {
   function ensureHost() {
     if (host) {
       if (host.isConnected === false && doc.documentElement) {
+        if (home.evicted()) return true;
         if (hostReadds >= INP_HOST_READD_MAX) return false;
         hostReadds++;
         doc.documentElement.appendChild(host);
@@ -20865,6 +22843,7 @@ function startInput(diag, loaderHost) {
     undo.addEventListener('pointerdown', g(keepFocus, 'inp-keep'));
     undo.addEventListener('mousedown', g(keepFocus, 'inp-keep'));
     undo.addEventListener('click', g(onUndoClick, 'inp-undo-click'));
+    for (const type of SEL_HOST_STOP_EVENTS) listen(h, type, home.keepClickInside);
     host = h;
     tipEl = tip;
     msgEl = msg;
@@ -20886,10 +22865,12 @@ function startInput(diag, loaderHost) {
   function hideTip() {
     clearTipTimer();
     if (tipEl) tipEl.className = 'tip';
+    home.back();
   }
 
   function showTip(el, key, ms, withUndo, note) {
     if (!ensureHost()) return;
+    home.homeFor(el);
     clearTipTimer();
     const lang = uiLang();
     msgEl.textContent = note ? `${t(key, lang)}\n${t(note, lang)}` : t(key, lang);
@@ -20910,6 +22891,7 @@ function startInput(diag, loaderHost) {
       tipTimer = setTimeout(g(() => {
         tipTimer = null;
         if (tipEl) tipEl.className = 'tip';
+        home.back();
         if (withUndo) undoRec = null;
       }, 'inp-tip'), ms);
     }
@@ -21102,7 +23084,7 @@ function startInput(diag, loaderHost) {
       }
       diag('inp-result', out.fallback ? { ok: true, status: 200, ms, sameLang: out.result.sameLang, fallback: out.fallback }
         : { ok: true, status: 200, ms, sameLang: out.result.sameLang });
-      const note = fallbackNoteKey(out.fallback);
+      const note = fallbackNoteKey(out.fallback, v.model);
       if (out.result.sameLang) {
         endJob(j);
         showTip(j.el, 'inpSameLang', INP_TIP_MS, false, note);

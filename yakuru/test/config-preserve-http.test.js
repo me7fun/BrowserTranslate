@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { createServer } = require('../server');
+const { fastKill } = require('../test-fixtures/process-check');
 
 let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-config-preserve-')); });
@@ -21,7 +22,7 @@ test('PUT /api/settings 改別的鍵：檔案上不合的原值（網站清單�
   }));
   const logs = [];
   const srv = await createServer({
-    configPath, cacheDir: path.join(dir, 'cache'), port: 0, claudeCwd: path.join(dir, 'cwd'),
+    configPath, cacheDir: path.join(dir, 'cache'), port: 0, claudeCwd: path.join(dir, 'cwd'), killTree: fastKill,
     log: { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) },
     livePlamoAvailability: () => ({ serverPath: '', modelPath: '', serverFound: false, modelFound: false }),
     warmPool: { disabled: true },

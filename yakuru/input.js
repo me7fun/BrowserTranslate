@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { runClaudeJson, NOT_LOGGED_IN_MESSAGE, NOT_FOUND_MESSAGE } = require('./claude');
+const { runnerFor, aiPublic } = require('./ai-cli');
 const { TARGET_LANGS, PLAMO_MODEL, GOOGLE_MODEL } = require('./config');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, safeJson } = require('./subtitles');
@@ -98,13 +99,14 @@ const PUBLIC_MARK = Symbol('yakuru.input.publicError');
 function publicError(err, log) {
   if (err && err[PUBLIC_MARK]) return err;
   const raw = err && typeof err.code === 'string' ? publicCode(err) : null;
-  const known = raw !== null && Object.prototype.hasOwnProperty.call(PUBLIC_ERRORS, raw);
+  const ai = aiPublic(err);
+  const known = ai !== null || (raw !== null && Object.prototype.hasOwnProperty.call(PUBLIC_ERRORS, raw));
   const code = known ? raw : 'INTERNAL_ERROR';
   if (!known && log) {
     const frames = String((err && err.stack) || '').split('\n').filter((l) => /^\s+at /.test(l)).join('\n');
     log.warn(`[yakuru] ${ts()} 警告：輸入框翻譯未預期的錯誤（${(err && err.name) || typeof err}）${frames ? `\n${frames}` : ''}`);
   }
-  const [status, message] = PUBLIC_ERRORS[code];
+  const [status, message] = ai || PUBLIC_ERRORS[code];
   const e = new Error(message);
   e.name = 'InputTranslateError';
   e.code = code;
@@ -116,7 +118,6 @@ function publicError(err, log) {
 
 function translateInput(body, deps) {
   const { store, queue, ensureIsolation, claudeOptions = {} } = deps;
-  const runClaude = deps.runClaude || runClaudeJson;
   const log = deps.log || { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
 
   const settings = store.get();
@@ -124,6 +125,7 @@ function translateInput(body, deps) {
   const req = validateInputRequest(body, defaultLang);
   // deps.engine：server.js 在 Claude Code 沒裝／沒登入時暫時改用的引擎（plans/yakuru-claude-onboarding.md；不改設定檔）；沒給＝照設定
   const model = deps.engine || settings.models.input;
+  const runClaude = runnerFor(model, deps, runClaudeJson);
   const timeoutMs = settings.timeouts.input * 1000;
   const head = `task=${TASK} model=${model} chars=${req.text.length}`;
   // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列（plans/imt-lite-plamo-all.md）

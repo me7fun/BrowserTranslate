@@ -1,20 +1,33 @@
 ---
 type: Decision
-title: 漫畫頁圖片翻譯：兩段式（本機找對話框＋Claude 只讀字翻譯）
-description: 漫畫頁直接請 Claude 一次給框、讀字、翻譯，框位置偏 40–140 px，約 44 塊裡 19 塊落空；改成本機先找對話框、Claude 只讀字與翻譯、再用本機的框畫回去。本機模型讀字（Qwen3-VL）試過未採用。
+title: 漫畫頁圖片翻譯：兩段式（本機找對話框＋Claude 讀圖翻譯），已被取代
+description: 已被「本機拆字與貼回、Claude 只收文字」取代，不要照這頁的做法接新功能。留著是因為還用得到：Claude 一次給框、讀字、翻譯時框會偏 40–140 px（沒裝本機元件時漫畫仍走這條），以及規則式找框的坑與 Qwen3-VL 讀字的試驗結果。
 tags: [image-translation, manga, claude, local-detection, two-stage, local-model]
-status: stable
+status: deprecated
 sources:
   - plans/yakuru-manga-two-stage.md
   - plans/done/yakuru-image-vlm-trial.md
   - branch yakuru-manga-two-stage（a515b7e、f3c56dd、72125ec、e697080、823f61d、8377864、73a1698、afdca97、ef21b54、6925b5b、5cce4be、795aa7b）
   - branch yakuru-image-vlm-trial（bab344a）
   - branch yakuru-image-twostage（a13ba03、186af41、5640cee、690cf63）
+  - branch dispatch/p3-8a-translate 3d9701e（拿掉這條路線）
 ---
 
-# 漫畫頁圖片翻譯：兩段式
+# 漫畫頁圖片翻譯：兩段式（已被取代）
 
-## 決定
+## 現在用什麼
+
+**這條路線由 [manga-local-pipeline](manga-local-pipeline.md) 取代**：找字、讀字、擦字、貼字都用本機模型，Claude 只收整頁文字、不看圖；設定 `image.manga` 也併進翻譯引擎的選項。取代的原因：規則式找框抓不到彩色頁與框外的字，而且沒登入 Claude 就不能用。這條路線的程式（`yakuru/image-manga.js`）已經拿掉。
+
+這頁還有用的部分：
+
+- 〈為什麼不繼續一段式〉：選 Claude 但沒裝本機元件時，漫畫仍由 Claude 一次給框、讀字、翻譯，框會偏的毛病還在，所以設定頁要提示裝元件。
+- 〈試過但沒採用〉：本機多模態模型讀字、用底色找容器的做法。
+- 〈限制與已知取捨〉：規則式找框的坑與多尺寸驗收法。
+
+以下的「決定」是當時的做法。
+
+## 決定（當時）
 
 黑白漫畫頁的圖片翻譯拆成兩段：
 
@@ -69,5 +82,6 @@ sources:
 
 ## 下次從哪接
 
-- 實作在主線的 `yakuru/image-manga.js`、`yakuru/render/manga_detect.py`（計畫 plans/yakuru-manga-two-stage.md）；試驗程式 tools/twostage-trial 留在本機分支 yakuru-image-twostage，本機 VLM 試驗在 yakuru-image-vlm-trial（兩個都沒推上遠端）。
+- 要改漫畫翻譯，從 [manga-local-pipeline](manga-local-pipeline.md) 接，不要從這裡接。
+- 收成一套時拿掉 `yakuru/image-manga.js` 與它的提示詞；`yakuru/render/manga_render.py`（本機貼字在用）與 `yakuru/render/manga_detect.py`（前者載入它，比對工具也用）留著，不要當成沒人用的檔刪掉。當時的計畫是 plans/yakuru-manga-two-stage.md；試驗程式 tools/twostage-trial 留在本機分支 yakuru-image-twostage，本機 VLM 試驗在 yakuru-image-vlm-trial（兩個都沒推上遠端）。
 - 本機管線的找字與擦字見 [manga-local-text-detector](manga-local-text-detector.md)、[manga-local-inpaint](manga-local-inpaint.md)。

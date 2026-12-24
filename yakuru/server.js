@@ -10,21 +10,23 @@ const crypto = require('node:crypto');
 const {
   loadOrCreateConfig, createConfigStore, sanitizePatch, toResponseSettings, ConfigError, describeFallback,
   siteHostOf, isSiteHost,
-  ALLOWED_MODELS, PLAMO_TASKS, GOOGLE_TASKS, TARGET_LANGS, UI_LANGS, PLAMO_MODEL, GOOGLE_MODEL, LIVE_ENGINES,
+  ALLOWED_MODELS, AI_PROVIDERS, AI_MODELS, AI_TASKS, AI_DISABLED_MODEL, aiProviderOf, aiAccepted, aiTaskState, providerOfModel, PLAMO_TASKS, GOOGLE_TASKS, TARGET_LANGS, UI_LANGS, PLAMO_MODEL, GOOGLE_MODEL, LIVE_ENGINES,
 } = require('./config');
 const security = require('./security');
 const { HttpError } = security;
 const { createGoogleTranslator } = require('./google-translate');
 const { createCache } = require('./cache');
-const { createWorkTerms } = require('./work-terms');
+const { createWorkTerms, GPT_MODEL: WORK_TERMS_GPT_MODEL } = require('./work-terms');
 const { TaskQueue, DEFAULT_MAX_PENDING } = require('./queue');
 const { TranslationHistory } = require('./history');
 const claude = require('./claude');
 const { createWarmPool } = require('./claude-pool');
 const { createClaudeCredit } = require('./claude-credit');
+const { createAiProviders } = require('./ai-providers');
+const { AiCliError } = require('./ai-common');
 const { ClaudeError } = claude;
 const { translateSubtitles, validateRequest } = require('./subtitles');
-const { translateGlossary, validateGlossaryRequest, GLOSSARY_FALLBACK_MODEL } = require('./glossary');
+const { translateGlossary, validateGlossaryRequest, glossaryModelOf } = require('./glossary');
 // 只引用需要的兩個函式（webpage.js 另有 MAX_TOTAL_CHARS 等常數與 subtitles.js 同名，這裡不引用）
 const { translateWebpage, validateWebpageRequest, sourceEditable, validateEditedText, MIN_UNITS } = require('./webpage');
 const {
@@ -33,16 +35,19 @@ const {
 } = require('./selection');
 const { translateInput } = require('./input');
 const { writeText } = require('./write');
+const { translateChat } = require('./chat');
 const { createTicketTable, TICKET_ID_RE } = require('./tickets');
 const { translateImage, validateImageRequest, imageStats, MAX_SUBMIT_BODY_BYTES: IMAGE_SUBMIT_BODY_BYTES } = require('./image');
+const { translatorOf: imageTranslatorOf } = require('./image-local');
 const { createWhisperManager } = require('./live-whisper');
 const { createLiveTranslator } = require('./live-claude');
 const { createLiveService } = require('./live');
 const { createPlamoManager } = require('./live-plamo');
 const liveHaas = require('./live-haas');
 const { createPlamoHost, plamoWanted } = require('./plamo-host');
-const { createClaudeState, effectiveEngine, isClaude, FALLBACK_TASKS, PLAMO_FALLBACK_TASKS } = require('./claude-state');
+const { createClaudeState, effectiveEngine, isClaude, PROBE_TIMEOUT_MS, FALLBACK_TASKS, PLAMO_FALLBACK_TASKS } = require('./claude-state');
 const { createHaasHost } = require('./haas-host');
+const { createMangaLocalHost } = require('./manga-local-host');
 const vram = require('./vram');
 const { haasFiles } = require('./component-paths');
 const { createPlamoTranslator } = require('./plamo-translate');
@@ -130,6 +135,7 @@ const FEATURE_PATHS = Object.freeze([
   '/translate/image/submit', '/translate/image/poll',
   '/translate/live/start', '/translate/live/chunk', '/translate/live/poll', '/translate/live/stop',
   '/translate/input', '/translate/glossary', '/write',
+  '/translate/chat',
 ]);
 const FEATURE_PATH_SET = new Set(FEATURE_PATHS);
 const SCRIPT_VERSION_RE = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})$/;
@@ -231,7 +237,7 @@ function validatePollBody(body) {
 const isPlainObjectBody = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 // ---- PATCH /api/settings/quick 的內容檢查（值的列舉交給 validateSettings；這裡只管鍵與形狀）----
-const QUICK_KEYS = ['targetLang', 'displayMode', 'scope', 'autoTranslateSite', 'webpageModel'];
+const QUICK_KEYS = ['targetLang', 'displayMode', 'scope', 'autoTranslateSite', 'webpageModel', 'chatEnabled'];
 const QUICK_SITE_KEYS = ['host', 'enabled'];
 
 // 回傳錯誤明細陣列（空陣列＝可以送進 store）。ctx.webpageModels：當下網頁翻譯可選的模型（在授權檢查之後由呼叫端算好）
@@ -248,6 +254,9 @@ function validateQuickBody(body, ctx = {}) {
     if (typeof body.webpageModel !== 'string' || !list.includes(body.webpageModel)) {
       errors.push({ path: 'webpageModel', message: `必須是目前可選的模型之一（${list.join('、')}）` });
     }
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'chatEnabled') && typeof body.chatEnabled !== 'boolean') {
+    errors.push({ path: 'chatEnabled', message: '必須是布林值（true 或 false）' });
   }
   if (Object.prototype.hasOwnProperty.call(body, 'autoTranslateSite')) {
     const site = body.autoTranslateSite;
@@ -287,6 +296,7 @@ function quickPatch(cur, body) {
   }
   if (Object.keys(webpage).length) patch.webpage = webpage;
   if ('webpageModel' in body) patch.models = { webpage: body.webpageModel };
+  if ('chatEnabled' in body) patch.chat = { enabled: body.chatEnabled };
   return patch;
 }
 
@@ -338,6 +348,9 @@ async function createServer(options = {}) {
     // 可選元件的選項（見 components.js 的 createComponents）：root＝安裝根目錄。沒給 root → 元件功能停用（GET 回 manifestError NO_ROOT），
     // 不碰任何資料夾；直接執行本檔時 main() 給 %LOCALAPPDATA%\Yakuru。測試另外注入清單、spawn、https.get 等替身
     components: componentsOptions = {},
+    // 漫畫本機翻譯的常駐 worker（manga-local-host.js）：{ testJson（測試模式的路徑 JSON；main() 只在 IMT_TEST_MODE=1 時給）,
+    //   limits, workerCommand, spawn, resolve（只供測試） }。根目錄用上面的元件根目錄
+    mangaLocal: mangaLocalOptions = {},
     minScriptVersion = MIN_SCRIPT_VERSION, // 只供測試：模擬「下限調高之後」（正式固定 MIN_SCRIPT_VERSION）
     // 程式（發佈）版本的來源（readCurrentVersion()）：release.json 在 → 公開版（它的 version）；不在 → git clone（package.json 的 version）。
     // 都不退回腳本版本。測試可以把兩個路徑指到暫存檔
@@ -398,6 +411,13 @@ async function createServer(options = {}) {
     onNotLoggedIn: () => { if (claudeState) claudeState.markNotLoggedIn(); },
   };
   let claudeState = null;
+
+  // GPT（codex）／Gemini（agy）：各自的狀態、自檢與呼叫（ai-providers.js；plans/yakuru-other-ai.md）。產物都放在 config.json 旁邊的 ai-data
+  const ai = createAiProviders({
+    getConfig: () => store.get(), dir: path.resolve(path.dirname(configPath), 'ai-data'), log, env: extraChildEnv, track: children,
+    signal: shutdownCtl.signal, killTree: killFn, retryAfterMs: claudeRetryAfterMs,
+    onChange: (provider, next) => { if (next === 'ok') releasePlamoFallback('ai-ok'); },
+  });
 
   // 可選元件的維護鎖（components.js）：安裝、移除、還原期間鎖住 venv／whisper-model／plamo，
   // 會啟動那些子行程的功能（語音辨識、譯圖、本機翻譯）先問鎖；沒有工作時永遠是空的，行為和以前相同
@@ -536,7 +556,7 @@ async function createServer(options = {}) {
     manager: livePlamo, host: plamoHost, getConfig: () => store.get(), log, isShuttingDown: () => shuttingDown, limits: liveLimits.plamoTranslate,
   });
 
-  // Google 翻譯引擎（使用者把某個功能選成 'google'、或網頁翻譯暫時改用時會用；全伺服器共用名額；關機時中止在途請求）
+  // Google 翻譯引擎（使用者把某個功能選成 'google'、或網頁、圖片翻譯暫時改用時會用；全伺服器共用名額；關機時中止在途請求）
   const googleTranslator = createGoogleTranslator({ ...(googleFetch ? { fetch: googleFetch } : {}), shutdownSignal: shutdownCtl.signal, log });
 
   // ---- Claude Code 的可用狀態與暫時改用別的引擎（plans/yakuru-claude-onboarding.md；規則見 claude-state.js）----
@@ -570,11 +590,14 @@ async function createServer(options = {}) {
     probe: probeClaude, log,
     ...(Number.isFinite(claudeRetryAfterMs) ? { retryAfterMs: claudeRetryAfterMs } : {}),
     initial: resolveError && resolveError.notFound ? 'missing' : null,
-    onChange: (next) => {
-      // Claude 恢復：暫時改用 PLaMo 的功能不再算「想用 PLaMo」，照原規則倒數釋放
-      if (next === 'ok' && plamoFallbackTasks.size) { plamoFallbackTasks.clear(); plamoHost.sync('claude-ok'); }
-    },
+    onChange: (next) => { if (next === 'ok') releasePlamoFallback('claude-ok'); },
   });
+  // AI 恢復、或換了 AI：不再需要暫時改用 PLaMo 的功能不算「想用 PLaMo」，照原規則倒數釋放
+  function releasePlamoFallback(reason) {
+    const over = [...plamoFallbackTasks].filter((task) => engineFor(task, true).fallback !== PLAMO_MODEL);
+    for (const task of over) plamoFallbackTasks.delete(task);
+    if (over.length) plamoHost.sync(reason);
+  }
 
   // 判斷「能不能用 Claude」一律看這個：勾著用 API 額度而且有金鑰時，月費沒登入也能用（plans/yakuru-api-credit.md「做法」4）
   function usableState() {
@@ -584,7 +607,7 @@ async function createServer(options = {}) {
   function onCreditChange(type) {
     warmPool.dropIdle();
     if (shuttingDown) return;
-    if (type === 'enabled' && plamoFallbackTasks.size && usableState() === 'ok') { plamoFallbackTasks.clear(); plamoHost.sync('claude-ok'); }
+    if (type === 'enabled' && usableState() === 'ok') releasePlamoFallback('claude-ok');
     // 有沒有存過金鑰會改變月費呼叫的環境：重新確認登入（等進行中的那次結束，它用的可能是舊環境）
     if (type === 'key' || type === 'cleared') Promise.resolve(claudeState.pending()).then(() => claudeState.recheck()).catch(() => { });
   }
@@ -597,33 +620,53 @@ async function createServer(options = {}) {
     if (plamoLocked()) return false;
     try { return plamoHost.status().state !== 'error'; } catch { return false; }
   }
+  function mangaLocalReady() {
+    if (typeof childMarker === 'function' && !childMarker()) return false;
+    return !venvLocked() && mangaLocalHost.available();
+  }
   function notePlamoFallback(task) {
     if (plamoFallbackTasks.has(task)) return;
     plamoFallbackTasks.add(task);
     plamoHost.sync('fallback');
   }
-  // 功能的設定值：直播字幕是 live.engine（'claude'｜'plamo'｜'google'，不認得當 'claude'）；人名對照表跟著字幕（字幕選 PLaMo 時固定用
-  // GLOSSARY_FALLBACK_MODEL；字幕選 Google 時不用對照表 → null，handleTranslateGlossary 直接回空表）
+  // 功能的設定值：直播字幕是 live.engine（'claude'｜'plamo'｜'google'，不認得當 'claude'）；人名對照表跟著字幕（glossary.js 的
+  // glossaryModelOf；字幕選 Google 時不用對照表 → null，handleTranslateGlossary 直接回空表）
   function configuredEngine(task, cfg) {
     if (task === 'live') return cfg.live && LIVE_ENGINES.includes(cfg.live.engine) ? cfg.live.engine : 'claude';
-    if (task === 'glossary') {
-      if (cfg.models.subtitles === GOOGLE_MODEL) return null;
-      return cfg.models.subtitles === PLAMO_MODEL ? GLOSSARY_FALLBACK_MODEL : cfg.models.subtitles;
-    }
+    if (task === 'glossary') return cfg.models.subtitles === GOOGLE_MODEL ? null : glossaryModelOf(cfg);
+    if (task === 'image' && imageTranslatorOf(cfg) !== 'claude') return imageTranslatorOf(cfg);
     return cfg.models[task];
   }
-  // 這個功能現在實際會用的引擎：{ engine, fallback }（fallback＝暫時改用的引擎；沒換是 null）。舊腳本（newScript=false）一律照設定
-  function engineFor(task, newScript) {
-    const configured = configuredEngine(task, store.get());
-    if (!newScript || !FALLBACK_TASKS.includes(task)) return { engine: configured, fallback: null };
-    const st = usableState();
-    const ready = claudeUnavailable(st) && isClaude(configured) && PLAMO_FALLBACK_TASKS.includes(task) ? plamoReady() : false;
+  // 一個請求的快照：一開始就定下設定的引擎、供應商（claude｜gpt｜gemini；PLaMo／Google 是 null）與能不能用。
+  // 讀快取前、出佇列後、呼叫、備援都用同一份，中途換設定不影響（plans/yakuru-other-ai.md「呼叫層」）
+  function snapshotOf(task) {
+    const cfg = store.get();
+    const engine = configuredEngine(task, cfg);
+    const disabled = engine === AI_DISABLED_MODEL || (AI_TASKS.includes(task) && aiTaskState(cfg, task).disabled);
+    return { task, engine, provider: isClaude(engine) ? 'claude' : providerOfModel(engine), disabled };
+  }
+  const stateOfProvider = (provider) => (provider === 'claude' ? usableState() : provider ? ai.state(provider) : null);
+  // 這個功能現在實際會用的引擎：{ engine, fallback }（fallback＝暫時改用的引擎；沒換是 null）。
+  // canSwitch=false（舊腳本；或圖片交件沒宣告 fallbackNotice，plans/yakuru-image-one-pipeline.md 第 1 節）一律照設定
+  const engineFor = (task, canSwitch) => engineOfSnapshot(snapshotOf(task), canSwitch);
+  function engineOfSnapshot({ task, engine: configured, provider, disabled }, canSwitch) {
+    if (disabled || !canSwitch || !FALLBACK_TASKS.includes(task)) return { engine: configured, fallback: null };
+    const st = stateOfProvider(provider);
+    const ready = claudeUnavailable(st) && provider !== null
+      && (task === 'image' ? provider === 'claude' && mangaLocalReady() : PLAMO_FALLBACK_TASKS.includes(task) && plamoReady());
     const engine = effectiveEngine(task, configured, st, ready);
     return engine === configured ? { engine, fallback: null } : { engine, fallback: engine };
   }
+  // 這個功能的狀態要不要自動重試：看它用的那一家；用 PLaMo／Google 的功能看目前所選的 AI
+  function touchProvider(task) {
+    const { provider } = snapshotOf(task);
+    const p = provider || (AI_TASKS.includes(task) || task === 'glossary' ? aiProviderOf(store.get()) : 'claude');
+    return p === 'claude' ? claudeState.touch() : ai.touch(p);
+  }
   // 功能請求的 Claude 相關資訊：腳本認不認得新錯誤碼與備援提示；順便讓狀態機有機會自動重試（有請求、間隔夠久才會真的探測）
-  function claudeCtx(req) {
-    claudeState.touch();
+  // touch=false：這筆請求確定用不到 Claude（圖片翻譯選 Google／PLaMo），不去確認它的狀態
+  function claudeCtx(req, task, { touch = true } = {}) {
+    if (touch) touchProvider(task);
     return { newScript: !scriptTooOld(req.headers['x-imt-script'], CLAUDE_FALLBACK_SCRIPT_VERSION), engineHint: engineHintOf(req) };
   }
   const OLD_SCRIPT_MESSAGE = '隔離自檢不通過，暫停翻譯（原因請看設定頁的「伺服器」分頁）';
@@ -642,6 +685,28 @@ async function createServer(options = {}) {
       return ensureIsolation();
     };
   }
+  // GPT／Gemini 的同一道檢查：沒裝／沒登入直接丟錯，其他要有這個模型通過的自檢（plans/yakuru-other-ai.md「呼叫層」）
+  function gatedAi({ provider, engine }, newScript) {
+    return async () => {
+      if (shuttingDown) throw shuttingDownError();
+      const st = ai.state(provider);
+      if (claudeUnavailable(st)) {
+        if (!newScript) throw new ClaudeError('ISOLATION_CHECK_FAILED', OLD_SCRIPT_MESSAGE);
+        throw new AiCliError(st === 'missing' ? 'AI_NOT_FOUND' : 'AI_NOT_LOGGED_IN', provider);
+      }
+      return ai.ensure(provider, { model: engine });
+    };
+  }
+  // 依快照換掉各功能的依賴：Claude 照舊；GPT／Gemini 拿不到 Claude 的呼叫選項、計費與預熱池
+  function depsFor(snap, baseDeps, newScript) {
+    const deps = { ...baseDeps, ensureIsolation: gatedIsolation(newScript) };
+    if (snap.provider !== 'gpt' && snap.provider !== 'gemini') return deps;
+    return {
+      ...deps, engine: snap.engine, ensureIsolation: gatedAi(snap, newScript), runAi: ai.runner(snap.provider), claudeOptions: {}, warmPool: undefined,
+      ...(baseDeps.workTerms ? { workTerms: baseDeps.workTerms.forProvider(snap.provider) } : {}),
+    };
+  }
+  const NOT_READY_CODES = new Set(['CLAUDE_NOT_LOGGED_IN', 'CLAUDE_NOT_FOUND', 'AI_NOT_LOGGED_IN', 'AI_NOT_FOUND']);
   const fallbackOf = (v) => (v && typeof v.fallback === 'string' ? { fallback: v.fallback } : {});
   // 這個請求的腳本認不認得 engine 欄位（plans/yakuru-engine-hint.md）
   const engineHintOf = (req) => !scriptTooOld(req.headers['x-imt-script'], ENGINE_HINT_SCRIPT_VERSION);
@@ -652,15 +717,19 @@ async function createServer(options = {}) {
   //   - 自檢：deps.ensureIsolation 換成 gatedIsolation
   //   - Claude 路線回 CLAUDE_NOT_LOGGED_IN（狀態已由 onNotLoggedIn 改好）：腳本認得、而且現在有替代引擎 → 同一個請求改走備援一次；
   //     腳本認得但沒有替代引擎 → 原樣丟出；舊腳本 → 換成 ISOLATION_CHECK_FAILED
+  //     已經在用備援、而 Claude 這時恢復了 → 改回 Claude 一次（圖片的長圖只有 Claude 收，plans/yakuru-image-one-pipeline.md 第 1 節）
   // 沒換引擎、也沒出這兩種錯誤時，結果與錯誤和以前逐字相同
   //   - opts.tagEngine（只有影片字幕傳）：成功值多一個 engine＝這次實際交給模組的引擎（設定值，或暫時改用的那個）；
   //     要不要放進回應由各端點看請求的腳本版本決定（engineOf）。其他功能的成功值不變
   function runFeature(task, ctx, baseDeps, start, opts = {}) {
+    const snap = snapshotOf(task);
+    if (snap.disabled) throw new AiCliError('AI_DISABLED', null);
+    const canSwitch = ctx.newScript && opts.canSwitch !== false;
     const launch = () => {
-      const { engine, fallback } = engineFor(task, ctx.newScript);
+      const { engine, fallback } = engineOfSnapshot(snap, canSwitch);
       if (fallback === PLAMO_MODEL) notePlamoFallback(task);
-      if (fallback) log.info(`[yakuru] ${ts()} Claude Code 無法使用，暫時改用 task=${task} engine=${fallback}`);
-      const deps = { ...baseDeps, ensureIsolation: gatedIsolation(ctx.newScript), ...(fallback ? { engine } : {}) };
+      if (fallback) log.info(`[yakuru] ${ts()} ${snap.provider === 'claude' ? 'Claude Code' : snap.provider === 'gpt' ? 'GPT' : 'Gemini'} 無法使用，暫時改用 task=${task} engine=${fallback}`);
+      const deps = { ...depsFor(snap, baseDeps, ctx.newScript), ...(fallback ? { engine } : {}) };
       return { job: start(deps), fallback, engine };
     };
     let cur = launch();
@@ -675,9 +744,9 @@ async function createServer(options = {}) {
           return cur.fallback || tag.engine ? { ...value, ...(cur.fallback ? { fallback: cur.fallback } : {}), ...tag } : value;
         } catch (err) {
           const code = err && err.code;
-          if (code !== 'CLAUDE_NOT_LOGGED_IN' && code !== 'CLAUDE_NOT_FOUND') throw err;
+          if (!NOT_READY_CODES.has(code)) throw err;
           if (!ctx.newScript) throw new ClaudeError('ISOLATION_CHECK_FAILED', OLD_SCRIPT_MESSAGE);
-          if (switched || cur.fallback || !engineFor(task, true).fallback) throw err;
+          if (switched || engineOfSnapshot(snap, canSwitch).fallback === cur.fallback) throw err;
           switched = true;
           cur = launch();
           for (const fn of progressSubs) {
@@ -703,20 +772,36 @@ async function createServer(options = {}) {
   function claudeStatus() {
     const snap = claudeState.get();
     const fallback = {};
-    for (const t of FALLBACK_TASKS) fallback[t] = engineFor(t, true).fallback;
+    for (const t of FALLBACK_TASKS) fallback[t] = snapshotOf(t).provider === 'claude' ? engineFor(t, true).fallback : null;
     return { state: snap.state, since: snap.since, probing: snap.probing, fallback };
+  }
+  // /api/status 與設定頁 meta 的 ai：目前的 AI、每家狀態，和各用途因為 GPT／Gemini 不能用而暫時改用的引擎（Claude 的在 status.claude.fallback）
+  function aiStatus() {
+    const fallback = {};
+    for (const t of AI_TASKS) fallback[t] = snapshotOf(t).provider === 'claude' ? null : engineFor(t, true).fallback;
+    return { ...ai.summary(), fallback };
   }
 
   // warmPool 只有網頁翻譯會用；google：網頁、反白、影片字幕選 Google 時用
   // workTerms：網頁、影片字幕、反白用 Claude 翻時先查作品的譯名（plans/yakuru-work-terms.md）
-  const workTerms = createWorkTerms({ store, cache, log, ensureIsolation: gatedIsolation(true), claudeOptions });
+  const workTerms = createWorkTerms({ store, cache, log, ensureIsolation: gatedIsolation(true), claudeOptions, gpt: { run: ai.runner('gpt'), ensureIsolation: gatedAi({ provider: 'gpt', engine: WORK_TERMS_GPT_MODEL }, true) } });
   const subtitleDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, plamo: plamoTranslator, warmPool, google: googleTranslator, workTerms };
   // 輸入框翻譯刻意不給 cache、history：使用者打的字不落地、不進翻譯紀錄（選 Google 時也一樣）
   const inputDeps = { store, queue, log, ensureIsolation, claudeOptions, plamo: plamoTranslator, google: googleTranslator };
   // 寫作輔助同理：草稿與參考內容不落地、不進翻譯紀錄（選 Google 時只有「翻譯」能用，見 write.js）
   const writeDeps = { store, queue, log, ensureIsolation, claudeOptions, google: googleTranslator };
-  // 圖片翻譯：同字幕（有快取、有紀錄），多一個下載器（沒注入時 image.js 用 image-fetch.js 的 fetchImage）
-  const imageDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, fetchImage: injectedFetchImage, maintenance: venvLocked };
+  // 漫畫本機翻譯的常駐 Python worker（manga-local-host.js）：第一次本機請求才啟動、閒置 5 分鐘收掉；元件維護與關機時收掉
+  const mangaLocalHost = createMangaLocalHost({
+    root: componentsRoot, log, track: children, killTree: killFn, env: extraChildEnv,
+    ...(childMarker ? { childMarker } : {}),
+    ...mangaLocalOptions,
+  });
+  // 圖片翻譯：同字幕（有快取、有紀錄），多一個下載器（沒注入時 image.js 用 image-fetch.js 的 fetchImage）；
+  // 另外用本機 worker 與 Google／PLaMo 翻譯器（image-local.js）
+  const imageDeps = {
+    store, cache, queue, history, log, ensureIsolation, claudeOptions, fetchImage: injectedFetchImage, maintenance: venvLocked,
+    mangaLocal: mangaLocalHost, google: googleTranslator, plamo: plamoTranslator,
+  };
   // 直播字幕：常駐 Whisper worker＋常駐隔離 claude（都不經 TaskQueue，不佔其他功能的名額；子行程都記在 children）。
   // 不給 cache、history：語音、辨識文字與譯文不落地、不進翻譯紀錄。
   const liveWhisper = createWhisperManager({
@@ -753,7 +838,8 @@ async function createServer(options = {}) {
     ...(childMarker ? { childMarker } : {}),
     hooks: {
       inUse: (r) => {
-        if (r === 'venv') return liveService.whisperStatus().inUse || imageStats(queue).renders.active > 0;
+        // 漫畫本機 worker 也住在 venv 裡：有件在跑或排隊就算使用中
+        if (r === 'venv') return liveService.whisperStatus().inUse || imageStats(queue).renders.active > 0 || mangaLocalHost.inUse();
         if (r === 'whisper-model') return liveService.whisperStatus().inUse;
         if (r === 'plamo') return plamoHost.status().inUse;
         if (r === 'haas') return haasHost.inUse();
@@ -761,11 +847,13 @@ async function createServer(options = {}) {
       },
       stopIdle: async (r) => {
         if (r === 'venv' || r === 'whisper-model') {
-          if (liveWhisper.aliveCount() === 0 && liveWhisper.getStatus().state === 'stopped') return true;
+          // 閒置的漫畫本機 worker（venv 的使用者）一起收掉；whisper-model 和它無關
+          const localStopped = r === 'venv' ? mangaLocalHost.stop('maintenance') : Promise.resolve(true);
+          if (liveWhisper.aliveCount() === 0 && liveWhisper.getStatus().state === 'stopped') return localStopped;
           liveWhisper.stop('maintenance');
-          return liveService.waitWhisperExited();
-        }
-        if (r === 'plamo') {
+          const [a, b] = await Promise.all([localStopped, liveService.waitWhisperExited()]);
+          return a && b;
+        }        if (r === 'plamo') {
           livePlamo.stop('maintenance');
           return plamoHost.waitStopped();
         }
@@ -797,6 +885,12 @@ async function createServer(options = {}) {
 
   async function handleHealth(req, res) {
     security.requireToken(req, store.get().token);
+    // 腳本用它判斷伺服器重啟後字幕能不能再送：字幕用 GPT／Gemini 時看那一家，沒有 Claude 也要能恢復（plans/yakuru-other-ai.md）
+    const provider = snapshotOf('subtitles').provider || aiProviderOf(store.get());
+    if (provider !== 'claude') {
+      const ok = ai.state(provider) === 'ok';
+      return sendJson(res, 200, { ok, claudeVersion: null, ...(ok ? {} : { error: '所選的 AI 還不能用，請看設定頁' }) });
+    }
     const v = await getVersion();
     noteVersion(v);
     const iso = await currentIsolation();
@@ -822,7 +916,7 @@ async function createServer(options = {}) {
     const body = await security.readJsonBody(req);
     if (disconnected) return;
     if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
-    const ctx = claudeCtx(req);
+    const ctx = claudeCtx(req, 'subtitles');
     job = runFeature('subtitles', ctx, subtitleDeps, (deps) => translateSubtitles(body, deps), { tagEngine: true });
     const out = await job.promise;
     sendJson(res, 200, { cues: out.cues, ...fallbackOf(out), ...engineOf(out, ctx.engineHint) }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
@@ -845,11 +939,32 @@ async function createServer(options = {}) {
     const body = await security.readJsonBody(req);
     if (disconnected) return;
     if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
-    job = runFeature('webpage', claudeCtx(req), subtitleDeps, (deps) => translateWebpage(body, deps));
+    job = runFeature('webpage', claudeCtx(req, 'webpage'), subtitleDeps, (deps) => translateWebpage(body, deps));
     const out = await job.promise;
     // noInline：這次的引擎或設定不收行內重排（webpage.js refuseInline），腳本看到就整頁改回現行格式；
     // fallback：Claude Code 沒裝／沒登入、這一批暫時改用的引擎（腳本提示一次）
     sendJson(res, 200, { items: out.items, ...(out.noInline === true ? { noInline: true } : {}), ...fallbackOf(out) }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
+  }
+
+  // YouTube 聊天室（plans/yakuru-youtube-chat.md）：不經 runFeature，那條會走到 Claude
+  async function handleTranslateChat(req, res) {
+    security.requireToken(req, store.get().token);
+    if (shuttingDown) throw new ClaudeError('SHUTTING_DOWN', '伺服器正在關閉，不再接受翻譯');
+    security.requireJsonContentType(req);
+    let job = null;
+    let disconnected = false;
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        disconnected = true;
+        if (job) job.cancel();
+      }
+    });
+    const body = await security.readJsonBody(req);
+    if (disconnected) return;
+    if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
+    job = translateChat(body, { store, log, plamo: plamoTranslator, google: googleTranslator });
+    const out = await job.promise;
+    sendJson(res, 200, { items: out.items });
   }
 
   // 反白翻譯：結構與 handleTranslateWebpage 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）。
@@ -870,7 +985,7 @@ async function createServer(options = {}) {
     const body = await security.readJsonBody(req);
     if (disconnected) return;
     if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
-    job = runFeature('selection', claudeCtx(req), subtitleDeps, (deps) => translateSelection(body, deps));
+    job = runFeature('selection', claudeCtx(req, 'selection'), subtitleDeps, (deps) => translateSelection(body, deps));
     const out = await job.promise;
     sendJson(res, 200, { ...out.result, ...fallbackOf(out) }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
   }
@@ -920,7 +1035,7 @@ async function createServer(options = {}) {
     }
     let outcome;
     try {
-      job = runFeature('selection', claudeCtx(req), subtitleDeps, (deps) => translateSelection(body, deps));
+      job = runFeature('selection', claudeCtx(req, 'selection'), subtitleDeps, (deps) => translateSelection(body, deps));
       outcome = await settleWithin(job.promise, submitGraceMs);
     } catch (err) {
       slot.release();
@@ -999,7 +1114,7 @@ async function createServer(options = {}) {
     const body = await security.readJsonBody(req);
     if (disconnected) return;
     if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
-    job = runFeature('input', claudeCtx(req), inputDeps, (deps) => translateInput(body, deps));
+    job = runFeature('input', claudeCtx(req, 'input'), inputDeps, (deps) => translateInput(body, deps));
     const out = await job.promise;
     sendJson(res, 200, { ...out.result, ...fallbackOf(out) });
   }
@@ -1022,7 +1137,7 @@ async function createServer(options = {}) {
     const body = await security.readJsonBody(req);
     if (disconnected) return;
     if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
-    job = runFeature('write', claudeCtx(req), writeDeps, (deps) => writeText(body, deps));
+    job = runFeature('write', claudeCtx(req, 'write'), writeDeps, (deps) => writeText(body, deps));
     const out = await job.promise;
     sendJson(res, 200, { text: out.result.text });
   }
@@ -1040,7 +1155,7 @@ async function createServer(options = {}) {
   // 會話開始時決定引擎（Claude Code 沒裝／沒登入、本機模型可用 → 這次會話用 PLaMo，回應多 fallback:'plamo'）；會話中途不換
   async function handleLiveStart(req, res) {
     const body = await readLiveBody(req);
-    const ctx = claudeCtx(req);
+    const ctx = claudeCtx(req, 'live');
     const { engine, fallback } = engineFor('live', ctx.newScript);
     const out = liveService.start(body, { engine, fallback, ensureIsolation: gatedIsolation(ctx.newScript), claudeCodes: ctx.newScript });
     if (fallback === PLAMO_MODEL) notePlamoFallback('live');
@@ -1083,8 +1198,10 @@ async function createServer(options = {}) {
   //   logSuffix：附在交件／取件 log 行尾的標記（字幕為空字串，log 與抽出前逐字相同）
   //   deps：交給 translate 的依賴（預設 subtitleDeps：字幕與網頁不傳，行為不變；圖片傳 imageDeps）
   //   task：Claude 狀態與暫時改用別的引擎用的功能名（runFeature；預設同 kind）
+  //   usesClaude()：這次交件會不會用到 Claude（預設會）；回 false 就不順便確認 Claude 的狀態（圖片翻譯選 Google／PLaMo 時）
+  //   canSwitch(body)：這個腳本會不會顯示「暫時改用」的提示（預設會）；回 false 就不換引擎（plans/yakuru-image-one-pipeline.md 第 1 節）
   //   bodyLimit：交件的請求本文上限（位元組；沒給＝security.js 的預設 2 MB）。取件一律是預設
-  function makeTicketHandlers({ kind, validate, translate, resultField, logSuffix = '', deps = subtitleDeps, task = kind, bodyLimit }) {
+  function makeTicketHandlers({ kind, validate, translate, resultField, logSuffix = '', deps = subtitleDeps, task = kind, usesClaude = () => true, canSwitch = () => true, bodyLimit }) {
     const table = tickets.forKind(kind);
     // 網頁翻譯的結果帶 noInline（這次的引擎或設定不收行內重排）時，原樣放在那一筆結果的最上層；其他種類沒有這個欄位
     const noInlineOf = (value) => (value && value.noInline === true ? { noInline: true } : {});
@@ -1112,7 +1229,7 @@ async function createServer(options = {}) {
       if (disconnected) return;
       if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
       if (shuttingDown) throw shuttingDownError(); // 讀內容期間開始關機
-      const ctx = claudeCtx(req);
+      const ctx = claudeCtx(req, task, { touch: usesClaude() });
       const { urgent, drop, translateBody } = validateSubmitBody(body, validate);
       table.drop(drop);
       const slot = table.reserve();
@@ -1122,7 +1239,7 @@ async function createServer(options = {}) {
       }
       let outcome;
       try {
-        job = runFeature(task, ctx, deps, (d) => translate(translateBody, d, { urgent }), { tagEngine: task === 'subtitles' });
+        job = runFeature(task, ctx, deps, (d) => translate(translateBody, d, { urgent }), { tagEngine: task === 'subtitles', canSwitch: canSwitch(translateBody) });
         outcome = await settleWithin(job.promise, submitGraceMs);
       } catch (err) {
         slot.release();
@@ -1217,7 +1334,7 @@ async function createServer(options = {}) {
   // 交件可以直接帶圖片內容（base64，最多 3.5 MB 的圖）：只有這一條的本文上限放寬到 6 MB，取件與其他路徑仍是 2 MB
   const imageTickets = makeTicketHandlers({
     kind: 'image', validate: validateImageRequest, translate: translateImage, resultField: 'result', logSuffix: ' task=image', deps: imageDeps,
-    bodyLimit: IMAGE_SUBMIT_BODY_BYTES,
+    usesClaude: () => imageTranslatorOf(store.get()) === 'claude', canSwitch: (body) => body.fallbackNotice === true, bodyLimit: IMAGE_SUBMIT_BODY_BYTES,
   });
 
   // 人名對照表：結構與 handleTranslateSubtitles 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）
@@ -1237,14 +1354,17 @@ async function createServer(options = {}) {
     if (disconnected) return;
     if (body === undefined) throw new HttpError(400, 'INVALID_REQUEST', '請求內容不可為空');
     // Claude Code 沒裝／沒登入（腳本認得新狀態時）：跳過，不呼叫 claude、不寫快取，回空的對照表（字幕照樣翻，只是沒有人名對照）
-    const ctx = claudeCtx(req);
+    const ctx = claudeCtx(req, 'glossary');
     const skip = () => sendJson(res, 200, { entries: [] }, { 'X-Cache': 'MISS' });
     // 影片字幕選 Google：用不到對照表，也不該把片名與人名送 Claude → 同樣跳過（plans/yakuru-google-all-tasks.md 2.1）
     if (store.get().models.subtitles === GOOGLE_MODEL) {
       validateGlossaryRequest(body);
       return skip();
     }
-    if (ctx.newScript && claudeUnavailable(usableState())) {
+    const snap = snapshotOf('glossary');
+    // 字幕用 PLaMo、所選的 AI 還沒同意：字幕照翻，只是沒有對照表
+    const noAi = snap.disabled && store.get().models.subtitles === PLAMO_MODEL;
+    if (noAi || (ctx.newScript && claudeUnavailable(stateOfProvider(snap.provider)))) {
       validateGlossaryRequest(body); // 不合法照舊 400
       return skip();
     }
@@ -1253,7 +1373,7 @@ async function createServer(options = {}) {
     try {
       out = await job.promise;
     } catch (err) {
-      if (ctx.newScript && err && (err.code === 'CLAUDE_NOT_LOGGED_IN' || err.code === 'CLAUDE_NOT_FOUND')) return skip();
+      if (ctx.newScript && err && NOT_READY_CODES.has(err.code)) return skip();
       throw err;
     }
     sendJson(res, 200, { entries: out.entries }, { 'X-Cache': out.cached ? 'HIT' : 'MISS' });
@@ -1273,9 +1393,9 @@ async function createServer(options = {}) {
     // ?claude=fresh：腳本重新翻譯「頁內對照表是暫時改用的引擎翻的」頁之前才帶（plans/yakuru-claude-onboarding.md）。這種頁的段落
     // 全在對照表裡、不會送功能請求，不先確認的話 webpageEngine 永遠是舊的。Claude 沒裝／沒登入時照功能請求的規則（60 秒間隔、
     // 合併探測、30 秒上限）確認一次再回；一般的讀設定（設定頁、各分頁）不帶，不確認也不多等
-    if (new URL(req.url, 'http://127.0.0.1').searchParams.get('claude') === 'fresh' && claudeUnavailable(usableState())) {
-      const probing = claudeState.touch();
-      if (probing) await probing;
+    if (new URL(req.url, 'http://127.0.0.1').searchParams.get('claude') === 'fresh' && claudeUnavailable(stateOfProvider(snapshotOf('webpage').provider || aiProviderOf(store.get())))) {
+      const probing = touchProvider('webpage');
+      if (probing) await Promise.race([probing, delay(PROBE_TIMEOUT_MS)]);
     }
     const userscriptVersion = await readUserscriptVersion();
     const appVersion = (await readCurrentVersion()).current;
@@ -1294,6 +1414,8 @@ async function createServer(options = {}) {
         // 網頁翻譯現在實際會用的引擎：設定值，或 Claude Code 沒裝／沒登入時暫時改用的引擎（plans/yakuru-claude-onboarding.md）。
         // 腳本拿它和 webpageModel 一起當頁內對照表的「引擎世代」，變了就清表重送（舊伺服器沒有這個鍵）
         webpageEngine: engineFor('webpage', true).engine,
+        // 目前用哪個 AI、每家狀態（plans/yakuru-other-ai.md；舊伺服器沒有這個鍵）
+        ai: aiStatus(),
         inlineMinUnits: MIN_UNITS,   // 帶 units 的段落最少幾個單位（腳本讀到 1 才會送只有一個單位的段落；舊伺服器沒有這個鍵）
         targetLangs: [...TARGET_LANGS],
         uiLangs: [...UI_LANGS],
@@ -1308,6 +1430,8 @@ async function createServer(options = {}) {
         userscriptVersion,
         // 顯示卡記憶體的估計表（vram.js 是唯一的一份；設定頁用它算「目前選的組合估計要多少」，不自己抄常數）
         vram: vram.publicTable(),
+        // 漫畫本機翻譯的元件裝好沒（只看檔案，不跑 Python）：設定頁據此決定圖片翻譯能不能選 Google／PLaMo（舊伺服器沒有這個鍵）
+        mangaLocal: { installed: mangaLocalHost.available() },
       },
     });
   }
@@ -1379,7 +1503,7 @@ async function createServer(options = {}) {
   }
 
   // 油猴腳本懸浮球面板的窄權限寫入。和 PUT /api/settings 不同：一律要通行碼（沒有同源豁免，網頁裡的腳本
-  // 跑在任意網站上）、只收 QUICK_KEYS 四個鍵，其他鍵整筆 400、不落盤。
+  // 跑在任意網站上）、只收 QUICK_KEYS 列的鍵，其他鍵整筆 400、不落盤。
   //   targetLang → general.targetLang、displayMode → general.displayMode、scope → webpage.scope（值的檢查交給 validateSettings）
   //   autoTranslateSite: { host, enabled } → webpage.autoTranslateSites 單項新增／移除（host 必須已正規化，見 config.isSiteHost）
   // 整筆在 store.mutate 裡依當下最新的清單計算，和其他寫入不會交錯。回應的 settings 不含通行碼；這裡不寫 log。
@@ -1436,6 +1560,7 @@ async function createServer(options = {}) {
       },
       // Claude Code 的可用狀態（state：null＝還沒確認｜ok｜missing｜not-logged-in｜unusable）與各功能暫時改用的引擎
       claude: claudeStatus(),
+      ai: aiStatus(),
       history: history.list(),
       // 直播字幕摘要（pythonPath 只在這裡唯讀顯示；設定頁不能改，要改請手動編輯 config.json 的 live.pythonPath）
       live: liveService.status(),
@@ -1471,9 +1596,10 @@ async function createServer(options = {}) {
     return { ...liveService.whisperStatus(), engine: liveService.asrEngine() };
   }
   // 網頁翻譯可選的模型（懸浮球面板的下拉、PATCH /api/settings/quick 的 webpageModel 白名單）：
-  // Claude 模型＋PLaMo（執行檔與所選大小的模型都在才列）＋Google
+  // 目前所選 AI 的模型（還沒同意就不列）＋PLaMo（執行檔與所選大小的模型都在才列）＋Google
   function webpageModelsOf(cfg) {
-    const out = [...ALLOWED_MODELS];
+    const provider = aiProviderOf(cfg);
+    const out = provider === 'claude' ? [...ALLOWED_MODELS] : aiAccepted(cfg, provider) ? [...AI_MODELS[provider]] : [];
     if (PLAMO_TASKS.includes('webpage')) {
       const f = plamoFiles(cfg);
       if (f.serverFound && f.modelFound) out.push(PLAMO_MODEL);
@@ -1667,7 +1793,7 @@ async function createServer(options = {}) {
   }
   // ---- 可選元件（plans/imt-lite-dist-stage2.md 的 API 節）----
   // GET /api/components[?recheck=1] → { manifestError, env, job, recovery, stateUnreadable, components: [...] }（recheck＝重跑自檢、重查顯示卡）
-  // POST /api/components/install、/remove { id, confirm: true } → 202 { ok, id, action, phase }；POST /api/components/cancel { id } → 202
+  // POST /api/components/install、/remove、/takeover（只收 python-env） { id, confirm: true } → 202 { ok, id, action, phase }；POST /api/components/cancel { id } → 202
   // 內文只收這幾個鍵（不收網址、路徑、版本）；授權同其他設定 API（通行碼或設定頁同源）
   async function handleComponentsGet(req, res) {
     apiAuth(req);
@@ -1704,6 +1830,48 @@ async function createServer(options = {}) {
   function setCreditKey(body) {
     if (Object.keys(body).length !== 1 || !Object.hasOwn(body, 'key')) throw invalid('請求內容必須是 { key: 金鑰 }');
     return credit.setKey(body.key);
+  }
+
+  // ---- 用哪個 AI（plans/yakuru-other-ai.md「實作時定案」）----
+  // GET /api/ai、POST /api/ai/provider { provider, accept? }、POST /api/ai/recheck { provider }；都回同一份 ai.view()。
+  // 只收設定頁同源的請求（同 /api/claude-credit）。GET 只回目前知道的，不啟動任何行程
+  function requireAiPage(req) {
+    if (!security.isSameOriginPage(req, listeningPort)) throw new HttpError(403, 'FORBIDDEN', '只有設定頁可以讀取或更換使用的 AI');
+  }
+  async function handleAiGet(req, res) {
+    requireAiPage(req);
+    sendJson(res, 200, ai.view());
+  }
+  async function readAiBody(req, keys) {
+    requireAiPage(req);
+    security.requireJsonContentType(req);
+    const body = await security.readJsonBody(req);
+    if (shuttingDown) throw shuttingDownError();
+    if (!isPlainObject(body) || Object.keys(body).some((k) => !keys.includes(k))) throw invalid(`請求內容必須是 JSON 物件，只能有 ${keys.join('、')}`);
+    return body;
+  }
+  async function handleAiProvider(req, res) {
+    const { provider, accept } = await readAiBody(req, ['provider', 'accept']);
+    if (!AI_PROVIDERS.includes(provider)) throw invalid(`provider 必須是下列其中之一：${AI_PROVIDERS.join('、')}`);
+    if (accept !== undefined && typeof accept !== 'boolean') throw invalid('accept 必須是布林值（true 或 false）');
+    if (accept !== true && !aiAccepted(store.get(), provider)) throw new HttpError(409, 'AI_NOT_ACCEPTED', '要先看過說明並同意，才能使用這個 AI');
+    try {
+      await store.switchAi(provider, { accept });
+    } catch (e) {
+      if (e instanceof ConfigError) throw new HttpError(400, 'INVALID_SETTINGS', '設定值不正確', e.details);
+      throw new HttpError(500, 'CONFIG_WRITE_FAILED', `寫入 config.json 失敗：${e.message}`);
+    }
+    releasePlamoFallback('ai-switched');
+    plamoHost.sync('settings');
+    if (provider !== 'claude') ai.activate(provider);
+    log.info(`[yakuru] ${ts()} 改用的 AI：${provider}`);
+    sendJson(res, 200, ai.view());
+  }
+  async function handleAiRecheck(req, res) {
+    const { provider } = await readAiBody(req, ['provider']);
+    if (!Object.hasOwn(AI_MODELS, provider)) throw invalid(`provider 必須是下列其中之一：${Object.keys(AI_MODELS).join('、')}`);
+    await ai.recheck(provider);
+    sendJson(res, 200, ai.view());
   }
 
   const CACHE_ENTRY_RE = /^\/api\/cache\/webpage\/([0-9a-f]{64})$/;
@@ -1810,6 +1978,7 @@ async function createServer(options = {}) {
     '/translate/live/poll': { POST: handleLivePoll },
     '/translate/live/stop': { POST: handleLiveStop },
     '/translate/input': { POST: handleTranslateInput },
+    '/translate/chat': { POST: handleTranslateChat },
     '/translate/glossary': { POST: handleTranslateGlossary },
     '/write': { POST: handleWrite },
     '/settings': { GET: handleSettingsPage },
@@ -1829,8 +1998,12 @@ async function createServer(options = {}) {
     '/api/components': { GET: handleComponentsGet },
     '/api/components/install': { POST: componentsAction('install') },
     '/api/components/remove': { POST: componentsAction('remove') },
+    '/api/components/takeover': { POST: componentsAction('takeover') },
     '/api/components/cancel': { POST: componentsAction('cancel') },
     '/api/update/check': { POST: handleUpdateCheck },
+    '/api/ai': { GET: handleAiGet },
+    '/api/ai/provider': { POST: handleAiProvider },
+    '/api/ai/recheck': { POST: handleAiRecheck },
     '/api/claude-credit': { GET: handleCreditGet },
     '/api/claude-credit/key': { POST: creditAction(setCreditKey) },
     '/api/claude-credit/clear': { POST: creditAction(() => credit.clearKey()) },
@@ -1921,6 +2094,8 @@ async function createServer(options = {}) {
   // 開始監聽後在背景跑隔離自檢；自檢之後確認登入（Claude 狀態的第一次確認）
   const isolationReady = startIsolation();
   const claudeReady = claudeState.start();
+  // GPT／Gemini：只探測目前選的而且同意過的那家；上次沒清掉的 Antigravity 對話在背景補刪
+  const aiReady = ai.start();
   // 可選元件：上次中斷的工作在背景復原（資源在建構時就鎖住了），沒有就清掉殘留的半成品
   const componentsReady = components.start();
   // 設定已經選了 PLaMo → 監聽成功後才載入（埠被占用時 createServer 失敗、沒有關閉控制，先載入會殘留 llama-server 吃顯存）
@@ -1949,10 +2124,12 @@ async function createServer(options = {}) {
       const liveClosed = liveService.close();
       const plamoClosed = plamoHost.close();
       const haasClosed = haasHost.close();
+      const mangaLocalClosed = mangaLocalHost.close(); // 漫畫本機 worker：送 shutdown、期限內沒結束就殺樹
+      const aiClosed = ai.close(deadline);
       const poolClosed = warmPool.close(); // 閒置的預熱行程不在 children 裡，由它自己殺乾淨
       // 可選元件：取消進行中的安裝（不能取消的階段等到安全點再還原）；期限內沒收完 → 交易紀錄留著，下次啟動時復原
       const componentsClosed = components.close();
-      const pending = [drained, isolationPromise, poolCheckPromise, claudeState.pending(), liveClosed, plamoClosed, haasClosed, poolClosed, componentsClosed, ...activeHandlers].filter(Boolean);
+      const pending = [drained, isolationPromise, poolCheckPromise, claudeState.pending(), ...ai.pending(), aiClosed, liveClosed, plamoClosed, haasClosed, mangaLocalClosed, poolClosed, componentsClosed, ...activeHandlers].filter(Boolean);
       await Promise.race([Promise.allSettled(pending), delay(Math.max(0, deadline - Date.now()))]);
       // 等子程序清單清空（④ 最多等到時限）
       while (children.size > 0 && Date.now() < deadline) await delay(25);
@@ -1989,8 +2166,11 @@ async function createServer(options = {}) {
     getIsolation: () => isolation,
     claudeReady,                       // 啟動時第一次確認 Claude 狀態（自檢＋登入）完成
     getClaudeState: () => claudeState.get(),
+    aiReady,
+    ai,
     warmPool,
     haasHost,
+    mangaLocalHost,
     components,
     componentsReady,
     maintenance,
@@ -2005,6 +2185,13 @@ async function createServer(options = {}) {
 function componentsRootFromEnv(env) {
   if (env && env.IMT_TEST_MODE === '1') return env.IMT_TEST_COMPONENTS_ROOT || null;
   return defaultComponentsRoot(env);
+}
+
+// 漫畫本機 worker 的路徑：測試總開關開著時才認 IMT_TEST_MANGA_LOCAL_JSON（一個 JSON 檔：{python, detectorDir, ocrDir,
+// lamaCkpt, vlDir}，整組取代由元件根目錄推得的路徑；開發時指到 repo 外的試驗 venv 與模型）。正式環境一律回空物件
+function mangaLocalOptionsFromEnv(env) {
+  if (!env || env.IMT_TEST_MODE !== '1' || !env.IMT_TEST_MANGA_LOCAL_JSON) return {};
+  return { testJson: env.IMT_TEST_MANGA_LOCAL_JSON };
 }
 
 function testOptionsFromEnv(env) {
@@ -2030,7 +2217,7 @@ function startupPaths(env) {
 }
 
 module.exports = {
-  createServer, parseUserscriptVersion, parseUserscriptShellNeeded, testOptionsFromEnv, componentsRootFromEnv,
+  createServer, parseUserscriptVersion, parseUserscriptShellNeeded, testOptionsFromEnv, componentsRootFromEnv, mangaLocalOptionsFromEnv,
   dataOptionsFromEnv, startupPaths, checkConfigMain,
   FEATURE_PATHS, MIN_SCRIPT_VERSION, SCRIPT_VERSION_INTRODUCED, scriptTooOld,
 };
@@ -2097,6 +2284,7 @@ async function main() {
       ...startupPaths(process.env),
       childMarker: () => (instance ? instance.marker : null),
       components: { root: componentsRootFromEnv(process.env) },
+      mangaLocal: mangaLocalOptionsFromEnv(process.env),
       instanceStatus: () => ({ ok: !!instance, reasonCode, reason: instance ? null : (prepared.error || null) }),
     });
   } catch (err) {

@@ -1,20 +1,30 @@
 # 决策 — 子索引
 
 - [google-translate-endpoint](/decisions/google-translate-endpoint.md) — Google 引擎以 translate-pa（公開金鑰）為主、失敗退回免費端點，設定頁不放官方金鑰欄位；主端點偶發失敗要連續兩次才冷卻，短字亂翻換端點救不回來，改用介面常見字對照表。
-- [iframe-activation-scope](/decisions/iframe-activation-scope.md) — 框架裡反白、圖片、輸入框預設不啟動是為了避開廣告框、而且有測試鎖住，常被誤當 bug；定案只放寬同網域、佔畫面一半以上的框，廣告框不變。
+- [iframe-activation-scope](/decisions/iframe-activation-scope.md) — 框架裡反白、圖片、輸入框預設不啟動是為了避開廣告框、而且有測試鎖住，常被誤當 bug；定案只放寬同網域、佔畫面一半以上的框，另外只有 YouTube 聊天室按網址放行；廣告框不變。
 - [image-render-erase-and-redraw](/decisions/image-render-erase-and-redraw.md) — 在網頁上把譯文框直接疊在圖上，真實商品圖上字被裁、56 塊蓋滿整張而驗收不過；改由本機伺服器擦掉原字、補背景、嵌入譯文，代價是沒有 Python 環境就沒有圖片翻譯。
-- [image-translation-claude-not-local-ocr](/decisions/image-translation-claude-not-local-ocr.md) — 非漫畫圖片（商業網站圖等）的翻譯只用 Claude 讀圖：本機 OCR＋Google／PLaMo 快但會把圖示當字、併掉並排按鈕、擦不乾淨描邊字，試驗不合格；附重新評估的條件
+- [image-translation-claude-not-local-ocr](/decisions/image-translation-claude-not-local-ocr.md) — 非漫畫圖片（商業網站圖等）預設用 Claude 讀圖：走本機讀字試過兩次（RapidOCR、漫畫那套模組）都沒過門檻，會把圖示當字、翻錯條件、漏翻小字；使用者選 Google 或 PLaMo 時照樣在本機翻、標明試用中；附重新評估的條件。
 - [input-panel-security-boundary](/decisions/input-panel-security-boundary.md) — 寫作面板用 closed Shadow DOM 並擋掉事件外傳，但比腳本更早註冊的網頁監聽仍讀得到按鍵，這個限制已接受；另外定下「網頁文字不可信、結果不自動送出、不寫快取歷史」的邊界。
-- [live-speech-pipeline](/decisions/live-speech-pipeline.md) — 從播放器抓聲音，經本機 faster-whisper（GPU）辨識、常駐的 claude 翻譯後疊成字幕；切段用 Whisper 內建 VAD，「邊講邊出字」預設開，Whisper 輸出簡體時只重轉「判成中文且含簡體專用字」的段。
-- [long-paragraph-sentence-split](/decisions/long-paragraph-sentence-split.md) — 長段落在句尾（。！？；：）切小段、只在節點邊界切，公式樣符號還沒原樣搬時比逐節點翻慢約 3 倍但譯文通順，真 PLaMo 27 段有 16 段不用退回逐節點；提高併句上限與跳過舊格式都試過不採用。
-- [managed-components-install](/decisions/managed-components-install.md) — 元件一律用官方免安裝壓縮包安裝到自己的資料夾（不寫登錄、不加 PATH），pip 要加 --no-cache-dir，暫存與備份用專用名稱，暖機放在提交之後，非官方來源要先問使用者並標明。
-- [manga-local-inpaint](/decisions/manga-local-inpaint.md) — 漫畫本機擦字比過現行 OpenCV 補、LaMa、LaMa 的 512 ONNX 版、manga-image-translator 的漫畫版權重，用漫畫版權重（模型卡 MIT）載進 Apache 的 LaMa 網路（結構相同、輸出逐像素一致），不用 GPL 程式；補邊到 8 的倍數不拉伸、遮罩只蓋筆畫、單色底與對話框裡的字直接填色；附比對組前處理、量法的坑與驗收停損。
-- [manga-local-ocr-model](/decisions/manga-local-ocr-model.md) — 漫畫本機讀字比過四個模型，PaddleOCR-VL 1.5 與 manga-ocr 差不多準（排版字 2.6% 對 3.2%），RapidOCR、mit48px 約 7% 不用、不混用、讀字前先對套疊的找字框去重；暫定 PaddleOCR-VL 為主、沒顯示卡改用 manga-ocr（待使用者確認）；附切欄、成批送、前處理要在找字框上調、信心分數擋不了非字框等通則。
+- [live-speech-pipeline](/decisions/live-speech-pipeline.md) — 從播放器抓聲音，經本機 faster-whisper（GPU）辨識、常駐的 claude 翻譯後疊成字幕；預設 large-v3-turbo 是五種模型實測後選的，比準度時頭尾多聽到的字不算錯；切段用 Whisper 內建 VAD，「邊講邊出字」預設開，Whisper 輸出簡體時只重轉「判成中文且含簡體專用字」的段；其他影片網站共用的通用介面怎麼挑影片、何時停。
+- [long-image-split](/decisions/long-image-split.md) — 高度超過 4096 的圖切成最高 2576 的橫段分別讀、合併後整張畫一次，4096 以內不切；先找空白帶切，找不到才重疊硬切、重複的字整群留一段；難看多半是畫圖造成，切段修不好。
+- [long-paragraph-sentence-split](/decisions/long-paragraph-sentence-split.md) — 長段落在句尾（。！？；：）切小段、只在節點邊界切，公式樣符號還沒原樣搬時比逐節點翻慢約 3 倍但譯文通順，真 PLaMo 27 段有 16 段不用退回逐節點；提高併句上限與跳過舊格式都試過不採用；各句段各自持有搬動紀錄；本機模型逾時後改送法、不原樣重送。
+- [managed-components-install](/decisions/managed-components-install.md) — 元件一律用官方免安裝壓縮包安裝到自己的資料夾（不寫登錄、不加 PATH），pip 要加 --no-cache-dir，暫存與備份用專用名稱，要換掉使用者自己裝的環境時先在旁邊裝好再改名換上、舊的保留，暖機放在提交之後，非官方來源要先問使用者並標明；清單改版後，已經裝好的不會自動更新。
+- [manga-local-inpaint](/decisions/manga-local-inpaint.md) — 漫畫本機擦字比過現行 OpenCV 補、LaMa、LaMa 的 512 ONNX 版、manga-image-translator 的漫畫版權重，用漫畫版權重（模型卡寫 MIT、作者另說 Apache-2.0）載進 repo 內建的 LaMa 官方網路定義（輸出逐像素一致），不用 GPL 程式、不下載第三方打包檔；補邊到 8 的倍數不拉伸、遮罩只蓋筆畫、單色底與對話框裡的字直接填色；附還在分支上的補充規則（平滑底直接補、不擦一半）、模型授權分程式、權重、訓練資料三層查的做法與事實、比對組前處理、量法的坑與驗收停損。
+- [manga-local-ocr-model](/decisions/manga-local-ocr-model.md) — 漫畫本機讀字比過四個模型，PaddleOCR-VL 1.5 與 manga-ocr 差不多準（排版字 2.6% 對 3.2%），RapidOCR、mit48px 約 7% 不用、不混用、讀字前先對套疊的找字框去重；定案 PaddleOCR-VL 為主、沒顯示卡改用 manga-ocr；附切欄、成批送、前處理要在找字框上調、信心分數擋不了非字框等通則。
+- [manga-local-pipeline](/decisions/manga-local-pipeline.md) — 圖片翻譯收成一套：漫畫固定用本機拆字與貼回，只有翻譯可選（預設 Claude、只送整頁文字）；附翻譯引擎比較、拆字與貼字規則，以及沒過的整條驗收結果。
+- [manga-local-ruby-mask](/decisions/manga-local-ruby-mask.md) — 讀字前把標音小字（振假名）塗成底色，標音混進正文從 10 塊降到 0、正文沒少字，採用；代價是偶爾讓讀字器把正文換讀成別的字，底不均勻的塊不塗；附先鎖停損、換沒看過的頁重驗的做法，換讀字器要重驗。
 - [manga-local-text-detector](/decisions/manga-local-text-detector.md) — 漫畫本機找字比過兩個模型（找到率都 96.3%），選授權寬鬆、會分框內外、較快的 ogkalu/comic-text-and-bubble-detector，框收緊到墨跡，再切 2×2 塊補框外小字（框外 45 → 53／55，每頁時間約 2–3 倍、多出的框要靠後面擋）；GPL 的 comic-text-detector、降門檻、RapidOCR 補一輪沒採用。
-- [manga-two-stage](/decisions/manga-two-stage.md) — 漫畫頁直接請 Claude 一次給框、讀字、翻譯，框位置偏 40–140 px，約 44 塊裡 19 塊落空；改成本機先找對話框、Claude 只讀字與翻譯、再用本機的框畫回去。本機模型讀字（Qwen3-VL）試過未採用。
+- [manga-two-stage](/decisions/manga-two-stage.md) — （已被 manga-local-pipeline 取代）漫畫頁先由本機規則找對話框、Claude 讀圖翻譯；還用得到的是：Claude 一次給框、讀字、翻譯時框會偏 40–140 px，規則式找框的坑，以及 Qwen3-VL 讀字試過未採用。
+- [other-ai-cli-translation](/decisions/other-ai-cli-translation.md) — 沒有 Claude 的人可用已登入的 codex（GPT）或 agy（Gemini）翻譯，比 Claude 慢也接、預設不啟用；兩支關工具與檢查的方法不同，agy 會留對話紀錄，要連 brain 資料夾一起刪、不能只信結束碼，codex 會連全域 AGENTS.md 一起送，條款沒寫明；使用者自己貼 API 金鑰先不做。
 - [plamo-finetune-deferred](/decisions/plamo-finetune-deferred.md) — 訓練（微調）本機翻譯模型 PLaMo 先不做：它出廠就是翻譯專用、再教進步有限，標記放錯位置改從送法下手；附授權、模型、工具、顯示卡、教材來源（不用 Claude 譯文）與現成替代，下次先做「訓幾步、合併、轉 GGUF、載得起來」小實驗。
+- [plamo-subtitle-group](/decisions/plamo-subtitle-group.md) — 一句台詞常被字幕檔拆成兩格，逐格送 PLaMo 會各翻各的，多帶前文也救不了；改成連續 4 格用換行接起來送、依行拆回，行數不對退回逐格，不去猜哪兩格是同一句；每組 8 格時 8B 會拆不回去。
 - [player-auto-seek-vs-user-seek](/decisions/player-auto-seek-vs-user-seek.md) — Prime Video 在廣告期間會自己發出 seeking，字幕對齊把它當使用者跳轉就藏起譯文約 19.5 秒；改以廣告開始時的正片位置為錨過濾樣本後暫定偏移，通則是靠播放器事件對時間的功能都會被平台自己的自動跳轉騙到。
 - [public-repo-test-images](/decisions/public-repo-test-images.md) — 公開的 repo 只放有公開授權的測試圖（附授權全文）與自製圖；商業網站截圖只放在 repo 外的本機樣本資料夾，且每一類回歸至少要有一張圖抓得到。
+- [selection-on-translated-page](/decisions/selection-on-translated-page.md) — 頁面只顯示譯文時，反白譯文的一部分要改送那一整段的原文（直接送會被當成已是中文而略過、不出現按鈕）；剛好選滿一個詞只翻那個詞，原文順序從翻譯紀錄取。
 - [server-fetches-images](/decisions/server-fetches-images.md) — 腳本只能連 127.0.0.1，所以圖片翻譯的圖由本機伺服器代下載；不帶 cookie、擋內網位址、限大小與型別、可帶 Referer。以後新增任何由伺服器代抓網址的功能都照這套。
+- [settings-live-apply](/decisions/settings-live-apply.md) — 設定頁存檔後，外觀、位置與還沒翻的頁面立刻換；會讓已翻好內容重送的設定（語言、範圍、顯示方式、模型）下次翻譯才換，打開面板只讀設定不重翻；新增設定時先照這個歸類。
 - [short-paragraph-page-title](/decisions/short-paragraph-page-title.md) — 平假名寫的短詞缺主題時 Claude 會誤判，附上頁面標題後 27 格全對、每批多約 135 token；只附給 Claude 的短段落，快取鍵含標題雜湊，推翻了先前網頁翻譯不帶頁面標題的做法。
 - [tab-follow-element-capture](/decisions/tab-follow-element-capture.md) — 分享分頁時譯圖會被拍進串流，舊做法一有點擊、按鍵、滾輪就先藏譯圖再比，譯圖會閃回原圖；改成跟讀開著時用 Element Capture 只拍閱讀器容器、每半秒直接比底下；學 DOM 變動與 cropTo 沒採用，附上線限制。
+- [webtoon-local-pipeline](/decisions/webtoon-local-pipeline.md) — 條漫（直式長圖、韓漫）本機翻譯只切段找字、其餘整張做；日文、韓文都沒過驗收、沒上線，卡在對話框被切在兩張圖中間與短句讀錯；附段高比較、韓文只能用 PaddleOCR-VL，以及先接起相鄰兩張圖、收新樣本重驗的定案。
+- [windows-download-warning-signing](/decisions/windows-download-warning-signing.md) — 下載的程式跳不跳 Windows 警告，先看有沒有「來自網路」的標記、再看信譽；沒簽章不能指望靠下載量，簽章（含 EV）也不會馬上不跳；目前建議先不簽、公開發佈後申請 SignPath（還沒定案）。
+- [work-terms-lookup](/decisions/work-terms-lookup.md) — 用 AI 翻譯前先認出作品、再上網查片名與角色名的譯名，分成兩次呼叫、翻譯那次不開工具；一次包辦要 13～19 秒不採用，只列 18 筆、不列演員才能在 15 秒內回來，片名要明講列進表。

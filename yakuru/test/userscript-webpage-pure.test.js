@@ -681,7 +681,7 @@ test('settingsCacheFrom：結果絕對沒有通行碼或像通行碼的欄位（
     input: { enabled: false, targetLang: 'ja', shortcut: 'Alt+K', blockedSites: ['d.com'], triggerSpaces: false },
     write: null,
     image: null,
-    live: null,
+    live: null, chat: null,
   });
   const { input: _drop, ...noInput } = s; // eslint-disable-line no-unused-vars
   assert.equal(us.settingsCacheFrom(noInput).input, null);

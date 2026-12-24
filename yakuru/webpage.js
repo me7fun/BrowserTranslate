@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 
 const { makeKey } = require('./cache');
 const { runClaudeJsonFast, SPOT_CLASSES, NOT_LOGGED_IN_MESSAGE, NOT_FOUND_MESSAGE } = require('./claude');
+const { runnerFor, isCliAi, aiPublic } = require('./ai-cli');
 const { extractItems } = require('./partial-json');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, safeJson, normalizeTargetLang } = require('./subtitles');
@@ -482,13 +483,14 @@ const PUBLIC_MARK = Symbol('yakuru.webpage.publicError');
 function publicError(err, log) {
   if (err && err[PUBLIC_MARK]) return err;
   const raw = err && typeof err.code === 'string' ? publicCode(err) : null;
-  const known = raw !== null && Object.prototype.hasOwnProperty.call(PUBLIC_ERRORS, raw);
+  const ai = aiPublic(err);
+  const known = ai !== null || (raw !== null && Object.prototype.hasOwnProperty.call(PUBLIC_ERRORS, raw));
   const code = known ? raw : 'INTERNAL_ERROR';
   if (!known && log) {
     const frames = String((err && err.stack) || '').split('\n').filter((l) => /^\s+at /.test(l)).join('\n');
     log.warn(`[yakuru] ${ts()} 警告：網頁翻譯未預期的錯誤（${(err && err.name) || typeof err}）${frames ? `\n${frames}` : ''}`);
   }
-  const [status, message] = PUBLIC_ERRORS[code];
+  const [status, message] = ai || PUBLIC_ERRORS[code];
   const e = new Error(message);
   e.name = 'WebpageError';
   e.code = code;
@@ -550,11 +552,11 @@ function dedupeItems(items) {
   return { uids, entries };
 }
 
-function assembleItems(items, translations, failed) {
+function assembleItems(items, translations, failed, slow) {
   return items.map((it) => {
     if (isBlank(it.text)) return { id: it.id, text: it.text };
     const uid = uidOf(it);
-    if (failed && failed.has(uid)) return { id: it.id, text: it.text, fallback: true };
+    if (failed && failed.has(uid)) return slow && slow.has(uid) ? { id: it.id, text: it.text, fallback: true, slow: true } : { id: it.id, text: it.text, fallback: true };
     return it.units ? { id: it.id, text: translations.get(uid), inline: true } : { id: it.id, text: translations.get(uid) };
   });
 }
@@ -665,6 +667,12 @@ async function runSharedJob(entry, ctx) {
         if (!thinking) runOpts.env = { ...claudeOptions.env, ...THINKING_OFF_ENV };
         const partialIds = promptItems.map((it) => it.id);
         const sharedRunOpts = runOpts;
+        const resetPartial = () => {
+          if (entry.settled) return;
+          entry.partial.attempt += 1;
+          entry.partial.texts.clear();
+          bumpPartial(entry);
+        };
         const res = await runClaude({
           ...runOpts,
           onText: (txt) => {
@@ -678,12 +686,7 @@ async function runSharedJob(entry, ctx) {
             });
             if (added) bumpPartial(entry);
           },
-          onReset: () => {
-            if (entry.settled) return;
-            entry.partial.attempt += 1;
-            entry.partial.texts.clear();
-            bumpPartial(entry);
-          },
+          onReset: resetPartial,
         });
         let retried = res.retried;
         const firstWhy = schemaWhy.slice();
@@ -718,7 +721,9 @@ async function runSharedJob(entry, ctx) {
                 const ok = e.units ? inlineOk(e.text, it.text, e.units) : marksOk(e.text, it.text, e.marks, e.keep);
                 if (ok) { translations.set(bad[i], it.text); markFixed += 1; }
               });
-            } catch (_) { }
+            } catch (e) {
+              if (isCliAi(model) && e && e.code === 'ISOLATION_CHECK_FAILED') { resetPartial(); throw e; }
+            }
           }
           for (const u of bad) if (!translations.has(u)) failed.add(u);
         }
@@ -793,15 +798,15 @@ function withoutAsIs(req) {
 function routeWebpage(reqIn, deps, opts, { settings, log }) {
   const { store, cache, queue, history, ensureIsolation, claudeOptions = {} } = deps;
   // 讀到結果行就結算、不等行程結束（plans/imt-lite-speed.md 項目 B）；參數、重試、錯誤代碼與 runClaudeJson 相同
-  const runClaude = deps.runClaude || runClaudeJsonFast;
   const model = deps.engine || settings.models.webpage;
+  const runClaude = runnerFor(model, deps, runClaudeJsonFast);
   const req = model === GOOGLE_MODEL ? reqIn : withoutAsIs(reqIn);
   const { pageTitle, ...untitled } = req;
   // 本機 PLaMo：不經 Claude 隔離自檢、不進 Claude 的佇列；思考開關不適用（plans/imt-lite-plamo-all.md）
   if (model === PLAMO_MODEL) return translateWebpagePlamo(untitled, deps, { settings, log, urgent: opts.urgent === true });
   // Google 翻譯：不經 Claude 隔離自檢與佇列、不給部分進度（plans/imt-lite-google.md）
   if (model === GOOGLE_MODEL) return translateWebpageGoogle(untitled, deps, { settings, log });
-  const thinking = Boolean(settings.webpage && settings.webpage.thinking === true);
+  const thinking = !isCliAi(model) && Boolean(settings.webpage && settings.webpage.thinking === true);
   const configuredTimeoutMs = settings.timeouts.webpage * 1000;
   const timeoutMs = thinking ? Math.max(configuredTimeoutMs, THINKING_MIN_TIMEOUT_MS) : configuredTimeoutMs;
   const { targetLang } = req;
@@ -1009,6 +1014,7 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
     let inlineSent = 0;
     let inlineFail = 0;
     const fallbackTexts = new Set();
+    const slowTexts = new Set();
     try {
       const translations = new Map();
       const userGlossary = plamoGlossaryOf(settings);
@@ -1052,6 +1058,7 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
               if (units && e && e.code === 'PLAMO_TAGS') inlineFail += 1;
               log.warn(`[yakuru] ${ts()} 警告：網頁翻譯 model=${model} 一段翻不出來，退回原文、不寫快取（${e && e.code}）`);
               fallbackTexts.add(u);
+              if (e && e.code === 'PLAMO_TIMEOUT') slowTexts.add(u);
               continue;
             }
             retried = retried || r.retried;
@@ -1084,7 +1091,7 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
       const cached = missTexts.length === 0;
       log.info(`[yakuru] ${ts()} 網頁翻譯 task=${TASK} model=${model} items=${count} hits=${hits} misses=${missTexts.length} fallback=${fallback} durationMs=${durationMs} result=ok cached=${cached}${inlineSent ? ` inline=${inlineSent}` : ''}${inlineFail ? ` inlineFail=${inlineFail}` : ''}`);
       history.add({ task: TASK, model, count, durationMs, cached, retried, ok: true });
-      return { items: assembleItems(req.items, translations, fallbackTexts), cached, retried, durationMs };
+      return { items: assembleItems(req.items, translations, fallbackTexts, slowTexts), cached, retried, durationMs };
     } catch (err) {
       finished = true;
       const pub = publicError(err, log);
@@ -1157,7 +1164,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
     const plain = !e.units && !e.marks && e.frag !== true;
     const fixed = plain ? lookupUiWord(e.text, e.kind, req.targetLang) : null;
     if (fixed !== null) { uiFixed.set(u, fixed); continue; }
-    const kept = plain ? keepCapsWord(e.text, req.targetLang) : null;
+    const kept = plain && deps.keepCaps !== false ? keepCapsWord(e.text, req.targetLang) : null;
     if (kept !== null) { uiFixed.set(u, kept); caps += 1; }
   }
   const ui = uiFixed.size - caps;

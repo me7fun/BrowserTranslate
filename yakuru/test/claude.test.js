@@ -7,6 +7,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const claude = require('../claude');
+const { fastKill, patientKillTree, createPidWatch, pidExists, LIST_TIMEOUT_MS } = require('../test-fixtures/process-check');
 const {
   runClaudeJson, getClaudeVersion, checkIsolation, resolveClaudeCommand, buildArgs, childEnv,
   ClaudeError, RETRY_MARKER, ISOLATION_FLAGS,
@@ -19,7 +20,7 @@ const SCHEMA = { type: 'object', properties: { cues: { type: 'array' } }, requir
 
 let root;
 const allLogs = [];
-const allPids = new Set();
+const procs = createPidWatch();
 
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-claude-test-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
@@ -37,31 +38,12 @@ function newLog(name) {
 function readLaunches(file) {
   if (!fs.existsSync(file)) return [];
   const rows = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-  rows.forEach((r) => allPids.add(r.pid));
-  return rows;
+  return procs.addRows(rows);
 }
 
 function quietLog() {
   const warns = [];
   return { warns, log: { info: () => {}, warn: (m) => warns.push(String(m)) } };
-}
-
-function isPidAlive(pid) {
-  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
-}
-
-async function waitGone(pid, timeoutMs = 5000) {
-  const end = Date.now() + timeoutMs;
-  while (isPidAlive(pid)) {
-    if (Date.now() > end) return false;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  return true;
-}
-
-function tasklistHas(pid) {
-  const r = spawnSync('tasklist.exe', ['/FI', `PID eq ${pid}`, '/NH'], { encoding: 'utf8', windowsHide: true });
-  return new RegExp(`\\b${pid}\\b`).test(r.stdout || '');
 }
 
 function cuesPrompt(cues) {
@@ -81,7 +63,7 @@ function run(mode, extra = {}) {
   const { log, warns } = quietLog();
   const p = runClaudeJson({
     prompt: cuesPrompt(CUES), model: 'sonnet', timeoutMs: 15000, config: CONFIG, validate: validateCues,
-    systemPrompt: SYSTEM_PROMPT, jsonSchema: SCHEMA, log, cwd: cwd(),
+    systemPrompt: SYSTEM_PROMPT, jsonSchema: SCHEMA, log, cwd: cwd(), killTree: patientKillTree,
     ...extra,
     env: { FAKE_CLAUDE_MODE: mode, FAKE_CLAUDE_LOG: logFile, ...(extra.env || {}) },
   });
@@ -264,12 +246,11 @@ test('逾時 → TIMEOUT，子程序與孫行程都被終止', async () => {
   const pidFile = path.join(root, 'hang.pids');
   const { p } = run('hang', { timeoutMs: 1500, env: { FAKE_CLAUDE_PIDFILE: pidFile } });
   await assert.rejects(p, (e) => e.code === 'TIMEOUT' && e.status === 504);
-  const [childPid, grandPid] = fs.readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number);
+  const [childPid, grandPid] = procs.addPidFile(pidFile);
   assert.ok(childPid > 0 && grandPid > 0);
-  allPids.add(childPid); allPids.add(grandPid);
-  assert.equal(await waitGone(childPid), true, '子程序已結束');
-  assert.equal(await waitGone(grandPid), true, '孫行程已結束');
-  assert.equal(tasklistHas(grandPid), false, 'tasklist 也查不到孫行程');
+  await procs.waitGone(childPid, 5000, '子程序已結束');
+  await procs.waitGone(grandPid, 5000, '孫行程已結束');
+  assert.equal(await procs.isGoneNow(grandPid), true, '再查一次也沒有孫行程');
 });
 
 test('注入一定失敗的 killTree：仍回 TIMEOUT、有警告 log；測試自己收尾', async () => {
@@ -280,18 +261,17 @@ test('注入一定失敗的 killTree：仍回 TIMEOUT、有警告 log；測試�
   await assert.rejects(p, (e) => e.code === 'TIMEOUT');
   assert.equal(called, 1);
   assert.ok(warns.some((w) => /可能留下子行程/.test(w)), '有警告 log');
-  const pids = fs.readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number);
-  pids.forEach((x) => allPids.add(x));
-  assert.equal(isPidAlive(pids[0]), true, '替身沒殺，子程序應該還在');
-  for (const pid of pids) { try { process.kill(pid); } catch { } }
-  for (const pid of pids) assert.equal(await waitGone(pid), true, `pid ${pid} 已清掉`);
+  const pids = procs.addPidFile(pidFile);
+  assert.equal(pidExists(pids[0]), true, '替身沒殺，子程序應該還在');
+  await Promise.all(pids.map((pid) => procs.killIfSame(pid)));
+  for (const pid of pids) await procs.waitGone(pid, 5000, `pid ${pid} 已清掉`);
 });
 
 test('輸出超過上限 → 殺樹並回 CLAUDE_ENVELOPE_ERROR（輸出過大）', async () => {
   const { p, logFile } = run('huge');
   await assert.rejects(p, (e) => e.code === 'CLAUDE_ENVELOPE_ERROR' && /輸出過大/.test(e.message));
   const [row] = readLaunches(logFile);
-  assert.equal(await waitGone(row.pid), true);
+  await procs.waitGone(row.pid);
 });
 
 test('總時限含重試：第一次壞 JSON 且用掉大半時限 → 不重試直接 TIMEOUT，只啟動 1 次', async () => {
@@ -304,7 +284,7 @@ test('getClaudeVersion：成功、快取、同時呼叫只啟動一次、失敗'
   const logFile = newLog('version');
   const env = { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: '9.8.7' };
   const cache = {};
-  const common = { config: CONFIG, env, log: quietLog().log, cwd: cwd() };
+  const common = { config: CONFIG, env, log: quietLog().log, cwd: cwd(), killTree: patientKillTree };
   const [a, b] = await Promise.all([
     getClaudeVersion({ ...common, cache }),
     getClaudeVersion({ ...common, cache }),
@@ -331,17 +311,17 @@ async function isolation(initSpec, extra = {}) {
   const logFile = newLog('iso');
   const env = { FAKE_CLAUDE_LOG: logFile };
   if (initSpec !== undefined) env.FAKE_CLAUDE_INIT = initSpec;
-  const res = await checkIsolation({ config: CONFIG, env, version: '9.8.7 (Claude Code)', log: quietLog().log, cwd: cwd(), ...extra });
+  const res = await checkIsolation({ config: CONFIG, env, version: '9.8.7 (Claude Code)', log: quietLog().log, cwd: cwd(), killTree: fastKill, ...extra });
   const rows = readLaunches(logFile);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].kind, 'stream-json');
   assert.ok(rows[0].argv.includes('--verbose'));
-  assert.equal(await waitGone(rows[0].pid), true, '自檢結束後假替身行程已不存在');
+  await procs.waitGone(rows[0].pid, 5000, '自檢結束後假替身行程已不存在');
   return { res, row: rows[0] };
 }
 
 test('隔離自檢：init 正常 → 通過，且用的是同一組隔離旗標', async () => {
-  const { res, row } = await isolation(undefined);
+  const { res, row } = await isolation(undefined, { killTree: patientKillTree });
   assert.equal(res.ok, true);
   assert.equal(res.reason, null);
   assert.equal(res.checkedVersion, '9.8.7 (Claude Code)');
@@ -589,8 +569,8 @@ test('selectDescendants：只選真正的子孫（擋編號重用、建立時間
 });
 
 function spawnSleeper() {
-  const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 60000)'], { stdio: 'ignore', windowsHide: true });
-  allPids.add(child.pid);
+  const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 180000)'], { stdio: 'ignore', windowsHide: true });
+  procs.add(child.pid, Date.now());
   return child;
 }
 
@@ -603,7 +583,7 @@ test('killTree：列行程失敗 → 本體仍被結束、clean:false、警告�
   });
   assert.equal(r.clean, false);
   assert.notEqual(child.exitCode === null && child.signalCode === null, true, '本體已結束');
-  assert.equal(await waitGone(child.pid), true);
+  await procs.waitGone(child.pid);
   assert.equal(warns.length, 1);
   assert.match(warns[0], new RegExp(`pid=${child.pid}`));
   assert.match(warns[0], /模擬列行程失敗/);
@@ -628,7 +608,7 @@ test('killTree：只對真正的後代下手，編號重用的無關行程不碰
   assert.equal(r.clean, true);
   assert.deepEqual(killed.sort(), [3999991, 3999993]);
   assert.deepEqual(warns, []);
-  assert.equal(await waitGone(root), true);
+  await procs.waitGone(root);
 });
 
 test('killTree：已結束的子程序什麼都不做', async () => {
@@ -643,7 +623,7 @@ test('killTree：已結束的子程序什麼都不做', async () => {
 
 test('listProcesses（真的跑 powershell）：看得到自己，建立時間換算正確', async (t) => {
   const t0 = Date.now();
-  const list = await claude.listProcesses();
+  const list = await claude.listProcesses({ timeoutMs: LIST_TIMEOUT_MS });
   const elapsed = Date.now() - t0;
   t.diagnostic(`listProcesses 耗時 ${elapsed} ms，共 ${list.length} 筆`);
   const me = list.find((p) => p.pid === process.pid);
@@ -674,7 +654,7 @@ function runStream(mode, extra = {}) {
   let resets = 0;
   const p = claude.runClaudeJsonStream({
     prompt: cuesPrompt(CUES), model: 'haiku', timeoutMs: 15000, config: CONFIG, validate: validateCues,
-    systemPrompt: SYSTEM_PROMPT, log, cwd: cwd(),
+    systemPrompt: SYSTEM_PROMPT, log, cwd: cwd(), killTree: patientKillTree,
     onText: (t) => texts.push(t),
     onReset: () => { resets += 1; texts.push(null); },
     ...extra,
@@ -756,12 +736,11 @@ test('runClaudeJsonStream：onText／onReset 丟例外不影響結果', async ()
 test('runClaudeJsonStream：逾時 → TIMEOUT，子程序與孫行程都被終止；輸出過大 → CLAUDE_ENVELOPE_ERROR', async () => {
   const pidFile = path.join(root, 'stream-hang.pids');
   await assert.rejects(runStream('hang', { timeoutMs: 1500, env: { FAKE_CLAUDE_PIDFILE: pidFile } }).p, (e) => e.code === 'TIMEOUT');
-  const pids = fs.readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number);
-  pids.forEach((x) => allPids.add(x));
-  for (const pid of pids) assert.equal(await waitGone(pid), true, `pid ${pid} 已結束`);
+  const pids = procs.addPidFile(pidFile);
+  for (const pid of pids) await procs.waitGone(pid, 5000, `pid ${pid} 已結束`);
   const h = runStream('huge');
   await assert.rejects(h.p, (e) => e.code === 'CLAUDE_ENVELOPE_ERROR' && /輸出過大/.test(e.message));
-  assert.equal(await waitGone(readLaunches(h.logFile)[0].pid), true);
+  await procs.waitGone(readLaunches(h.logFile)[0].pid);
 });
 
 test('runClaudeJsonStream：關機中止（signal）→ SHUTTING_DOWN，子程序已結束', async () => {
@@ -775,7 +754,7 @@ test('runClaudeJsonStream：關機中止（signal）→ SHUTTING_DOWN，子程�
   }
   ctl.abort();
   await assert.rejects(s.p, (e) => e.code === 'SHUTTING_DOWN');
-  assert.equal(await waitGone(readLaunches(s.logFile)[0].pid), true);
+  await procs.waitGone(readLaunches(s.logFile)[0].pid);
 });
 
 test('runClaudeJsonStream：中文字與表情符號的位元組被切在兩塊之間 → 累積文字與結果都沒有替代字元', async () => {
@@ -843,7 +822,7 @@ for (const [label, spec] of [
     const s = runSearch({ FAKE_CLAUDE_SEARCH_INIT: spec, FAKE_CLAUDE_SEARCH_HANG: '1' });
     await assert.rejects(s.p, (e) => e instanceof ClaudeError && e.code === 'ISOLATION_CHECK_FAILED' && e.retried === false);
     assert.equal(s.launches().length, 1);
-    assert.equal(await waitGone(s.launches()[0].pid), true);
+    await procs.waitGone(s.launches()[0].pid);
   });
 }
 
@@ -852,7 +831,7 @@ test('runClaudeSearchJson：沒有 init 就出現搜尋或結果 → ISOLATION_C
     const s = runSearch({ FAKE_CLAUDE_SEARCH_INIT: 'none', FAKE_CLAUDE_SEARCH_USES: uses });
     await assert.rejects(s.p, (e) => e.code === 'ISOLATION_CHECK_FAILED', uses);
     assert.equal(s.launches().length, 1);
-    assert.equal(await waitGone(s.launches()[0].pid), true);
+    await procs.waitGone(s.launches()[0].pid);
   }
 });
 
@@ -861,7 +840,7 @@ test('runClaudeSearchJson：第 2 次搜尋還可以；第 3 次就停 → CLAUD
   const s = runSearch({ FAKE_CLAUDE_SEARCH_USES: '3', FAKE_CLAUDE_SEARCH_HANG: '1' });
   await assert.rejects(s.p, (e) => e.code === 'CLAUDE_EXIT_ERROR' && e.retried === false);
   assert.equal(s.launches().length, 1);
-  assert.equal(await waitGone(s.launches()[0].pid), true);
+  await procs.waitGone(s.launches()[0].pid);
 });
 
 test('runClaudeSearchJson：不是 JSON → 重試一次（搜尋次數每次重算）；逾時 → TIMEOUT；沒登入 → CLAUDE_NOT_LOGGED_IN', async () => {
@@ -871,7 +850,7 @@ test('runClaudeSearchJson：不是 JSON → 重試一次（搜尋次數每次重
   await assert.rejects(runSearch({ FAKE_CLAUDE_SEARCH_HANG: '1' }, { timeoutMs: 1500 }).p, (e) => e.code === 'TIMEOUT');
   const out = runSearch({ FAKE_CLAUDE_AUTH: 'not-logged-in' });
   await assert.rejects(out.p, (e) => e.code === 'CLAUDE_NOT_LOGGED_IN');
-  assert.equal(await waitGone(out.launches()[0].pid), true);
+  await procs.waitGone(out.launches()[0].pid);
 });
 
 const IMG_W = 1200;
@@ -892,7 +871,7 @@ function runImage(mode, extra = {}) {
   const { log, warns } = quietLog();
   const p = claude.runClaudeImageJson({
     prompt: IMG_PROMPT, model: 'opus', timeoutMs: 15000, config: CONFIG, validate: validateBlocks,
-    systemPrompt: SYSTEM_PROMPT, log, cwd: cwd(), image: { mediaType: 'image/png', base64: IMG_BYTES.toString('base64') },
+    systemPrompt: SYSTEM_PROMPT, log, cwd: cwd(), killTree: patientKillTree, image: { mediaType: 'image/png', base64: IMG_BYTES.toString('base64') },
     ...extra,
     env: { FAKE_CLAUDE_MODE: mode, FAKE_CLAUDE_LOG: logFile, ...(extra.env || {}) },
   });
@@ -931,7 +910,7 @@ test('runClaudeImageJson：正常回傳；參數＝完整隔離旗標＋--input-
   assert.equal(row.imageBytes, IMG_BYTES.length);
   assert.equal(row.prompt, IMG_PROMPT);
   assert.equal(s.eofs().length, 1, '假替身等到 stdin 被關掉才結束');
-  assert.equal(await waitGone(row.pid), true);
+  await procs.waitGone(row.pid);
   const t = runImage('ok', { env: { MAX_THINKING_TOKENS: '0' } });
   await t.p;
   assert.equal(t.launches()[0].thinkingTokens, '0');
@@ -960,7 +939,7 @@ for (const [label, spec] of [
     await assert.rejects(s.p, (e) => e instanceof ClaudeError && e.code === 'ISOLATION_CHECK_FAILED' && e.status === 503 && e.retried === false);
     assert.ok(Date.now() - t0 < 18000, `花了 ${Date.now() - t0}ms`);
     assert.equal(s.launches().length, 1);
-    assert.equal(await waitGone(s.launches()[0].pid), true, '子程序已結束');
+    await procs.waitGone(s.launches()[0].pid, 5000, '子程序已結束');
   });
 }
 
@@ -1006,9 +985,8 @@ test('runClaudeImageJson：結構不合格 → 帶固定提示重試一次（圖
 test('runClaudeImageJson：逾時 → TIMEOUT，子程序與孫行程都被終止；關機中止（signal）→ SHUTTING_DOWN', async () => {
   const pidFile = path.join(root, 'image-hang.pids');
   await assert.rejects(runImage('hang', { timeoutMs: 1500, env: { FAKE_CLAUDE_PIDFILE: pidFile } }).p, (e) => e.code === 'TIMEOUT');
-  const pids = fs.readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number);
-  pids.forEach((x) => allPids.add(x));
-  for (const pid of pids) assert.equal(await waitGone(pid), true, `pid ${pid} 已結束`);
+  const pids = procs.addPidFile(pidFile);
+  for (const pid of pids) await procs.waitGone(pid, 5000, `pid ${pid} 已結束`);
 
   const hold = path.join(root, `image-abort-hold-${Date.now()}`);
   const ctl = new AbortController();
@@ -1020,7 +998,7 @@ test('runClaudeImageJson：逾時 → TIMEOUT，子程序與孫行程都被終�
   }
   ctl.abort();
   await assert.rejects(s.p, (e) => e.code === 'SHUTTING_DOWN');
-  assert.equal(await waitGone(s.launches()[0].pid), true);
+  await procs.waitGone(s.launches()[0].pid);
 });
 
 // ---- runClaudeJsonFast：讀到結果行就結算（plans/imt-lite-speed.md 項目 B）----
@@ -1030,7 +1008,7 @@ function runFast(mode, extra = {}) {
   const { log, warns } = quietLog();
   const p = claude.runClaudeJsonFast({
     prompt: cuesPrompt(CUES), model: 'haiku', timeoutMs: 15000, config: CONFIG, validate: validateCues,
-    systemPrompt: SYSTEM_PROMPT, log, cwd: cwd(),
+    systemPrompt: SYSTEM_PROMPT, log, cwd: cwd(), killTree: patientKillTree,
     ...extra,
     env: { FAKE_CLAUDE_MODE: mode, FAKE_CLAUDE_LOG: logFile, ...(extra.env || {}) },
   });
@@ -1056,30 +1034,30 @@ test('runClaudeJsonFast：結果行之後行程還要 3 秒才結束 → 不等�
   assert.deepEqual(res.data, GOOD_CUES);
   assert.ok(took < 2500, `應在行程結束前回傳（實際 ${took}ms）`);
   const pid = s.launches()[0].pid;
-  assert.equal(await waitGone(pid, 8000), true, '行程自己結束');
+  await procs.waitGone(pid, 8000, '行程自己結束');
 });
 
 test('runClaudeJsonFast：結果行之後行程一直不結束 → lingerMs 到了殺樹（結果照樣已回傳）', async () => {
-  const s = runFast('ok-then-linger', { lingerMs: 500, env: { FAKE_CLAUDE_LINGER_MS: '50000' } });
+  const s = runFast('ok-then-linger', { lingerMs: 500, env: { FAKE_CLAUDE_LINGER_MS: '180000' } });
   const res = await s.p;
   assert.deepEqual(res.data, GOOD_CUES);
   const pid = s.launches()[0].pid;
-  assert.equal(await waitGone(pid, 10000), true, '超過 lingerMs 被結束');
+  await procs.waitGone(pid, 10000, '超過 lingerMs 被結束');
 });
 
 test('runClaudeJsonFast：收尾中的行程超過上限 → 啟動新的之前先結束最早的（結果都已回傳）', async () => {
-  const opts = { maxLingering: 1, lingerMs: 50000, env: { FAKE_CLAUDE_LINGER_MS: '50000' } };
+  const opts = { maxLingering: 1, lingerMs: 50000, env: { FAKE_CLAUDE_LINGER_MS: '180000' } };
   const a = runFast('ok-then-linger', opts);
   assert.deepEqual((await a.p).data, GOOD_CUES);
   const pidA = a.launches()[0].pid;
   assert.equal(claude.lingeringCount(), 1);
   const b = runFast('ok-then-linger', opts);
   assert.deepEqual((await b.p).data, GOOD_CUES);
-  assert.equal(await waitGone(pidA, 10000), true, '第一個在第二個啟動時被結束');
+  await procs.waitGone(pidA, 10000, '第一個在第二個啟動時被結束');
   const pidB = b.launches()[0].pid;
   const c = runFast('ok', { maxLingering: 0 });
   assert.deepEqual((await c.p).data, GOOD_CUES);
-  assert.equal(await waitGone(pidB, 10000), true, '上限 0：啟動前結束全部收尾中的');
+  await procs.waitGone(pidB, 10000, '上限 0：啟動前結束全部收尾中的');
   assert.ok(await until2(() => claude.lingeringCount() === 0, 10000), '清單清空');
 });
 
@@ -1107,6 +1085,6 @@ test('runClaudeJsonFast：格式錯一次 → 重試成功；is_error → CLAUDE
 
 test('收尾：所有假替身與孫行程都已結束', async () => {
   for (const f of allLogs) readLaunches(f);
-  assert.ok(allPids.size > 10);
-  for (const pid of allPids) assert.equal(await waitGone(pid, 30000), true, `pid ${pid} 仍存在`);
+  assert.ok(procs.size() > 10);
+  await procs.waitAllGone(30000, '所有假替身與孫行程都已結束');
 });

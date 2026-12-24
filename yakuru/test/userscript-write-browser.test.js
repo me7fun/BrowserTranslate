@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { addPopover } = require('../test-fixtures/fake-popover');
 
 const SCRIPT = path.join(__dirname, '..', 'userscript', 'translate.user.js');
 const SOURCE = fs.readFileSync(SCRIPT, 'utf8');
@@ -315,9 +316,10 @@ function fieldsPage(h, dom) {
   ));
 }
 
-function makeEnv({ href = 'https://example.com/chat', gmStore = {}, page = fieldsPage, execMode = 'ok', pageFetch, clipboard = 'ok', winThrowOn, beforeScript, iframe = false } = {}) {
+function makeEnv({ href = 'https://example.com/chat', gmStore = {}, page = fieldsPage, execMode = 'ok', pageFetch, clipboard = 'ok', winThrowOn, beforeScript, iframe = false, popover = true } = {}) {
   const rec = { dispatched: [], pageSets: [], nativeSets: [], ranges: [], focusCalls: [], execCalls: [], selects: [], clip: [] };
   const dom = makeDom(rec);
+  const pop = popover ? addPopover(dom) : null;
   const h = builder(dom);
   if (page) page(h, dom);
   const clock = makeClock();
@@ -442,7 +444,7 @@ function makeEnv({ href = 'https://example.com/chat', gmStore = {}, page = field
   run(gm.GM_xmlhttpRequest, gm.GM_getValue, gm.GM_setValue, gm.GM_registerMenuCommand, undefined, win, undefined);
   const diags = () => logs.filter((a) => a[0] === '[yakuru:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]) }));
   const by = (e) => diags().filter((d) => d.event === e).map((d) => d.data);
-  return Object.assign(env, { ctx, win, dom, h, clock, logs, by, diags, requests, reads, gmStore, loc, rec });
+  return Object.assign(env, { ctx, win, dom, h, clock, logs, by, diags, requests, reads, gmStore, loc, rec, pop });
 }
 
 function reply(r, status, json) {
@@ -1469,4 +1471,604 @@ test('Google：伺服器回 WRITE_ACTION_NEEDS_CLAUDE（面板還沒拿到設定
   reply(post2, 503, { error: { code: 'GOOGLE_RATE_LIMITED', message: 'x' } });
   assert.equal(statusText(env), T('googleRateLimited'));
   cleanRun(env);
+});
+
+// 網站小視窗裡的寫作面板（plans/yakuru-hosts-in-dialogs.md 步驟 3）
+const boxPage = (tag, attrs, { shadow, field = 'textarea' } = {}) => (h, dom) => {
+  fieldsPage(h, dom);
+  const input = h(field, field === 'div' ? { id: 'din', contenteditable: 'true' } : { id: 'din' });
+  const row = h('div', { id: 'row' }, input);
+  dom.row = row;
+  dom.input = input;
+  if (shadow) {
+    const comp = h('x-form', { id: 'comp' });
+    comp.attachShadow({ mode: shadow }).appendChild(row);
+    dom.comp = comp;
+  }
+  dom.box = h(tag, { id: 'dlg', ...attrs }, dom.comp || row, h('button', { id: 'x' }, 'Close'));
+  dom.body.appendChild(dom.box);
+};
+const inBox = (env) => (env.dom.comp ? [...env.dom.comp._shadow.descendants()] : [...env.dom.html.descendants()]).find((n) => n.id === HOST_ID) || host(env);
+const tr = (env) => inBox(env)._shadow;
+const tq = (env, cls) => [...tr(env).descendants()].find((n) => n.classList.contains(cls));
+const tShown = (env) => tq(env, 'panel').classList.contains('show');
+const tBtn = (env, key) => [...tr(env).descendants()].find((b) => b.tagName === 'BUTTON' && b.textContent === T(key));
+const atHtml = (env, note) => {
+  assert.equal(host(env).parentNode, env.dom.html, `${note}：在最外層`);
+  assert.equal(host(env).getAttribute('popover'), null, `${note}：沒有 popover`);
+};
+async function openIn(env, text = '我想約明天開會') {
+  const el = env.dom.input;
+  focusType(env, el, text);
+  env.rec.focusCalls.length = 0;
+  altW(env, el);
+  assert.ok(tShown(env));
+  await flush();
+  reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+  return el;
+}
+const keys = (env) => {
+  const seen = [];
+  for (const t of ['keydown', 'keyup']) env.dom.document.addEventListener(t, (e) => seen.push(`${t}:${e.key}`), true);
+  return seen;
+};
+const ESC = { key: 'Escape', code: 'Escape' };
+
+test('小視窗：在 role=dialog、原生 dialog、開著的 popover 裡叫出 → 先搬進輸入框旁邊再對焦；點面板的事件路徑含小視窗、點擊不往上冒泡；關掉後焦點還原、宿主搬回', async () => {
+  for (const [tag, attrs, open, kind] of [['div', { role: 'dialog' }, false, 'role'], ['dialog', { open: '' }, false, 'dialog'], ['div', { popover: 'auto' }, true, 'popover']]) {
+    const env = makeEnv({ gmStore: known(), page: boxPage(tag, attrs) });
+    if (open) env.dom.box._popOpen = true;
+    const trap = [];
+    env.dom.El.prototype.focus = ((orig) => function focus(o) {
+      if (this.classList.contains('draft')) trap.push(env.dom.box.childNodes.length && host(env).parentNode === env.dom.row && host(env)._popOpen === true);
+      return orig.call(this, o);
+    })(env.dom.El.prototype.focus);
+    const el = await openIn(env);
+    assert.deepEqual(trap, [true], `${kind}：對焦時宿主已經在小視窗裡`);
+    assert.equal(host(env).parentNode, env.dom.row);
+    assert.equal(host(env).matches(':popover-open'), true);
+    assert.deepEqual(env.by('wrt-host'), [{ action: 'mount' }, { action: 'into', kind }]);
+    assert.equal(env.dom.document.activeElement, host(env));
+    const paths = [];
+    const bubbled = [];
+    env.dom.document.addEventListener('pointerdown', (e) => paths.push(e.composedPath().includes(env.dom.box)), true);
+    env.dom.row.addEventListener('click', () => bubbled.push('row'));
+    env.dom.fire(draft(env), 'pointerdown');
+    env.dom.fire(draft(env), 'click');
+    assert.deepEqual(paths, [true]);
+    click(env, btn(env, 'wrtClose'));
+    assert.deepEqual(bubbled, []);
+    assert.ok(!shown(env));
+    assert.equal(env.dom.document.activeElement, el, '焦點還給原欄位');
+    atHtml(env, '關掉後');
+    assert.equal(env.by('wrt-host').pop().action, 'back');
+    env.clock.runTimers();
+    assert.equal(env.clock.timers.size, 0, '搬回後不再檢查');
+    cleanRun(env);
+  }
+});
+
+test('小視窗：不在小視窗裡叫出 → 宿主在最外層、沒有 popover、沒有多的計時器；面板外的 Esc 不關面板；Esc 之後的 keyup 照常給網頁；點擊照常冒泡', async () => {
+  const env = makeEnv({ gmStore: known(), page: boxPage('div', { role: 'dialog' }) });
+  await openOn(env, 'in', '草稿');
+  atHtml(env, '一般頁面');
+  assert.equal(env.pop.calls.length, 0);
+  assert.equal(env.clock.timers.size, 0);
+  const seen = keys(env);
+  const bubbled = [];
+  env.dom.document.addEventListener('click', () => bubbled.push('doc'));
+  env.dom.fire(draft(env), 'click');
+  assert.deepEqual(bubbled, ['doc']);
+  byId(env, 'other').focus();
+  assert.equal(press(env, byId(env, 'other'), ESC).defaultPrevented, false);
+  assert.ok(shown(env));
+  draft(env).focus();
+  press(env, draft(env), ESC);
+  assert.ok(!shown(env));
+  env.dom.fire(byId(env, 'in'), 'keyup', ESC);
+  assert.deepEqual(seen, ['keydown:Escape', 'keyup:Escape']);
+  assert.deepEqual(env.by('wrt-host'), [{ action: 'mount' }]);
+  cleanRun(env);
+});
+
+test('小視窗：面板開著時 Esc（焦點在面板或在網站的欄位）只關面板——按下、按住重複、放開都不傳給網站、預設動作也擋；關著時的下一次 Esc 完全不碰；組字中與假的 Esc 不算', async () => {
+  for (const where of ['panel', 'site']) {
+    const env = makeEnv({ gmStore: known(), page: boxPage('dialog', { open: '' }) });
+    const el = await openIn(env);
+    const seen = keys(env);
+    const at = where === 'panel' ? draft(env) : byId(env, 'x');
+    at.focus();
+    press(env, at, { ...ESC, isComposing: true });
+    press(env, at, { ...ESC, isTrusted: false });
+    assert.ok(shown(env), '組字中、假的不關');
+    seen.length = 0;
+    assert.equal(press(env, at, ESC).defaultPrevented, true);
+    assert.ok(!shown(env));
+    const now = where === 'panel' ? el : at;
+    assert.equal(env.dom.document.activeElement, now, where);
+    assert.equal(press(env, now, { ...ESC, repeat: true }).defaultPrevented, true);
+    assert.equal(env.dom.fire(now, 'keyup', ESC).defaultPrevented, true);
+    assert.deepEqual(seen, [], where);
+    assert.equal(press(env, now, ESC).defaultPrevented, false);
+    assert.equal(env.dom.fire(now, 'keyup', ESC).defaultPrevented, false);
+    assert.deepEqual(seen, ['keydown:Escape', 'keyup:Escape'], '面板關著：網站照常收到');
+    cleanRun(env);
+  }
+});
+
+test('小視窗：面板開著時小視窗被移除、被隱藏（close、display:none）、只有宿主被網站清掉 → 面板搬回最外層、草稿與結果留著、焦點回草稿、插入說欄位變了；之後照常關', async () => {
+  const cases = [['移除', (env) => env.dom.box.remove()], ['隱藏', (env) => { env.dom.box.noBox = true; }], ['清掉宿主', (env) => host(env).remove()]];
+  for (const [name, lose] of cases) {
+    const env = makeEnv({ gmStore: known(), page: boxPage('div', { role: 'dialog' }) });
+    await openIn(env);
+    typeIn(env, draft(env), '改過的草稿');
+    reply(generate(env), 200, { text: 'Let us meet tomorrow.' });
+    draft(env).focus();
+    env.clock.runTimers();
+    assert.equal(host(env).parentNode, env.dom.row, `${name}：還在時不動`);
+    lose(env);
+    env.dom.document.activeElement = env.dom.body;
+    env.clock.runTimers();
+    atHtml(env, name);
+    assert.ok(shown(env), name);
+    assert.equal(draft(env)._value, '改過的草稿', name);
+    assert.equal(res(env)._value, 'Let us meet tomorrow.', name);
+    assert.equal(root(env).activeElement, draft(env), name);
+    assert.equal(env.dom.document.activeElement, host(env), `${name}：焦點回面板`);
+    if (name === '移除') {
+      click(env, btn(env, 'wrtInsert'));
+      assert.equal(statusText(env), T('wrtInsertChanged'));
+    }
+    env.clock.runTimers();
+    assert.equal(env.clock.timers.size, 0, '不再檢查');
+    click(env, btn(env, 'wrtClose'));
+    assert.ok(!shown(env));
+    assert.ok(!env.by('wrt-host').some((d) => d.action === 'readd'), '不扣補回次數');
+    cleanRun(env);
+  }
+});
+
+test('小視窗：被關掉時焦點本來就在網站那邊 → 面板搬回，不搶焦點', async () => {
+  const env = makeEnv({ gmStore: known(), page: boxPage('div', { role: 'dialog' }) });
+  await openIn(env);
+  byId(env, 'x').focus();
+  env.clock.runTimers();
+  env.dom.box.remove();
+  env.dom.document.activeElement = env.dom.body;
+  env.clock.runTimers();
+  atHtml(env, '移除');
+  assert.ok(shown(env));
+  assert.equal(env.dom.document.activeElement, env.dom.body);
+  cleanRun(env);
+});
+
+test('小視窗：瀏覽器沒有 popover、開不起來、丟例外 → 面板照樣在最外層開、對焦、關', async () => {
+  for (const mode of ['none', 'refuse', 'throws']) {
+    const env = makeEnv({ gmStore: known(), page: boxPage('div', { role: 'dialog' }), popover: mode !== 'none' });
+    if (env.pop) env.pop[mode] = true;
+    const el = await openIn(env);
+    atHtml(env, mode);
+    assert.equal(env.dom.document.activeElement, host(env));
+    assert.equal(env.clock.timers.size, 0);
+    press(env, draft(env), ESC);
+    assert.ok(!shown(env));
+    assert.equal(env.dom.document.activeElement, el);
+    cleanRun(env);
+  }
+});
+
+test('小視窗：欄位在網站的 open shadow root 裡 → 宿主搬進那個 shadow root；關掉、插入後焦點回原欄位；面板裡的 Alt+A／Alt+I／Alt+P 不觸發別的功能', async () => {
+  const deep = (env) => { let a = env.dom.document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a; };
+  const env = makeEnv({ gmStore: known(), page: boxPage('div', { role: 'dialog' }, { shadow: 'open' }) });
+  const el = await openIn(env);
+  const hEl = inBox(env);
+  assert.equal(hEl.parentNode, env.dom.row);
+  assert.equal(env.dom.document.activeElement, env.dom.comp, '從外面只看得到網站的元件');
+  assert.equal(deep(env), hEl);
+  for (const [k, code] of [['a', 'KeyA'], ['i', 'KeyI'], ['p', 'KeyP'], ['l', 'KeyL']]) {
+    assert.equal(press(env, tq(env, 'draft'), { key: k, code, altKey: true }).defaultPrevented, false, k);
+  }
+  env.selText = 'hello world';
+  env.dom.fire(tq(env, 'draft'), 'mouseup', { button: 0 });
+  await settle(env);
+  for (const e of ['web-trigger', 'inp-trigger', 'img-page', 'live-toggle']) assert.deepEqual(env.by(e), [], e);
+  assert.equal(byId(env, 'yakuru-selection'), null, '不出反白圖示');
+  env.selText = '';
+  click(env, tBtn(env, 'wrtClose'));
+  assert.equal(deep(env), el, '關掉：焦點回原欄位');
+  atHtml(env, '關掉後');
+  altW(env, el);
+  await flush();
+  reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+  click(env, tBtn(env, 'wrtGenerate'));
+  reply(lastLive(env, WRITE_PATH), 200, { text: 'Hello there' });
+  click(env, tBtn(env, 'wrtInsert'));
+  assert.equal(el._value, 'Hello there');
+  assert.equal(deep(env), el, '插入後：焦點在原欄位');
+  assert.equal(host(env).parentNode, env.dom.html);
+  cleanRun(env);
+  const closed = makeEnv({ gmStore: known(), page: boxPage('div', { role: 'dialog' }, { shadow: 'closed' }) });
+  focusType(closed, closed.dom.input, 'x');
+  closed.dom.document.activeElement = closed.dom.input;
+  altW(closed, closed.dom.input);
+  atHtml(closed, 'closed shadow root');
+  cleanRun(closed);
+});
+
+test('小視窗：焦點在可編輯區塊（contenteditable）裡 → 宿主不放進可編輯內容，掛在它外面', async () => {
+  const env = makeEnv({ gmStore: known(), page: boxPage('div', { role: 'dialog' }, { field: 'div' }) });
+  const p = new env.dom.El('p');
+  env.dom.input.appendChild(p);
+  p.focus();
+  altW(env, p);
+  assert.ok(shown(env));
+  assert.equal(host(env).parentNode, env.dom.row);
+  cleanRun(env);
+});
+
+test('小視窗：讀回設定說關掉了 → 面板關、短提示也在小視窗裡看得到，收起後搬回', async () => {
+  const env = makeEnv({ gmStore: known(), page: boxPage('dialog', { open: '' }) });
+  focusType(env, env.dom.input, '草稿');
+  altW(env, env.dom.input);
+  await flush();
+  reply(lastLive(env, '/api/settings'), 200, SETTINGS({ write: { enabled: false } }));
+  assert.ok(!shown(env));
+  assert.ok(toast(env).classList.contains('show'));
+  assert.equal(host(env).parentNode, env.dom.row);
+  env.clock.runTimers();
+  env.clock.runTimers();
+  assert.ok(!toast(env).classList.contains('show'));
+  atHtml(env, '提示收起');
+  assert.equal(env.clock.timers.size, 0);
+  cleanRun(env);
+});
+
+// 焦點不在小視窗裡、但小視窗開著（plans/yakuru-hosts-in-dialogs.md 步驟 3）
+const VIEW = { left: 0, top: 0, right: 1200, bottom: 800, width: 1200, height: 800 };
+const area = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+function paint(env, layers) {
+  env.dom.document.elementsFromPoint = (x, y) => layers.filter((e) => x >= e.rect.left && x < e.rect.right && y >= e.rect.top && y < e.rect.bottom);
+  env.ctx.getComputedStyle = (e) => ({ display: 'block', visibility: 'visible', contentVisibility: 'visible', fontSize: '16px', lineHeight: '24px', position: e.pos || 'static' });
+}
+function modalEnv({ attrs = { role: 'dialog', 'aria-modal': 'true' }, rect = area(300, 200, 600, 400), backdrop = true, wrap = false, tag = 'div', field = 'textarea' } = {}) {
+  const env = makeEnv({ gmStore: known(), page: boxPage(tag, attrs, { field }) });
+  const { dom } = env;
+  dom.box.rect = rect;
+  dom.input.rect = area(rect.left + 5, rect.top + 5, 40, 20);
+  const layers = [dom.input, dom.box];
+  if (backdrop) {
+    dom.back = new dom.El('div');
+    dom.back.rect = VIEW;
+    dom.back.pos = 'fixed';
+    dom.body.appendChild(dom.back);
+    if (wrap) dom.back.appendChild(dom.box);
+    layers.push(dom.back);
+  }
+  const main = dom.body.children[0];
+  main.rect = VIEW;
+  dom.body.rect = VIEW;
+  dom.html.rect = VIEW;
+  env.layers = [...layers, main, dom.body, dom.html];
+  paint(env, env.layers);
+  return env;
+}
+const closedBack = (env, note) => {
+  press(env, env.dom.document.activeElement, ESC);
+  assert.ok(!shown(env), note);
+  atHtml(env, note);
+  cleanRun(env);
+};
+
+test('小視窗：焦點在小視窗的外層容器（MUI 按 Esc 之後）→ 宿主搬進裡面看得見的小視窗，Esc 只關面板', () => {
+  for (const attrs of [{ role: 'dialog', 'aria-modal': 'true' }, { role: 'dialog' }]) {
+    const env = modalEnv({ attrs, wrap: true });
+    env.dom.back.focus();
+    const seen = keys(env);
+    altW(env, env.dom.back);
+    seen.length = 0;
+    assert.ok(shown(env));
+    assert.equal(host(env).parentNode, env.dom.box);
+    assert.equal(env.dom.document.activeElement, host(env));
+    press(env, draft(env), ESC);
+    assert.deepEqual(seen, [], 'Esc 不傳給網站');
+    assert.ok(!shown(env));
+    atHtml(env, '關掉後');
+    cleanRun(env);
+  }
+});
+
+test('小視窗：焦點在 body、html 或沒有焦點 → 搬進看得見的 modal：原生 showModal、aria-modal、蓋住頁面的 role=dialog（中心沒被小視窗佔到也算）', () => {
+  const cases = [
+    ['aria-modal 置中', {}],
+    ['aria-modal 在右上角、有背景', { rect: area(680, 5, 480, 280) }],
+    ['role=dialog 有背景', { attrs: { role: 'dialog' } }],
+    ['role=dialog 被背景包著', { attrs: { role: 'dialog' }, wrap: true }],
+    ['showModal', { tag: 'dialog', attrs: { open: '' }, backdrop: false }],
+  ];
+  for (const [name, o] of cases) {
+    for (const focus of ['body', 'html', 'none']) {
+      const env = modalEnv(o);
+      env.dom.box._modal = o.tag === 'dialog';
+      env.dom.document.activeElement = focus === 'none' ? null : env.dom[focus];
+      altW(env, env.dom.body);
+      assert.ok(shown(env), name);
+      assert.equal(host(env).parentNode, env.dom.box, `${name}／${focus}`);
+      closedBack(env, name);
+    }
+  }
+});
+
+test('小視窗：焦點在 body 或整頁容器時，cookie 橫幅、聊天小工具、看不見的小視窗都不搬', () => {
+  const banner = area(0, 680, 1200, 120);
+  const cases = [
+    ['橫幅 role=dialog', { attrs: { role: 'dialog' }, rect: banner, backdrop: false }],
+    ['橫幅自稱 aria-modal 但沒擋住頁面', { rect: banner, backdrop: false }],
+    ['橫幅 aria-modal=false', { attrs: { role: 'dialog', 'aria-modal': 'false' }, rect: banner, backdrop: false }],
+    ['聊天小工具', { attrs: { role: 'dialog' }, rect: area(800, 400, 360, 380), backdrop: false }],
+    ['置中的非 modal', { attrs: { role: 'dialog' }, backdrop: false }],
+    ['非 modal 的 dialog open', { tag: 'dialog', attrs: { open: '' }, backdrop: false }],
+    ['畫不出來的 modal', { hide: true }],
+  ];
+  for (const [name, o] of cases) {
+    for (const focus of ['body', 'main']) {
+      const env = modalEnv(o);
+      const main = env.dom.body.children[0];
+      if (focus === 'main') main.appendChild(env.dom.box);
+      if (o.hide) { env.dom.box.noBox = true; paint(env, env.layers.filter((e) => e !== env.dom.box && e !== env.dom.input)); }
+      env.dom.document.activeElement = focus === 'main' ? main : env.dom.body;
+      altW(env, env.dom.document.activeElement);
+      assert.ok(shown(env), name);
+      atHtml(env, `${name}／${focus}`);
+      assert.equal(env.pop.calls.length, 0, name);
+      cleanRun(env);
+    }
+  }
+});
+
+test('小視窗：好幾層時搬進最上面那個（疊在上面的、包在裡面的），不看文件順序；上面還蓋著 cookie 橫幅也照樣認得', () => {
+  for (const how of ['later', 'earlier', 'nested', 'banner']) {
+    const env = modalEnv();
+    const { dom } = env;
+    const top = new dom.El('div');
+    top.setAttribute('role', 'dialog');
+    if (how !== 'banner') top.setAttribute('aria-modal', 'true');
+    top.rect = how === 'banner' ? area(900, 600, 290, 190) : area(400, 300, 400, 200);
+    if (how === 'nested') dom.box.appendChild(top);
+    else dom.body.appendChild(top);
+    if (how === 'earlier') { dom.body.removeChild(dom.box); dom.body.appendChild(dom.box); }
+    paint(env, [top, ...env.layers]);
+    dom.document.activeElement = dom.body;
+    altW(env, dom.body);
+    assert.equal(host(env).parentNode, how === 'banner' ? dom.box : top, how);
+    closedBack(env, how);
+  }
+});
+
+test('小視窗：焦點在頁面的欄位（不在小視窗裡）→ 就算有 modal 開著也照舊在最外層', () => {
+  const env = modalEnv();
+  byId(env, 'in').focus();
+  altW(env, byId(env, 'in'));
+  assert.ok(shown(env));
+  atHtml(env, '頁面欄位');
+  cleanRun(env);
+});
+
+test('小視窗：從小視窗裡不能插入的欄位（email）叫出 → Esc、關閉鈕都把焦點還給它，再叫出一樣正常；不在小視窗裡的 email 欄照舊不還', () => {
+  for (const how of ['esc', 'button']) {
+    const env = modalEnv({ field: 'input' });
+    const el = env.dom.input;
+    el.setAttribute('type', 'email');
+    for (let i = 0; i < 2; i++) {
+      el.focus();
+      altW(env, el);
+      assert.equal(host(env).parentNode, env.dom.row);
+      if (how === 'esc') press(env, draft(env), ESC);
+      else click(env, btn(env, 'wrtClose'));
+      assert.ok(!shown(env));
+      assert.equal(env.dom.document.activeElement, el, how);
+    }
+    const page = byId(env, 'email');
+    page.focus();
+    altW(env, page);
+    atHtml(env, '一般頁面');
+    press(env, draft(env), ESC);
+    assert.equal(env.dom.document.activeElement, host(env), '一般頁面：不碰焦點');
+    cleanRun(env);
+  }
+});
+
+// ---- 面板開著時換 AI（plans/yakuru-settings-live-apply.md、plans/yakuru-other-ai.md）----
+let savedNo = 0;
+const look = (env) => env.dom.fire(env.dom.document, 'visibilitychange');
+const saveWrite = (env, settings) => {
+  env.gmStore.settingsCache = JSON.stringify(us.settingsCacheFrom(settings.settings));
+  env.gmStore.settingsStamp = `w${++savedNo}`;
+  look(env);
+};
+const openVisible = async (model, text) => {
+  const s = withModel(SETTINGS(), model);
+  const env = makeEnv({ gmStore: paired({ settingsCache: JSON.stringify(us.settingsCacheFrom(s.settings)) }) });
+  env.dom.document.visibilityState = 'visible';
+  look(env);
+  await openOn(env, 'in', text, s);
+  return env;
+};
+const fields = (env) => [draft(env)._value, ref(env)._value, res(env)._value];
+const modeOf = (env) => ({ polish: !actBtn(env, 'wrtActPolish').disabled, compose: !actBtn(env, 'wrtActCompose').disabled, tone: !selects(env)[1].disabled, google: !!actBtn(env, 'wrtActTranslateGoogle') });
+const AI_MODE = { polish: true, compose: true, tone: true, google: false };
+const GOOGLE_MODE = { polish: false, compose: false, tone: false, google: true };
+
+test('面板開著時換 AI（Google→GPT→Gemini→Google→停用）：模式與說明跟著換；草稿、參考內容、結果都留著；0 翻譯請求、不迴圈', async () => {
+  const env = await openVisible('google', '草稿文字');
+  typeIn(env, ref(env), '參考內容');
+  assert.deepEqual(modeOf(env), GOOGLE_MODE);
+  reply(generate(env), 200, { text: '結果文字' });
+  const kept = fields(env);
+  assert.deepEqual(kept, ['草稿文字', '參考內容', '結果文字']);
+  const n = writeReqs(env).length;
+  for (const [model, mode] of [['gpt-astra', AI_MODE], ['gemini-helium', AI_MODE], ['google', GOOGLE_MODE], ['ai-disabled', AI_MODE], ['google', GOOGLE_MODE]]) {
+    const next = withModel(SETTINGS(), model);
+    const reads = settingsReqs(env).length;
+    saveWrite(env, next);
+    assert.equal(settingsReqs(env).length, reads + 1, model);
+    reply(lastLive(env, '/api/settings'), 200, next);
+    assert.deepEqual(modeOf(env), mode, model);
+    if (model !== 'gemini-helium') assert.equal(statusText(env), T(mode === GOOGLE_MODE ? 'wrtGoogleOnlyTranslate' : 'wrtHint'), model);
+    assert.deepEqual(fields(env), kept, model);
+    for (let i = 0; i < 5; i++) env.clock.runTimers(2000);
+    assert.equal(settingsReqs(env).length, reads + 1, '不迴圈');
+    assert.ok(shown(env));
+  }
+  assert.equal(writeReqs(env).length, n);
+  cleanRun(env);
+});
+
+test('面板開著時換 AI：換好後送的是新模式——Google→GPT 可以潤飾並帶參考內容；GPT→Google 固定翻譯、不帶', async () => {
+  const env = await openVisible('google', 'draft');
+  typeIn(env, ref(env), 'reference');
+  saveWrite(env, withModel(SETTINGS(), 'gpt-astra'));
+  reply(lastLive(env, '/api/settings'), 200, withModel(SETTINGS(), 'gpt-astra'));
+  click(env, actBtn(env, 'wrtActPolish'));
+  const a = generate(env);
+  assert.deepEqual([a.body.action, a.body.reference], ['polish', 'reference']);
+  reply(a, 200, { text: 'ok' });
+  saveWrite(env, withModel(SETTINGS(), 'google'));
+  reply(lastLive(env, '/api/settings'), 200, withModel(SETTINGS(), 'google'));
+  const b = generate(env);
+  assert.deepEqual([b.body.action, b.body.reference], ['translate', undefined]);
+  cleanRun(env);
+});
+
+test('面板開著時換 AI：產生中不打斷，完成（或取消）後才更新；結果留著', async () => {
+  for (const end of ['done', 'cancel']) {
+    const env = await openVisible('gpt-astra', 'draft');
+    const post = generate(env);
+    const reads = settingsReqs(env).length;
+    const next = withModel(SETTINGS(), 'google');
+    saveWrite(env, next);
+    env.clock.runTimers(2000);
+    assert.equal(post.aborted, false);
+    assert.deepEqual([settingsReqs(env).length, modeOf(env)], [reads, AI_MODE], '產生中：不讀、不換');
+    if (end === 'done') reply(post, 200, { text: 'the result' });
+    else click(env, btn(env, 'wrtCancel'));
+    assert.equal(settingsReqs(env).length, reads + 1);
+    reply(lastLive(env, '/api/settings'), 200, next);
+    assert.deepEqual(modeOf(env), GOOGLE_MODE);
+    assert.deepEqual(fields(env), ['draft', '', end === 'done' ? 'the result' : '']);
+    assert.equal(statusText(env), T('wrtGoogleOnlyTranslate'));
+    assert.equal(writeReqs(env).length, 1);
+    cleanRun(env);
+  }
+});
+
+test('面板開著時換 AI：讀設定途中按了產生 → 先不套，產生完再讀；剛開面板還在讀時存檔 → 讀完再讀一次', async () => {
+  const env = await openVisible('gpt-astra', 'draft');
+  const next = withModel(SETTINGS(), 'google');
+  saveWrite(env, next);
+  const read = lastLive(env, '/api/settings');
+  const post = generate(env);
+  reply(read, 200, next);
+  assert.deepEqual(modeOf(env), AI_MODE, '產生中不換');
+  reply(post, 200, { text: 'r' });
+  reply(lastLive(env, '/api/settings'), 200, next);
+  assert.deepEqual(modeOf(env), GOOGLE_MODE);
+  cleanRun(env);
+
+  const early = makeEnv({ gmStore: known() });
+  early.dom.document.visibilityState = 'visible';
+  look(early);
+  focusType(early, byId(early, 'in'), 'draft');
+  altW(early, byId(early, 'in'));
+  const old = lastLive(early, '/api/settings');
+  saveWrite(early, next);
+  assert.equal(live(early, '/api/settings').length, 1);
+  reply(old, 200, withModel(SETTINGS(), 'sonnet'));
+  early.clock.runTimers(2000);
+  reply(lastLive(early, '/api/settings'), 200, next);
+  assert.deepEqual(modeOf(early), GOOGLE_MODE);
+  cleanRun(early);
+});
+
+test('面板開著時存別的設定（模型沒變、連寫作輔助都關掉）→ 面板、語言、語氣、說明都不動；沒開面板時存檔不讀設定', async () => {
+  const env = await openVisible('gpt-astra', 'draft');
+  const next = withModel(SETTINGS({ write: { enabled: false, targetLang: 'ja', tone: 'formal' } }), 'gpt-astra');
+  const before = [selects(env).map((x) => x.value), statusText(env), modeOf(env), fields(env)];
+  saveWrite(env, next);
+  reply(lastLive(env, '/api/settings'), 200, next);
+  assert.ok(shown(env));
+  assert.deepEqual([selects(env).map((x) => x.value), statusText(env), modeOf(env), fields(env)], before);
+  click(env, btn(env, 'wrtClose'));
+  const n = settingsReqs(env).length;
+  saveWrite(env, withModel(SETTINGS(), 'google'));
+  for (let i = 0; i < 3; i++) env.clock.runTimers(2000);
+  assert.equal(settingsReqs(env).length, n);
+  cleanRun(env);
+});
+
+test('換 AI 前的額度提示：面板開著換了 AI → 換成新模式的說明，不留舊 AI 的錯誤', async () => {
+  const env = await openVisible('gpt-astra', 'draft');
+  reply(generate(env), 503, { error: { code: 'AI_QUOTA', message: 'x' } });
+  assert.equal(statusText(env), T('aiQuota'));
+  saveWrite(env, withModel(SETTINGS(), 'gemini-helium'));
+  reply(lastLive(env, '/api/settings'), 200, withModel(SETTINGS(), 'gemini-helium'));
+  assert.equal(statusText(env), T('wrtHint'));
+  assert.ok(!q(env, 'status').classList.contains('err'));
+  cleanRun(env);
+});
+
+const errorThenSwitch = async (from, to, fail) => {
+  const env = await openVisible(from, 'draft');
+  fail(env);
+  const before = [statusText(env), q(env, 'status').classList.contains('err')];
+  const next = withModel(SETTINGS(), to);
+  saveWrite(env, next);
+  const read = lastLive(env, '/api/settings');
+  assert.ok(read, '換模型後有重讀設定');
+  reply(read, 200, next);
+  cleanRun(env);
+  return { before, after: [statusText(env), q(env, 'status').classList.contains('err')] };
+};
+const byCode = (code, status = 503) => (env) => reply(generate(env), status, { error: { code } });
+
+test('面板開著時換 AI：選用的引擎造成的錯誤換成新模型的說明', async () => {
+  const cases = [
+    ['sonnet', 'gpt-astra', 'CLAUDE_NOT_LOGGED_IN', 'claudeNotLoggedIn', 'wrtHint'],
+    ['sonnet', 'gpt-astra', 'CLAUDE_NOT_FOUND', 'claudeMissing', 'wrtHint'],
+    ['sonnet', 'gpt-astra', 'ISOLATION_CHECK_FAILED', 'isolationFailed', 'wrtHint'],
+    ['gpt-astra', 'gemini-helium', 'AI_FAILED', 'aiFailed', 'wrtHint'],
+    ['gpt-astra', 'sonnet', 'AI_RATE_LIMITED', 'aiRateLimited', 'wrtHint'],
+    ['google', 'gpt-astra', 'GOOGLE_UNAVAILABLE', 'googleUnavailable', 'wrtHint'],
+    ['google', 'gpt-astra', 'GOOGLE_RATE_LIMITED', 'googleRateLimited', 'wrtHint'],
+    ['sonnet', 'google', 'CLAUDE_NOT_LOGGED_IN', 'claudeNotLoggedIn', 'wrtGoogleOnlyTranslate'],
+    ['google', 'gpt-astra', 'WRITE_ACTION_NEEDS_CLAUDE', 'wrtGoogleOnlyTranslate', 'wrtHint'],
+  ];
+  for (const [from, to, code, key, hint] of cases) {
+    const r = await errorThenSwitch(from, to, byCode(code));
+    assert.deepEqual(r.before, [T(key), true], code);
+    assert.deepEqual(r.after, [T(hint), false], `${code}：${from}→${to}`);
+  }
+});
+
+test('面板開著時換 AI：和引擎無關的錯誤留著（換不換得到 Google 都一樣）', async () => {
+  const cases = [
+    ['badToken', byCode('UNAUTHORIZED', 401)],
+    ['serverDown', (env) => generate(env).opts.onerror()],
+    ['wrtTooLong', byCode('PAYLOAD_TOO_LARGE', 413)],
+    ['wrtFailed', byCode('SCHEMA_MISMATCH', 502)],
+    ['wrtEmpty', (env) => { typeIn(env, draft(env), ''); click(env, btn(env, 'wrtGenerate')); }],
+  ];
+  for (const to of ['gemini-helium', 'google']) {
+    for (const [key, fail] of cases) {
+      const r = await errorThenSwitch('gpt-astra', to, fail);
+      assert.deepEqual(r.before, [T(key), true], key);
+      assert.deepEqual(r.after, [T(key), true], `${key}：→${to}`);
+    }
+  }
+});
+
+test('面板開著時存檔但寫作模型沒變：引擎造成的錯誤留著', async () => {
+  for (const [model, code, key] of [['sonnet', 'CLAUDE_NOT_LOGGED_IN', 'claudeNotLoggedIn'], ['gpt-astra', 'AI_FAILED', 'aiFailed']]) {
+    const r = await errorThenSwitch(model, model, byCode(code));
+    assert.deepEqual(r.after, [T(key), true], code);
+  }
 });

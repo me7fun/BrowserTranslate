@@ -1,6 +1,5 @@
 'use strict';
-// 漫畫頁兩段式圖片翻譯的 Node 端零件（plans/yakuru-manga-two-stage.md 第 3 階段）：
-//
+// 內建漫畫流程的零件：偵測與畫圖的行程、解碼、快取鍵、提示（plans/yakuru-manga-two-stage.md；流程在 image-manga-job.js）
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -16,6 +15,7 @@ const DETECT_VERSION = 'detect-v3';
 const MANGA_PROMPT_VERSION = 'image-manga-v2';
 const MANGA_RENDER_VERSION = 'manga-render-v2';
 
+const PROMPT_FILE = path.join(__dirname, 'prompts', `${MANGA_PROMPT_VERSION}.md`);
 const DETECT_TIMEOUT_MS = 15000;
 const DETECT_SCRIPT_PATH = path.join(__dirname, 'render', 'manga_detect.py');
 const MANGA_RENDER_SCRIPT_PATH = path.join(__dirname, 'render', 'manga_render.py');
@@ -151,6 +151,12 @@ function mangaBlocks(items, regions) {
   });
 }
 
+let systemPromptCache = null;
+function loadMangaSystemPrompt() {
+  if (systemPromptCache === null) systemPromptCache = fs.readFileSync(PROMPT_FILE, 'utf8');
+  return systemPromptCache;
+}
+
 function buildMangaPrompt({ width, height, targetLang, langName, count }) {
   return [
     `請讀出這張漫畫頁上每個紅色編號框裡的字，翻譯成「${langName || targetLang}」（targetLang = ${targetLang}），依照系統指示只輸出 JSON。`,
@@ -256,6 +262,7 @@ module.exports = {
   checkDetectOutput,
   decodeMangaOutput,
   mangaBlocks,
+  loadMangaSystemPrompt,
   buildMangaPrompt,
   mangaRouteCacheKey,
   mangaCacheKey,

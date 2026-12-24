@@ -352,7 +352,7 @@ function installTrustedTypes(ctx, opts, log) {
 }
 
 function makeEnv({
-  href = 'https://example.com/article', gmStore = {}, page, readyState = 'complete', iframe = false, host,
+  raf = () => 0, href = 'https://example.com/article', gmStore = {}, page, readyState = 'complete', iframe = false, host,
   evalBlocked = false, now, pageFetch, tickets = 'off', autoSettings, source = SOURCE, parent, size, unsafeTop, tt = null,
 } = {}) {
   const dom = makeDom();
@@ -394,6 +394,7 @@ function makeEnv({
       Object.defineProperty(handle, 'location', { get: () => handleLoc || loc, set: (v) => { handleLoc = v; }, configurable: true });
     }
     win.top = topHandle;
+    if (parent.direct) win.parent = topHandle;
     win.handle = handle;
     if (!parent.handle) {
       topWin[topWin.length] = handle;
@@ -506,7 +507,7 @@ function makeEnv({
     performance, URL, Response, TextDecoder, TextEncoder, Promise, Math, JSON,
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
-    requestAnimationFrame: () => 0,
+    requestAnimationFrame: raf,
     cancelAnimationFrame: () => {},
     MutationObserver: MO,
     IntersectionObserver: IO,
@@ -834,11 +835,11 @@ function overrideRecord(secret, version) {
 }
 
 test('閒置（儲存區有覆蓋版）：通行碼只在啟動時讀（外殼核對簽章 1 次；這一版第一次發佈框架啟動片段再 1 次），之後閒置不再讀、0 筆請求；片段已發佈後每次啟動只讀 1 次；CSP 擋動態執行時跑內建版也照常掛球', async () => {
-  const gmStore = paired({ 'loader.override': overrideRecord(SECRET, '0.15.80') });
+  const gmStore = paired({ 'loader.override': overrideRecord(SECRET, '0.15.84') });
   const env = makeEnv({ gmStore, page: articlePage });
-  assert.deepEqual(env.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.80']]);
+  assert.deepEqual(env.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.84']]);
   assert.equal(env.reads.token, 2, '啟動時讀 2 次：核對覆蓋版簽章、發佈片段時算簽章');
-  assert.deepEqual(env.by('loader-frame-publish').map((d) => d.version), ['0.15.80']);
+  assert.deepEqual(env.by('loader-frame-publish').map((d) => d.version), ['0.15.84']);
   env.fireLoad();
   await settle(env);
   env.clock.runTimers();
@@ -847,11 +848,11 @@ test('閒置（儲存區有覆蓋版）：通行碼只在啟動時讀（外殼�
   assert.equal(env.requests.length + env.updates.length + env.ticketReqs.length, 0);
   assert.ok(ballHost(env));
   const again = makeEnv({ gmStore, page: articlePage });
-  assert.deepEqual(again.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.80']]);
+  assert.deepEqual(again.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.84']]);
   assert.equal(again.reads.token, 1, '已發佈：只讀 1 次');
   assert.deepEqual(again.by('loader-frame-publish'), []);
 
-  const blocked = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.15.80') }), page: articlePage, evalBlocked: true });
+  const blocked = makeEnv({ gmStore: paired({ 'loader.override': overrideRecord(SECRET, '0.15.84') }), page: articlePage, evalBlocked: true });
   assert.deepEqual(blocked.by('loader-fallback').map((d) => d.reason), ['eval-blocked']);
   assert.deepEqual(blocked.by('loader-boot').map((b) => b.mode), ['builtin']);
   assert.ok(ballHost(blocked), '內建版照常掛球');
@@ -1304,6 +1305,130 @@ test('Prime Video 頁：腳本啟動時播放器已經開著（字幕模組比�
   assert.equal(pv.dom.document.fullscreenElement, null, '不是瀏覽器全螢幕');
   assert.equal(ballHost(pv).style.props.display, 'none');
   assert.deepEqual(pv.by('web-error'), []);
+});
+
+const frameSoon = (fn) => { queueMicrotask(fn); return 1; };
+const shownBall = (env) => ballHost(env).style.props.display;
+const setFs = (env, el) => { env.dom.document.fullscreenElement = el; env.dom.document.fire('fullscreenchange'); };
+const outside = (env) => env.win.fire('pointerdown', { isTrusted: true, target: env.dom.body });
+async function playing({ controls = false, href = 'https://www.primevideo.com/detail/x' } = {}) {
+  let player = null;
+  const title = () => player.childNodes.find((c) => c.classList.contains('atvwebplayersdk-title-text'));
+  const env = makeEnv({
+    href, gmStore: paired(), pageFetch: async () => new Response('{}'), raf: frameSoon,
+    page: (h, dom) => {
+      articlePage(h, dom);
+      player = h('div', { id: 'dv-web-player', class: 'dv-player-fullscreen' }, ...(controls ? [h('div', { class: 'atvwebplayersdk-title-text' }, 'Show')] : []));
+      dom.body.appendChild(player);
+    },
+  });
+  await settle(env);
+  const bar = async (on) => {
+    if (on) player.appendChild(env.h('div', { class: 'atvwebplayersdk-title-text' }, 'Show'));
+    else title().remove();
+    await settle(env);
+  };
+  return { env, player, bar };
+}
+const fine = (env) => { assert.deepEqual(env.by('web-error'), []); assert.deepEqual(env.by('error'), []); };
+
+test('Prime Video 播放中的懸浮球：控制列出現就顯示、收起就藏（沒有 video、沒有字幕也會更新）；啟動時控制列已經在 → 一掛上就顯示', async () => {
+  const { env, bar } = await playing();
+  assert.equal(shownBall(env), 'none', '前提：播放中、控制列收著');
+  await bar(true);
+  assert.equal(shownBall(env), 'block');
+  await bar(false);
+  assert.equal(shownBall(env), 'none');
+  await bar(true);
+  assert.equal(shownBall(env), 'block', '可以反覆');
+  const early = await playing({ controls: true });
+  assert.equal(shownBall(early.env), 'block');
+  await early.bar(false);
+  assert.equal(shownBall(early.env), 'none');
+  fine(env);
+  fine(early.env);
+});
+
+test('Prime Video 播放中的懸浮球：面板開著時控制列收起，球和面板都留著；點外面、Esc 關掉面板後才藏', async () => {
+  for (const close of [outside, (env) => env.win.fire('keydown', { isTrusted: true, key: 'Escape' })]) {
+    const { env, bar } = await playing({ controls: true });
+    ballClick(env);
+    await bar(false);
+    assert.ok(panelOf(env), '面板留著');
+    assert.equal(shownBall(env), 'block');
+    close(env);
+    assert.equal(panelOf(env), null);
+    assert.equal(shownBall(env), 'none', '面板關了、控制列也收著');
+    fine(env);
+  }
+  const { env, bar } = await playing({ controls: true });
+  ballClick(env);
+  outside(env);
+  assert.equal(shownBall(env), 'block', '控制列還在：關面板不藏球');
+  await bar(false);
+  assert.equal(shownBall(env), 'none');
+});
+
+test('Prime Video 播放中的懸浮球：滑鼠停在球上、正在拖曳時控制列收起也留著，離開或放開後才藏', async () => {
+  const { env, bar } = await playing({ controls: true });
+  ballHost(env).fire('pointerenter', { isTrusted: true });
+  await bar(false);
+  assert.equal(shownBall(env), 'block', '停在球上');
+  ballHost(env).fire('pointerleave', { isTrusted: true });
+  assert.equal(shownBall(env), 'none', '離開');
+  await bar(true);
+  ballHost(env).fire('pointerenter', { isTrusted: true });
+  ballEl(env).fire('pointerdown', { isTrusted: true, button: 0, clientX: 10, clientY: 400 });
+  env.win.fire('pointermove', { isTrusted: true, clientX: 10, clientY: 300 });
+  ballHost(env).fire('pointerleave', { isTrusted: true });
+  await bar(false);
+  assert.equal(shownBall(env), 'block', '拖曳中');
+  env.win.fire('pointerup', { isTrusted: true });
+  assert.equal(shownBall(env), 'none', '放開');
+  fine(env);
+});
+
+test('Prime Video 播放中的懸浮球：瀏覽器全螢幕一律藏、面板也關，停留的狀態不留到離開之後', async () => {
+  const { env, bar } = await playing({ controls: true });
+  ballHost(env).fire('pointerenter', { isTrusted: true });
+  ballClick(env);
+  setFs(env, env.dom.body);
+  assert.equal(shownBall(env), 'none');
+  assert.equal(panelOf(env), null);
+  setFs(env, null);
+  assert.equal(shownBall(env), 'block', '控制列還在');
+  await bar(false);
+  assert.equal(shownBall(env), 'none', '沒有殘留的停留狀態');
+  fine(env);
+});
+
+test('Prime Video 播放中的懸浮球：關播放器、播放器被移除 → 球照常顯示；再開播放器時不帶上次的控制列狀態', async () => {
+  const { env, player, bar } = await playing({ controls: true });
+  player.classList.remove('dv-player-fullscreen');
+  await settle(env);
+  assert.equal(shownBall(env), 'block');
+  await bar(false);
+  assert.equal(shownBall(env), 'block', '沒在播放：控制列不影響球');
+  player.classList.add('dv-player-fullscreen');
+  await settle(env);
+  assert.equal(shownBall(env), 'none');
+  await bar(true);
+  assert.equal(shownBall(env), 'block');
+  player.remove();
+  for (let i = 0; i < 3; i++) { env.clock.runTimers(1000); await settle(env); }
+  assert.equal(shownBall(env), 'block');
+  env.dom.body.appendChild(env.h('div', { id: 'dv-web-player', class: 'dv-player-fullscreen' }));
+  for (let i = 0; i < 3; i++) { env.clock.runTimers(1000); await settle(env); }
+  assert.equal(shownBall(env), 'none', '新的播放器沒有控制列');
+  fine(env);
+});
+
+test('懸浮球：非 Prime Video 的網站有同名的播放器與控制列元素時不受影響', async () => {
+  const { env, bar } = await playing({ controls: true, href: 'https://news.example.org/a' });
+  assert.equal(shownBall(env), 'block');
+  await bar(false);
+  assert.equal(shownBall(env), 'block');
+  fine(env);
 });
 
 test('舊外層＋新內層：只有 { isOverride, bootOk, onRuntimeTeardown, notifyPlayerOpen } 的 host 也一切正常，bootOk 被呼叫；觸發翻譯經 notifyPlayerOpen 通知', async () => {
@@ -3108,7 +3233,7 @@ test('0.9.4 C1b：全域範圍是設定頁才能選的「主要內容與側邊�
   assert.deepEqual(pressed(env, 'scope'), ['main']);
 });
 
-test('0.9.4 C2：再點球、Esc、點外面（腳本自己的其他浮層也算）、開始拖曳都會關；拖曳後不會誤開；全螢幕與播放器打開時球與面板一起藏', async () => {
+test('0.9.4 C2：再點球、Esc、點外面（腳本自己的其他浮層也算）、開始拖曳都會關；拖曳後不會誤開；全螢幕時球與面板一起藏；播放器打開時面板開著就留著，關了才藏', async () => {
   const env = makeEnv({ gmStore: paired(), page: articlePage });
   ballClick(env);
   assert.ok(panelOf(env));
@@ -3166,9 +3291,12 @@ test('0.9.4 C2：再點球、Esc、點外面（腳本自己的其他浮層也算
   pv.dom.body.appendChild(pv.h('div', { id: 'dv-web-player', class: 'dv-player-fullscreen' }));
   for (let i = 0; i < 3; i++) { pv.clock.runTimers(1000); await settle(pv); }
   assert.deepEqual(pv.by('player-open').map((d) => d.open), [true], '前提：播放器打開');
-  assert.equal(ballHost(pv).style.props.display, 'none');
+  assert.equal(ballHost(pv).style.props.display, 'block', '面板開著：球和面板都留著');
+  assert.ok(panelOf(pv));
+  pv.win.fire('pointerdown', { isTrusted: true, target: pv.dom.body });
   assert.equal(panelOf(pv), null);
-  assert.deepEqual(pv.by('web-panel').filter((d) => d.action === 'close').map((d) => d.why), ['player']);
+  assert.equal(ballHost(pv).style.props.display, 'none', '面板關掉才藏');
+  assert.deepEqual(pv.by('web-panel').filter((d) => d.action === 'close').map((d) => d.why), ['outside']);
 });
 
 test('0.9.4 C3：Alt+A 不經過面板，翻譯與還原照舊；面板開著時按 Alt+A 照常翻、面板的按鈕跟著變', async () => {
@@ -6357,7 +6485,7 @@ for (const mode of ['dual', 'translation']) {
 
 const FRAME_T0 = 1750000000000;
 // 載入器瘦身（plans/imt-lite-loader-thin.md）：框架裡的握手流程有兩種跑法——外殼內建的退路，或 GM 儲存裡驗過簽章、比安裝版新的
-const SNIPPET_VERSION = '0.15.80';
+const SNIPPET_VERSION = '0.15.84';
 const frameBootRecord = (secret = SECRET, version = SNIPPET_VERSION, { code = us.frameBootSource(), origin = ORIGIN } = {}) => {
   const signature = crypto.createHmac('sha256', secret).update(`${version}\n${code}`, 'utf8').digest('hex');
   return { raw: JSON.stringify({ schema: 1, version, code, signature, origin, savedAt: 1 }), code, signature, version };
@@ -8886,8 +9014,9 @@ const twoServer = (swapWhich) => inlineServer((it) => {
 });
 const idsIn = (el) => el.childNodes.filter((c) => c.nodeType === 1 && c.id).map((c) => c.id);
 
-test('0.15.67 同一段的句段：第一個句段搬了元素、後面的句段不用搬 → 後面的照樣用新格式寫（只改字）；兩個都要搬 → 後面的改舊格式；還原後子節點順序與字都和觸發前相同', async () => {
-  for (const [label, swaps, bMarks] of [['只有 A 搬', ['Alpha'], false], ['A、B 都搬', ['Alpha', 'Beta'], true]]) {
+test('0.15.67 同一段的句段：第一個句段搬了元素、後面的句段不用搬 → 後面的照樣用新格式寫（只改字）；兩個都要搬 → 各搬各的、都只送一次；還原後子節點順序與字都和觸發前相同', async () => {
+  // 改預期：以前同一個元素只認一個段落的搬動紀錄，第二個要搬的句段被迫改舊格式、譯文破碎；現在一段範圍一個持有者（plans/yakuru-web-backlog4.md 批 2）
+  for (const [label, swaps, bMoves] of [['只有 A 搬', ['Alpha'], false], ['A、B 都搬', ['Alpha', 'Beta'], true]]) {
     const env = makeEnv({ gmStore: paired(), page: twoInlinePage });
     const p = byId(env, 'ti');
     assert.equal(textsUnder(p).length, 63, '前提');
@@ -8900,11 +9029,9 @@ test('0.15.67 同一段的句段：第一個句段搬了元素、後面的句段
     assert.deepEqual(idsIn(p).slice(0, 2), ['a2', 'a1'], `${label}：A 的連結照譯文對調`);
     assert.deepEqual([byId(env, 'b1').childNodes[0].nodeValue, byId(env, 'b2').childNodes[0].nodeValue], ['譯:uno', '譯:dos'], `${label}：B 寫回`);
     const bItems = env.syncs().flatMap((r) => r.body.items).filter((it) => /uno/.test(it.text));
-    if (bMarks) {
-      assert.deepEqual(bItems.map((it) => [it.marks, it.units]), [[undefined, 7], [20, undefined]], `${label}：B 遇到別人的搬動紀錄 → 改舊格式重送`);
-      assert.deepEqual(idsIn(p).slice(2, 4), ['b1', 'b2'], `${label}：B 沒搬`);
-    } else {
-      assert.deepEqual(bItems.map((it) => [it.marks, it.units]), [[undefined, 7]], `${label}：B 只送一次新格式`);
+    assert.deepEqual(bItems.map((it) => [it.marks, it.units]), [[undefined, 7]], `${label}：B 只送一次新格式`);
+    assert.deepEqual(idsIn(p).slice(2, 4), bMoves ? ['b2', 'b1'] : ['b1', 'b2'], `${label}：B 照自己的譯文`);
+    if (!bMoves) {
       assert.deepEqual(inlineDiag(env, 'use').filter((d) => d.shared).length, 2, `${label}：B、C 是別人持有紀錄時照樣寫的（PLaMo 下 C 也是新格式；0.15.68）`);
     }
     assert.equal(byId(env, 'c1').childNodes[0].nodeValue, '譯:three', `${label}：C 寫回`);
@@ -9810,7 +9937,7 @@ test('載入器瘦身 片段初始化到一半丟例外：它掛的事件與計�
   const half = frameBootRecord(SECRET, SNIPPET_VERSION, {
     code: "host.on(window, 'message', function () { host.diag('snippet-msg', {}); });\nhost.timer(function () { host.diag('snippet-timer', {}); }, 50);\nthrow new TypeError('init boom');",
   });
-  const late = frameBootRecord(SECRET, '0.15.81', { code: `${SNIPPET};\nthrow new TypeError('late boom');` });
+  const late = frameBootRecord(SECRET, '0.15.85', { code: `${SNIPPET};\nthrow new TypeError('late boom');` });
   for (const [label, rec, hellosBefore] of [['掛到一半', half, 1], ['整段跑完才丟', late, 2]]) {
     const clk = frameClock();
     const top = makeEnv({ gmStore: paired({ 'loader.frameBoot': rec.raw }), page: frameHost([[760, 125]]), now: clk.now });
@@ -9921,47 +10048,47 @@ test('載入器瘦身 片段的事件回呼／計時器回呼丟例外：解除�
 
 test('載入器瘦身 失敗之後：同一份片段不會被重新發佈（隔離清單擋下）；失敗的當下儲存裡已被別的分頁換成更新的紀錄 → 不清掉那份新的', async () => {
   const breakPing = (c) => mustEdit(c, "    if (m.type === 'ping') { hello(); return; }", "    if (m.type === 'ping') { throw new RangeError('ping boom'); }");
-  const ov = overrideWith('0.15.80', breakPing);
+  const ov = overrideWith('0.15.84', breakPing);
   const clk = frameClock();
   const gmStore = paired({ 'loader.override': ov.raw });
   const top = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
-  assert.deepEqual(top.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.80']]);
-  assert.deepEqual(top.by('loader-frame-publish').map((d) => d.version), ['0.15.80'], '最上層啟動成功後發佈');
+  assert.deepEqual(top.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.84']]);
+  assert.deepEqual(top.by('loader-frame-publish').map((d) => d.version), ['0.15.84'], '最上層啟動成功後發佈');
   const published = storedFrameBoot(gmStore);
-  assert.deepEqual([published.schema, published.version, published.origin, typeof published.savedAt], [1, '0.15.80', ORIGIN, 'number']);
-  assert.equal(published.signature, crypto.createHmac('sha256', SECRET).update(`0.15.80\n${published.code}`, 'utf8').digest('hex'), '簽章＝HMAC(通行碼, 版本＋換行＋程式)');
+  assert.deepEqual([published.schema, published.version, published.origin, typeof published.savedAt], [1, '0.15.84', ORIGIN, 'number']);
+  assert.equal(published.signature, crypto.createHmac('sha256', SECRET).update(`0.15.84\n${published.code}`, 'utf8').digest('hex'), '簽章＝HMAC(通行碼, 版本＋換行＋程式)');
   assert.ok(published.code.includes("throw new RangeError('ping boom')"), '發佈的是這一版自己的流程');
   noLeak(top, published.signature);
   const frame = rawFrame(top, clk, 0);
-  assert.deepEqual(frameModeOf(frame), [['snippet', '0.15.80', 'valid']]);
+  assert.deepEqual(frameModeOf(frame), [['snippet', '0.15.84', 'valid']]);
   await handshake(top, [frame]);
   assert.deepEqual(frameFails(frame), [['snippet', 'callback', 'RangeError']]);
   assert.equal(gmStore['loader.frameBoot'], '');
-  assert.deepEqual(badListOf(gmStore).map((e) => [e.signature, e.version, e.reason]), [[published.signature, '0.15.80', 'frame-callback']]);
+  assert.deepEqual(badListOf(gmStore).map((e) => [e.signature, e.version, e.reason]), [[published.signature, '0.15.84', 'frame-callback']]);
   assert.equal(nextTr(byId(frame, 'fp1')).textContent, '譯:Pledged towards charity today');
   const again = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
-  assert.deepEqual(again.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.80']], '覆蓋版本身沒被隔離（壞的只是片段）');
+  assert.deepEqual(again.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.84']], '覆蓋版本身沒被隔離（壞的只是片段）');
   assert.deepEqual(again.by('loader-frame-publish'), []);
   assert.equal(gmStore['loader.frameBoot'], '');
-  gmStore['loader.override'] = overrideWith('0.15.81').raw;
+  gmStore['loader.override'] = overrideWith('0.15.85').raw;
   const fixed = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
-  assert.deepEqual(fixed.by('loader-frame-publish').map((d) => d.version), ['0.15.81']);
+  assert.deepEqual(fixed.by('loader-frame-publish').map((d) => d.version), ['0.15.85']);
   const fixedFrame = rawFrame(fixed, clk, 0);
-  assert.deepEqual(frameModeOf(fixedFrame), [['snippet', '0.15.81', 'valid']]);
+  assert.deepEqual(frameModeOf(fixedFrame), [['snippet', '0.15.85', 'valid']]);
   const kept = gmStore['loader.frameBoot'];
   gmStore['loader.bad'] = '';
-  gmStore['loader.override'] = overrideWith('0.15.80').raw;
+  gmStore['loader.override'] = overrideWith('0.15.84').raw;
   const older = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
-  assert.deepEqual(older.by('loader-boot').map((b) => b.active), ['0.15.80']);
+  assert.deepEqual(older.by('loader-boot').map((b) => b.active), ['0.15.84']);
   assert.deepEqual(older.by('loader-frame-publish'), []);
   assert.equal(gmStore['loader.frameBoot'], kept);
 
-  const bad = frameBootRecord(SECRET, '0.15.80', { code: breakPing(SNIPPET) });
-  const newer = frameBootRecord(SECRET, '0.15.81');
+  const bad = frameBootRecord(SECRET, '0.15.84', { code: breakPing(SNIPPET) });
+  const newer = frameBootRecord(SECRET, '0.15.85');
   const clk2 = frameClock();
   const top2 = makeEnv({ gmStore: paired({ 'loader.frameBoot': bad.raw }), page: frameHost([[760, 125]]), now: clk2.now });
   const frame2 = rawFrame(top2, clk2, 0);
-  assert.deepEqual(frameModeOf(frame2), [['snippet', '0.15.80', 'valid']]);
+  assert.deepEqual(frameModeOf(frame2), [['snippet', '0.15.84', 'valid']]);
   top2.gmStore['loader.frameBoot'] = newer.raw;
   await handshake(top2, [frame2]);
   assert.deepEqual(frameFails(frame2), [['snippet', 'callback', 'RangeError']]);
@@ -9975,22 +10102,22 @@ test('載入器瘦身 發佈條件：只有以覆蓋版執行的最上層才發�
   assert.deepEqual(builtin.by('loader-frame-publish'), []);
   assert.equal(builtin.gmStore['loader.frameBoot'], undefined, '安裝版自己帶的流程永遠不會比外殼新：不發佈');
   assert.equal(builtin.reads.token || 0, 0, '閒置不讀通行碼');
-  const ov = overrideWith('0.15.80');
+  const ov = overrideWith('0.15.84');
   for (const [label, extra, publishes] of [
     ['一般', {}, true],
     ['伺服器回報自動更新已關閉', { 'loader.serverOff': true }, false],
-    ['同一版的片段被隔離過（簽章不同也算：通行碼換過）', { 'loader.bad': JSON.stringify([{ signature: 'ab'.repeat(32), version: '0.15.80', reason: 'frame-init', at: 1 }]) }, false],
-    ['隔離清單裡是別的東西（覆蓋版、別的版本的片段）', { 'loader.bad': JSON.stringify([{ signature: 'ab'.repeat(32), version: '0.15.80', reason: 'boot-threw', at: 1 }, { signature: 'cd'.repeat(32), version: '0.15.1', reason: 'frame-init', at: 1 }]) }, true],
+    ['同一版的片段被隔離過（簽章不同也算：通行碼換過）', { 'loader.bad': JSON.stringify([{ signature: 'ab'.repeat(32), version: '0.15.84', reason: 'frame-init', at: 1 }]) }, false],
+    ['隔離清單裡是別的東西（覆蓋版、別的版本的片段）', { 'loader.bad': JSON.stringify([{ signature: 'ab'.repeat(32), version: '0.15.84', reason: 'boot-threw', at: 1 }, { signature: 'cd'.repeat(32), version: '0.15.1', reason: 'frame-init', at: 1 }]) }, true],
     ['已有較舊的紀錄', { 'loader.frameBoot': frameBootRecord(SECRET, '0.15.1').raw }, true],
     ['已有壞掉的紀錄', { 'loader.frameBoot': '{oops' }, true],
-    ['已有更新的紀錄', { 'loader.frameBoot': frameBootRecord(SECRET, '0.15.81').raw }, false],
+    ['已有更新的紀錄', { 'loader.frameBoot': frameBootRecord(SECRET, '0.15.85').raw }, false],
   ]) {
     const gmStore = paired({ 'loader.override': ov.raw, ...extra });
     const before = gmStore['loader.frameBoot'];
     const env = makeEnv({ gmStore, page: articlePage });
     assert.deepEqual(env.by('loader-boot').map((b) => b.mode), ['override'], label);
-    assert.deepEqual(env.by('loader-frame-publish').map((d) => d.version), publishes ? ['0.15.80'] : [], label);
-    if (publishes) assert.equal(storedFrameBoot(gmStore).version, '0.15.80', label);
+    assert.deepEqual(env.by('loader-frame-publish').map((d) => d.version), publishes ? ['0.15.84'] : [], label);
+    if (publishes) assert.equal(storedFrameBoot(gmStore).version, '0.15.84', label);
     else assert.equal(gmStore['loader.frameBoot'], before, label);
     assert.deepEqual(env.by('loader-error'), [], label);
   }
@@ -10049,10 +10176,10 @@ test('載入器瘦身 協定相容（整份腳本實際握手）：新版最上�
 });
 
 test('載入器瘦身 停用選單：「停用伺服器更新並清除」同時清掉框架啟動片段；之後的框架跑內建退路、新版也不再發佈', async () => {
-  const ov = overrideWith('0.15.80');
+  const ov = overrideWith('0.15.84');
   const gmStore = paired({ 'loader.override': ov.raw });
   const env = makeEnv({ gmStore, page: articlePage });
-  assert.equal(storedFrameBoot(gmStore).version, '0.15.80', '前提：片段已發佈');
+  assert.equal(storedFrameBoot(gmStore).version, '0.15.84', '前提：片段已發佈');
   const item = env.menu.find((m) => m.label === 'Disable server updates and clear downloaded code');
   item.fn();
   assert.deepEqual([gmStore['loader.disabled'], gmStore['loader.override'], gmStore['loader.frameBoot'], gmStore['loader.bad'], gmStore['loader.fail']], [true, '', '', '', '']);
@@ -10070,12 +10197,12 @@ test('載入器瘦身 伺服器把自動更新關掉（查新版收到 403 USERS
   const PV_URL = 'https://www.primevideo.com/detail/x';
   const pvFetch = async () => new Response('{}');
   let now = 80_000_000;
-  const ov = overrideWith('0.15.80');
+  const ov = overrideWith('0.15.84');
   const gmStore = paired({ 'loader.override': ov.raw });
   const clk = { now: () => now };
   const first = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
-  assert.equal(storedFrameBoot(gmStore).version, '0.15.80');
-  assert.deepEqual(frameModeOf(rawFrame(first, clk, 0)), [['snippet', '0.15.80', 'valid']]);
+  assert.equal(storedFrameBoot(gmStore).version, '0.15.84');
+  assert.deepEqual(frameModeOf(rawFrame(first, clk, 0)), [['snippet', '0.15.84', 'valid']]);
   const publishedSig = storedFrameBoot(gmStore).signature;
   const pv = makeEnv({ href: PV_URL, gmStore, pageFetch: pvFetch, now: clk.now });
   pv.clock.runTimers(0);
@@ -10087,7 +10214,7 @@ test('載入器瘦身 伺服器把自動更新關掉（查新版收到 403 USERS
   noLeak(pv, publishedSig);
   const second = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
   assert.deepEqual(frameModeOf(rawFrame(second, clk, 0)), [['builtin', BUILTIN, 'none']]);
-  const leftover = frameBootRecord(SECRET, '0.15.80').raw;
+  const leftover = frameBootRecord(SECRET, '0.15.84').raw;
   gmStore['loader.frameBoot'] = leftover;
   const clkF = frameClock();
   const third = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clkF.now });
@@ -10099,7 +10226,7 @@ test('載入器瘦身 伺服器把自動更新關掉（查新版收到 403 USERS
   gmStore['loader.frameBoot'] = '';
   gmStore['loader.override'] = ov.raw;
   const stillNew = makeEnv({ gmStore, page: articlePage, now: clk.now });
-  assert.deepEqual(stillNew.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.80']]);
+  assert.deepEqual(stillNew.by('loader-boot').map((b) => [b.mode, b.active]), [['override', '0.15.84']]);
   assert.deepEqual(stillNew.by('loader-frame-publish'), [], '伺服器關閉期間不發佈');
   assert.equal(gmStore['loader.frameBoot'], '');
   gmStore['loader.frameBoot'] = leftover;
@@ -10121,11 +10248,11 @@ test('載入器瘦身 伺服器把自動更新關掉（查新版收到 403 USERS
   const pv4 = makeEnv({ href: PV_URL, gmStore, pageFetch: pvFetch, now: clk.now });
   pv4.clock.runTimers(0);
   reply(pv4.updates[0], 200, { version: ov.version, code: ov.code, signature: ov.signature });
-  assert.deepEqual(pv4.by('loader-update'), [{ ok: true, version: '0.15.80' }]);
+  assert.deepEqual(pv4.by('loader-update'), [{ ok: true, version: '0.15.84' }]);
   assert.equal(gmStore['loader.serverOff'], false);
   const back = makeEnv({ gmStore, page: frameHost([[760, 125]]), now: clk.now });
-  assert.deepEqual(back.by('loader-frame-publish').map((d) => d.version), ['0.15.80'], '恢復發佈');
-  assert.deepEqual(frameModeOf(rawFrame(back, clk, 0)), [['snippet', '0.15.80', 'valid']]);
+  assert.deepEqual(back.by('loader-frame-publish').map((d) => d.version), ['0.15.84'], '恢復發佈');
+  assert.deepEqual(frameModeOf(rawFrame(back, clk, 0)), [['snippet', '0.15.84', 'valid']]);
   gmStore['loader.serverOff'] = true;
   now += 11 * 60 * 1000;
   const pv5 = makeEnv({ href: PV_URL, gmStore, pageFetch: pvFetch, now: clk.now });
@@ -10146,7 +10273,7 @@ test('載入器瘦身 伺服器把自動更新關掉（查新版收到 403 USERS
 test('載入器瘦身 host.configure：新版啟動時可調查新版的間隔與逾時一次，外殼夾在安全範圍內（間隔 1 分鐘～24 小時、逾時 3～30 秒）；沒調就是預設（10 分鐘、10 秒）', async () => {
   const PV_URL = 'https://www.primevideo.com/detail/x';
   const pvFetch = async () => new Response('{}');
-  const tuned = (tuning) => overrideWith('0.15.80', (c) => mustEdit(c, 'const LOADER_TUNING = null;', `const LOADER_TUNING = ${tuning};`));
+  const tuned = (tuning) => overrideWith('0.15.84', (c) => mustEdit(c, 'const LOADER_TUNING = null;', `const LOADER_TUNING = ${tuning};`));
   const cases = [
     ['{ checkGapMs: 5, timeoutMs: 999999 }', 60 * 1000, 30 * 1000],
     ['{ checkGapMs: 7 * 24 * 60 * 60 * 1000, timeoutMs: 1 }', 24 * 60 * 60 * 1000, 3 * 1000],
@@ -10171,11 +10298,11 @@ test('載入器瘦身 host.configure：新版啟動時可調查新版的間隔�
     now += 1000;
     assert.equal(again(), 1, `${tuning}：到了間隔`);
   }
-  const plain = makeEnv({ href: PV_URL, gmStore: paired({ 'loader.override': overrideWith('0.15.80').raw }), pageFetch: pvFetch });
+  const plain = makeEnv({ href: PV_URL, gmStore: paired({ 'loader.override': overrideWith('0.15.84').raw }), pageFetch: pvFetch });
   assert.deepEqual(plain.by('loader-configure'), []);
   plain.clock.runTimers(0);
   assert.equal(plain.updates[0].opts.timeout, 10000);
-  const twice = overrideWith('0.15.80', (c) => mustEdit(c, "  if (LOADER_TUNING) callHost(host, 'configure', LOADER_TUNING);",
+  const twice = overrideWith('0.15.84', (c) => mustEdit(c, "  if (LOADER_TUNING) callHost(host, 'configure', LOADER_TUNING);",
     "  callHost(host, 'configure', 'fast');\n  callHost(host, 'configure', { timeoutMs: 4000 });\n  callHost(host, 'configure', { timeoutMs: 25000 });"));
   const env2 = makeEnv({ href: PV_URL, gmStore: paired({ 'loader.override': twice.raw }), pageFetch: pvFetch });
   assert.deepEqual(env2.by('loader-configure'), [{ checkGapMs: 10 * 60 * 1000, timeoutMs: 4000 }]);
@@ -11345,6 +11472,47 @@ test('0.15.61 新錯誤碼：網頁翻譯收到 CLAUDE_NOT_LOGGED_IN／CLAUDE_NO
   }
 });
 
+test('YouTube 聊天室框架（plans/yakuru-youtube-chat.md）：整頁翻譯不送留言列（聊天翻譯關著、開著都一樣，新留言也不送），其他文字照翻；還原時不刪聊天室的譯文；一般網站同樣結構照舊會翻', async () => {
+  const run = async (href, topHref, chat) => {
+    const clk = frameClock();
+    const top = makeEnv({ href: topHref, gmStore: paired({ settingsCache: JSON.stringify(us.settingsCacheFrom({ ...SETTINGS().settings, chat })) }), page: frameHost([[400, 600]]), now: clk.now });
+    let items = null;
+    let build = null;
+    const line = (id, text, ...rest) => build('yt-live-chat-text-message-renderer', { id }, build('span', { id: `${id}-name` }, 'Alice Wonder'), build('span', { id: `${id}-msg` }, text), ...rest);
+    const frame = makeEnv({
+      href, gmStore: top.gmStore, now: clk.now, size: { w: 400, h: 600 }, parent: { env: top, el: top.dom.refs.frames[0] },
+      page: (h, dom) => {
+        build = h;
+        dom.html.setAttribute('lang', 'en');
+        items = h('div', { id: 'items', class: 'style-scope yt-live-chat-item-list-renderer' });
+        items.appendChild(line('r1', 'Hello from the chat', h('span', { id: 'mine', 'data-imt-tr': 'chat' }, '聊天室的譯文')));
+        dom.body.appendChild(h('main', {}, h('p', { id: 'other' }, 'Top chat replay settings'), items));
+      },
+    });
+    await settleAll([top, frame]);
+    await trigger(top);
+    await answerAll(top);
+    await serveFrames(top, [frame]);
+    items.appendChild(line('r2', 'Another message arrives'));
+    for (let i = 0; i < 5; i++) { frame.clock.runTimers(1000); await serveFrames(top, [frame]); }
+    const sent = JSON.stringify(frame.syncs().map((r) => r.body.items));
+    await trigger(top);
+    await frameTicks(top, [frame]);
+    assert.deepEqual(frame.by('web-error'), []);
+    return { sent, mine: !!byId(frame, 'mine').parentNode, left: frame.dom.document.querySelectorAll('[data-imt-tr]').length };
+  };
+  const YT = 'https://www.youtube.com';
+  for (const chat of [{ enabled: false, engine: 'google' }, { enabled: true, engine: 'google' }]) {
+    const r = await run(`${YT}/live_chat?v=x`, `${YT}/watch?v=x`, chat);
+    assert.match(r.sent, /Top chat replay settings/);
+    assert.doesNotMatch(r.sent, /Hello from|Another message|Alice/);
+    assert.deepEqual([r.mine, r.left], [true, 1], '只剩聊天室自己的譯文');
+  }
+  const other = await run('https://example.org/live_chat', 'https://example.org/', { enabled: true, engine: 'google' });
+  assert.match(other.sent, /Hello from/);
+  assert.match(other.sent, /Another message/);
+});
+
 frameTest('API 額度提示：跨網域框架領到的通知交給最上層顯示一次，框架裡不畫、紀錄用完就清掉（plans/yakuru-api-credit.md）', async () => {
   const clk = frameClock();
   const top = makeTop(clk, [[760, 125]]);
@@ -11369,5 +11537,128 @@ frameTest('API 額度提示：跨網域框架領到的通知交給最上層顯�
   const key = Object.keys(top.gmStore).find((k) => k.startsWith('webFrameNotice:'));
   assert.equal(top.gmStore[key], '');
   assert.ok(nextTr(byId(frame, 'fp1')), '翻譯照常');
+  msgsClean(top);
+});
+
+test('GPT／Gemini：面板選單列名稱、選了照送；翻譯中懸浮球的說明寫 GPT 整批顯示，Gemini 照舊；暫時改用 Google 時寫 GPT（plans/yakuru-other-ai.md）', async () => {
+  const list = ['gpt-luna', 'gpt-astra', 'google'];
+  const env = makeEnv({ gmStore: paired(), page: articlePage });
+  await openReady(env, MS('gpt-astra', list));
+  assert.deepEqual(modelOpts(env), [['gpt-luna', 'GPT 5.6 Luna'], ['gpt-astra', 'GPT 6 Astra'], ['google', 'Google Translate']]);
+  pickModel(env, 'gpt-luna');
+  assert.deepEqual(lastQuick(env).body, { webpageModel: 'gpt-luna' });
+
+  for (const [model, title, note] of [['gpt-astra', 'webTranslatingGpt', 'fallbackGoogleGpt'], ['gemini-helium', 'webTranslating', 'fallbackGoogleGemini']]) {
+    const e = makeEnv({ gmStore: paired(), page: manyPage(2) });
+    await trigger(e, FB(model, model), 'key');
+    assert.equal(ballEl(e).getAttribute('title'), us.MESSAGES.en[title], model);
+    await answerAll(e, gEcho);
+    assert.equal(bubbleText(e), us.MESSAGES.en[note], model);
+  }
+});
+
+const YT_TOP = 'https://www.youtube.com';
+function chatTop({ href = `${YT_TOP}/watch?v=x`, src = `${YT_TOP}/live_chat?continuation=x`, chat = { enabled: true, engine: 'google' } } = {}) {
+  const got = [];
+  const put = (h, dom, url) => {
+    const el = h('iframe', { id: 'chatframe', rect: { width: 400, height: 600 } });
+    const u = new URL(url);
+    el.contentWindow = { closed: false, length: 0, postMessage: (data, to) => got.push({ data: JSON.parse(JSON.stringify(data)), to }), location: { origin: u.origin, hostname: u.hostname, pathname: u.pathname } };
+    dom.body.appendChild(el);
+  };
+  const settings = (patch = {}) => { const s = SETTINGS(patch); if (chat) s.settings.chat = { ...chat, ...(patch.chat || {}) }; return s; };
+  const env = makeEnv({ href, gmStore: paired(), page: (h, dom) => { articlePage(h, dom); if (src) put(h, dom, src); } });
+  return { env, settings, sent: () => got.filter((m) => m.data.imtLite === 'frame-ping'), row: () => inPanel(env, 'chat') };
+}
+const okOf = (s) => { const { token, ...settings } = s.settings; return { ok: true, settings }; }; // eslint-disable-line no-unused-vars
+
+test('面板的「聊天室翻譯」（plans/yakuru-youtube-chat.md）：只在 www.youtube.com、頁面上有聊天室框、伺服器有 chat 設定時顯示', async () => {
+  for (const [label, o, want] of [
+    ['直播', {}, true], ['重播', { src: `${YT_TOP}/live_chat_replay?c=x` }, true], ['沒有聊天室框', { src: null }, false], ['別的框', { src: `${YT_TOP}/embed/x` }, false],
+    ['舊伺服器', { chat: null }, false], ['別的網站', { href: 'https://example.com/a', src: 'https://example.com/live_chat' }, false],
+  ]) {
+    const c = chatTop(o);
+    await openReady(c.env, c.settings());
+    assert.equal(!c.row().hidden, want, label);
+    if (!want) continue;
+    assert.equal(c.row().children[0].textContent, 'Chat translation');
+    assert.equal(c.row().children[1].getAttribute('aria-checked'), 'true');
+  }
+});
+
+test('面板的「聊天室翻譯」：按下送 chatEnabled、整頁不重翻（已翻譯時也是）、開關換成新值；存檔成功（任何一鍵）用框架握手的 ping 通知聊天室框；失敗、沒有聊天室框不通知', async () => {
+  const c = chatTop();
+  const { env } = c;
+  await trigger(env, c.settings());
+  await answerAll(env);
+  await openReady(env, c.settings());
+  const syncs = env.syncs().length;
+  const trs = trCount(env);
+  assert.ok(trs > 0);
+  const sw = () => c.row().children[1];
+  const pings = c.sent().length;
+  tap(sw(), false);
+  assert.equal(quickReqs(env).length, 0, '假的點擊不算');
+  for (const on of [false, true]) {
+    const before = c.sent().length;
+    tap(sw());
+    assert.deepEqual(lastQuick(env).body, { chatEnabled: on });
+    assert.equal(sw().getAttribute('aria-checked'), String(on));
+    assert.equal(sw().disabled, true);
+    assert.equal(c.sent().length, before, '存好才通知');
+    reply(lastQuick(env), 200, okOf(c.settings({ chat: { enabled: on } })));
+    await settle(env);
+    assert.equal(sw().getAttribute('aria-checked'), String(on));
+    assert.deepEqual(c.sent().slice(before), [{ data: us.frameMsg('ping'), to: '*' }]);
+  }
+  assert.deepEqual([env.syncs().length, trCount(env)], [syncs, trs]);
+  tap(sw());
+  reply(lastQuick(env), 500, {});
+  await settle(env);
+  assert.equal(c.sent().length, pings + 2);
+  assert.equal(sw().getAttribute('aria-checked'), 'true');
+  tap(seg(env, 'mode', 'translation'));
+  reply(lastQuick(env), 200, okOf(c.settings({ general: { displayMode: 'translation' } })));
+  await settle(env);
+  assert.equal(c.sent().length, pings + 3);
+
+  const none = chatTop({ src: `${YT_TOP}/embed/x` });
+  await openReady(none.env, none.settings());
+  tap(seg(none.env, 'mode', 'translation'));
+  reply(lastQuick(none.env), 200, okOf(none.settings({ general: { displayMode: 'translation' } })));
+  await settle(none.env);
+  assert.deepEqual(none.sent(), [], '沒有聊天室框就不送');
+});
+
+test('整頁翻譯開著時存面板設定（plans/yakuru-youtube-chat.md）：聊天室框收到 ping 讀一次設定；框架的整頁翻譯不重新啟動、不重送、譯文還在', async () => {
+  const clk = frameClock();
+  const withChat = (enabled = true) => { const s = SETTINGS(); s.settings.chat = { enabled, engine: 'google' }; return s; };
+  const store = paired({ settingsCache: JSON.stringify(us.settingsCacheFrom(withChat().settings)) });
+  const top = makeEnv({ href: `${YT_TOP}/watch?v=x`, gmStore: store, page: frameHost([[400, 600]]), now: clk.now });
+  const frame = makeEnv({
+    href: `${YT_TOP}/live_chat?v=x`, gmStore: top.gmStore, now: clk.now, size: { w: 400, h: 600 }, parent: { env: top, el: top.dom.refs.frames[0], direct: true },
+    page: (h, dom) => { dom.html.setAttribute('lang', 'en'); dom.body.appendChild(h('main', {}, h('p', { id: 'other' }, 'Top chat replay settings'))); },
+  });
+  await settleAll([top, frame]);
+  assert.equal(frame.by('chat-on').length, 1, '前提：聊天室翻譯已啟動');
+  await trigger(top, withChat());
+  await answerAll(top);
+  await serveFrames(top, [frame], withChat());
+  assert.ok(nextTr(byId(frame, 'other')), '前提：框架翻好了');
+  await openReady(top, withChat());
+  clk.t += 1500;
+  const count = () => [frame.syncs().length, frame.by('web-trigger').length, frame.by('web-frame').length, frame.dom.document.querySelectorAll('[data-imt-tr]').length];
+  const before = count();
+  const reads = settingsReqs(frame).length;
+  tap(inPanel(top, 'chat').children[1]);
+  reply(lastQuick(top), 200, okOf(withChat(false)));
+  await settleAll([top, frame]);
+  assert.equal(settingsReqs(frame).length, reads + 1);
+  reply(settingsReqs(frame)[reads], 200, withChat(false));
+  await serveFrames(top, [frame], withChat(false));
+  await frameTicks(top, [frame]);
+  assert.deepEqual(count(), before);
+  assert.equal(JSON.parse(top.gmStore.settingsCache).chat.enabled, false);
+  for (const e of [top, frame]) assert.deepEqual([e.by('web-error'), e.by('chat-error')], [[], []]);
   msgsClean(top);
 });

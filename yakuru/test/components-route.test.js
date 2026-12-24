@@ -9,6 +9,7 @@ const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
 
+const { ClaudeError } = require('../claude');
 const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
 const H = require('../test-fixtures/components-harness');
@@ -63,7 +64,7 @@ let fake;
 test.before(async () => { fake = await H.startFakeHttps(); H.serveManifest(fake, H.fullManifest()); });
 test.after(async () => { await fake.close(); });
 
-async function startServer(t, { components = true, settings = {}, workerCommand } = {}) {
+async function startServer(t, { components = true, settings = {}, workerCommand, mangaLocal, childEnv = {}, extra = {} } = {}) {
   const env = H.makeRoot('yakuru-components-route-');
   const configPath = path.join(env.dir, 'config.json');
   const token = `QZTOKEN${crypto.randomBytes(24).toString('hex')}`;
@@ -75,9 +76,11 @@ async function startServer(t, { components = true, settings = {}, workerCommand 
   const srv = await createServer({
     configPath, cacheDir: path.join(env.dir, 'cache'), settingsHtmlPath: path.join(env.dir, 'settings.html'),
     userscriptPath: path.join(env.dir, 'translate.user.js'), port: 0, log: H.quietLog, claudeCwd: path.join(env.dir, 'cwd'),
-    killTree: fastKill, childEnv: { FAKE_CLAUDE_VERSION: 'fake-1.0.0' },
+    killTree: fastKill, childEnv: { FAKE_CLAUDE_VERSION: 'fake-1.0.0', ...childEnv },
     liveWorkerCommand: workerCommand || (() => ({ command: process.execPath, args: ['-e', 'setTimeout(()=>{},1)'], checkExists: true })),
     ...(components ? { components: opts } : {}),
+    ...(mangaLocal ? { mangaLocal } : {}),
+    ...extra,
   });
   // 先關伺服器再刪暫存資料夾（伺服器還開著時 Windows 刪不掉）
   t.after(async () => { await srv.close(); fs.rmSync(env.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
@@ -162,7 +165,7 @@ test('GET 的形狀；安裝 202 → 輪詢看進度 → 完成；移除；錯�
   assert.equal(g.env.node, process.version);
   assert.equal(g.env.claude.found, true);
   assert.match(g.env.claude.version, /^fake-1\.0\.0/);
-  assert.deepEqual(g.components.map((c) => c.id), ['python-env', 'image-render', 'asr', 'llama-server', 'plamo-2b', 'plamo-8b', 'plamo-31b', 'haas-ja']);
+  assert.deepEqual(g.components.map((c) => c.id), ['python-env', 'image-render', 'asr', 'llama-server', 'plamo-2b', 'plamo-8b', 'plamo-31b', 'haas-ja', 'manga-local', 'manga-ocr-vl']);
 
   let r = await s.post('install', { id: 'llama-server', confirm: true });
   assert.equal(r.status, 202);
@@ -207,6 +210,37 @@ test('維護鎖：安裝 Python 套件期間開直播字幕 → 503 COMPONENT_MA
   const after = await s.req({ method: 'POST', path: '/translate/live/start', headers: s.auth(), body: {} });
   assert.equal(after.status, 200, after.text);
   await s.req({ method: 'POST', path: '/translate/live/stop', headers: s.auth(), body: { sessionId: after.json.sessionId } });
+});
+
+test('換環境的路由：權限與內文驗證同 install；下載期間直播字幕照常能開，字幕開著時等到關掉才換上', async (t) => {
+  const s = await startServer(t, { settings: { live: { enabled: true } } });
+  H.makeVenv(s.env.root, { numpy: '1', 'opencv-python-headless': '1', pillow: '1', 'faster-whisper': '1', onnxruntime: '1', ctranslate2: '1' });
+  const body = { id: 'python-env', confirm: true };
+  assert.equal((await s.post('takeover', body, {})).status, 401);
+  assert.equal((await s.post('takeover', body, { 'Sec-Fetch-Site': 'cross-site', Origin: 'https://evil.example' })).status, 403);
+  assert.equal((await s.req({ path: '/api/components/takeover', headers: s.auth() })).status, 405);
+  for (const bad of [{ id: 'python-env' }, { id: 'asr', confirm: true }, { ...body, url: 'https://x' }, []]) {
+    assert.equal((await s.post('takeover', bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await s.post('takeover', { ...body, pad: 'x'.repeat(200000) })).status, (await s.post('install', { ...body, pad: 'x'.repeat(200000) })).status);
+  s.ctl.delay['pip-download'] = 300;
+  const r = await s.post('takeover', body);
+  assert.equal(r.status, 202, r.text);
+  assert.deepEqual(r.json, { ok: true, id: 'python-env', action: 'takeover', phase: 'download' });
+  await until(async () => (await s.get()).json.job?.phase === 'pip-download', 'pip-download');
+  const live = await s.req({ method: 'POST', path: '/translate/live/start', headers: s.auth(), body: {} });
+  assert.equal(live.status, 200, live.text);
+  await until(async () => (await s.get()).json.job?.phase === 'waiting', 'waiting');
+  await sleep(100);
+  assert.equal((await s.get()).json.job.phase, 'waiting');
+  await s.req({ method: 'POST', path: '/translate/live/stop', headers: s.auth(), body: { sessionId: live.json.sessionId } });
+  await s.waitIdle();
+  const g = await s.get();
+  const p = g.json.components.find((c) => c.id === 'python-env');
+  assert.equal(p.status, 'installed', JSON.stringify(p));
+  assert.match(p.keptOldEnv, /^whisper-venv\.old-/);
+  assert.ok(!g.text.includes(JSON.stringify(s.env.root).slice(1, -1)), '回應沒有完整路徑');
+  assert.equal((await s.post('takeover', body)).status, 409);
 });
 
 test('直播字幕使用中 → 安裝語音辨識套件 409 COMPONENT_IN_USE（不強停）', async (t) => {
@@ -275,4 +309,141 @@ test('元件根目錄只解析一次：語音辨識用的是同一個根目錄�
   assert.equal(args[i + 1], dir);
   assert.ok(path.resolve(args[i + 1]).startsWith(path.resolve(s.env.root) + path.sep), '在這個伺服器的元件根目錄底下（不是預設的 %LOCALAPPDATA%）');
   await s.req({ method: 'POST', path: '/translate/live/stop', headers: s.auth(), body: { sessionId: live.json.sessionId } });
+});
+
+// ---------------------------------------------------------------------------
+// 漫畫本機翻譯的接線（server.js）：測試模式的路徑 JSON、createServer 注入假 worker 走一次 HTTP 交件、
+// 元件維護（venv 類）與 worker 的互動、關機收掉 worker
+// ---------------------------------------------------------------------------
+
+const { mangaLocalOptionsFromEnv } = require('../server');
+const { PA_ENDPOINT } = require('../google-translate');
+
+const FAKE_ML = path.join(__dirname, '..', 'test-fixtures', 'fake-manga-local.js');
+const IMG = fs.readFileSync(path.join(__dirname, 'fixtures', 'image-sample.png'));   // 1200×800
+const fakeImage = async (url) => ({ buffer: IMG, mediaType: 'image/png', width: 1200, height: 800, bytes: IMG.length, host: new URL(url).hostname });
+// Google 替身：主端點一律 500 → 退回免費端點（回「G:原文」）
+const googleFetch = async (url, init) => {
+  if (url === PA_ENDPOINT) return { status: 500, text: async () => 'no' };
+  const qs = new URLSearchParams(init.body).getAll('q');
+  return { status: 200, text: async () => JSON.stringify(qs.map((q) => [`G:${q}`, 'ja'])) };
+};
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const readJsonl = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+
+// 漫畫本機路線開著的伺服器：worker＝假 worker（resolve 固定「元件齊」）、圖片下載與 Google 用替身
+async function startLocalServer(t, { mode = '', hangMs, childEnv = {}, extra = {} } = {}) {
+  const mlLog = path.join(require('node:os').tmpdir(), `yakuru-ml-route-${crypto.randomBytes(6).toString('hex')}.jsonl`);
+  t.after(() => fs.rmSync(mlLog, { force: true }));
+  const s = await startServer(t, {
+    settings: { image: { enabled: true, translator: 'google' } },
+    childEnv: { FAKE_ML_LOG: mlLog, FAKE_ML_MODE: mode, ...(hangMs ? { FAKE_ML_HANG_MS: String(hangMs) } : {}), ...childEnv },
+    mangaLocal: {
+      resolve: () => ({ complete: true, vlComplete: false, python: process.execPath, detectorDir: 'D', ocrDir: 'O', lamaCkpt: 'C', vlDir: null }),
+      workerCommand: (setup, { reader }) => ({ command: process.execPath, args: [FAKE_ML, '--reader', reader] }),
+    },
+    extra: { fetchImage: fakeImage, googleFetch, warmPool: { disabled: true }, ...extra },
+  });
+  s.mlReqs = () => readJsonl(mlLog);
+  s.mlPids = () => [...new Set(s.mlReqs().map((r) => r.pid))];
+  // 同一張圖（快取鍵看圖的內容）：要再叫 worker 就換目標語言
+  s.submitImage = (label, targetLang = 'zh-TW') => s.req({ method: 'POST', path: '/translate/image/submit', headers: s.auth(), body: { url: `https://img.example.com/${label}.png`, targetLang, pageOrigin: 'https://page.example/x' } });
+  s.imageResult = async (label, targetLang) => {
+    const r = await s.submitImage(label, targetLang);
+    if (r.status === 200) return r.json;
+    assert.equal(r.status, 202, r.text);
+    for (let i = 0; i < 40; i++) {
+      const p = await s.req({ method: 'POST', path: '/translate/image/poll', headers: s.auth(), body: { tickets: [r.json.ticket], waitMs: 1000 } });
+      assert.equal(p.status, 200, p.text);
+      if (p.json.results[0].status !== 'pending') return p.json.results[0];
+    }
+    throw new Error('取件一直是 pending');
+  };
+  return s;
+}
+
+test('漫畫本機 mangaLocalOptionsFromEnv：只有 IMT_TEST_MODE=1 而且給了 JSON 路徑才回 { testJson }，其他一律空物件', () => {
+  const json = 'C:\\t\\ml.json';
+  assert.deepEqual(mangaLocalOptionsFromEnv({ IMT_TEST_MODE: '1', IMT_TEST_MANGA_LOCAL_JSON: json }), { testJson: json });
+  assert.deepEqual(mangaLocalOptionsFromEnv({ IMT_TEST_MANGA_LOCAL_JSON: json }), {}, '沒有測試總開關');
+  for (const v of ['', '0', 'true', 'yes', '1 ']) assert.deepEqual(mangaLocalOptionsFromEnv({ IMT_TEST_MODE: v, IMT_TEST_MANGA_LOCAL_JSON: json }), {}, `IMT_TEST_MODE=${JSON.stringify(v)}`);
+  assert.deepEqual(mangaLocalOptionsFromEnv({ IMT_TEST_MODE: '1' }), {}, '沒給 JSON 路徑');
+  assert.deepEqual(mangaLocalOptionsFromEnv({ IMT_TEST_MODE: '1', IMT_TEST_MANGA_LOCAL_JSON: '' }), {});
+  assert.deepEqual(mangaLocalOptionsFromEnv(undefined), {});
+  assert.deepEqual(mangaLocalOptionsFromEnv(null), {});
+});
+
+test('漫畫本機 HTTP 交件：translator=google → 假 worker analyze → Google 翻譯 → render；回應形狀同其他路線；GET /api/settings 的 meta.mangaLocal 照 host', async (t) => {
+  const s = await startLocalServer(t);
+  const res = await s.imageResult('page1');
+  assert.equal(res.status, 'done', JSON.stringify(res));
+  assert.deepEqual(Object.keys(res.result).sort(), ['blocks', 'height', 'rendered', 'width']);
+  assert.equal(res.result.width, 1200);
+  assert.equal(res.result.height, 800);
+  assert.deepEqual(res.result.blocks.map((b) => [b.src, b.dst]), [['原文1', 'G:原文1'], ['原文2', 'G:原文2'], ['原文3', 'G:原文3']]);
+  for (const b of res.result.blocks) {
+    assert.deepEqual(Object.keys(b).sort(), ['box', 'dir', 'dst', 'src']);
+    assert.ok(Array.isArray(b.box) && b.box.length === 4 && b.box.every(Number.isInteger));
+  }
+  assert.deepEqual(res.result.rendered, { mediaType: 'image/png', base64: IMG.toString('base64') });
+  assert.deepEqual(s.mlReqs().map((r) => r.cmd), ['hello', 'analyze', 'render']);
+  assert.equal(s.srv.mangaLocalHost.aliveCount(), 1, '做完 worker 留著（閒置才收）');
+  const st = await s.req({ path: '/api/settings', headers: s.auth() });
+  assert.deepEqual(st.json.meta.mangaLocal, { installed: true });
+  // 紀錄：本機路線一筆、model local
+  const h = await s.req({ path: '/api/status', headers: s.auth() });
+  assert.ok(JSON.stringify(h.json).includes('"model":"local"'), '翻譯紀錄有本機路線那筆');
+});
+
+test('漫畫本機 HTTP 交件：Claude 沒裝也沒登入、圖上完全沒字 → 200、blocks 空、沒有譯圖、不標 partial，不回 CLAUDE_*', async (t) => {
+  for (const [name, childEnv, extra] of [['not-logged-in', { FAKE_CLAUDE_AUTH: 'not-logged-in' }, {}], ['missing', {}, { resolveCommand: () => { throw new ClaudeError('SPAWN_ERROR', '找不到 claude 可執行檔（測試）', { notFound: true }); } }]]) {
+    const s = await startLocalServer(t, { childEnv: { FAKE_ML_BLOCKS: '0', ...childEnv }, extra });
+    await s.srv.claudeReady;
+    assert.equal(s.srv.getClaudeState().state, name, 'Claude 真的不能用');
+    const res = await s.imageResult('empty');
+    assert.equal(res.status, 'done', `${name}：${JSON.stringify(res)}`);
+    assert.deepEqual(res.result, { width: 1200, height: 800, blocks: [], rendered: null }, name);
+    assert.deepEqual(s.mlReqs().map((r) => r.cmd), ['hello', 'analyze'], name);
+  }
+});
+
+test('漫畫本機 元件維護：worker 閒置時安裝 venv 類元件 → worker 被收掉、安裝照常；有件在跑 → 409 COMPONENT_IN_USE（不強停）；close() 後沒有殘留的 worker', async (t) => {
+  // 閒置：安裝 image-render（資源 venv）→ stopIdle 收掉 worker
+  const s = await startLocalServer(t);
+  assert.equal((await s.post('install', { id: 'python-env', confirm: true })).status, 202);
+  await s.waitIdle();
+  assert.equal((await s.imageResult('idle')).status, 'done');
+  const [pid] = s.mlPids();
+  assert.equal(s.srv.mangaLocalHost.aliveCount(), 1);
+  const r = await s.post('install', { id: 'image-render', confirm: true });
+  assert.equal(r.status, 202, r.text);
+  await s.waitIdle();
+  assert.equal((await s.get()).json.components.find((c) => c.id === 'image-render').status, 'installed');
+  assert.equal(s.srv.mangaLocalHost.aliveCount(), 0, '閒置的 worker 被收掉');
+  await until(() => !pidAlive(pid), 'worker 行程結束');
+  assert.ok(s.mlReqs().some((q) => q.cmd === 'shutdown'), '先送 shutdown（優雅收掉）');
+  // 移除 venv 類元件（image-render）同樣先收掉閒置的 worker
+  assert.equal((await s.imageResult('idle2', 'en')).status, 'done');
+  assert.equal(s.srv.mangaLocalHost.aliveCount(), 1);
+  assert.equal((await s.post('remove', { id: 'image-render', confirm: true })).status, 202);
+  await s.waitIdle();
+  assert.equal(s.srv.mangaLocalHost.aliveCount(), 0, '移除前收掉閒置的 worker');
+
+  // 有件在跑（analyze 卡著）→ 安裝 venv 類元件 409 COMPONENT_IN_USE
+  const b = await startLocalServer(t, { mode: 'analyze-hang', hangMs: 60000 });
+  assert.equal((await b.post('install', { id: 'python-env', confirm: true })).status, 202);
+  await b.waitIdle();
+  const sub = await b.submitImage('busy');
+  assert.equal(sub.status, 202, sub.text);
+  await until(() => b.mlReqs().some((q) => q.cmd === 'analyze'), 'analyze 送出');
+  const busy = await b.post('install', { id: 'image-render', confirm: true });
+  assert.equal(busy.status, 409, busy.text);
+  assert.equal(busy.json.error.code, 'COMPONENT_IN_USE');
+  assert.equal((await b.get()).json.job, null);
+  const [bpid] = b.mlPids();
+  assert.ok(pidAlive(bpid), '不強停');
+  // 關機：worker 收掉，沒有殘留
+  await b.srv.close();
+  assert.equal(b.srv.mangaLocalHost.aliveCount(), 0);
+  await until(() => !pidAlive(bpid), 'worker 行程結束');
 });

@@ -51,6 +51,12 @@ function makeDom() {
       if (!p) return null;
       return p.childNodes[p.childNodes.indexOf(this) + 1] || null;
     }
+    get previousSibling() {
+      const p = this.parentNode;
+      if (!p) return null;
+      return p.childNodes[p.childNodes.indexOf(this) - 1] || null;
+    }
+    get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
     get isConnected() {
       let n = this;
       while (n) {
@@ -58,6 +64,12 @@ function makeDom() {
         n = n.parentNode || n.host || null;
       }
       return false;
+    }
+    get assignedSlot() {
+      const p = this.parentNode;
+      if (!p || !p.shadowRoot) return null;
+      const name = this.nodeType === 1 ? (this.getAttribute('slot') || '') : '';
+      return [...p.shadowRoot.descendants()].find((e) => e.tagName === 'SLOT' && (e.getAttribute('name') || '') === name) || null;
     }
     remove() { if (this.parentNode) this.parentNode.removeChild(this); }
   }
@@ -126,6 +138,11 @@ function makeDom() {
       if (p && ['SVG', 'TEXT', 'TSPAN', 'G'].includes(p.tagName)) return [];
       if (p && p._shadow && ![...p._shadow.descendants()].some((s) => s.tagName === 'SLOT' && s.getAttribute('name') === null)) return [];
       return [this.getBoundingClientRect()];
+    }
+    assignedNodes() {
+      const root = this.getRootNode();
+      if (this.tagName !== 'SLOT' || root.nodeType !== 11 || !root.host) return [];
+      return root.host.childNodes.filter((c) => c.assignedSlot === this);
     }
     hasAttribute(k) { return this.getAttribute(k) !== null; }
     get isContentEditable() {
@@ -341,6 +358,10 @@ function makeEnv({ href = 'https://example.com/article', gmStore = {}, page = ar
       visibility: (() => { for (let n = el; n; n = n.parentNode || n.host || null) if (n.css && n.css.visibility) return n.css.visibility; return 'visible'; })(),
       cursor: (() => { for (let n = el; n; n = n.parentNode || n.host || null) if (n.css && n.css.cursor) return n.css.cursor; return 'auto'; })(),
       contentVisibility: (el.css && el.css.contentVisibility) || 'visible',
+      ...Object.fromEntries(['userSelect', 'webkitUserSelect'].flatMap((k) => {
+        for (let n = el; n; n = n.parentNode || n.host || null) if (n.css && n.css[k]) return [[k, n.css[k]]];
+        return [];
+      })),
       fontSize: '16px', lineHeight: '24px',
     }),
     location: loc,
@@ -482,6 +503,7 @@ const SETTINGS = (patch = {}) => ({
     webpage: { scope: 'main', continuous: true, autoTranslate: false, minChars: 2, immediateChars: 4999, translateToBottom: false },
     floatingBall: { enabled: true, side: 'right', opacity: 85, hiddenSites: [] },
     selection: { enabled: true, trigger: 'click', blockedSites: [], translateSameLang: false, ...(patch.selection || {}) },
+    models: { selection: 'haiku' },
   },
   meta: {},
 });
@@ -1695,6 +1717,14 @@ test('Prime Video 播放器：開著時不出圖示；開播放器時已有的�
   mouseSelect(opened, byId(opened, 'detail'));
   assert.ok(!iconShown(opened));
   assert.equal(opened.by('sel-skip').pop().reason, 'player');
+  const withBar = makeEnv({ href: 'https://www.primevideo.com/detail/x', gmStore: paired(), pageFetch, page: (h, dom) => {
+    pvPage(true)(h, dom);
+    dom.body.childNodes[0].appendChild(h('div', { class: 'atvwebplayersdk-title-text' }, 'Show'));
+  } });
+  assert.equal(withBar.dom.document.getElementById('yakuru-ball').style.props.display, 'block', '前提：控制列在、球在');
+  mouseSelect(withBar, byId(withBar, 'detail'));
+  assert.ok(!iconShown(withBar), '控制列出現時反白仍略過');
+  assert.equal(withBar.by('sel-skip').pop().reason, 'player');
 
   const env = makeEnv({ href: 'https://www.primevideo.com/detail/x', gmStore: paired(), pageFetch, page: pvPage(false) });
   mouseSelect(env, byId(env, 'detail'));
@@ -2111,13 +2141,13 @@ function inplaceSelPage(h, dom) {
   ));
 }
 
-async function translateInPlace(env) {
+async function translateInPlace(env, { displayMode = 'translation', units = null } = {}) {
   const ball = env.dom.document.getElementById('yakuru-ball');
   const ballEl = ball._shadow.children.find((c) => c.classList.contains('ball'));
   dispatch(env, ballEl, 'click');
   const pnl = ball._shadow.children.find((c) => c.classList.contains('panel'));
   dispatch(env, [...pnl.descendants()].find((c) => c.classList.contains('main')), 'click');
-  reply(lastLive(env, '/api/settings'), 200, SETTINGS({ general: { displayMode: 'translation' } }));
+  reply(lastLive(env, '/api/settings'), 200, SETTINGS({ general: { displayMode } }));
   await settle(env);
   for (let i = 0; i < 20; i++) {
     for (const t of env.requests.filter((x) => /\/translate\/webpage\/(?:submit|poll)$/.test(x.path) && !x.replied && !x.aborted)) {
@@ -2126,7 +2156,8 @@ async function translateInPlace(env) {
     for (const w of live(env, '/translate/webpage')) {
       reply(w, 200, { items: w.body.items.map((it) => ({
         id: it.id,
-        text: it.marks ? it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, n, s) => `⟦${n}⟧譯:${s}⟦/${n}⟧`) : `譯:${it.text}`,
+        ...(it.units && units ? { inline: true } : {}),
+        text: it.units && units ? units(it) : it.marks ? it.text.replace(/⟦(\d+)⟧([\s\S]*?)⟦\/\1⟧/g, (m, n, s) => `⟦${n}⟧譯:${s}⟦/${n}⟧`) : `譯:${it.text}`,
       })) });
     }
     await settle(env);
@@ -2184,15 +2215,310 @@ test('原地換字後反白：選取整個涵蓋換過字的節點 → 送原文
   assert.deepEqual(env.by('web-error'), []);
 });
 
-test('原地換字後反白：只選到換過字節點的一部分 → 用畫面上實際選到的字（不做原文對位），上下文那個節點也照畫面上的字', async () => {
+test('原地換字後反白：只選到換過字節點的一部分 → 出圖示、送那一整段的原文；整段就是整個區塊，不另帶上下文', async () => {
   const env = makeEnv({ gmStore: paired(), page: inplaceSelPage });
   await translateInPlace(env);
   const q2t = byId(env, 'q2').childNodes[0];
   assert.equal(q2t.nodeValue, '譯:明日も晴れるでしょう。');
   pickRange(env, q2t, 0, q2t, 4);
   const r = await sendPicked(env);
-  assert.equal(r.body.text, '譯:明日');
-  if (r.body.context) assert.ok(r.body.context.includes('譯:明日も晴れる'), r.body.context);
+  assert.equal(r.body.text, '明日も晴れるでしょう。');
+  assert.equal(r.body.context, undefined);
+});
+
+const inl = { display: 'inline' };
+const mk = (n, s) => `⟦${n}⟧${s}⟦/${n}⟧`;
+const FOX = 'The quick fox met the lazy dog today.';
+const HEN = 'Yesterday a red hen crossed the road.';
+function partPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', {},
+    h('p', { id: 'fox' }, 'The ', h('b', { css: inl }, 'quick fox'), ' met the ', h('a', { href: '/d', css: inl }, 'lazy dog'), ' today.'), '\n',
+    h('p', { id: 'mid' }, 'A middle paragraph stands here.'), '\n',
+    h('p', { id: 'hen' }, 'Yesterday a ', h('b', { css: inl }, 'red hen'), ' crossed the road.'), '\n',
+    h('p', { id: 'cat' }, h('b', { css: inl }, 'Old cats'), ' chased ', h('a', { href: '/m', css: inl }, 'young mice')), '\n',
+    h('p', { id: 'brand' }, 'Install ', h('span', { translate: 'no', css: inl }, 'Foobar'), ' before you start the engine.'), '\n',
+    h('p', { id: 'code' }, h('code', {}, 'npm install')),
+  ));
+}
+const ZH = {
+  [`The ${mk(1, 'quick fox')} met the ${mk(2, 'lazy dog')} today.`]: `今天${mk(2, '懶狗')}遇到${mk(1, '快狐狸')}了。`,
+  [`${mk(1, 'Old cats')} chased ${mk(2, 'young mice')}`]: `那群${mk(2, '小老鼠')}被一群${mk(1, '老貓')}追著跑。`,
+};
+const zhOf = (it) => ZH[it.text] || it.text;
+const under = (n) => (n.nodeType === 3 ? [n] : n.childNodes.flatMap(under));
+const textIn = (env, id, s) => {
+  const n = under(byId(env, id)).find((x) => x.nodeValue.includes(s));
+  assert.ok(n, `${id} 裡有「${s}」：${under(byId(env, id)).map((x) => x.nodeValue).join('|')}`);
+  return n;
+};
+const pickWord = (env, id, s) => { const n = textIn(env, id, s); const at = n.nodeValue.indexOf(s); pickRange(env, n, at, n, at + s.length); };
+const clean = (env) => { assert.deepEqual(env.by('sel-error'), []); assert.deepEqual(env.by('web-error'), []); };
+
+test('原地換字後反白一部分：行內重排過的段落（含連結、粗體）照原文順序送整段；選在新建的文字節點上也一樣；網頁上的選取與字都沒動', async () => {
+  const env = makeEnv({ gmStore: paired(), page: partPage });
+  await translateInPlace(env, { units: zhOf });
+  assert.equal(byId(env, 'fox').textContent, '今天懶狗遇到快狐狸了。', '前提：重排過');
+  for (const s of ['懶', '狐狸', '遇']) {
+    pickWord(env, 'fox', s);
+    const sel = env.sel;
+    assert.ok(iconShown(env), s);
+    const r = await sendPicked(env);
+    assert.equal(r.body.text, FOX, s);
+    assert.equal(r.body.context, undefined, s);
+    assert.equal(env.sel, sel, '選取沒被換掉');
+    closeSel(env);
+  }
+  assert.equal(byId(env, 'cat').textContent, '那群小老鼠被一群老貓追著跑。');
+  assert.equal(env.by('web-inline').filter((d) => d.use).pop().made > 0, true, '前提：有新建的文字節點');
+  for (const s of ['那', '一群', '追著']) {
+    pickWord(env, 'cat', s);
+    const r = await sendPicked(env);
+    assert.equal(r.body.text, 'Old cats chased young mice', s);
+    closeSel(env);
+  }
+  assert.equal(byId(env, 'fox').textContent, '今天懶狗遇到快狐狸了。');
+  clean(env);
+});
+
+test('原地換字後反白一部分：段落裡標成不翻的字（translate="no"）也在送出的原文裡', async () => {
+  const env = makeEnv({ gmStore: paired(), page: partPage });
+  await translateInPlace(env, { units: zhOf });
+  pickWord(env, 'brand', 'before');
+  const r = await sendPicked(env);
+  assert.equal(r.body.text, 'Install Foobar before you start the engine.');
+});
+
+const pickFull = (env, a, b = a) => pickRange(env, a, 0, b, b.nodeValue.length);
+const shownNodes = (env, id) => under(byId(env, id)).filter((n) => /\S/.test(n.nodeValue));
+const lines = (s) => s.replace(/\s*\n\s*/g, '\n');
+
+test('原地換字後反白：重排過的段落剛好選滿新建的文字節點 → 送整段原文；只選滿一個有原文的節點 → 仍只送那個字', async () => {
+  const env = makeEnv({ gmStore: paired(), page: partPage });
+  const before = new Set(under(byId(env, 'cat')));
+  await translateInPlace(env, { units: zhOf });
+  const made = shownNodes(env, 'cat').filter((n) => !before.has(n));
+  assert.ok(made.length > 0, '前提：有新建的文字節點');
+  for (const n of made) {
+    pickFull(env, n);
+    assert.ok(iconShown(env), n.nodeValue);
+    const r = await sendPicked(env);
+    assert.equal(r.body.text, 'Old cats chased young mice', n.nodeValue);
+    assert.equal(r.body.context, undefined);
+    closeSel(env);
+  }
+  pickFull(env, textIn(env, 'fox', '懶狗'));
+  assert.equal((await sendPicked(env)).body.text, 'lazy dog');
+  clean(env);
+});
+
+test('原地換字後反白：重排過的段落選滿整段或選滿兩個以上節點 → 照原文順序送整段（含譯文沒變、沒換字的節點）', async () => {
+  const env = makeEnv({ gmStore: paired(), page: partPage });
+  const before = new Set(under(byId(env, 'fox')));
+  await translateInPlace(env, { units: (it) => (it.text.includes('quick fox') ? `今天${mk(2, 'lazy dog')}遇到${mk(1, '快狐狸')}了。` : zhOf(it)) });
+  const fox = shownNodes(env, 'fox');
+  assert.deepEqual(fox.map((n) => n.nodeValue), ['今天', 'lazy dog', '遇到', '快狐狸', '了。'], '前提：重排過');
+  assert.ok(fox.every((n) => before.has(n)), '前提：沒有新建的節點');
+  for (const [a, b] of [[0, 4], [1, 2], [2, 3]]) {
+    pickFull(env, fox[a], fox[b]);
+    assert.equal((await sendPicked(env)).body.text, FOX, `${a}-${b}`);
+    closeSel(env);
+  }
+  const cat = shownNodes(env, 'cat');
+  pickFull(env, cat[0], cat[cat.length - 1]);
+  assert.equal((await sendPicked(env)).body.text, 'Old cats chased young mice');
+  clean(env);
+});
+
+test('原地換字後反白：沒重排的段落選滿 → 一字不變，選滿一個連結字只送那個字的原文，選滿兩個節點只送那兩個', async () => {
+  const env = makeEnv({ gmStore: paired(), page: inplaceSelPage });
+  await translateInPlace(env);
+  const [a, link] = shownNodes(env, 'q1');
+  pickFull(env, link);
+  const r = await sendPicked(env);
+  assert.equal(r.body.text, 'いい天気');
+  assert.equal(r.body.context, '今日はいい天気ですね。');
+  closeSel(env);
+  pickFull(env, a, link);
+  assert.equal((await sendPicked(env)).body.text, '今日はいい天気');
+  clean(env);
+});
+
+test('原地換字後反白：跨多段選滿、中間段重排過（有、沒有新建節點都算）→ 中間段照原文順序，其他段照舊', async () => {
+  const page = (h, dom) => {
+    dom.html.setAttribute('lang', 'en');
+    dom.body.appendChild(h('main', {},
+      h('p', { id: 'top' }, 'The first paragraph stands here.'), '\n',
+      h('p', { id: 'fox' }, 'The ', h('b', { css: inl }, 'quick fox'), ' met the ', h('a', { href: '/d', css: inl }, 'lazy dog'), ' today.'), '\n',
+      h('p', { id: 'cat' }, h('b', { css: inl }, 'Old cats'), ' chased ', h('a', { href: '/m', css: inl }, 'young mice')), '\n',
+      h('p', { id: 'end' }, 'The last paragraph stands here.'),
+    ));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await translateInPlace(env, { units: zhOf });
+  assert.equal(byId(env, 'fox').textContent, '今天懶狗遇到快狐狸了。', '前提：重排過');
+  pickFull(env, shownNodes(env, 'top')[0], shownNodes(env, 'end')[0]);
+  const r = await sendPicked(env);
+  assert.equal(lines(r.body.text), `The first paragraph stands here.\n${FOX}\nOld cats chased young mice\nThe last paragraph stands here.`);
+  clean(env);
+});
+
+test('原地換字後反白：跨段選取頭尾各選一部分 → 頭尾補成整段、中間照舊；只有一頭選一部分時另一頭照舊', async () => {
+  const env = makeEnv({ gmStore: paired(), page: partPage });
+  await translateInPlace(env, { units: zhOf });
+  const from = textIn(env, 'fox', '懶');
+  const hen = textIn(env, 'hen', 'red hen');
+  pickRange(env, from, 1, hen, hen.nodeValue.length - 2);
+  const r = await sendPicked(env);
+  assert.equal(r.body.text.replace(/\s*\n\s*/g, '\n'), `${FOX}\nA middle paragraph stands here.\n${HEN}`);
+  assert.ok(!r.body.context || !/[譯今懶]/.test(r.body.context), r.body.context);
+  closeSel(env);
+  const mid = textIn(env, 'mid', 'middle');
+  pickRange(env, mid, 0, hen, hen.nodeValue.length - 2);
+  const r2 = await sendPicked(env);
+  assert.equal(r2.body.text.replace(/\s*\n\s*/g, '\n'), `A middle paragraph stands here.\n${HEN}`);
+  closeSel(env);
+  const code = textIn(env, 'code', 'npm');
+  const brand = textIn(env, 'brand', 'before');
+  pickRange(env, brand, 4, code, 3);
+  const r3 = await sendPicked(env);
+  assert.equal(r3.body.text.replace(/\s*\n\s*/g, '\n'), 'Install Foobar before you start the engine.\nnpm', '沒換過字的節點照選到的字');
+  clean(env);
+});
+
+function slotTextPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  const slot = (...kids) => h('slot', { css: { display: 'contents' } }, ...kids);
+  const badge = (id, css, light, ...inner) => {
+    const el = h('x-badge', { id, css }, ...light);
+    el.attachShadow({ mode: 'open' }).appendChild(h('span', { css }, ...inner));
+    return el;
+  };
+  dom.body.appendChild(h('main', {},
+    badge('plain', {}, ['Limited edition release'], slot()), '\n',
+    badge('around', {}, ['limited edition'], 'Buy the ', slot(), ' release today'), '\n',
+    badge('fallback', {}, ['Autumn sale begins'], slot('Default words here')), '\n',
+    h('p', { id: 'host' }, 'Read about ', badge('inner', inl, ['the winter event'], slot('Default words here')), ' before you go.'), '\n',
+    h('ul', {}, h('li', {}, 'Outer words ', badge('item', inl, ['limited edition'], 'of the ', slot('Default words here'), ' item'), h('p', {}, 'Inner paragraph of the item.'))),
+  ));
+}
+test('原地換字後反白一部分：字放在 open shadow root 的 slot 裡（只有 slot、slot 前後還有字、預設內容被蓋掉、段落中間）→ 出圖示、送整段原文', async () => {
+  const env = makeEnv({ gmStore: paired(), page: slotTextPage });
+  await translateInPlace(env);
+  for (const [id, want, context] of [
+    ['plain', 'Limited edition release'],
+    ['around', 'Buy the limited edition release today'],
+    ['fallback', 'Autumn sale begins'],
+    ['inner', 'Read about the winter event before you go.'],
+    ['item', 'Outer words of the limited edition item', 'Outer words of the limited edition item Inner paragraph of the item.'],
+  ]) {
+    const n = byId(env, id).childNodes[0];
+    assert.ok(n.nodeValue.startsWith('譯:'), `${id}：前提：換過字`);
+    pickRange(env, n, 1, n, 3);
+    assert.ok(iconShown(env), id);
+    const r = await sendPicked(env);
+    assert.equal(r.body.text, want, id);
+    assert.equal(r.body.context, context, id);
+    closeSel(env);
+  }
+  clean(env);
+});
+
+function listPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', {}, h('ul', {}, h('li', { id: 'li' }, 'Outer words of the item ', h('b', { css: inl }, 'in bold'), h('p', { id: 'in' }, 'Inner paragraph of the item.')))));
+}
+test('原地換字後反白一部分：段落只是區塊的一部分 → 只送那一段，上下文是整個區塊的原文、沒有譯文', async () => {
+  const env = makeEnv({ gmStore: paired(), page: listPage });
+  await translateInPlace(env);
+  pickWord(env, 'li', 'words');
+  const r = await sendPicked(env);
+  assert.equal(r.body.text, 'Outer words of the item in bold');
+  assert.equal(r.body.context, 'Outer words of the item in bold Inner paragraph of the item.');
+  clean(env);
+});
+
+test('原地換字後反白一部分：同一段換選別的字 → 圖示跟到新位置；direct 觸發時換選別的字會再翻一次', async () => {
+  const env = makeEnv({ gmStore: paired(), page: partPage });
+  await translateInPlace(env);
+  const box = env.dom.document.querySelector('main');
+  pickWord(env, 'mid', 'middle');
+  const at = () => [icon(env).style.props.left, icon(env).style.props.top].join();
+  const first = at();
+  const n = textIn(env, 'mid', 'stands');
+  box.rect = { top: 400, bottom: 420, left: 500, right: 600, width: 100, height: 20 };
+  const o = n.nodeValue.indexOf('stands');
+  const range = { startContainer: n, startOffset: o, endContainer: n, endOffset: o + 6, commonAncestorContainer: n, getBoundingClientRect: () => box.getBoundingClientRect(), getClientRects: () => [box.getBoundingClientRect()] };
+  env.sel = { isCollapsed: false, rangeCount: 1, toString: () => 'stands', getRangeAt: () => range };
+  fireDoc(env, 'selectionchange');
+  dispatch(env, env.dom.document.body, 'keyup', { key: 'Shift' });
+  assert.ok(iconShown(env));
+  assert.notEqual(at(), first);
+
+  const d = makeEnv({ gmStore: paired({ settingsCache: cacheOf({ selection: { trigger: 'direct' } }) }), page: partPage });
+  await translateInPlace(d);
+  d.gmStore.settingsCache = cacheOf({ selection: { trigger: 'direct' } });
+  for (const s of ['middle', 'stands']) {
+    pickWord(d, 'mid', s);
+    const q = lastLive(d, '/api/settings');
+    assert.ok(q, `${s}：直接觸發`);
+    reply(q, 200, SETTINGS({ selection: { trigger: 'direct' } }));
+    await settle(d);
+    assert.equal(lastLive(d, SEL_PATH).body.text, 'A middle paragraph stands here.', s);
+    dispatch(d, d.dom.document.body, 'keydown', { key: 'Escape' });
+  }
+});
+
+const SENTS = (n, pad) => Array.from({ length: n }, (_, k) => Array.from({ length: 10 }, (_, i) => [`link${k}x${i}${pad}`, i === 9 ? ` ends sentence number ${k + 100}. ` : ` w${i} `]));
+const sentText = (list) => list.map((s) => s.flat().join('')).join('').replace(/\s+/g, ' ').trim();
+const sentsPage = (sents) => (h, dom) => {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', {}, h('p', { id: 'long' }, ...sents.flat().flatMap(([a, t]) => [h('a', { href: '#x', css: inl }, a), t]))));
+};
+test('原地換字後反白一部分：切成句段的長段落先送整段；整段超過字數上限 → 退到選到的句段；連句段都超過 → 照舊略過', async () => {
+  const run = async (sents, word) => {
+    const env = makeEnv({ gmStore: paired(), page: sentsPage(sents) });
+    await translateInPlace(env);
+    assert.ok(env.by('web-piece').some((d) => d.pieces > 1), `前提：切成句段 ${JSON.stringify(env.by('web-piece'))}`);
+    pickWord(env, 'long', word);
+    clean(env);
+    return env;
+  };
+  const short = SENTS(5, '');
+  assert.ok(sentText(short).length < us.SELECTION_MAX_CHARS);
+  assert.equal((await sendPicked(await run(short, 'link4x3'))).body.text, sentText(short));
+  const mid = SENTS(5, 'abcdefghij'.repeat(3));
+  assert.ok(sentText(mid).length > us.SELECTION_MAX_CHARS);
+  const env = await run(mid, 'link4x3');
+  const r = await sendPicked(env);
+  assert.ok(r.body.text.length < us.SELECTION_MAX_CHARS && r.body.text.includes('link4x3') && !r.body.text.includes('link0x0'), r.body.text);
+  assert.ok(sentText(mid).includes(r.body.text), '是原文裡連續的一段');
+  assert.ok(!/譯:/.test(r.body.context || ''));
+  const huge = await run([Array.from({ length: 28 }, (_, i) => [`big${i}${'abcdefghij'.repeat(7)}`, i === 27 ? ' ends the big sentence. ' : ' and ']), ...SENTS(1, '')], 'big3');
+  assert.ok(!iconShown(huge));
+  assert.equal(huge.by('sel-skip').pop().reason, 'too-long');
+});
+
+test('反白一部分：本來就是中文的段落、沒翻譯的段落、雙語模式照選到的字', async () => {
+  const page = (h, dom) => {
+    partPage(h, dom);
+    dom.body.childNodes[0].appendChild(h('p', { id: 'zh' }, '這一段本來就是中文的內容。'));
+  };
+  const env = makeEnv({ gmStore: paired(), page });
+  await translateInPlace(env);
+  pickWord(env, 'zh', '本來');
+  assert.ok(!iconShown(env));
+  assert.equal(env.by('sel-skip').pop().reason, 'target-lang');
+  pickWord(env, 'code', 'install');
+  assert.equal((await sendPicked(env)).body.text, 'install');
+  const dual = makeEnv({ gmStore: paired(), page });
+  await translateInPlace(dual, { displayMode: 'dual' });
+  assert.ok(dual.dom.document.querySelectorAll('[data-imt-tr]').length > 0, '前提：雙語');
+  pickWord(dual, 'mid', 'middle');
+  const r = await sendPicked(dual);
+  assert.equal(r.body.text, 'middle');
+  assert.equal(r.body.context, 'A middle paragraph stands here.');
+  clean(dual);
 });
 
 function closeSel(env) {
@@ -2817,4 +3143,329 @@ test('API 額度提示：反白的回應帶 X-Yakuru-Notice → 網頁上跳一�
   const hidden = makeEnv({ gmStore: paired() });
   hidden.dom.document.visibilityState = 'hidden';
   assert.equal('X-Yakuru-Caps' in (await sendBank(hidden)).opts.headers, false);
+});
+
+test('GPT 沒有逐段顯示：讀到設定後等待提示寫「GPT 會整批翻完再顯示」；其他模型照舊；暫時改用時寫 GPT（plans/yakuru-other-ai.md）', async () => {
+  const go = async (model) => {
+    const env = makeEnv({ gmStore: paired() });
+    mouseSelect(env, byId(env, 'p1'), { text: 'bank' });
+    clickIcon(env);
+    const s = SETTINGS();
+    s.settings.models = { selection: model };
+    reply(settingsReqs(env)[0], 200, s);
+    await settle(env);
+    return env;
+  };
+  const gpt = await go('gpt-astra');
+  assert.equal(find(panelBody(gpt), 'loading').textContent, us.t('selLoadingGpt', 'en'));
+  for (const m of ['haiku', 'gemini-helium']) assert.equal(find(panelBody(await go(m)), 'loading').textContent, 'Translating…', m);
+  const r = selReqs(gpt)[0] || gpt.requests[gpt.requests.length - 1];
+  assert.ok(r.path.startsWith(SEL_PATH), r.path);
+});
+
+function tripleDom(env) {
+  const p1 = byId(env, 'p1');
+  const p2 = byId(env, 'p2');
+  const text = p1.childNodes[0];
+  const nextText = p2.childNodes[0];
+  text.box = { left: 640, right: 850, top: 74, bottom: 94, width: 210, height: 20 };
+  nextText.box = { left: 900, right: 1037, top: 440, bottom: 460, width: 137, height: 20 };
+  return { p1, p2, text, nextText, main: p1.parentNode };
+}
+
+function textsIn(root) {
+  if (root.nodeType === 3) return [root];
+  return root.childNodes.flatMap(textsIn);
+}
+
+function fakeRange(env, root, start, startOffset, end, endOffset, { strayWidth = 137, calls = [] } = {}) {
+  const order = [];
+  (function walk(n) { order.push(n); for (const c of n.childNodes) walk(c); }(root));
+  const after = (n) => { let x = n; while (x.childNodes.length) x = x.childNodes[x.childNodes.length - 1]; return order.indexOf(x) + 1; };
+  const point = (n, o) => {
+    if (n.nodeType === 3) return order.indexOf(n) + o / (n.nodeValue.length + 1);
+    return (o < n.childNodes.length ? order.indexOf(n.childNodes[o]) : after(n)) - 0.001;
+  };
+  const make = (sc, so, ec, eo, original) => ({
+    startContainer: sc, startOffset: so, endContainer: ec, endOffset: eo,
+    get commonAncestorContainer() {
+      let n = this.startContainer;
+      while (!insideOf(this.endContainer, n)) n = n.parentNode;
+      return n;
+    },
+    get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; },
+    cloneRange() { return make(this.startContainer, this.startOffset, this.endContainer, this.endOffset, false); },
+    setStart(n, o) {
+      assert.ok(!original, '不可改動使用者的選取');
+      this.startContainer = n; this.startOffset = o;
+      if (point(n, o) > point(this.endContainer, this.endOffset)) { this.endContainer = n; this.endOffset = o; }
+    },
+    setEnd(n, o) {
+      assert.ok(!original, '不可改動使用者的選取');
+      calls.push([n, o]);
+      this.endContainer = n; this.endOffset = o;
+      if (point(n, o) < point(this.startContainer, this.startOffset)) { this.startContainer = n; this.startOffset = o; }
+    },
+    getClientRects() {
+      const a = point(this.startContainer, this.startOffset);
+      const b = point(this.endContainer, this.endOffset);
+      const out = [];
+      for (const t of textsIn(root)) {
+        const i = order.indexOf(t);
+        if (t.box && Math.max(a, i) < Math.min(b, i + t.nodeValue.length / (t.nodeValue.length + 1))) out.push({ ...t.box });
+      }
+      if (this.endOffset === 0 && !this.collapsed) {
+        const next = textsIn(this.endContainer).find((t) => t.box);
+        if (next) out.push({ ...next.box, width: strayWidth, right: next.box.left + strayWidth });
+      }
+      return out;
+    },
+    getBoundingClientRect() {
+      const list = this.getClientRects();
+      if (!list.length) return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+      const left = Math.min(...list.map((r) => r.left));
+      const top = Math.min(...list.map((r) => r.top));
+      const right = Math.max(...list.map((r) => r.right));
+      const bottom = Math.max(...list.map((r) => r.bottom));
+      return { left, top, right, bottom, width: right - left, height: bottom - top };
+    },
+  });
+  return make(start, startOffset, end, endOffset, true);
+}
+
+function selectRange(env, el, range, text = 'bank') {
+  env.sel = { isCollapsed: false, rangeCount: 1, toString: () => text, getRangeAt: () => range };
+  fireDoc(env, 'selectionchange');
+  dispatch(env, el, 'mouseup');
+}
+
+const posOf = (el) => [el.style.props.left, el.style.props.top];
+
+function measured(range, el, env) {
+  selectRange(env, el, range);
+  const iconAt = posOf(icon(env));
+  clickIcon(env);
+  return { iconAt, panelAt: posOf(panel(env)) };
+}
+
+const AT_SELECTED = { iconAt: ['852px', '96px'], panelAt: ['640px', '100px'] };
+
+test('三連點：結尾在下一塊 offset 0 → 圖示放在選到的字尾、浮層量的範圍不含下一塊（多出的方框整塊或寬 0 都一樣）', () => {
+  for (const strayWidth of [137, 0]) {
+    const env = makeEnv({ gmStore: paired() });
+    const d = tripleDom(env);
+    const calls = [];
+    const range = fakeRange(env, d.main, d.text, 0, d.p2, 0, { strayWidth, calls });
+    assert.deepEqual(measured(range, d.p1, env), AT_SELECTED);
+    assert.ok(calls.length > 0);
+    assert.equal(range.endContainer, d.p2);
+    assert.equal(range.endOffset, 0);
+  }
+});
+
+test('結尾在元素節點上（前面夾空白節點、display:none 的字）→ 退回最後一段看得到的字', () => {
+  const env = makeEnv({ gmStore: paired() });
+  const d = tripleDom(env);
+  d.main.insertBefore(new env.dom.Text('\n  '), d.p2);
+  d.main.insertBefore(env.h('span', {}, 'hidden words'), d.p2);
+  const range = fakeRange(env, d.main, d.text, 0, d.p2, 0);
+  assert.deepEqual(measured(range, d.p1, env), AT_SELECTED);
+});
+
+test('跨多段選取、結尾在下一塊開頭 → 圖示在最後一段有字的地方、浮層量整個有字的範圍', () => {
+  const env = makeEnv({ gmStore: paired() });
+  const d = tripleDom(env);
+  d.nextText.box = { left: 100, right: 300, top: 200, bottom: 220, width: 200, height: 20 };
+  const p3 = byId(env, 'zh');
+  p3.childNodes[0].box = { left: 900, right: 1037, top: 440, bottom: 460, width: 137, height: 20 };
+  const range = fakeRange(env, d.main, d.text, 0, p3, 0);
+  assert.deepEqual(measured(range, d.p1, env), { iconAt: ['302px', '222px'], panelAt: ['100px', '226px'] });
+});
+
+test('結尾在文字中間（一般拖曳選字）：位置照舊、不建副本', () => {
+  const env = makeEnv({ gmStore: paired() });
+  const d = tripleDom(env);
+  const range = fakeRange(env, d.main, d.text, 0, d.text, 8);
+  range.cloneRange = () => assert.fail('不該建副本');
+  assert.deepEqual(measured(range, d.p1, env), AT_SELECTED);
+});
+
+function modalPage(h, dom) {
+  dom.html.setAttribute('lang', 'en');
+  dom.body.appendChild(h('main', {},
+    h('button', { id: 'launch' }, 'Launch the bank demo modal'),
+    h('div', { id: 'modal', role: 'dialog', lang: 'fr' },
+      h('p', { id: 'mp' }, 'The bank inside the modal.'),
+      h('button', { id: 'close' }, 'Close')),
+    h('button', { id: 'launch2' }, 'Launch the centered bank modal'),
+    h('pre', { id: 'pre' }, 'const bank = 1;')));
+}
+
+function modalEnv(prop = 'userSelect', value = 'none') {
+  const env = makeEnv({ gmStore: paired(), page: modalPage });
+  const box = (id, left, top) => { byId(env, id).childNodes[0].box = { left, right: left + 210, top, bottom: top + 20, width: 210, height: 20 }; };
+  box('mp', 640, 74);
+  box('close', 700, 140);
+  box('launch2', 300, 440);
+  box('pre', 300, 500);
+  if (prop) for (const id of ['launch', 'close', 'launch2']) byId(env, id).css[prop] = value;
+  const text = byId(env, 'mp').childNodes[0];
+  const rangeTo = (end, offset) => fakeRange(env, env.dom.body, text, 0, end, offset);
+  return { env, mp: byId(env, 'mp'), toPre: () => rangeTo(byId(env, 'pre'), 0), toButton: () => rangeTo(byId(env, 'launch2').childNodes[0], 25) };
+}
+
+test('三連點小視窗內文、結尾在視窗外的 <pre> offset 0 → 往回找時跳過不能選的按鈕文字（user-select、-webkit-user-select）', () => {
+  for (const prop of ['userSelect', 'webkitUserSelect']) {
+    const m = modalEnv(prop);
+    assert.deepEqual(measured(m.toPre(), m.mp, m.env), AT_SELECTED, prop);
+  }
+});
+
+test('三連點小視窗內文、結尾落在視窗外不能選的按鈕文字中間 → 圖示仍在選到的字尾', () => {
+  for (const prop of ['userSelect', 'webkitUserSelect']) {
+    const m = modalEnv(prop);
+    assert.deepEqual(measured(m.toButton(), m.mp, m.env), AT_SELECTED, prop);
+  }
+});
+
+test('結尾落在能選的按鈕文字中間 → 照舊以那個結尾為準', () => {
+  const m = modalEnv('');
+  assert.deepEqual(measured(m.toButton(), m.mp, m.env).iconAt, ['512px', '462px']);
+});
+
+test('選取結尾跑出小視窗：宿主仍搬進選到的字所在的小視窗，捲動重新定位、點圖示後都還在裡面、小視窗不被當成點外面', () => {
+  for (const end of ['toPre', 'toButton']) {
+    const m = modalEnv();
+    const { env } = m;
+    const dlg = byId(env, 'modal');
+    const closed = closesOnOutside(env, dlg);
+    selectRange(env, m.mp, m[end]());
+    const hEl = host(env);
+    assert.equal(hEl.parentNode, m.mp, end);
+    fireWin(env, 'scroll');
+    assert.equal(hEl.parentNode, m.mp, `${end} 捲動後`);
+    clickIcon(env);
+    assert.ok(panelShown(env), end);
+    assert.equal(hEl.parentNode, m.mp, `${end} 面板`);
+    assert.deepEqual(closed, [], end);
+    assert.deepEqual(env.by('sel-host'), [{ action: 'mount' }, { action: 'into', kind: 'role' }], end);
+  }
+});
+
+test('面板在小視窗裡（可能落在原選取範圍內）：譯文不跟著被塗成選取色；在譯文上按下就能選；不在小視窗裡的面板照舊', () => {
+  const m = modalEnv();
+  selectRange(m.env, m.mp, m.toPre());
+  clickIcon(m.env);
+  const style = panel(m.env).style;
+  assert.equal(style.getPropertyValue('user-select'), 'none');
+  let cleared = 0;
+  m.env.sel.removeAllRanges = () => { cleared++; };
+  dispatch(m.env, copyBtn(m.env), 'pointerdown');
+  assert.equal(style.getPropertyValue('user-select'), 'none', '按複製鈕不改');
+  assert.equal(cleared, 0);
+  dispatch(m.env, panelBody(m.env), 'pointerdown');
+  dispatch(m.env, panelBody(m.env), 'pointerdown');
+  assert.equal(cleared, 1, '第一次按下放掉網頁上的選取，之後不清掉在譯文上選的字');
+  assert.equal(style.getPropertyValue('user-select'), '');
+  assert.ok(panelShown(m.env));
+
+  const plain = makeEnv({ gmStore: paired() });
+  mouseSelect(plain, byId(plain, 'p1'), { text: 'bank' });
+  clickIcon(plain);
+  assert.equal(panel(plain).style.getPropertyValue('user-select'), '');
+});
+
+test('選取結尾跑出小視窗：送翻的文字與前後文和修正終點前一樣（前後文仍取自原本的選取範圍）', async () => {
+  for (const end of ['toPre', 'toButton']) {
+    const m = modalEnv();
+    const { env } = m;
+    selectRange(env, m.mp, m[end](), 'The bank inside the modal.');
+    fireWin(env, 'scroll');
+    clickIcon(env);
+    reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+    await settle(env);
+    const { text, context } = lastLive(env, SEL_PATH).body;
+    assert.equal(text, 'The bank inside the modal.');
+    assert.equal(context, 'Launch the bank demo modalThe bank inside the modal.CloseLaunch the centered bank modalconst bank = 1;', end);
+  }
+});
+
+test('選取結尾跑出小視窗：同語言判斷用選到的字所在元素的 lang，不用外層的', () => {
+  const m = modalEnv();
+  m.env.dom.html.setAttribute('lang', 'zh-TW');
+  byId(m.env, 'modal').setAttribute('lang', 'ja');
+  selectRange(m.env, m.mp, m.toPre(), '勉強');
+  assert.ok(iconShown(m.env));
+});
+
+test('退回原量法：cloneRange 丟例外、沒有文字節點、往回超過上限、選取開頭之後沒有字', () => {
+  const stray = { iconAt: ['1039px', '462px'], panelAt: ['640px', '466px'] };
+  const thrown = makeEnv({ gmStore: paired() });
+  const a = tripleDom(thrown);
+  const r1 = fakeRange(thrown, a.main, a.text, 0, a.p2, 0);
+  r1.cloneRange = () => { throw new Error('cloneRange'); };
+  assert.deepEqual(measured(r1, a.p1, thrown), stray);
+
+  const far = makeEnv({ gmStore: paired() });
+  const b = tripleDom(far);
+  for (let i = 0; i < 600; i++) b.main.insertBefore(new far.dom.Text(' '), b.p2);
+  assert.deepEqual(measured(fakeRange(far, b.main, b.text, 0, b.p2, 0), b.p1, far), stray);
+
+  const noText = { iconAt: ['1039px', '462px'], panelAt: ['900px', '466px'] };
+  for (const startOffset of [1, 0]) {
+    const env = makeEnv({ gmStore: paired() });
+    const c = tripleDom(env);
+    if (startOffset === 0) c.p1.appendChild(env.h('img'));
+    const range = startOffset === 0
+      ? fakeRange(env, c.main, c.p1, 1, c.p2, 0)
+      : fakeRange(env, c.main, c.text, c.text.nodeValue.length, c.p2, 0);
+    assert.deepEqual(measured(range, c.p1, env), noText);
+  }
+});
+
+test('輸入框提示、寫作、圖片的宿主搬進搬出小視窗時，網頁翻譯不把它們當新內容（plans/yakuru-hosts-in-dialogs.md 步驟 5）', async () => {
+  const env = makeEnv({ gmStore: paired(), page: (h, dom) => { dialogPage(h, dom); dom.document.querySelector('main').appendChild(dom.document.getElementById('dlg')); } });
+  env.ctx.IntersectionObserver = class {
+    constructor(cb) { this.cb = cb; }
+    observe(el) { queueMicrotask(() => this.cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: el.getBoundingClientRect() }], this)); }
+    unobserve() {}
+    disconnect() {}
+  };
+  const ball = byId(env, 'yakuru-ball');
+  dispatch(env, ball._shadow.children.find((c) => c.classList.contains('ball')), 'click');
+  dispatch(env, find(ball._shadow, 'main'), 'click');
+  reply(lastLive(env, '/api/settings'), 200, SETTINGS());
+  const web = () => env.requests.filter((r) => /\/translate\/webpage/.test(r.path));
+  const answer = async () => {
+    for (let i = 0; i < 12; i++) {
+      await settle(env);
+      env.clock.runTimers(1000);
+      await settle(env, 1);
+      for (const r of web().filter((x) => !x.replied && !x.aborted)) {
+        if (/\/(?:submit|poll)$/.test(r.path)) reply(r, 404, { error: { code: 'NOT_FOUND', message: 'x' } });
+        else reply(r, 200, { items: r.body.items.map((it) => ({ id: it.id, text: `譯:${it.text}` })) });
+      }
+    }
+  };
+  await answer();
+  assert.ok(env.dom.document.querySelectorAll('[data-imt-tr]').length > 1, '整頁翻譯做完了');
+  assert.ok([...byId(env, 'dlg').descendants()].some((e) => e.getAttribute('data-imt-tr') !== null), '小視窗裡的字也翻了');
+  const before = web().length;
+  for (const id of ['yakuru-input', 'yakuru-write', 'yakuru-image']) {
+    const hEl = env.h('div', { id }, 'Words inside our own panel.');
+    env.dom.html.appendChild(hEl);
+    byId(env, 'dp').appendChild(hEl);
+    hEl.setAttribute('popover', 'manual');
+    hEl.showPopover();
+    await answer();
+    env.dom.html.appendChild(hEl);
+    await answer();
+    assert.equal(web().length, before, `${id}：沒有多送`);
+    assert.equal(hEl.querySelectorAll('[data-imt-tr]').length, 0, id);
+  }
+  const other = env.h('div', { id: 'site-new' }, env.h('p', {}, 'Fresh words from the site itself.'));
+  byId(env, 'dlg').appendChild(other);
+  await answer();
+  assert.ok(web().length > before, '對照：網站自己加的內容會送');
+  assert.deepEqual(env.by('web-error'), []);
 });

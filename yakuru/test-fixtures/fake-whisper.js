@@ -14,7 +14,7 @@ const SR = 16000;
 setTimeout(() => process.exit(3), MAX_LIFE_MS).unref();
 
 const argValue = (name) => { const i = argv.indexOf(name); return i === -1 ? undefined : argv[i + 1]; };
-const log = (o) => { if (env.FAKE_WHISPER_LOG) fs.appendFileSync(env.FAKE_WHISPER_LOG, `${JSON.stringify({ pid: process.pid, ...o })}\n`); };
+const log = (o) => { if (env.FAKE_WHISPER_LOG) fs.appendFileSync(env.FAKE_WHISPER_LOG, `${JSON.stringify({ pid: process.pid, aliveAt: Date.now(), ...o })}\n`); };
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function waitForFile(f) {

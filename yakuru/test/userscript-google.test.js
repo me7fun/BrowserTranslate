@@ -8,8 +8,8 @@ const us = require(path.join(__dirname, '..', 'userscript', 'translate.user.js')
 
 const http = (status, code) => ({ status, json: { error: { code, message: 'x' } } });
 
-test('版本 0.15.79', () => {
-  assert.equal(us.VERSION, '0.15.79');
+test('版本 0.15.83', () => {
+  assert.equal(us.VERSION, '0.15.83');
 });
 
 test('反白、輸入框、寫作：GOOGLE_UNAVAILABLE／GOOGLE_BAD_RESPONSE → googleUnavailable；GOOGLE_RATE_LIMITED → googleRateLimited', () => {
@@ -65,8 +65,9 @@ test('新提示鍵三語都有：googleRateLimited、wrtGoogleOnlyTranslate、li
     }
   }
   assert.match(us.t('wrtGoogleOnlyTranslate', 'zh-TW'), /Google/);
-  assert.match(us.t('wrtGoogleOnlyTranslate', 'zh-TW'), /只能用「翻譯」.*需要 Claude；參考內容不會送出。$/);
+  assert.match(us.t('wrtGoogleOnlyTranslate', 'zh-TW'), /只能用「翻譯」.*要改選 AI 模型；參考內容不會送出。$/);
   assert.match(us.t('wrtGoogleOnlyTranslate', 'en'), /Reference text isn't sent\.$/);
   assert.match(us.t('wrtGoogleOnlyTranslate', 'ja'), /参考内容は送られません。$/);
+  for (const lang of ['zh-TW', 'en', 'ja']) assert.doesNotMatch(us.t('wrtGoogleOnlyTranslate', lang), /Claude/, lang);
   assert.match(us.t('liveGoogle', 'en'), /Google/);
 });

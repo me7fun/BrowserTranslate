@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { addPopover } = require('../test-fixtures/fake-popover');
 
 const SCRIPT = path.join(__dirname, '..', 'userscript', 'translate.user.js');
 const SOURCE = fs.readFileSync(SCRIPT, 'utf8');
@@ -221,11 +222,15 @@ function makeDom(rec) {
     const ev = {
       type, isTrusted: true, ...init, target: retarget(target), defaultPrevented: false,
       preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { this.stopped = true; },
       composedPath: () => seen.slice(),
     };
     for (let i = full.length - 1; i >= 0; i--) for (const l of [...full[i].ls]) if (l.type === type && l.capture) l.fn(ev);
     const bubble = init.bubbles === false ? full.slice(0, 1) : full;
-    for (const n of bubble) for (const l of [...n.ls]) if (l.type === type && !l.capture) l.fn(ev);
+    for (const n of bubble) {
+      if (ev.stopped) break;
+      for (const l of [...n.ls]) if (l.type === type && !l.capture) l.fn(ev);
+    }
     return ev;
   }
   return { El, Text, html, head, body, document, fire, setWin: (w) => { win = w; }, setHook: (fn) => { hook = fn; } };
@@ -293,9 +298,10 @@ function fieldsPage(h, dom) {
   ));
 }
 
-function makeEnv({ href = 'https://example.com/chat', gmStore = {}, page = fieldsPage, iframe = false, execMode = 'ok', pageFetch } = {}) {
+function makeEnv({ href = 'https://example.com/chat', gmStore = {}, page = fieldsPage, iframe = false, execMode = 'ok', pageFetch, popover = true } = {}) {
   const rec = { dispatched: [], pageSets: [], nativeSets: [], ranges: [], focusCalls: [], execCalls: [] };
   const dom = makeDom(rec);
+  const pop = popover ? addPopover(dom) : null;
   const h = builder(dom);
   if (page) page(h, dom);
   const clock = makeClock();
@@ -401,7 +407,7 @@ function makeEnv({ href = 'https://example.com/chat', gmStore = {}, page = field
   run(gm.GM_xmlhttpRequest, gm.GM_getValue, gm.GM_setValue, gm.GM_registerMenuCommand, undefined, win, undefined);
   const diags = () => logs.filter((a) => a[0] === '[yakuru:diag]').map((a) => ({ event: a[2], data: JSON.parse(a[3]) }));
   const by = (e) => diags().filter((d) => d.event === e).map((d) => d.data);
-  return Object.assign(env, { ctx, win, dom, h, clock, logs, by, diags, requests, reads, gmStore, loc, rec });
+  return Object.assign(env, { ctx, win, dom, h, clock, logs, by, diags, requests, reads, gmStore, loc, rec, pop });
 }
 
 function reply(r, status, json) {
@@ -424,6 +430,7 @@ const SETTINGS = (patch = {}) => ({
     webpage: { scope: 'main', continuous: true, autoTranslate: false, minChars: 2, immediateChars: 4999, translateToBottom: false },
     floatingBall: { enabled: true, side: 'right', opacity: 85, hiddenSites: [] },
     selection: { enabled: true, trigger: 'click', blockedSites: [], translateSameLang: false },
+    models: { input: 'haiku' },
     ...(patch.noInput ? {} : { input: { enabled: true, targetLang: 'en', shortcut: 'Alt+I', blockedSites: [], ...(patch.input || {}) } }),
   },
   meta: {},
@@ -1380,4 +1387,110 @@ test('0.15.61 Claude Code 無法使用：帶 fallback:plamo 的結果寫回後�
   reply(post2, 503, { error: { code: 'CLAUDE_NOT_LOGGED_IN', message: 'x' } });
   assert.equal(el2.value, '你好嗎');
   assert.equal(tipText(bad), T('claudeNotLoggedIn'));
+});
+
+// 網站小視窗裡的提示（plans/yakuru-hosts-in-dialogs.md 步驟 2）
+const boxPage = (tag, attrs, make) => (h, dom) => {
+  fieldsPage(h, dom);
+  const field = h('input', { id: 'din' });
+  const row = h('div', { id: 'row' }, make ? make(h, field) : field);
+  dom.box = h(tag, { id: 'dlg', ...attrs }, row, h('p', { id: 'dtext' }, '小視窗裡的字'));
+  dom.body.appendChild(dom.box);
+};
+const atHtml = (env, note) => {
+  assert.equal(host(env).parentNode, env.dom.html, `${note}：在最外層`);
+  assert.equal(host(env).getAttribute('popover'), null, `${note}：沒有 popover`);
+};
+async function translateIn(env, id, reqReply) {
+  const el = byId(env, id);
+  focusType(env, el, '你好嗎');
+  altI(env, el);
+  const post = await toPost(env);
+  if (reqReply) reply(post, 200, { translation: 'How are you?', sameLang: false });
+  return { el, post };
+}
+
+test('小視窗：輸入框在 role=dialog、原生 dialog、開著的 popover 裡 → 提示搬到輸入框旁邊、popover 開著；時間到收起就搬回；網站「點外面就關」不觸發、點擊不往上冒泡', async () => {
+  for (const [tag, attrs, open, kind] of [['div', { role: 'dialog' }, false, 'role'], ['dialog', { open: '' }, false, 'dialog'], ['div', { popover: 'auto' }, true, 'popover']]) {
+    const env = makeEnv({ gmStore: known(), page: boxPage(tag, attrs), execMode: 'false' });
+    if (open) env.dom.box._popOpen = true;
+    await translateIn(env, 'din', true);
+    const hEl = host(env);
+    assert.ok(tipShown(env));
+    assert.equal(hEl.parentNode, byId(env, 'row'), `${kind}：掛在輸入框的上一層`);
+    assert.equal(hEl.getAttribute('popover'), 'manual');
+    assert.equal(hEl.matches(':popover-open'), true);
+    assert.deepEqual(env.by('inp-host'), [{ action: 'mount' }, { action: 'into', kind }]);
+    assert.equal(env.pop.calls.length, 1, '同一個位置不重開');
+    const paths = [];
+    const bubbled = [];
+    env.dom.document.addEventListener('pointerdown', (e) => paths.push(e.composedPath().includes(env.dom.box)), true);
+    byId(env, 'row').addEventListener('click', () => bubbled.push('row'));
+    assert.ok(undoShown(env));
+    env.dom.fire(undoBtn(env), 'pointerdown');
+    env.dom.fire(undoBtn(env), 'click');
+    assert.deepEqual(paths, [true]);
+    assert.deepEqual(bubbled, []);
+    assert.equal(byId(env, 'din').value, '你好嗎', '復原有做');
+    env.clock.runTimers();
+    assert.ok(!tipShown(env));
+    atHtml(env, '收起後');
+    assert.equal(env.by('inp-host').pop().action, 'back');
+    cleanRun(env);
+  }
+});
+
+test('小視窗：輸入框不在小視窗裡、小視窗沒開 → 提示宿主在最外層、沒有 popover、不呼叫 showPopover、點擊照常冒泡', async () => {
+  for (const [page, id] of [[boxPage('div', { role: 'dialog' }), 'in'], [boxPage('dialog', {}), 'din'], [boxPage('div', { popover: 'auto' }), 'din']]) {
+    const env = makeEnv({ gmStore: known(), page, execMode: 'false' });
+    await translateIn(env, id, true);
+    assert.ok(tipShown(env));
+    atHtml(env, id);
+    const bubbled = [];
+    env.dom.document.addEventListener('click', () => bubbled.push('doc'));
+    env.dom.fire(undoBtn(env), 'click');
+    assert.deepEqual(bubbled, ['doc']);
+    env.clock.runTimers();
+    assert.deepEqual(env.by('inp-host'), [{ action: 'mount' }]);
+    assert.equal(env.pop.calls.length, 0);
+    cleanRun(env);
+  }
+});
+
+test('小視窗：瀏覽器沒有 popover、開不起來、丟例外 → 提示照樣在最外層出現', async () => {
+  for (const mode of ['none', 'refuse', 'throws']) {
+    const env = makeEnv({ gmStore: known(), page: boxPage('div', { role: 'dialog' }), popover: mode !== 'none' });
+    if (env.pop) env.pop[mode] = true;
+    await translateIn(env, 'din', true);
+    assert.ok(tipShown(env), mode);
+    atHtml(env, mode);
+    if (env.pop) assert.equal(env.pop.calls.length, 1, '同一個位置不再試');
+    cleanRun(env);
+  }
+});
+
+test('小視窗：宿主被網站從小視窗清掉 → 下一個提示在最外層、不再搬進同一個位置、不扣補回次數；整個小視窗被移除也一樣回最外層', async () => {
+  const env = makeEnv({ gmStore: known(), page: boxPage('div', { role: 'dialog' }) });
+  const { post } = await translateIn(env, 'din');
+  host(env).remove();
+  reply(post, 200, { translation: 'How are you?', sameLang: false });
+  assert.ok(tipShown(env));
+  atHtml(env, '被清掉');
+  assert.deepEqual(env.by('inp-host').map((d) => d.action), ['mount', 'into', 'evicted']);
+  const gone = makeEnv({ gmStore: known(), page: boxPage('div', { role: 'dialog' }) });
+  await translateIn(gone, 'din', true);
+  gone.dom.box.remove();
+  await translateIn(gone, 'in', true);
+  assert.ok(tipShown(gone));
+  atHtml(gone, '小視窗移除');
+  assert.ok(!gone.by('inp-host').some((d) => d.action === 'readd'));
+  cleanRun(env);
+  cleanRun(gone);
+});
+
+test('小視窗：輸入框外面包著可點的 label、按鈕 → 提示掛在它們外面', async () => {
+  const env = makeEnv({ gmStore: known(), page: boxPage('div', { role: 'dialog' }, (h, field) => h('label', {}, field)) });
+  await translateIn(env, 'din', true);
+  assert.equal(host(env).parentNode, byId(env, 'row'));
+  cleanRun(env);
 });

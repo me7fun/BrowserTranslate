@@ -18,6 +18,53 @@ const PLAMO_TASKS = Object.freeze(['webpage', 'selection', 'input', 'subtitles']
 // 圖片翻譯（要讀圖）不提供；直播字幕另用 live.engine 選（models.live 仍是 Claude 模型）
 const GOOGLE_MODEL = 'google';
 const GOOGLE_TASKS = Object.freeze(['webpage', 'selection', 'input', 'subtitles', 'write']);
+const CHAT_ENGINES = Object.freeze([GOOGLE_MODEL, PLAMO_MODEL]); // plans/yakuru-youtube-chat.md
+const CHAT_DISPLAYS = Object.freeze(['follow', 'dual', 'translation']);
+
+// 改用別家 AI（plans/yakuru-other-ai.md「設定」）：models.<用途> 仍是「現在實際用的模型」，只有 AI_TASKS 能用 GPT／Gemini。
+// ALLOWED_MODELS 不含這些值（claude.js 靠它擋不是 Claude 的型號）
+const AI_PROVIDERS = Object.freeze(['claude', 'gpt', 'gemini']);
+const AI_TASKS = Object.freeze(['webpage', 'selection', 'input', 'write', 'subtitles']);
+const AI_MODELS = Object.freeze({
+  gpt: Object.freeze(['gpt-luna', 'gpt-astra']),
+  gemini: Object.freeze(['gemini-helium', 'gemini-carbon', 'gemini-neon']),
+});
+const AI_DEFAULT_MODEL = Object.freeze({ gpt: 'gpt-astra', gemini: 'gemini-helium' });
+// 停用的用途在記憶體裡的 models.<用途>：任何引擎都不認得，所以直接讀 models 的程式也送不出去。
+// 檔案上的原值由 preserved 保留；PUT 不收這個值（sanitizePatch）
+const AI_DISABLED_MODEL = 'ai-disabled';
+
+function providerOfModel(v) {
+  if (ALLOWED_MODELS.includes(v)) return 'claude';
+  return Object.keys(AI_MODELS).find((p) => AI_MODELS[p].includes(v)) || null;
+}
+
+// ai 區塊缺少或不合的欄位一律當成沒選（claude）、沒同意
+function aiProviderOf(config) {
+  const p = config && config.ai && config.ai.provider;
+  return AI_PROVIDERS.includes(p) ? p : 'claude';
+}
+function aiAccepted(config, provider) {
+  return provider === 'claude' || !!(config && config.ai && config.ai.accepted && config.ai.accepted[provider] === true);
+}
+
+// 某個用途現在能不能送、送給誰：{ provider, model, disabled, reason }。google／plamo 的 provider 是 null；
+// 停用時 model 是 null，provider 是現在選的 AI，reason 是 'AI_NOT_ACCEPTED'（沒同意）或 'AI_MODEL_MISMATCH'（模型和選的 AI 不合）
+function aiTaskState(config, task) {
+  const model = config && config.models ? config.models[task] : undefined;
+  if (model === GOOGLE_MODEL || model === PLAMO_MODEL) return { provider: null, model, disabled: false, reason: null };
+  const owner = providerOfModel(model);
+  const selected = AI_TASKS.includes(task) ? aiProviderOf(config) : 'claude';
+  if (owner === selected && aiAccepted(config, selected)) return { provider: owner, model, disabled: false, reason: null };
+  return { provider: selected, model: null, disabled: true, reason: aiAccepted(config, selected) ? 'AI_MODEL_MISMATCH' : 'AI_NOT_ACCEPTED' };
+}
+
+// models.<用途> 可以設的值
+function modelChoices(config, task) {
+  const provider = AI_TASKS.includes(task) ? aiProviderOf(config) : 'claude';
+  const own = provider === 'claude' ? ALLOWED_MODELS : aiAccepted(config, provider) ? AI_MODELS[provider] : [];
+  return [...own, ...(PLAMO_TASKS.includes(task) ? [PLAMO_MODEL] : []), ...(GOOGLE_TASKS.includes(task) ? [GOOGLE_MODEL] : [])];
+}
 const TARGET_LANGS = Object.freeze(['zh-TW', 'zh-CN', 'en', 'ja', 'ko']);
 const THEMES = Object.freeze(['auto', 'light', 'dark']);
 const DISPLAY_MODES = Object.freeze(['dual', 'translation']);
@@ -50,6 +97,8 @@ const LIVE_ENGINES = Object.freeze(['claude', 'plamo', 'google']);
 // 直播字幕的「語音辨識」引擎（和上面的翻譯引擎 live.engine 無關）：whisper＝內建的 faster-whisper；
 // haas＝speech.cpp 的 Haas-ja（只有日文）：裝了 haas-ja 元件就由伺服器自己開關（haas-host.js），否則用使用者自己開的
 const LIVE_ASR_ENGINES = Object.freeze(['whisper', 'haas']);
+// 圖片翻譯的翻譯引擎（image.translator，plans/yakuru-image-one-pipeline.md 第 1 節）
+const IMAGE_TRANSLATORS = Object.freeze(['google', 'plamo', 'claude']);
 // 本機 PLaMo 的模型大小（plamo.size）：只選 live-plamo.js 的固定檔名（PLAMO_MODEL_FILES），不收任意路徑；2b 是預設（8b 較慢、約 5.4 GB 顯存；
 // 31b 約 20 GB，全部放顯示卡，元件安裝要求約 21 GB 顯示卡記憶體，小顯卡裝不了）
 const PLAMO_SIZES = Object.freeze(['2b', '8b', '31b']);
@@ -155,8 +204,10 @@ function defaultConfig() {
       minSize: 100,              // 腳本顯示按鈕的最小圖片尺寸（CSS 像素，寬或高小於它就不顯示；32–1000）
       thinking: false,           // 翻譯前要不要讓模型先思考：false＝子行程帶 MAX_THINKING_TOKENS=0；true＝不干預
       follow: true,              // 按 Alt+P 翻了畫面上的圖之後，換頁自動翻新的一頁（腳本讀；每一頁用掉一次圖片翻譯）
-      manga: true,               // 黑白漫畫頁先在本機找對話框再請 Claude 讀字翻譯（plans/yakuru-manga-two-stage.md）；false＝全部照一段式
+      translator: 'claude',      // IMAGE_TRANSLATORS 其中之一（plans/yakuru-image-one-pipeline.md）
     },
+    // YouTube 聊天室翻譯（plans/yakuru-youtube-chat.md）：engine＝CHAT_ENGINES 其中之一，刻意沒有 Claude
+    chat: { enabled: true, engine: 'google', display: 'follow' },
     // 直播字幕（Twitch 即時語音翻譯；模型與時限沿用 models.live、timeouts.live）。
     // pythonPath 只能手動改 config.json：/api/settings 不回傳也不接受它（不讓持有通行碼的程式指定伺服器要執行的檔案）。
     // 空字串＝%LOCALAPPDATA%\Yakuru\whisper-venv\Scripts\python.exe
@@ -209,6 +260,9 @@ function defaultConfig() {
     // 油猴腳本載入器：允不允許 GET /userscript/latest 把磁碟上的新版腳本交給已配對的腳本（預設開；
     // 打開＝信任能拿到通行碼的本機程式在影片頁執行程式）。設定頁不放開關，只能改 config.json 或 PUT /api/settings。
     userscriptAutoUpdate: true,
+    // 用哪個 AI：只能經 createConfigStore 的 switchAi 改（PUT /api/settings 不收）。accepted：使用者按過啟用前的確認框；
+    // saved：各 AI 上次用的模型 { <用途>: <模型> }
+    ai: { provider: 'claude', accepted: { gpt: false, gemini: false }, saved: { claude: {}, gpt: {}, gemini: {} } },
   };
 }
 
@@ -249,11 +303,14 @@ const LIVE_LOCAL_PATH_KEYS = Object.freeze(['pythonPath', 'plamoServerPath', 'pl
 // 只能手動改 config.json 的 live 鍵（全部）：上面的路徑鍵＋Haas 服務的位址與模型名（理由見 defaultConfig 的 live.haasUrl）
 const LIVE_LOCAL_KEYS = Object.freeze([...LIVE_LOCAL_PATH_KEYS, 'haasUrl', 'haasModel']);
 
+// 已退役，換成 image.translator（plans/yakuru-image-one-pipeline.md 第 4 節）
+const RETIRED_IMAGE_KEYS = Object.freeze(['manga', 'mangaEngine', 'mangaTranslator']);
+
 // 設定頁看得到的部分：去掉 claude 整塊與 live 的路徑鍵（含 token）。
 // sanitizePatch 用它當白名單模板，所以這裡拿掉的欄位 PUT 送來一律是「不認得的欄位」（已退役的 google 例外，見 sanitizePatch）。
 // google（已退役的使用者自填 Google 官方金鑰，plans/imt-lite-google-pa.md）：validateSettings 已經丟掉，這裡再防一次（不回傳舊金鑰）
 function toPublicSettings(config) {
-  const { claude, ...rest } = config; // eslint-disable-line no-unused-vars
+  const { claude, codex, agy, ...rest } = config; // eslint-disable-line no-unused-vars
   const out = clone(rest);
   if (isPlainObject(out.live)) for (const k of LIVE_LOCAL_KEYS) delete out.live[k];
   delete out.google;
@@ -391,6 +448,26 @@ function checkPlamoGlossary(errors, pathStr, list) {
   return out;
 }
 
+// ai 區塊：provider 與 accepted 不合就報錯（載入時換成預設）；saved 裡不合的項目直接丟掉、不報錯
+function checkAi(errors, value) {
+  if (value.ai === undefined) value.ai = defaultConfig().ai;
+  const ai = value.ai;
+  if (!isPlainObject(ai)) {
+    errors.push({ path: 'ai', message: '必須是物件' });
+    return;
+  }
+  checkEnum(errors, 'ai.provider', ai.provider, AI_PROVIDERS);
+  if (!isPlainObject(ai.accepted)) errors.push({ path: 'ai.accepted', message: '必須是物件' });
+  else for (const p of Object.keys(AI_MODELS)) checkBool(errors, `ai.accepted.${p}`, ai.accepted[p]);
+  const saved = isPlainObject(ai.saved) ? ai.saved : {};
+  ai.saved = {};
+  for (const p of AI_PROVIDERS) {
+    const from = isPlainObject(saved[p]) ? saved[p] : {};
+    ai.saved[p] = {};
+    for (const task of AI_TASKS) if (providerOfModel(from[task]) === p) ai.saved[p][task] = from[task];
+  }
+}
+
 // 驗證完整設定（含 claude 區塊）。回傳 { errors, value }，value 為正規化後的設定。
 function validateSettings(input) {
   const errors = [];
@@ -407,6 +484,8 @@ function validateSettings(input) {
   checkBool(errors, 'ticketMode', value.ticketMode);
   checkBool(errors, 'userscriptAutoUpdate', value.userscriptAutoUpdate);
 
+  checkAi(errors, value); // 要在 models 之前：載入時的替代值看修好的 ai
+
   for (const group of ['timeouts', 'models']) {
     if (!isPlainObject(value[group])) {
       errors.push({ path: group, message: '必須是物件' });
@@ -415,7 +494,7 @@ function validateSettings(input) {
     for (const task of TASKS) {
       const p = `${group}.${task}`;
       if (group === 'timeouts') checkInt(errors, p, value[group][task], 1, 3600);
-      else checkEnum(errors, p, value[group][task], [...ALLOWED_MODELS, ...(PLAMO_TASKS.includes(task) ? [PLAMO_MODEL] : []), ...(GOOGLE_TASKS.includes(task) ? [GOOGLE_MODEL] : [])]);
+      else if (!(AI_TASKS.includes(task) && value[group][task] === AI_DISABLED_MODEL)) checkEnum(errors, p, value[group][task], modelChoices(value, task));
     }
   }
 
@@ -522,7 +601,17 @@ function validateSettings(input) {
     checkInt(errors, 'image.minSize', img.minSize, 32, 1000);
     checkBool(errors, 'image.thinking', img.thinking);
     checkBool(errors, 'image.follow', img.follow);
-    checkBool(errors, 'image.manga', img.manga);
+    for (const k of RETIRED_IMAGE_KEYS) delete img[k];
+    checkEnum(errors, 'image.translator', img.translator, IMAGE_TRANSLATORS);
+  }
+
+  const ch = value.chat;
+  if (!isPlainObject(ch)) {
+    errors.push({ path: 'chat', message: '必須是物件' });
+  } else {
+    checkBool(errors, 'chat.enabled', ch.enabled);
+    checkEnum(errors, 'chat.engine', ch.engine, CHAT_ENGINES);
+    checkEnum(errors, 'chat.display', ch.display, CHAT_DISPLAYS);
   }
 
   const lv = value.live;
@@ -588,6 +677,7 @@ function sanitizePatch(input) {
   }
   const template = toPublicSettings(defaultConfig());
   delete template.token;
+  delete template.ai; // 換 AI 與同意只能經 switchAi
   const errors = [];
 
   function walk(obj, tmpl, prefix) {
@@ -595,6 +685,7 @@ function sanitizePatch(input) {
     for (const key of Object.keys(obj)) {
       const p = prefix ? `${prefix}.${key}` : key;
       if (!prefix && (key === 'token' || key === 'claude')) continue; // 唯讀欄位：忽略
+      if (prefix === 'image' && RETIRED_IMAGE_KEYS.includes(key)) continue; // 還開著的舊設定頁送來時安靜忽略（plans/yakuru-image-one-pipeline.md）
       if (prefix === 'input' && key === 'triggerSpaces') continue; // 已退役欄位（0.9.6）：還開著的舊設定頁送來時安靜忽略
       if (!prefix && key === 'google') continue;   // 已退役（Google 官方金鑰）：還開著的舊設定頁送來 apiKey／apiKeySet 時安靜忽略
       if (!Object.prototype.hasOwnProperty.call(tmpl, key)) {
@@ -615,6 +706,11 @@ function sanitizePatch(input) {
   }
 
   const patch = walk(input, template, '');
+  if (patch.models) {
+    for (const task of AI_TASKS) {
+      if (patch.models[task] === AI_DISABLED_MODEL) errors.push({ path: `models.${task}`, message: '不認得的模型' });
+    }
+  }
   return { errors, patch: errors.length ? null : patch };
 }
 
@@ -696,6 +792,7 @@ const CONSERVATIVE_KEYS = Object.freeze({
   'write.enabled': false,
   'image.enabled': false,
   'image.follow': false,           // 翻頁後自動翻譯（每一頁都用掉一次圖片翻譯：壞值不該自己打開）
+  'chat.enabled': false,
   'live.enabled': false,
   'live.interim': false,           // 暫定字幕（預設開，但壞值不該把顯示卡負擔較重的功能打開）
   'subtitles.primeVideo': false,
@@ -764,7 +861,7 @@ function settleConfig(parsed, configPath) {
   };
   for (let round = 0; round < 3; round++) {
     const { errors, value } = validateSettings(merged);
-    if (!errors.length) return { config: settleUiLang(value, parsed), warnings, preserved };
+    if (!errors.length) return { config: settleImageTranslator(settleUiLang(value, parsed), parsed), warnings, preserved };
     let changed = false;
     const seen = new Set();   // 同一個鍵一輪只處理一次（清單有好幾筆不合時會有好幾個錯誤）
     for (const e of errors) {
@@ -778,7 +875,14 @@ function settleConfig(parsed, configPath) {
       const cur = getAt(merged, keys).value;
       let next;
       let fallback;
-      if (isListKey(p)) {
+      const aiTask = keys[0] === 'models' && AI_TASKS.includes(keys[1]) ? keys[1] : null;
+      const provider = aiProviderOf(merged);
+      // 選了別家 AI：回到同一家的預設，沒同意就停用。選 claude 卻是別家的模型（手改或 ai 壞掉）：停用，不改送 Claude
+      if (aiTask && (provider !== 'claude' || AI_MODELS.gpt.includes(cur) || AI_MODELS.gemini.includes(cur))) {
+        const usable = provider !== 'claude' && aiAccepted(merged, provider);
+        next = usable ? AI_DEFAULT_MODEL[provider] : AI_DISABLED_MODEL;
+        fallback = usable ? 'ai-default' : 'ai-disabled';
+      } else if (isListKey(p)) {
         next = keepValidItems(p, cur);
         fallback = 'items';
         // 已經是只留合格項目的結果還是不合（不該發生）→ 預設值
@@ -822,11 +926,22 @@ function settleUiLang(config, parsed) {
   return config;
 }
 
+// 舊的三個漫畫鍵 → image.translator（plans/yakuru-image-one-pipeline.md 第 4 節；只改記憶體，下一次存檔寫進去）
+function settleImageTranslator(config, parsed) {
+  const raw = isPlainObject(parsed.image) ? parsed.image : {};
+  if (!IMAGE_TRANSLATORS.includes(raw.translator) && raw.manga !== false && raw.mangaEngine === 'local') {
+    config.image.translator = raw.mangaTranslator === 'plamo' ? 'plamo' : 'google';
+  }
+  return config;
+}
+
 // 一筆替代值紀錄 → 給人看的說明（log 與 --check-config 共用；只有鍵名、原因與用了哪一種替代值，不含值）
 function describeFallback(w) {
   const how = w.fallback === 'conservative' ? '退到保守值（關掉／不用快捷鍵）'
     : w.fallback === 'default+conservative' ? '整塊改用預設值，其中的開關已關閉（退到保守值）'
-      : w.fallback === 'items' ? '只丟掉清單裡不合的項目、其餘照用' : '改用預設值';
+      : w.fallback === 'items' ? '只丟掉清單裡不合的項目、其餘照用'
+        : w.fallback === 'ai-default' ? '改用目前所選 AI 的預設模型'
+          : w.fallback === 'ai-disabled' ? '停用這個用途（不送給任何 AI）' : '改用預設值';
   return `${w.path} 不正確（${w.message}），這次${how}；檔案裡的原值不會被改掉`;
 }
 
@@ -915,7 +1030,7 @@ function createConfigStore(configPath, initialConfig, { fsp = fs.promises, prese
 
   // 排隊執行一筆更新：輪到自己時才用 getPatch(目前設定) 取得 patch，再「合併→驗證→寫→換」。
   // patch 應已經過 sanitizePatch 或伺服器層的白名單；這裡再次保護 token／claude
-  function enqueue(getPatch) {
+  function enqueue(getPatch, { allowAi = false } = {}) {
     const run = async () => {
       const base = current; // 排到自己時才讀最新設定
       const patch = getPatch(base);
@@ -923,6 +1038,7 @@ function createConfigStore(configPath, initialConfig, { fsp = fs.promises, prese
       const safePatch = clone(patch);
       delete safePatch.token;
       delete safePatch.claude;
+      if (!allowAi) delete safePatch.ai;
       if (isPlainObject(safePatch.live)) for (const k of LIVE_LOCAL_KEYS) delete safePatch.live[k];
       const merged = deepMerge(base, safePatch);
       merged.token = base.token;
@@ -991,7 +1107,35 @@ function createConfigStore(configPath, initialConfig, { fsp = fs.promises, prese
     });
   }
 
-  return { get, update, mutate, path: configPath };
+  // 換 AI（同一次寫檔）：五個用途現在的模型記進 saved[舊 AI]，換上 saved[新 AI]（沒存過用預設）；google／plamo 的用途不動。
+  // gpt／gemini 沒同意過要帶 accept: true，否則丟 ConfigError、什麼都不改。回傳同 update
+  function switchAi(provider, { accept } = {}) {
+    return enqueue((base) => {
+      const fail = (p, message) => { throw new ConfigError('設定值不正確', [{ path: p, message }]); };
+      if (!AI_PROVIDERS.includes(provider)) fail('ai.provider', `必須是下列其中之一：${AI_PROVIDERS.join('、')}`);
+      if (accept !== true && !aiAccepted(base, provider)) fail(`ai.accepted.${provider}`, '要先同意才能使用這個 AI');
+      const prev = aiProviderOf(base);
+      const saved = clone(base.ai.saved);
+      // 停用中的用途：檔案上的原選擇記回它那一家，之後同意或換回去時還在
+      for (const x of preserved) {
+        const [group, task] = x.keys;
+        const owner = providerOfModel(x.value);
+        if (group === 'models' && base.models[task] === AI_DISABLED_MODEL && owner) saved[owner][task] = x.value;
+      }
+      const models = {};
+      for (const task of AI_TASKS) {
+        const cur = base.models[task];
+        if (cur === GOOGLE_MODEL || cur === PLAMO_MODEL) continue;
+        if (providerOfModel(cur) === prev) saved[prev][task] = cur;
+        models[task] = saved[provider][task] || (provider === 'claude' ? defaultConfig().models[task] : AI_DEFAULT_MODEL[provider]);
+      }
+      const ai = { provider, saved };
+      if (provider !== 'claude') ai.accepted = { [provider]: true };
+      return { ai, models };
+    }, { allowAi: true });
+  }
+
+  return { get, update, mutate, switchAi, path: configPath };
 }
 
 module.exports = {
@@ -1000,6 +1144,15 @@ module.exports = {
   PLAMO_TASKS,
   GOOGLE_MODEL,
   GOOGLE_TASKS,
+  AI_PROVIDERS,
+  AI_TASKS,
+  AI_MODELS,
+  AI_DEFAULT_MODEL,
+  AI_DISABLED_MODEL,
+  providerOfModel,
+  aiProviderOf,
+  aiAccepted,
+  aiTaskState,
   TARGET_LANGS,
   THEMES,
   DISPLAY_MODES,
@@ -1017,7 +1170,9 @@ module.exports = {
   LIVE_SHORTCUTS,
   WHISPER_MODELS,
   LIVE_ENGINES,
+  CHAT_ENGINES,
   LIVE_ASR_ENGINES,
+  IMAGE_TRANSLATORS,
   PLAMO_SIZES,
   PLAMO_PARALLEL_MIN,
   PLAMO_PARALLEL_MAX,

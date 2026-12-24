@@ -13,6 +13,7 @@ const { defaultConfig, deepMerge } = require('../config');
 const { makeKey } = require('../cache');
 const { ClaudeError, ISOLATION_FLAGS, resolveClaudeCommand } = require('../claude');
 const { SETTINGS_CSP } = require('../security');
+const { killTreeFor, CLEAN_SHUTDOWN, createPidWatch, pidExists } = require('../test-fixtures/process-check');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const FAKE_VERSION = 'fake-9.9.9';
@@ -36,7 +37,7 @@ const wrongToken = (tok) => tok.slice(0, -1) + (tok.endsWith('0') ? '1' : '0');
 
 let root;
 const allLogFiles = [];
-const allPids = new Set();
+const procs = createPidWatch();
 const allTokens = [];
 const allServerLogs = [];
 const allResponseBodies = [];
@@ -47,12 +48,7 @@ test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 function readLaunches(file) {
   if (!fs.existsSync(file)) return [];
   const rows = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-  rows.forEach((r) => allPids.add(r.pid));
-  return rows;
-}
-
-function isPidAlive(pid) {
-  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+  return procs.addRows(rows);
 }
 
 async function until(cond, label, timeoutMs = 8000) {
@@ -68,6 +64,7 @@ async function until(cond, label, timeoutMs = 8000) {
 async function startServer(t, {
   env = {}, settings = {}, maxPending, html = true, versionTtlOkMs, resolveCommand, reuse,
   isolationTimeoutMs, waitIsolation = true, userscriptPath, components, gpuQuery,
+  killTree = killTreeFor(env), shutdownWaitMs,
 } = {}) {
   const dir = reuse ? reuse.dir : fs.mkdtempSync(path.join(root, 'srv-'));
   const configPath = path.join(dir, 'config.json');
@@ -95,7 +92,7 @@ async function startServer(t, {
   const log = { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) };
   const srv = await createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: htmlPath, userscriptPath: scriptPath, port: 0, log, maxPending,
-    versionTtlOkMs, resolveCommand, claudeCwd: path.join(dir, 'cwd'), isolationTimeoutMs,
+    versionTtlOkMs, resolveCommand, killTree, shutdownWaitMs, claudeCwd: path.join(dir, 'cwd'), isolationTimeoutMs,
     childEnv: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: FAKE_VERSION, ...env },
     // 固定成「沒裝 PLaMo 檔」：不看這台機器 %LOCALAPPDATA% 裡有沒有裝（有裝的機器 meta.webpageModels 會多一個 plamo）
     livePlamoAvailability: () => ({ serverPath: '', modelPath: '', serverFound: false, modelFound: false }),
@@ -308,7 +305,7 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
   await t.test('GET /api/settings 形狀', async () => {
     const r = await s.req({ path: '/api/settings', headers: s.auth() });
     assert.deepEqual(Object.keys(r.json).sort(), ['meta', 'settings']);
-    assert.deepEqual(Object.keys(r.json.settings).sort(), ['concurrency', 'floatingBall', 'general', 'image', 'input', 'live', 'models', 'plamo', 'port', 'selection', 'subtitles', 'ticketMode', 'timeouts', 'token', 'userscriptAutoUpdate', 'webpage', 'write']);
+    assert.deepEqual(Object.keys(r.json.settings).sort(), ['ai', 'chat', 'concurrency', 'floatingBall', 'general', 'image', 'input', 'live', 'models', 'plamo', 'port', 'selection', 'subtitles', 'ticketMode', 'timeouts', 'token', 'userscriptAutoUpdate', 'webpage', 'write']);
     assert.equal(r.json.settings.ticketMode, false);
     assert.equal(r.json.settings.token, s.token);
     assert.equal(r.json.settings.claude, undefined);
@@ -324,7 +321,12 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
       webpageModels: ['opus', 'sonnet', 'haiku', 'google'], // 測試機沒有 PLaMo 檔 → 不列 plamo
       inlineMinUnits: 1, // 行內重排最少收幾個單位（腳本看到 1 才把單一連結段落送成 units）
       imageContent: true, // 圖片交件收畫面內容（腳本看到才挑 canvas／blob 圖／blob 背景）
+      ai: {
+        provider: 'claude', accepted: { gpt: false, gemini: false }, fallback: { webpage: null, selection: null, input: null, write: null, subtitles: null },
+        providers: { gpt: { state: null, reasonCode: null, loginMethod: null, probing: false }, gemini: { state: null, reasonCode: null, loginMethod: null, probing: false } },
+      },
       webpageEngine: 'haiku', // 網頁翻譯現在實際會用的引擎（Claude 可用 → 設定值）
+      mangaLocal: { installed: false }, // 漫畫本機元件（測試伺服器沒有元件根目錄 → 沒裝）
     });
     assert.deepEqual(r.json.settings.subtitles, defaultConfig().subtitles);
     // 網頁與反白的思考開關：預設關，公開設定看得到（設定頁靠它決定要不要顯示開關）
@@ -491,9 +493,7 @@ test('逾時：timeouts.subtitles=1 → 504 TIMEOUT，子程序已清掉', async
   const r = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody() });
   assert.equal(r.status, 504);
   assert.equal(r.json.error.code, 'TIMEOUT');
-  const pids = fs.readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number);
-  pids.forEach((p) => allPids.add(p));
-  for (const pid of pids) await until(() => !isPidAlive(pid), `pid ${pid} 結束`);
+  for (const pid of procs.addPidFile(pidFile)) await procs.waitGone(pid, 8000, `pid ${pid} 結束`);
   const h = (await s.req({ path: '/api/status', headers: s.auth() })).json.history[0];
   assert.equal(h.ok, false);
   assert.equal(h.error.code, 'TIMEOUT');
@@ -570,7 +570,7 @@ test('排隊期間把字幕模型改成 haiku → 排隊那筆仍以 sonnet 執�
 
 test('排隊滿了 → 503 QUEUE_FULL；close() → 排隊與執行中的都拿到 503 SHUTTING_DOWN，子程序清掉', async (t) => {
   const hold = path.join(root, `hold-${Date.now()}-c`);
-  const s = await startServer(t, { env: { FAKE_CLAUDE_HOLD_FILE: hold }, settings: { concurrency: 1 }, maxPending: 1 });
+  const s = await startServer(t, { ...CLEAN_SHUTDOWN, env: { FAKE_CLAUDE_HOLD_FILE: hold }, settings: { concurrency: 1 }, maxPending: 1 });
   const running = s.raw({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody([{ id: '1', text: 'a' }]) });
   await until(() => s.launches('json').length === 1, '第一筆開始執行');
   const queued = s.raw({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody([{ id: '2', text: 'b' }]) });
@@ -580,14 +580,14 @@ test('排隊滿了 → 503 QUEUE_FULL；close() → 排隊與執行中的都拿�
   assert.equal(full.json.error.code, 'QUEUE_FULL');
 
   const childPid = s.launches('json')[0].pid;
-  assert.equal(isPidAlive(childPid), true);
+  assert.equal(pidExists(childPid), true);
   await s.srv.close();
   const [q, r] = await Promise.all([queued.done, running.done]);
   assert.equal(q.status, 503);
   assert.equal(q.json.error.code, 'SHUTTING_DOWN');
   assert.equal(r.status, 503);
   assert.equal(r.json.error.code, 'SHUTTING_DOWN');
-  await until(() => !isPidAlive(childPid), '執行中的子程序已清掉');
+  await procs.waitGone(childPid, 8000, '執行中的子程序已清掉');
   assert.equal(s.srv.children.size, 0);
 });
 
@@ -1248,6 +1248,13 @@ test('PATCH /api/settings/quick：targetLang／displayMode／scope 各自與混�
   assert.equal(r.status, 200, r.text);
   assert.equal(disk().webpage.scope, 'all');
 
+  for (const on of [false, true, false]) {
+    r = await patchQuick(s, { chatEnabled: on });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(disk().chat, { ...defaultConfig().chat, enabled: on });
+    assert.equal(r.json.settings.chat.enabled, on);
+  }
+
   r = await patchQuick(s, { targetLang: 'en', displayMode: 'dual', scope: 'main', autoTranslateSite: { host: 'example.com', enabled: true } });
   assert.equal(r.status, 200, r.text);
   assertNoToken(s, r);
@@ -1273,6 +1280,7 @@ test('PATCH /api/settings/quick：targetLang／displayMode／scope 各自與混�
     [{ scope: 1 }, 'webpage.scope'],
     [{ scope: 'main-and-sidebar', targetLang: 'xx' }, 'general.targetLang'],
     [{ targetLang: 'ja', displayMode: 'nope' }, 'general.displayMode'],
+    ...['true', 1, 0, null, {}].map((v) => [{ chatEnabled: v, targetLang: 'ja' }, 'chatEnabled']),
   ]) {
     r = await patchQuick(s, body);
     assert.equal(r.status, 400, JSON.stringify(body));
@@ -1407,9 +1415,9 @@ test('收尾：log 與回應都不含 token；所有假替身行程都已結束'
   }
   assert.ok(allServerLogs.some((logs) => logs.some((l) => /伺服器已啟動：http:\/\/127\.0\.0\.1:\d+/.test(l))));
   for (const f of allLogFiles) readLaunches(f);
-  assert.ok(allPids.size > 5);
+  assert.ok(procs.size() > 5);
   // 整套測試負載重時 Windows 殺樹可能要好幾秒：放寬到 30 秒（真的漏掉的行程仍會在這裡被抓到）
-  await until(() => [...allPids].every((pid) => !isPidAlive(pid)), '所有假替身行程結束', 30000);
+  await procs.waitAllGone(30000, '所有假替身行程結束');
 });
 
 test('GET /api/gpu（設定頁的顯示卡記憶體卡片）：偽造 Host 403、沒通行碼 401、通行碼或同源 200；只收 GET；查不到 → 200＋available:false（不回 500、不外漏例外）', async (t) => {

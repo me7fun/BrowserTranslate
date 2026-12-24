@@ -4,9 +4,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const ir = require('../image-render');
 const { parseImageHeader } = require('../image-fetch');
+const { createPidWatch } = require('../test-fixtures/process-check');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-render.js');
 const FIX = (n) => fs.readFileSync(path.join(__dirname, 'fixtures', n));
@@ -18,7 +20,7 @@ let root;
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-render-')); });
 test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const procs = createPidWatch();
 async function until(cond, label, ms = 8000) {
   const end = Date.now() + ms;
   while (!cond()) {
@@ -59,6 +61,17 @@ test('inspectRenderable：寬×高超過 12,000,000 或單邊超過 4096 → IMA
   ir.inspectRenderable(SAMPLE, SAMPLE_HDR);
   assert.equal(ir.MAX_RENDER_PIXELS, 12000000);
   assert.equal(ir.MAX_RENDER_SIDE, 4096);
+});
+
+test('inspectRenderable：long 才放寬到高 13000，而且寬要在 1456 以內、像素上限照舊', () => {
+  const inspect = (width, height, opts) => ir.inspectRenderable(SAMPLE, { mediaType: 'image/png', width, height }, opts);
+  const long = { long: true };
+  inspect(923, 13000, long);
+  inspect(1456, 8241, long);
+  inspect(3000, 4000, long);
+  for (const args of [[923, 13000], [923, 13001, long], [1457, 4097, long], [1456, 8242, long], [4097, 10, long]]) {
+    assert.throws(() => inspect(...args), { code: 'IMAGE_TOO_LARGE' }, JSON.stringify(args));
+  }
 });
 
 test('inspectRenderable：動圖（多影格 GIF、APNG、動態 WebP）與 EXIF 方向 ≠ 1 的 JPEG → IMAGE_UNSUPPORTED；單影格與方向 1 照常', () => {
@@ -145,8 +158,8 @@ test('逾時 → IMAGE_RENDER_FAILED（reason=timeout），子行程被結束', 
   const { r } = fake({ FAKE_RENDER_MODE: 'hang', FAKE_RENDER_PIDFILE: pidFile }, { timeoutMs: 800 });
   const err = await rejectsCode(r.render(req()), 'IMAGE_RENDER_FAILED');
   assert.equal(err.reason, 'timeout');
-  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
-  await until(() => !alive(pid), '子行程結束');
+  const [pid] = procs.addPidFile(pidFile);
+  await procs.waitGone(pid, 8000, '子行程結束');
   assert.equal(ir.RENDER_TIMEOUT_MS, 20000);
 });
 
@@ -157,8 +170,8 @@ test('輸出超過上限（串流計數）→ 立即結束子行程、IMAGE_REND
   const err = await rejectsCode(r.render(req()), 'IMAGE_RENDER_FAILED');
   assert.equal(err.reason, 'overflow');
   assert.ok(Date.now() - t0 < 10000);
-  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
-  await until(() => !alive(pid), '子行程結束');
+  const [pid] = procs.addPidFile(pidFile);
+  await procs.waitGone(pid, 8000, '子行程結束');
   assert.equal(ir.MAX_STDOUT_BYTES, 16 * 1024 * 1024);
 });
 
@@ -167,11 +180,11 @@ test('取消（signal）→ 丟 code=CANCELLED，子行程被結束', async () =
   const { r } = fake({ FAKE_RENDER_MODE: 'hang', FAKE_RENDER_PIDFILE: pidFile }, { timeoutMs: 15000 });
   const ctl = new AbortController();
   const p = r.render(req({ signal: ctl.signal }));
-  await until(() => fs.existsSync(pidFile), '子行程啟動');
+  await until(() => fs.existsSync(pidFile) && fs.statSync(pidFile).size > 0, '子行程啟動');
   ctl.abort();
   await rejectsCode(p, 'CANCELLED');
-  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
-  await until(() => !alive(pid), '子行程結束');
+  const [pid] = procs.addPidFile(pidFile);
+  await procs.waitGone(pid, 8000, '子行程結束');
   const pre = new AbortController();
   pre.abort();
   await rejectsCode(r.render(req({ signal: pre.signal })), 'CANCELLED');
@@ -393,7 +406,7 @@ test('真 renderer（render-v6 空框回報）：同實機 #3 的兩塊（原文
 test('真 renderer（實機 #1）：很小、比寬還高的「橫排」塊（照片上斜放的 open!）→ 跳過；原文一行的小框 → 寧可縮到 9px 也維持一行，不擠成兩行的直排碎字', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
   const before = decodeRgbaPng(SAMPLE);
   const out = await real().render(req({ blocks: [{ box: [1100, 180, 1112, 202], dir: 'h', src: 'open!', dst: '開啟!' }] }));
-  assert.equal(out.stats.skipped, 1);
+  assert.deepEqual([out.stats.skipped, out.stats.missed], [1, 0], JSON.stringify(out.stats));
   const TINY = [702, 746, 719, 758];
   const one = await real().render(req({ blocks: [{ box: TINY, dir: 'h', src: '※写', dst: '屁股' }] }));
   assert.equal(one.stats.expanded, 0, '一行放得下（9px），不用往上下擴成兩行');
@@ -481,7 +494,7 @@ test('真 renderer（v3 實機 #3）：框上方緊貼商品照片、第一行�
 test('真 renderer（v3 實機 #4）：粗大的標誌字、框只包到一部分（沿著字擦不完）→ 這塊保留原圖，不畫出殘塊', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
   const { out, before, after } = await renderFixture('render-logo.png',
     [{ box: [8, 10, 120, 54], dir: 'h', src: 'ドキドキ秘密基地', dst: '心動秘密基地' }]);
-  assert.equal(out.stats.skipped, 1, JSON.stringify(out.stats));
+  assert.deepEqual([out.stats.skipped, out.stats.missed], [1, 1], JSON.stringify(out.stats));
   assert.equal(sameRegion(before, after, [0, 0, 300, 64]), null);
 });
 
@@ -805,6 +818,34 @@ function rendererPy(lines, input) {
   const out = execFileSync(VENV, ['-I', '-B', '-c', code], { input: JSON.stringify(input), windowsHide: true }).toString('utf8');
   return JSON.parse(out.trim().split('\n').pop());
 }
+test('真 renderer：尺寸上限和 inspectRenderable 的 long 相同（請求與實際圖檔兩處檢查）', { skip: !HAS_VENV && '本機沒有 venv' }, () => {
+  const sizes = [[923, 13000], [1456, 8241], [4000, 3000], [4096, 2929], [923, 13001], [1457, 4097], [1456, 8242], [4097, 10]];
+  const results = rendererPy([
+    'import io',
+    'def outcome(check):',
+    '    try:',
+    '        check()',
+    '        return "ok"',
+    '    except R.RenderError as e:',
+    '        return e.code',
+    'def png(w, h):',
+    '    buf = io.BytesIO()',
+    '    Image.new("L", (w, h), 255).save(buf, "PNG", compress_level=1)',
+    '    return buf.getvalue()',
+    'out = []',
+    'for w, h in a["sizes"]:',
+    '    req = {"width": w, "height": h, "blocks": [], "imageBase64": "x"}',
+    '    out.append([outcome(lambda: R.validate_request(req)), outcome(lambda: R.open_image(png(w, h), w, h))])',
+    'print(json.dumps(out))',
+  ], { sizes });
+  sizes.forEach(([width, height], i) => {
+    let expected = 'ok';
+    try { ir.inspectRenderable(SAMPLE, { mediaType: 'image/png', width, height }, { long: true }); } catch (e) { expected = e.code; }
+    assert.equal(expected, i < 4 ? 'ok' : 'IMAGE_TOO_LARGE');
+    assert.deepEqual(results[i], [expected, expected], `${width}x${height}`);
+  });
+});
+
 const snapBadge = (name, box) => rendererPy([
   "rgb = np.ascontiguousarray(np.array(Image.open(a['file']).convert('RGB')))",
   'H, W = rgb.shape[:2]',
@@ -854,7 +895,7 @@ test('真 renderer（A120 類 4）：帶黑描邊與陰影的大標誌字 → �
     { box: LOGO_BOX, dir: 'h', src: 'まるとく\nセール', dst: '超值\n特賣' },
     { box: PILL_BOX, dir: 'h', src: '詳しくはこちら', dst: '詳情點此' },
   ]);
-  assert.deepEqual([out.stats.skipped, out.stats.inner], [1, 1], JSON.stringify(out.stats));
+  assert.deepEqual([out.stats.skipped, out.stats.inner, out.stats.missed], [1, 1, 1], JSON.stringify(out.stats));
   assert.equal(sameRegion(before, after, LOGO_P), null, '標誌字的外擴框被改了');
   assert.ok(changedIn(before, after, PILL) > 20, '膠囊裡換成譯文');
 });
@@ -933,9 +974,27 @@ const CUT_BOX = [22, 32, 93, 54];
 
 test('真 renderer（A120 修訂 1-1）：沿文字方向緊接著擦不掉的實心字形（cut）→ 照舊整塊跳過、外擴框一個像素都不變（新的擦字規則提早停也不影響這個決定）', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
   const { out, before, after } = await renderFixture('render-cut-skip.png', [{ box: CUT_BOX, dir: 'h', src: 'なのに', dst: '可是' }]);
-  assert.equal(out.stats.skipped, 1, JSON.stringify(out.stats));
+  assert.deepEqual([out.stats.skipped, out.stats.missed], [1, 1], JSON.stringify(out.stats));
   const pad = padOf(CUT_BOX);
   assert.equal(sameRegion(before, after, [CUT_BOX[0] - pad, CUT_BOX[1] - pad, CUT_BOX[2] + pad, CUT_BOX[3] + pad]), null);
+});
+
+test('真 renderer（render-v7 標誌字回報的反例）：同三張圖（標誌字、描邊標誌字、cut）——譯文和原文相同、或整塊是純保護框 → 照舊不動，不算 missed', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const cases = [
+    ['render-logo.png', [8, 10, 120, 54], 'ドキドキ秘密基地'],
+    ['render-outlined.png', LOGO_BOX, 'まるとく\nセール'],
+    ['render-outlined.png', LOGO_BOX, 'まるとくセール'],
+    ['render-cut-skip.png', CUT_BOX, 'なのに'],
+  ];
+  for (const [file, box, text] of cases) {
+    const same = await renderFixture(file, [{ box, dir: 'h', src: text, dst: text }]);
+    assert.deepEqual([same.out.stats.skipped, same.out.stats.missed], [1, 0], `${file} 同文：${JSON.stringify(same.out.stats)}`);
+    const buffer = FIX(file);
+    const h = parseImageHeader(buffer);
+    const far = { box: [h.width - 6, h.height - 6, h.width - 1, h.height - 1], dir: 'h', src: 'あ', dst: 'あ' };
+    const kept = await real().render({ buffer, mediaType: h.mediaType, width: h.width, height: h.height, targetLang: 'zh-TW', blocks: [far], keep: [{ box, dir: 'h' }] });
+    assert.deepEqual([kept.stats.kept, kept.stats.missed], [1, 0], `${file} 保護框：${JSON.stringify(kept.stats)}`);
+  }
 });
 
 const ALONG_BLOCKS = [
@@ -1332,4 +1391,131 @@ test('真 renderer（render-v6 掃描量上限）：合法但最壞的輸入（3
   assert.ok(r.ms < 3000, `align_boxes 花了 ${Math.round(r.ms)}ms`);
   assert.equal(alignOf('render-box-drift.png', DRIFT_SET_A).capped, 0);
   assert.equal(alignOf('render-dense-cards.png', [...DENSE_BLOCKS, ...DENSE_KEEP.map((k) => kb(k.box))]).capped, 0);
+});
+
+/* ---- 花底照原字色寫（render-v8；docs/knowledge/decisions/image-render-erase-and-redraw.md）---- */
+const BUSY_RED = { box: [22, 28, 422, 75], dir: 'h', src: '年に一度の大感謝祭', dst: '一年一度大感謝祭' };
+const BUSY_VERTICAL = { box: [558, 28, 596, 185], dir: 'v', src: '春の味覚', dst: '春季美味' };
+const BUSY_WHITE = { box: [22, 238, 312, 267], dir: 'h', src: '山の朝はとても静かです', dst: '山裡的早晨非常安靜' };
+const BUSY_OUTLINED = { box: [22, 308, 340, 361], dir: 'h', src: '週末限定セール', dst: '週末限定特賣' };
+const BUSY_SMALL = { box: [398, 244, 454, 261], dir: 'h', src: '税込価格', dst: '含稅價格與運費都已經包含在內請放心' };
+const countNear = (img, rect, rgb, tol = 45) => {
+  let n = 0;
+  for (let y = rect[1]; y < rect[3]; y++) {
+    for (let x = rect[0]; x < rect[2]; x++) {
+      const k = (y * img.width + x) * 4;
+      if (Math.abs(img.px[k] - rgb[0]) + Math.abs(img.px[k + 1] - rgb[1]) + Math.abs(img.px[k + 2] - rgb[2]) <= tol) n += 1;
+    }
+  }
+  return n;
+};
+const busyRender = (blocks) => renderFixture('render-busy-color.png', blocks);
+
+test('真 renderer（render-v8 花底）：漸層上的紅字（橫書、直書）→ 譯文還是紅字，不變成白字黑邊', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { out, after } = await busyRender([BUSY_RED, BUSY_VERTICAL]);
+  assert.equal(out.stats.busy, 2, JSON.stringify(out.stats));
+  for (const b of [BUSY_RED, BUSY_VERTICAL]) {
+    assert.ok(countNear(after, b.box, [190, 25, 35]) > 300, `${b.dir}：紅字 ${countNear(after, b.box, [190, 25, 35])}`);
+    assert.equal(countNear(after, b.box, [255, 255, 255]), 0, `${b.dir}：有白字`);
+    assert.equal(countNear(after, b.box, [0, 0, 0]), 0, `${b.dir}：有黑邊`);
+  }
+});
+
+test('真 renderer（render-v8 花底）：照片般紋理上的白字照舊白字；黃字黑描邊 → 黃字、保留黑描邊', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { out, after } = await busyRender([BUSY_WHITE, BUSY_OUTLINED]);
+  assert.equal(out.stats.busy, 2, JSON.stringify(out.stats));
+  assert.ok(countNear(after, BUSY_WHITE.box, [255, 255, 255]) > 200);
+  assert.ok(countNear(after, BUSY_OUTLINED.box, [255, 230, 0]) > 500, `黃字 ${countNear(after, BUSY_OUTLINED.box, [255, 230, 0])}`);
+  assert.ok(countNear(after, BUSY_OUTLINED.box, [0, 0, 0]) > 200, '黑描邊');
+  assert.equal(countNear(after, BUSY_OUTLINED.box, [255, 255, 255]), 0, '黃字變成白字');
+});
+
+test('真 renderer（render-v8 花底）：譯文放不下而擴框時，底板用原底色、不是黑底，字和底看得清楚', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { out, after } = await busyRender([BUSY_SMALL]);
+  assert.deepEqual([out.stats.busy, out.stats.expanded], [1, 1], JSON.stringify(out.stats));
+  assert.ok(countNear(after, BUSY_SMALL.box, [255, 255, 255], 90) > 20, '白字');
+  const k = (262 * after.width + 399) * 4;
+  assert.ok(after.px[k] > after.px[k + 2] + 15, `底板帶原底的顏色：${[...after.px.slice(k, k + 3)]}`);
+});
+
+test('真 renderer（render-v8 花底）：紋理上的白底說明框、字幾乎佔滿 → 還是白底黑字，不會變成黑底白字', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const box = [543, 233, 617, 388];
+  const { after } = await busyRender([{ box, dir: 'v', src: '朝の光が静かに窓辺を照らしてい', dst: '晨光靜靜照亮窗邊' }]);
+  const area = (box[2] - box[0]) * (box[3] - box[1]);
+  const white = countNear(after, box, [255, 255, 255]);
+  const black = countNear(after, box, [0, 0, 0]);
+  assert.ok(white > area * 0.55 && black > 200 && black < area * 0.35, `白 ${white}、黑 ${black}、全部 ${area}`);
+});
+
+test('真 renderer（render-v8 花底）：同一塊裡兩種字色的標題 → 兩種原字都擦掉，不留在譯文底下', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const cyan = [0, 235, 235];
+  for (const box of [[364, 322, 530, 368], [366, 323, 525, 364]]) {
+    const { before, after } = await busyRender([{ box, dir: 'h', src: '花火大会', dst: '煙火' }]);
+    const was = countNear(before, box, cyan) + countNear(before, box, [255, 255, 255]);
+    const now = Math.min(countNear(after, box, cyan), countNear(after, box, [255, 255, 255]));
+    assert.ok(was > 1000 && now < 30, `${box}：原圖 ${was}、譯圖剩下的另一色 ${now}`);
+  }
+});
+
+test('真 renderer（render-v8 花底）：粗描邊的標題 → 沿用描邊色、原描邊不留成一片；帶陰影的白字 → 還是白字、不寫成陰影的黑色', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const thick = [272, 14, 526, 98];
+  const shadow = [17, 117, 306, 162];
+  const { before, after } = await renderFixture('render-busy-edges.png', [
+    { box: thick, dir: 'h', src: '超お買得', dst: '超級划算' },
+    { box: shadow, dir: 'h', src: '空の旅をもっと身近に', dst: '讓空中旅行更貼近生活' },
+  ]);
+  const was = countNear(before, thick, [20, 40, 160]);
+  const now = countNear(after, thick, [20, 40, 160]);
+  assert.ok(now > 100 && now < was * 0.7, `描邊色 ${was} → ${now}`);
+  assert.ok(countNear(after, thick, [255, 255, 255]) > 1500, '白字');
+  assert.ok(countNear(after, shadow, [255, 255, 255]) > 600 && countNear(after, shadow, [0, 0, 0]) > 300, '白字、黑邊');
+});
+
+test('真 renderer（render-v8 花底）：深色海報上密密的白色斜排字 → 深底留著，不會被當成字擦掉', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const box = [450, 206, 562, 290];
+  const inside = [450, 206, 558, 284];
+  const { after } = await renderFixture('render-busy-edges.png', [{ box, dir: 'h', src: '夏のダメージを徹底ケア', dst: '徹底護理夏季損傷' }]);
+  const area = (inside[2] - inside[0]) * (inside[3] - inside[1]);
+  assert.ok(countNear(after, inside, [12, 10, 14]) > area * 0.55, `深底 ${countNear(after, inside, [12, 10, 14])}／${area}`);
+});
+
+test('真 renderer（render-v8 花底）：和字同色、壓到框邊、上下伸出框外的線是畫面 → 框外的部分不擦', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const { out, before, after } = await renderFixture('render-busy-edges.png', [{ box: [20, 196, 243, 236], dir: 'h', src: 'しずかな朝の海', dst: '寧靜的早晨大海' }]);
+  assert.equal(out.stats.busy, 1, JSON.stringify(out.stats));
+  const line = [240, 180, 247, 193];
+  assert.ok(countNear(before, line, [255, 255, 255]) > 30, '夾具有那條線');
+  assert.equal(countNear(after, line, [255, 255, 255]), countNear(before, line, [255, 255, 255]));
+});
+
+test('真 renderer（render-v8 花底）：金牌上的白字 → 暗的那塊是底，不會被當成字色寫成黑邊棕字', { skip: !HAS_VENV && '本機沒有 venv' }, async () => {
+  const box = [29, 59, 142, 148];
+  const { before, after } = await renderFixture('render-busy-medal.png', [{ box, dir: 'h', src: '今年いちばん\nハイエンド\nモデル', dst: '今年最高\n旗艦\n機型' }]);
+  assert.equal(countNear(before, box, [0, 0, 0]), 0);
+  assert.equal(countNear(after, box, [0, 0, 0]), 0, '沒有黑邊');
+  assert.ok(countNear(after, box, [255, 255, 255]) > 150, `白字 ${countNear(after, box, [255, 255, 255])}`);
+});
+
+test('真 renderer（render-v8 花底）：找字色的計算量——每塊只算一次、逐像素色差不用 numpy 沿色版加總（慢好幾倍，大圖會超過時限整張失敗）', { skip: !HAS_VENV && '本機沒有 venv' }, () => {
+  const py = [
+    'import sys, json, inspect, base64, importlib.util',
+    "spec = importlib.util.spec_from_file_location('r', sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)",
+    'raw = m.busy_text; boxes = []',
+    'def counted(rgb, box, *a):',
+    '    boxes.append(list(box)); return raw(rgb, box, *a)',
+    "slow = [f.__name__ for f in (raw, m.foreign, m.spilled, m.on_border, m.toward) if '.sum(axis=2)' in inspect.getsource(f) or '.sum(axis=-1)' in inspect.getsource(f)]",
+    'm.busy_text = counted',
+    "blocks = [{'box': b, 'dir': d, 'src': s, 'dst': t} for b, d, s, t in (([22, 28, 421, 75], 'h', '年に一度の大感謝祭', '一年一度大感謝祭'), ([556, 28, 598, 186], 'v', '春の味覚', '春季美味'), ([366, 323, 525, 364], 'h', '花火大会', '煙火大會'))]",
+    "out = m.render({'width': 640, 'height': 420, 'blocks': blocks, 'keep': [], 'targetLang': 'zh-TW', 'imageBase64': base64.b64encode(open(sys.argv[2], 'rb').read()).decode()})",
+    "print(json.dumps({'boxes': boxes, 'slow': slow, 'busy': out['stats']['busy']}))",
+  ].join('\n');
+  const r = spawnSync(VENV, ['-I', '-B', '-c', py, RENDER_SCRIPT, path.join(__dirname, 'fixtures', 'render-busy-color.png')], { encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+  assert.equal(r.status, 0, r.stderr);
+  const got = JSON.parse(r.stdout);
+  assert.ok(got.busy >= 2 && got.boxes.length >= got.busy, r.stdout);
+  assert.equal(new Set(got.boxes.map(String)).size, got.boxes.length, `同一塊重複算：${JSON.stringify(got.boxes)}`);
+  assert.deepEqual(got.slow, [], '這些函式要改用 apart()');
+});
+
+test('譯圖版本：花底照原字色寫是 render-v8，舊版畫的譯圖不再沿用', () => {
+  assert.equal(ir.RENDER_VERSION, 'render-v8');
 });

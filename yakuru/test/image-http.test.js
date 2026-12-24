@@ -10,10 +10,15 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 
 const { createServer } = require('../server');
+const { fastKill } = require('../test-fixtures/process-check');
 const { defaultConfig, deepMerge, ISOLATION_FLAGS } = { ...require('../config'), ...require('../claude') };
 const { ImageError } = require('../image-fetch');
 const { imageStats } = require('../image');
 const imageRender = require('../image-render');
+const { setMangaForTests } = require('../image-manga');
+const { notManga } = require('../test-fixtures/not-manga');
+
+setMangaForTests(notManga());
 
 // 譯圖產生器替身（這個測試檔的行程內換掉預設 renderer；不啟動 Python）
 const RENDERED_B64 = Buffer.from('QZRENDERED-http').toString('base64');
@@ -65,13 +70,12 @@ function fakeFetcher(behaviors = {}) {
   return { fn, calls, release: (url) => { for (const r of holds.get(url) || []) r(); holds.delete(url); } };
 }
 
-async function startServer(t, { env = {}, settings = {}, fetcher = fakeFetcher(), ticketMode = false, submitGraceMs, useRealFetch = false } = {}) {
+async function startServer(t, { env = {}, settings = {}, fetcher = fakeFetcher(), ticketMode = false, submitGraceMs, useRealFetch = false, mangaLocal } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'srv-'));
   const configPath = path.join(dir, 'config.json');
   const token = `QZTOKEN${crypto.randomBytes(24).toString('hex')}`;
   allTokens.push(token);
-  // 這個檔測一段式：漫畫路線（image.manga，預設開）在這裡關掉，不跑偵測（漫畫路線的 HTTP 測試見 image-manga.test.js）
-  const cfg = deepMerge(deepMerge(defaultConfig(), { image: { manga: false } }), { token, ticketMode, claude: { command: process.execPath, argsPrefix: [FAKE] }, ...settings });
+  const cfg = deepMerge(defaultConfig(), { token, ticketMode, claude: { command: process.execPath, argsPrefix: [FAKE] }, ...settings });
   fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2));
   const scriptPath = path.join(dir, 'translate.user.js');
   fs.writeFileSync(scriptPath, '// ==UserScript==\n// @version 1.0.0\n// ==/UserScript==\n');
@@ -81,8 +85,9 @@ async function startServer(t, { env = {}, settings = {}, fetcher = fakeFetcher()
   const log = { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) };
   const srv = await createServer({
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: path.join(dir, 'settings.html'), userscriptPath: scriptPath,
-    port: 0, log, submitGraceMs, claudeCwd: path.join(dir, 'cwd'),
+    port: 0, log, submitGraceMs, claudeCwd: path.join(dir, 'cwd'), killTree: fastKill,
     fetchImage: useRealFetch ? undefined : fetcher.fn,
+    ...(mangaLocal ? { mangaLocal } : {}),
     childEnv: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: 'fake-1.0.0', FAKE_CLAUDE_IMAGE_BLOCKS: JSON.stringify(BLOCKS), ...env },
   });
   t.after(() => srv.close());
@@ -217,7 +222,7 @@ test('image.enabled=false → 403 FEATURE_DISABLED（不下載、不佔號碼牌
   assert.equal(s.fetcher.calls.length, 0);
   const put = await s.req({ method: 'PUT', path: '/api/settings', headers: s.auth(), body: { image: { enabled: true } } });
   assert.equal(put.status, 200, put.text);
-  assert.deepEqual(put.json.settings.image, { enabled: true, minSize: 100, thinking: false, follow: true, manga: false });
+  assert.deepEqual(put.json.settings.image, { enabled: true, minSize: 100, thinking: false, follow: true, translator: 'claude' });
   assert.equal((await s.submit(req(imgUrl()))).status, 200);
 });
 
@@ -277,7 +282,7 @@ test('名額：8 筆慢圖佔滿 → 第 9 筆 503 QUEUE_FULL 且不佔號碼牌
 });
 
 test('隔離：圖片那次 claude 的 init 不合格 → 取件拿到 503 ISOLATION_CHECK_FAILED（啟動自檢照常通過）', async (t) => {
-  const s = await startServer(t, { env: { FAKE_CLAUDE_IMAGE_INIT: '{"tools":["Read"]}' } });
+  const s = await startServer(t, { submitGraceMs: 0, env: { FAKE_CLAUDE_IMAGE_INIT: '{"tools":["Read"]}' } });
   const r = await s.submit(req(imgUrl('iso')));
   assert.equal(r.status, 202, r.text);
   const res = await s.pollUntilDone(r.json.ticket);
@@ -378,6 +383,58 @@ test('內容交件：/api/settings 的 meta 帶 imageContent: true；交件不�
   assert.equal(s.launches().filter((l) => l.task === 'image').length, 1);
   assert.ok(s.logs.some((l) => /圖片翻譯 task=image .*urlHost=- .*result=ok src=content/.test(l)), s.logs.join('\n'));
 });
+
+test('選 Claude、元件裝了、漫畫頁：真的啟動 claude 行程只送文字 → 譯文貼回、回譯圖；送出的內容沒有圖；再交件命中快取', async (t) => {
+  const workerLog = path.join(root, 'manga-worker.log');
+  const s = await startServer(t, {
+    submitGraceMs: 5000,
+    env: { FAKE_ML_LOG: workerLog },
+    mangaLocal: {
+      resolve: () => ({ complete: true, vlComplete: false, python: process.execPath, detectorDir: 'D', ocrDir: 'O', lamaCkpt: 'C', vlDir: null }),
+      workerCommand: (setup, { reader }) => ({ command: process.execPath, args: [path.join(__dirname, '..', 'test-fixtures', 'fake-manga-local.js'), '--reader', reader] }),
+    },
+  });
+  const rendersBefore = renderState.calls;
+  const sub = await s.submit(contentReq());
+  const done = sub.status === 202 ? await s.pollUntilDone(sub.json.ticket) : sub.json;
+  assert.equal(done.status, 'done', JSON.stringify(done).slice(0, 300));
+  assert.deepEqual(done.result.blocks.map((b) => [b.src, b.dst]), [1, 2, 3].map((i) => [`原文${i}`, `譯:原文${i}`]));
+  assert.deepEqual(done.result.rendered, { mediaType: 'image/png', base64: SAMPLE.toString('base64') }, 'worker 回的譯圖');
+  assert.equal(done.result.partial, undefined);
+
+  const runs = s.launches();
+  assert.deepEqual(runs.map((r) => r.task), ['image-text'], '只啟動一次、是只收文字的那種');
+  const [sent] = runs;
+  assert.ok(!sent.argv.includes('--input-format'), '不是帶圖的輸入格式');
+  const [, input] = /<input>\n(.*)\n<\/input>$/s.exec(sent.prompt);
+  assert.deepEqual(JSON.parse(input), { targetLang: 'zh-TW', items: [1, 2, 3].map((id) => ({ id, text: `原文${id}` })) });
+  assert.ok(!JSON.stringify(sent).includes(SAMPLE.toString('base64').slice(0, 40)));
+  assert.equal(sent.thinkingTokens, '0');
+  const cmds = fs.readFileSync(workerLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.deepEqual(cmds.map((c) => c.cmd), ['hello', 'analyze', 'render']);
+  assert.deepEqual(cmds[2].items, [1, 2, 3].map((id) => ({ id, dst: `譯:原文${id}` })));
+  assert.equal(renderState.calls, rendersBefore, '一段式的畫圖沒用到');
+  assert.ok(!/原文\d/.test(s.logs.join('\n')), 'log 不印原文與譯文');
+
+  const again = await s.submit(contentReq());
+  assert.equal(again.headers['x-cache'], 'HIT');
+  assert.equal(s.launches().length, 1);
+});
+
+for (const translator of ['google', 'plamo']) {
+  test(`翻譯引擎選 ${translator}、漫畫本機翻譯元件沒裝 → 503 MANGA_LOCAL_NOT_INSTALLED，固定訊息；不啟動 claude`, async (t) => {
+    const s = await startServer(t, {
+      submitGraceMs: 3000,
+      settings: { image: { translator } },
+      mangaLocal: { resolve: () => ({ complete: false }) },
+    });
+    const r = await s.submit(req(imgUrl(`nomanga-${translator}`)));
+    const res = r.status === 202 ? await s.pollUntilDone(r.json.ticket) : { httpStatus: r.status, error: r.json.error };
+    assert.equal(res.httpStatus, 503, r.text);
+    assert.deepEqual(res.error, { code: 'MANGA_LOCAL_NOT_INSTALLED', message: '缺「漫畫本機翻譯」元件，請到設定頁安裝，或把圖片翻譯改成 Claude' });
+    assert.equal(s.launches().length, 0);
+  });
+}
 
 test('內容交件：不合法 → 400（兩個都帶、都不帶、壞 base64、不收的 mediaType）；內容和宣告不符 → 415 IMAGE_UNSUPPORTED；都不下載、不啟動 claude', async (t) => {
   const s = await startServer(t, { submitGraceMs: 3000 });

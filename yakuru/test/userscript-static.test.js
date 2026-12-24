@@ -78,7 +78,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.15.79']);
+  assert.deepEqual(h.version, ['0.15.83']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['Yakuru']);
   assert.deepEqual(h.namespace, ['yakuru']);
@@ -256,8 +256,8 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   for (const gone of ['runChecks', 'check-translate', 'checks-done', 'captions-fallback-classes', 'firstCueText(']) {
     assert.ok(!code.includes(gone), gone);
   }
-  assert.equal((SOURCE.match(/0\.15\.79\b/g) || []).length, 2);
-  assert.equal((SOURCE.match(/0\.15\.78\b/g) || []).length, 0, '上一版（0.15.78）的版本字串不殘留');
+  assert.equal((SOURCE.match(/0\.15\.83\b/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.15\.82\b/g) || []).length, 0, '上一版（0.15.82）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.14\.\d/g) || []).length, 0, '上一版（0.14.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.13\.\d/g) || []).length, 0, '上一版（0.13.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.1[12]\.\d/g) || []).length, 0, '上一版（0.11.x、0.12.x）的版本字串不殘留');
@@ -915,4 +915,14 @@ test('parseBadList／addBadEntry：最多 8 筆、新的在前、同一個簽章
   assert.deepEqual(again.map((e) => e.signature), [sig(3), sig(8), sig(7), sig(6), sig(5), sig(4), sig(2), sig(1)]);
   assert.equal(again[0].reason, 'runtime-crash');
   assert.deepEqual(us.addBadEntry('{broken', entry(1)), [entry(1)]);
+});
+
+test('靜態（網站小視窗）：搬進小視窗的邏輯只有共用的 createDialogHome 一份，反白用它、不再自帶', () => {
+  const at = SOURCE.indexOf('function createDialogHome(');
+  const start = SOURCE.indexOf('function startSelection');
+  assert.ok(at > 0 && at < start, 'createDialogHome 在 startSelection 之前');
+  const sel = SOURCE.slice(start, SOURCE.indexOf(INPUT_SECTION_MARK));
+  assert.match(sel, /createDialogHome\(\{[^}]*name: 'sel'/);
+  assert.equal((SOURCE.match(/\.showPopover\(\)/g) || []).length, 2, '共用一處、額度提示一處');
+  assert.ok(!/function (?:dialogHomeOf|homeHost|homeReset)\b/.test(sel));
 });

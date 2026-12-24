@@ -102,7 +102,7 @@ sources:
 
 ## 下次從哪接
 
-- 試驗腳本在分支 `dispatch/p3-manga-local` 的 `yakuru/tools/manga-detect-models/`（跑首選、跑次選、轉結果檔、切塊、補漏、收緊、做參考答案），環境重建、格式、量法、各試驗的完整數字表寫在同資料夾的 README；算分與並排頁用同分支的 `yakuru/tools/manga-compare/`。這些是試驗腳本，接進產品要照上面的做法重寫進正式程式。
+- 試驗腳本在 `yakuru/tools/manga-detect-models/`（跑首選、跑次選、轉結果檔、切塊、補漏、收緊、做參考答案），環境重建、格式、量法、各試驗的完整數字表寫在同資料夾的 README；算分與並排頁用 `yakuru/tools/manga-compare/`。這些是試驗腳本；產品的找字程式在 `yakuru/render/mangalocal/detect.py`，整條流程見 [manga-local-pipeline](manga-local-pipeline.md)。
 - 樣本、參考答案、原始偵測與結果在 repo 外 `C:\Work\SideProject\yakuru-image-samples\manga-local\`；試驗用 Python 環境 `manga-local-venv\`（RapidOCR 另用 `manga-local-venv-p32\`），模型檔在 `manga-local-models\`。
 - 管線下一步擦字的決定見 [manga-local-inpaint](manga-local-inpaint.md)。
 - 換模型或換模型檔時：照 README 跑出原始偵測（全部類別、低門檻都留），轉成結果檔時掃幾個門檻，用同一套 56 頁參考答案算分，再並排看圖；整頁與切塊的門檻都要重定，時間用同一頁輪流量。

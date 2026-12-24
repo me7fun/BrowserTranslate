@@ -15,7 +15,7 @@
 # -StartMenuDir：捷徑在哪個資料夾（預設開始功能表的「程式集」）；-RunKey：開機啟動項的登錄位置；-UninstallKey：解除安裝登記的登錄位置（後兩個測試用）。
 # 從開始功能表或「設定 → 應用程式」移除時是經過固定移除入口 app\uninstall.ps1（uninstall-entry.ps1）先問一次確認再執行這支；直接執行這支不多問。
 # 結束代碼：0＝完成、1＝有東西沒刪掉、2＝拿不到更新鎖。從 uninstall.cmd 執行（環境變數 IMT_FROM_CMD=1，經固定移除入口也會傳下來）時
-#   另有 10＝移除完成、但印了需要使用者看的訊息（Say-Warn 印的：有不是這個安裝的捷徑或登記沒刪、讀不到捷徑、沒有找到安裝的程式），
+#   另有 10＝移除完成、但印了需要使用者看的訊息（Say-Warn 印的：有不是這個安裝的捷徑或登記沒刪、讀不到捷徑、沒有找到安裝的程式、換環境時保留的舊 Python 環境沒有刪），
 #   uninstall.cmd 看到 10 會停住讓人看完、對外仍交出 0；直接執行這支時沒有 10。被點來源（. .\uninstall.ps1）時只定義函式、不執行。
 # -ResultFile <路徑>：結束前另外寫一份結果（JSON；移除視窗用，見 Get-UninstallResult）：outcome＝removed（0）／failed（1，有東西沒刪掉）／
 #   locked（2，拿不到更新鎖）、warnings＝Say-Warn 印過的每一條、error＝failed 時沒刪掉的東西與錯誤（一行一項）。沒帶就不寫；不影響結束代碼。
@@ -243,6 +243,9 @@ function Invoke-Uninstall {
       if ($c -eq 'remove') {
         foreach ($d in $present) { if (-not (Remove-Dir (Join-Path $paths.Root $d))) { $ok = $false } }
         Say '已刪除可選元件'
+        foreach ($d in @(Get-ChildItem -LiteralPath $paths.Root -Directory -Filter 'whisper-venv.old-*')) {
+          Say-Warn "換環境時保留的舊 Python 環境沒有刪，不需要的話可以自己刪除：$($d.FullName)"
+        }
       } else { Say ('保留可選元件：' + ($present -join '、')) }
     }
     $dataDir = Join-Path $paths.Root 'data'

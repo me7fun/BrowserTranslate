@@ -1449,6 +1449,7 @@ test('存檔事件：PUT /api/settings 成功後對 document 發 yakuru:settings
       renderAll: () => {}, renderWebpage: () => finish(),
       renderWrite() {}, // 寫作輔助分頁另有測試（見檔尾）
       renderImage() {}, // 圖片翻譯分頁另有測試（見檔尾）
+      renderChat() {},
       renderLive() {}, // 直播字幕分頁另有測試（見檔尾）
     };
     run({ fns: ['save', 'plamoPage'], env }, 'save')('prefs', patch, (ok) => afterCalls.push(ok));
@@ -1694,7 +1695,7 @@ test('反白翻譯：介面文字寫明送出的是「選取的文字和它所�
     const w = want[lang];
     for (const k of ['sel.clickDesc', 'sel.hoverDesc', 'sel.directDesc']) {
       for (const re of w.sent) assert.match(d[k], re, `${lang} ${k} 要寫明送出選取的文字與所在段落`);
-      assert.match(d[k], /Claude/, `${lang} ${k} 要寫明送給誰`);
+      assert.match(d[k], /AI/, `${lang} ${k} 要寫明送給誰`);
     }
     assert.match(d['sel.clickDesc'], w.click, `${lang} 點圖示：點了才送`);
     assert.match(d['sel.hoverDesc'], w.hover, `${lang} 移到圖示上：停在圖示上就送`);
@@ -2068,17 +2069,17 @@ test('網頁／反白思考開關：renderWebpage()／renderSelection() 依伺�
   }
 });
 
-test('網頁／反白思考開關：三語文案寫明預設關、開著照 Claude 的預設、各有快取、切換後重新整理；網頁那則寫明慢很多、額度、字幕變慢與每批等待上限，反白那則寫明變慢較易逾時；不宣稱品質、不寫術語', () => {
+test('網頁／反白思考開關：三語文案寫明預設關、開著照 Claude 的預設、各有快取；網頁那則寫明切換只影響之後翻的段落、慢很多、額度、字幕變慢與每批等待上限，反白那則寫明變慢較易逾時；不宣稱品質、不寫術語', () => {
   const want = {
     webpage: {
-      'zh-TW': [/關（預設）/, /照 Claude 的預設/, /通常/, /慢很多/, /約 2 分鐘/, /額度/, /影片字幕/, /最多等 4 分鐘/, /「伺服器」分頁/, /各有自己的快取/, /重新整理網頁/],
-      en: [/Off \(default\)/, /Claude's default/, /usually/, /much slower/, /about 2 minutes/, /quota/, /subtitles/, /up to 4 minutes/, /Server tab/, /own cache/, /reload the web page/],
-      ja: [/オフ（既定）/, /Claude の既定/, /通常/, /かなり遅く/, /約 2 分/, /使用量/, /動画字幕/, /最大 4 分/, /「サーバー」タブ/, /キャッシュは別々/, /再読み込み/],
+      'zh-TW': [/關（預設）/, /照 Claude 的預設/, /通常/, /慢很多/, /約 2 分鐘/, /額度/, /影片字幕/, /最多等 4 分鐘/, /「伺服器」分頁/, /各有自己的快取/, /只影響之後翻的段落/],
+      en: [/Off \(default\)/, /Claude's default/, /usually/, /much slower/, /about 2 minutes/, /quota/, /subtitles/, /up to 4 minutes/, /Server tab/, /own cache/, /translated afterwards/],
+      ja: [/オフ（既定）/, /Claude の既定/, /通常/, /かなり遅く/, /約 2 分/, /使用量/, /動画字幕/, /最大 4 分/, /「サーバー」タブ/, /キャッシュは別々/, /これから翻訳する/],
     },
     sel: {
-      'zh-TW': [/關（預設）/, /照 Claude 的預設/, /通常/, /變慢/, /逾時/, /「伺服器」分頁/, /各有自己的快取/, /重新整理網頁/],
-      en: [/Off \(default\)/, /Claude's default/, /usually/, /slower/, /time out/, /Server tab/, /own cache/, /reload the web page/],
-      ja: [/オフ（既定）/, /Claude の既定/, /通常/, /遅く/, /タイムアウト/, /「サーバー」タブ/, /キャッシュは別々/, /再読み込み/],
+      'zh-TW': [/關（預設）/, /照 Claude 的預設/, /通常/, /變慢/, /逾時/, /「伺服器」分頁/, /各有自己的快取/],
+      en: [/Off \(default\)/, /Claude's default/, /usually/, /slower/, /time out/, /Server tab/, /own cache/],
+      ja: [/オフ（既定）/, /Claude の既定/, /通常/, /遅く/, /タイムアウト/, /「サーバー」タブ/, /キャッシュは別々/],
     },
   };
   // 網頁那則寫的「最多等 4 分鐘」要與 webpage.js 的期限下限一致
@@ -2153,7 +2154,7 @@ test('輸入框翻譯：字典三語都有新鍵；每個 input.*、models.input
   assert.equal(formatDetail({ path: 'models.input', message: 'x' }), '輸入框翻譯模型：必須是可用的模型');
 });
 
-test('輸入框翻譯：介面文字白話——寫明送給 Claude、// 前面要有空白或放在最前面、Ctrl+Z 復原、分不出的密碼欄要小心；語言代碼與腳本一致；不寫技術名詞', () => {
+test('輸入框翻譯：介面文字白話——寫明送給誰、// 前面要有空白或放在最前面、Ctrl+Z 復原、分不出的密碼欄要小心；語言代碼與腳本一致；不寫技術名詞', () => {
   const want = {
     'zh-TW': { split: /前面要有空白，或放在最前面/, url: /網址/, undo: /Ctrl\+Z/, pwd: /密碼/, off: /選「不使用」就等於不觸發/, spaces: /三下|空白鍵/ },
     en: { split: /Put a space before \/\/, or put it at the very start/, url: /web addresses/, undo: /Ctrl\+Z/, pwd: /Password/, off: /Choose "Don't use" to turn off triggering/, spaces: /three times|space bar|three spaces/i },
@@ -2162,7 +2163,7 @@ test('輸入框翻譯：介面文字白話——寫明送給 Claude、// 前面�
   for (const lang of LANGS) {
     const d = I18N[lang];
     const w = want[lang];
-    assert.match(d['inp.enabledDesc'], /Claude/, `${lang} 寫明送給誰`);
+    assert.match(d['inp.enabledDesc'], /AI/, `${lang} 寫明送給誰`);
     assert.match(d['inp.enabledDesc'], w.pwd, `${lang} 提醒網站沒標明的密碼欄`);
     assert.match(d['inp.splitDesc'], w.split, `${lang} // 的規則`);
     assert.match(d['inp.splitDesc'], w.url, `${lang} 網址裡的 // 不算`);
@@ -2463,7 +2464,7 @@ test('寫作輔助：字典三語都有新鍵；每個 write.*、models.write、
   assert.equal(formatDetail({ path: 'models.write', message: 'x' }), '寫作輔助模型：必須是可用的模型');
 });
 
-test('寫作輔助：介面文字——思考開關寫明預設開與快多少；可排版的輸入框不能插入只能複製；回覆別人的兩種流程；自動判斷的規則；送給 Claude、不存檔；不寫技術名詞', () => {
+test('寫作輔助：介面文字——思考開關寫明預設開與快多少；可排版的輸入框不能插入只能複製；回覆別人的兩種流程；自動判斷的規則；寫明送給誰、不存檔；不寫技術名詞', () => {
   const want = {
     'zh-TW': { think: '寫作重品質，預設開；關掉約快 1–3 秒。模型選 Haiku 又開思考會很慢，常要 10–30 秒', rich: /可排版的輸入框（例如 Gmail、X 的回覆框）不能插入，只能複製/, flow1: /反白對方的話 → 按快速鍵 → 產生 → 複製 → 貼到回覆框/, flow2: /在回覆框裡按快速鍵 → 把對方的話貼進參考內容 → 產生 → 插入/, auto: [/潤飾用草稿的語言/, /回覆對方用對方的語言/, /草稿是中文就翻成英文/, /台灣繁體中文/] },
     en: { think: /on by default.*1–3 seconds faster/, rich: /Rich text boxes \(such as the reply boxes in Gmail or X\) can't be inserted into, only copied to/, flow1: /select their message → press the shortcut → Generate → Copy → paste into the reply box/, flow2: /press the shortcut in the reply box → paste their message into the reference → Generate → Insert/, auto: [/Polish keeps the draft's language/, /reply in the other person's language/, /Chinese into English/, /Traditional Chinese \(Taiwan\)/] },
@@ -2479,7 +2480,7 @@ test('寫作輔助：介面文字——思考開關寫明預設開與快多少�
     assert.match(d['wrt.replyDesc'], w.flow1, `${lang} 流程一`);
     assert.match(d['wrt.replyDesc'], w.flow2, `${lang} 流程二`);
     for (const re of w.auto) assert.match(d['wrt.targetDesc'], re, `${lang} 自動判斷的規則`);
-    assert.match(d['wrt.enabledDesc'], /Claude/, `${lang} 寫明送給誰`);
+    assert.match(d['wrt.enabledDesc'], /AI/, `${lang} 寫明送給誰`);
     assert.match(d['wrt.howDesc'], /Alt\+W/, `${lang} 寫明預設快速鍵`);
     assert.match(d['wrt.howDesc'], /6000/, `${lang} 參考內容上限`);
     assert.match(d['wrt.howDesc'], /Ctrl\+Enter/);
@@ -2731,7 +2732,7 @@ test('寫作輔助的版本提示：< 0.9.0 顯示太舊、偵測不到顯示沒
 // 用設定頁真的 renderOptions() 與 MODEL_LABELS 畫模型下拉，回傳每個下拉拿到的選項
 // 模型下拉的選項與值（renderModelOptions）用到的函式
 const MODEL_OPT_FNS = ['renderModelOptions', 'modelOptions', 'modelValue', 'modelPatch', 'plamoSelectable', 'plamoTaskList', 'plamoFound', 'plamoFilesFound', 'liveAvailable', 'lv', 'mdl', 'renderPlamoSize', 'plamoSizeOptions', 'renderPlamoParallel',
-  'plamoUsable', 'gateMissing', 'compAvailable', 'renderGoogleNote'];
+  'plamoUsable', 'gateMissing', 'compAvailable', 'renderGoogleNote', 'imageAvailable', 'img', 'mangaLocalInstalled', 'imgTranslatorOptions', 'renderMangaGate'];
 // 元件沒裝時變灰（A128）用到的表
 const GATE_VARS = ['GATE_NEEDS', 'GATE_PLAMO_MODELS'];
 const gateEnv = () => ({ ...run({ vars: GATE_VARS }, `{ ${GATE_VARS.join(', ')} }`), hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) });
@@ -2747,7 +2748,8 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
   const tasks = Object.keys(config.defaultConfig().models);
   const modelDropdowns = Object.fromEntries(tasks.map((k) => [k, fake()]));
   const nodes = { 'm-plamo-note': { hidden: true }, 'm-google-note': { hidden: true, textContent: '' }, 'm-google-limits': { hidden: true, textContent: '' }, 'row-m-plamo-size': { hidden: true }, 'm-plamo-size-override': { hidden: true },
-    'm-plamo-size-gate': { hidden: true }, 'row-m-plamo-parallel': { hidden: true }, 'm-plamo-parallel-actual': { hidden: true, textContent: '' } };
+    'm-plamo-size-gate': { hidden: true }, 'row-m-plamo-parallel': { hidden: true }, 'm-plamo-parallel-actual': { hidden: true, textContent: '' },
+    'm-img-gate': { hidden: true, warn: null, classList: { toggle(c, on) { assert.equal(c, 'imt-row-warn'); nodes['m-img-gate'].warn = on; } } }, 'm-img-gate-tip': {}, 'm-img-gate-missing': {}, 'm-img-experimental': { hidden: true } };
   const env = {
     ...gateEnv(), renderVram() {}, // 顯示卡記憶體卡片另有測試
     state: { meta, settings, plamoStatus, liveStatus, comp }, uiLang: 'zh-TW', UI_LANGS: LANGS,
@@ -2766,6 +2768,8 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
   Object.defineProperty(out, '_note', { value: nodes['m-plamo-note'].hidden });
   Object.defineProperty(out, '_googleNote', { value: nodes['m-google-note'].hidden });
   Object.defineProperty(out, '_googleNoteText', { value: nodes['m-google-note'].textContent });
+  Object.defineProperty(out, '_imgGate', { value: nodes['m-img-gate'].hidden ? null : [nodes['m-img-gate'].warn, ...['tip', 'missing'].filter((k) => !nodes[`m-img-gate-${k}`].hidden)] });
+  Object.defineProperty(out, '_imgExperimental', { value: !nodes['m-img-experimental'].hidden });
   Object.defineProperty(out, '_googleLimits', { value: nodes['m-google-limits'].hidden ? null : nodes['m-google-limits'].textContent });
   return out;
 }
@@ -2780,13 +2784,13 @@ test('模型分頁沒有 Google 金鑰欄位（plans/imt-lite-google-pa.md 拿�
   assert.ok(out.webpage.some((o) => o[0] === 'google'));
 });
 
-test('模型分頁的 Google 選項（plans/imt-lite-google.md）：meta.googleTasks 列出的用途（只有網頁）多一個「Google 翻譯」，其他用途沒有；舊伺服器沒有這個鍵 → 不列；網頁選了 google 才顯示送到 Google 的說明', () => {
+test('模型分頁的 Google 選項（plans/imt-lite-google.md）：meta.googleTasks 列出的用途（只有網頁）多一個「Google 翻譯」，其他用途沒有（圖片看 image.translator，另有測試）；舊伺服器沒有這個鍵 → 不列；網頁選了 google 才顯示送到 Google 的說明', () => {
   const base = config.defaultConfig();
   const meta = { allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: [], googleTasks: ['webpage'] };
   const on = modelOptionsFor(meta, { settings: { ...base, models: { ...base.models, webpage: 'google' } } });
   assert.deepEqual(on.webpage.map((o) => o[0]), ['opus', 'sonnet', 'haiku', 'google']);
   assert.equal(on.webpage[3][1], 'model.google');
-  for (const task of Object.keys(base.models)) if (task !== 'webpage') assert.ok(!on[task].some((o) => o[0] === 'google'), task);
+  for (const task of Object.keys(base.models)) if (task !== 'webpage' && task !== 'image') assert.ok(!on[task].some((o) => o[0] === 'google'), task);
   assert.equal(on._values.webpage, 'google');
   assert.equal(on._googleNote, false, '選了 google：顯示說明');
   const off = modelOptionsFor(meta, { settings: base });
@@ -2814,13 +2818,12 @@ test('模型分頁的 Google 說明（models.googleNote）如實寫「先走公�
   }
 });
 
-test('各功能都能選 Google（plans/yakuru-google-all-tasks.md 步驟 5）：新伺服器的 googleTasks（反白、輸入框、影片字幕、寫作、直播）各下拉多一個 Google、圖片翻譯沒有；直播選 Google＝live.engine google；舊伺服器的 googleTasks 沒有 live → 直播不列', () => {
+test('各功能都能選 Google（plans/yakuru-google-all-tasks.md 步驟 5）：新伺服器的 googleTasks（反白、輸入框、影片字幕、寫作、直播）各下拉多一個 Google；直播選 Google＝live.engine google；舊伺服器的 googleTasks 沒有 live → 直播不列', () => {
   const base = config.toPublicSettings(config.defaultConfig());
   const meta = { allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: [], googleTasks: [...config.GOOGLE_TASKS, 'live'] };
   const got = modelOptionsFor(meta, { settings: base });
   for (const task of ['webpage', 'selection', 'input', 'subtitles', 'write']) assert.deepEqual(got[task].map((o) => o[0]), ['opus', 'sonnet', 'haiku', 'google'], task);
   assert.deepEqual(got.live.map((o) => o[0]), ['opus', 'sonnet', 'haiku', 'plamo', 'google'], 'live（有 plamoTasks 與 live.engine 時也列 PLaMo）');
-  assert.ok(!got.image.some((o) => o[0] === 'google'), '圖片翻譯沒有 Google');
   assert.equal(got._googleNote, true, '都沒選 Google：說明藏起來');
   assert.equal(got._googleLimits, null);
   // 直播：值存在 live.engine
@@ -2856,25 +2859,47 @@ test('模型分頁的 Google 說明：任何一個功能選了 Google 就顯示�
   assert.equal(attrOf(markupTag('m-google-limits'), 'data-i18n'), null);
   assert.match(markupTag('m-google-limits'), /\shidden[\s>]/);
   const expect = {
-    'zh-TW': { 'models.googleLimitSel': /讀音與詞義/, 'models.googleLimitSub': /人名對照表/, 'models.googleLimitWrite': /「翻譯」.*Claude/, 'wrt.googleOnly': /Google 翻譯.*「翻譯」.*草稿會送到 Google 翻譯.*潤飾與照要點寫需要 Claude.*語氣與參考內容不會送出/ },
-    en: { 'models.googleLimitSel': /readings and meanings/, 'models.googleLimitSub': /name list/, 'models.googleLimitWrite': /Translate.*Claude/, 'wrt.googleOnly': /Google Translate.*Translate.*draft is sent to Google Translate.*Polish.*Claude.*tone and reference text aren't sent/ },
-    ja: { 'models.googleLimitSel': /読みや語義/, 'models.googleLimitSub': /人名対照表/, 'models.googleLimitWrite': /「翻訳」.*Claude/, 'wrt.googleOnly': /Google 翻訳.*「翻訳」.*下書きは Google 翻訳に送られます.*Claude.*トーンと参考内容は送られません/ },
+    'zh-TW': { 'models.googleLimitSel': /讀音與詞義/, 'models.googleLimitSub': /人名對照表/, 'models.googleLimitWrite': /「翻譯」.*AI 模型/, 'wrt.googleOnly': /Google 翻譯.*「翻譯」.*草稿會送到 Google 翻譯.*潤飾與照要點寫要改選 AI 模型.*語氣與參考內容不會送出/ },
+    en: { 'models.googleLimitSel': /readings and meanings/, 'models.googleLimitSub': /name list/, 'models.googleLimitWrite': /Translate.*AI model/, 'wrt.googleOnly': /Google Translate.*Translate.*draft is sent to Google Translate.*Polish.*AI model.*tone and reference text aren't sent/ },
+    ja: { 'models.googleLimitSel': /読みや語義/, 'models.googleLimitSub': /人名対照表/, 'models.googleLimitWrite': /「翻訳」.*AI モデル/, 'wrt.googleOnly': /Google 翻訳.*「翻訳」.*下書きは Google 翻訳に送られます.*AI モデル.*トーンと参考内容は送られません/ },
   };
   for (const lang of LANGS) for (const [k, re] of Object.entries(expect[lang])) assert.match(I18N[lang][k] || '', re, `${lang} ${k}`);
 });
 
-test('找不到 Claude Code 時的文案（plans/yakuru-google-all-tasks.md 步驟 5）：不再寫「只有網頁能選 Google」「寫作輔助一定要 Claude Code」；改成各功能（圖片除外）可改用 Google、圖片翻譯與寫作的潤飾、照要點寫要 Claude Code；直播的提示多「或 Google 翻譯」', () => {
+test('找不到 Claude Code 時的文案（plans/yakuru-google-all-tasks.md 步驟 5）：不再寫「只有網頁能選 Google」「寫作輔助一定要 Claude Code」；改成各功能可改用 GPT、Gemini（直播字幕除外）或 Google、圖片翻譯裝了元件會暫時改用 Google（只送文字）；直播的提示多「或 Google 翻譯」', () => {
   const want = {
-    'zh-TW': [/網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」/, /圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code/],
-    en: [/web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate/, /Image translation and the writing assistant's Polish and Write from notes require Claude Code/],
-    ja: [/ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」/, /画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です/],
+    'zh-TW': [/GPT、Gemini、Google 翻譯/, /本機模型/, /圖片[^。]*「漫畫本機翻譯」/],
+    en: [/GPT, Gemini(,| or) Google Translate/, /local model/, /images? [^.]*"Local manga translation"|"Local manga translation"[^.]*images/i],
+    ja: [/GPT、Gemini、Google 翻訳/, /ローカルモデル/, /画像翻訳[^。]*「漫画のローカル翻訳」/],
   };
   for (const lang of LANGS) {
-    for (const k of ['claude.envNotice', 'claude.envNoticeRecheck', 'gs.s4Desc']) for (const re of want[lang]) assert.match(I18N[lang][k], re, `${lang} ${k}`);
-    assert.match(I18N[lang]['gs.engineMissing'], want[lang][0], `${lang} gs.engineMissing`);
+    for (const k of ['claude.envNotice', 'claude.envNoticeRecheck', 'gs.engineMissing', 'gs.engineNotFound']) for (const re of want[lang]) assert.match(I18N[lang][k], re, `${lang} ${k}`);
     assert.match(I18N[lang]['claude.needLive'], /Google/, `${lang} claude.needLive`);
   }
   assert.match(I18N['zh-TW']['claude.needLive'], /PLaMo 3（本機）或 Google 翻譯。$/);
+  // 頂端提示另外寫明：直播字幕不能用 GPT、Gemini；寫作輔助不能用本機模型
+  const limits = {
+    'zh-TW': [/直播字幕不能用 GPT、Gemini/, /本機模型（[^）]*寫作輔助不行）/, /圖片翻譯裝了「漫畫本機翻譯」會暫時改用 Google 翻譯（只送文字；很長的圖除外）/],
+    en: [/no GPT or Gemini for live captions/, /local model \([^)]*not for writing\)/, /With "Local manga translation" installed, images switch to Google Translate for now \(text only; not very long images\)/],
+    ja: [/ライブ字幕は GPT・Gemini 不可/, /ローカルモデルも可（[^）]*文章作成は不可）/, /画像翻訳は「漫画のローカル翻訳」があれば一時的に Google 翻訳を使います（文字だけ送信。とても長い画像は対象外）/],
+  };
+  const after = { 'zh-TW': /裝好 Claude Code 後/, en: /After installing Claude Code,/, ja: /Claude Code の導入後は/ };
+  for (const lang of LANGS) for (const k of ['claude.envNotice', 'claude.envNoticeRecheck']) {
+    for (const re of [...limits[lang], after[lang]]) assert.match(I18N[lang][k], re, `${lang} ${k}`);
+  }
+  for (const k of ['claude.envNotice', 'claude.envNoticeRecheck']) assert.match(I18N['zh-TW'][k], /在下方安裝本機模型/, k);
+});
+
+test('功能頁的「找不到 Claude Code」提示叫人按「重新檢查」，不叫人重新啟動伺服器；日文「選んだ」等前後沒有多餘空格；繁中本機模型說明有逗號', () => {
+  const restart = { 'zh-TW': /重新啟動/, en: /restart/i, ja: /再起動/ };
+  for (const lang of LANGS) for (const k of ['claude.needPage', 'claude.needLive']) {
+    assert.ok(I18N[lang][k].includes(I18N[lang]['env.recheck']), `${lang} ${k} 提到「${I18N[lang]['env.recheck']}」`);
+    assert.doesNotMatch(I18N[lang][k], restart[lang], `${lang} ${k}`);
+  }
+  for (const k of ['sel.clickDesc', 'sel.hoverDesc', 'sel.directDesc', 'inp.enabledDesc', 'wrt.enabledDesc', 'cache.desc', 'live.desc']) {
+    assert.doesNotMatch(I18N.ja[k], /[\u3040-\u30ff\u4e00-\u9fff] [\u3040-\u30ff\u4e00-\u9fff]/, `ja ${k}`);
+  }
+  assert.match(I18N['zh-TW']['plamo.desc'], /改用別的模型，約 1 分鐘後/);
 });
 
 test('G3 模型選單由強到弱：伺服器的 ALLOWED_MODELS 與設定頁的 MODEL_LABELS 備援都是 Opus → Sonnet → Haiku；每個功能的模型下拉都照這個順序', () => {
@@ -3125,7 +3150,7 @@ test('總是自動翻譯的網站：save() 會等「執行當下才組的部分�
       },
       document: { dispatchEvent: (e) => { events.push(e); return true; } },
       CustomEvent: class { constructor(type) { this.type = type; } },
-      renderAll: () => {}, renderWebpage: () => finish(), renderWrite() {}, renderImage() {}, renderLive() {},
+      renderAll: () => {}, renderWebpage: () => finish(), renderWrite() {}, renderImage() {}, renderLive() {}, renderChat() {},
     };
     run({ fns: ['save', 'plamoPage'], env }, 'save')('wp-sites', patchFn, (ok) => calls.after.push(ok));
     await finished;
@@ -3224,7 +3249,7 @@ test('save()：「執行當下才組的部分更新」回傳 false ＝ 它自己
       hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
       api: async (method) => { if (method === 'PUT') calls.put++; return { settings: { general: {} }, meta: {} }; },
       document: { dispatchEvent() { return true; } }, CustomEvent: class {},
-      renderAll: () => {}, renderWebpage: () => finish(), renderWrite() {}, renderImage() {}, renderLive() {},
+      renderAll: () => {}, renderWebpage: () => finish(), renderWrite() {}, renderImage() {}, renderLive() {}, renderChat() {},
     };
     run({ fns: ['save', 'plamoPage'], env }, 'save')('wp-sites', patchFn, (ok) => calls.after.push(ok));
     await finished;
@@ -3246,19 +3271,20 @@ const IMG_FNS = ['imageAvailable', 'img'];
 const IMG_SAMPLE = { enabled: false, minSize: 240, thinking: true };
 const imgPublic = (image = IMG_SAMPLE) => config.toPublicSettings({ ...config.defaultConfig(), image });
 const IMG_UI_KEYS = ['nav.image', 'us.imgGateOld', 'us.imgGateNone', 'img.title', 'img.desc', 'img.enabledTitle', 'img.enabledDesc', 'img.minSizeTitle', 'img.minSizeDesc',
-  'img.thinkingTitle', 'img.thinkingDesc', 'img.followTitle', 'img.followDesc', 'img.mangaTitle', 'img.mangaDesc', 'img.howTitle', 'img.howDesc'];
+  'img.thinkingTitle', 'img.thinkingDesc', 'img.followTitle', 'img.followDesc', 'img.howTitle', 'img.howDesc',
+  'img.translatorTitle', 'img.translatorDesc', 'img.localShort', 'img.localTip', 'img.localMissing'];
 
 test('圖片翻譯：字典三語都有新鍵；每個 image.* 都有 field.* 與 detail.*（清單取自 config.js）；錯誤代碼 FEATURE_DISABLED／IMAGE_* 都有說明', () => {
   for (const k of IMG_UI_KEYS) for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
   const paths = leafPaths(config.defaultConfig().image, 'image');
-  assert.deepEqual(paths.sort(), ['image.enabled', 'image.follow', 'image.manga', 'image.minSize', 'image.thinking']);
+  assert.deepEqual(paths.sort(), ['image.enabled', 'image.follow', 'image.minSize', 'image.thinking', 'image.translator']);
   for (const p of [...paths, 'models.image', 'timeouts.image']) {
     assert.ok(KEYS.includes(`field.${p}`), `缺 field.${p}`);
     assert.ok(KEYS.includes(`detail.${p}`), `缺 detail.${p}`);
   }
   assert.ok(KEYS.includes('field.image'));
   for (const code of ['FEATURE_DISABLED', 'IMAGE_URL_BLOCKED', 'IMAGE_TOO_LARGE', 'IMAGE_UNSUPPORTED', 'IMAGE_FETCH_FAILED', 'IMAGE_FETCH_TIMEOUT',
-    'IMAGE_RENDER_UNAVAILABLE', 'IMAGE_RENDER_FAILED']) {
+    'IMAGE_RENDER_UNAVAILABLE', 'IMAGE_RENDER_FAILED', 'MANGA_LOCAL_NOT_INSTALLED']) {
     assert.ok(KEYS.includes(`err.${code}`), code);
     for (const lang of LANGS) assert.ok(typeof I18N[lang][`err.${code}`] === 'string' && I18N[lang][`err.${code}`].trim(), `${lang} 缺 err.${code}`);
   }
@@ -3267,6 +3293,11 @@ test('圖片翻譯：字典三語都有新鍵；每個 image.* 都有 field.* �
     for (const k of ['err.IMAGE_RENDER_UNAVAILABLE', 'img.desc']) {
       for (const s of ['Python', '%LOCALAPPDATA%\\Yakuru\\whisper-venv', 'opencv', 'pillow']) assert.ok(I18N[lang][k].includes(s), `${lang} ${k} 缺 ${s}`);
     }
+  }
+  assert.equal(I18N['zh-TW']['err.MANGA_LOCAL_NOT_INSTALLED'], '缺「漫畫本機翻譯」元件，請到設定頁安裝，或把圖片翻譯改成 Claude');
+  for (const [lang, name] of [['zh-TW', '漫畫本機翻譯'], ['en', 'Local manga translation'], ['ja', '漫画のローカル翻訳']]) {
+    for (const s of [name, 'Claude']) assert.ok(I18N[lang]['err.MANGA_LOCAL_NOT_INSTALLED'].includes(s), `${lang} 缺 ${s}`);
+    assert.ok(I18N[lang]['comp.nameMangaLocal'].startsWith(name), lang);
   }
   // 說明改成「伺服器產生譯圖、換上去」（不再是半透明框疊在原文上）
   for (const [lang, re] of [['zh-TW', /一樣大的譯圖換上去/], ['en', /swaps in a translated copy of the same size/], ['ja', /同じ大きさの翻訳画像に差し替えます/]]) {
@@ -3279,11 +3310,11 @@ test('圖片翻譯：字典三語都有新鍵；每個 image.* 都有 field.* �
   assert.equal(formatDetail({ path: 'image.enabled', message: 'x' }), '啟用圖片翻譯：必須是布林值（true 或 false）');
 });
 
-test('圖片翻譯：分頁開頭寫明「按了的那張由本機伺服器下載、交給 Claude；沒按的不送」（修訂 9）；思考開關提醒 Haiku 很慢；模型說明不再寫圖片翻譯還沒上線；不寫技術名詞', () => {
+test('圖片翻譯：分頁開頭寫明「按了的那張由本機伺服器下載、交給選的翻譯引擎；沒按的不送」（修訂 9）；思考開關提醒 Haiku 很慢；模型說明不再寫圖片翻譯還沒上線；不寫技術名詞', () => {
   const want = {
-    'zh-TW': [/按了「譯」的那張圖片/, /本機伺服器/, /Claude/, /沒按的圖片不會送出/],
-    en: [/press "T" on an image/, /local server downloads that image/, /Claude/, /images you don't press are never sent/],
-    ja: [/「訳」を押した画像/, /ローカルサーバー/, /Claude/, /押していない画像は送信されません/],
+    'zh-TW': [/按了「譯」的那張圖片/, /本機伺服器/, /用下面選的翻譯引擎/, /沒按的圖片不會送出/],
+    en: [/press "T" on an image/, /local server downloads that image/, /the engine you choose below/, /images you don't press are never sent/],
+    ja: [/「訳」を押した画像/, /ローカルサーバー/, /下で選んだ翻訳エンジン/, /押していない画像は送信されません/],
   };
   const slow = { 'zh-TW': /模型選 Haiku 又開思考會很慢，常要 10–30 秒/, en: /Choosing Haiku with thinking on is very slow, often 10–30 seconds/, ja: /Haiku を選んで思考をオンにするとかなり遅く、10～30 秒ほど/ };
   for (const lang of LANGS) {
@@ -3333,7 +3364,7 @@ test('圖片翻譯：側欄項目在「服務與功能」群組、影片字幕�
   assert.deepEqual(run({ vars: ['PAGES'] }, 'PAGES'), ['general', 'subtitles', 'models', 'env', 'server']);
   assert.ok(run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES').includes('image'));
   const card = HTML.slice(HTML.indexOf('id="h-img"'), HTML.indexOf('id="st-image"'));
-  const order = ['img-us-gate', 'sw-img-enabled', 'in-img-min-size', 'sw-img-thinking', 'sw-img-follow', 'sw-img-manga', 'row-img-how'].map((id) => card.indexOf(`id="${id}"`));
+  const order = ['img-us-gate', 'sw-img-enabled', 'row-img-translator', 'in-img-min-size', 'sw-img-thinking', 'sw-img-follow', 'row-img-how'].map((id) => card.indexOf(`id="${id}"`));
   assert.ok(order.every((x, i) => x >= 0 && (i === 0 || x > order[i - 1])), JSON.stringify(order));
   assert.equal(attrOf(markupTag('sw-img-thinking'), 'aria-labelledby'), 'lbl-img-thinking');
   assert.match(markupTag('row-img-thinking'), /^<div class="imt-row" id="row-img-thinking">$/);
@@ -3381,10 +3412,10 @@ test('圖片翻譯：renderImage() 依伺服器有沒有 settings.image 藏／�
   assert.equal(r.nodes['nav-image'].hidden, false);
   assert.equal(r.nodes['row-img-thinking'].hidden, false);
   assert.equal(r.calls.route, 0);
-  assert.deepEqual(r.switches, { 'sw-img-enabled': false, 'sw-img-thinking': true, 'sw-img-follow': false, 'sw-img-manga': false });
+  assert.deepEqual(r.switches, { 'sw-img-enabled': false, 'sw-img-thinking': true, 'sw-img-follow': false });
   assert.deepEqual(r.numbers, { 'in-img-min-size': 240 });
   r = scenario(imgPublic(config.defaultConfig().image), 'image');
-  assert.deepEqual(r.switches, { 'sw-img-enabled': true, 'sw-img-thinking': false, 'sw-img-follow': true, 'sw-img-manga': true }, '預設：開啟、不思考');
+  assert.deepEqual(r.switches, { 'sw-img-enabled': true, 'sw-img-thinking': false, 'sw-img-follow': true }, '預設：開啟、不思考');
   assert.deepEqual(r.numbers, { 'in-img-min-size': 100 });
   r = scenario({ general: {}, image: { enabled: true, minSize: 100 } }, 'image');
   assert.equal(r.nodes['row-img-thinking'].hidden, true, '伺服器沒有 thinking 鍵就不顯示那一列');
@@ -3398,7 +3429,7 @@ test('圖片翻譯：renderImage() 依伺服器有沒有 settings.image 藏／�
 test('圖片翻譯：開關與最小尺寸送出的部分更新過得了伺服器驗證（config.js），範圍與 HTML 一致、超出一格就被拒；狀態區塊存在', () => {
   const T = run({ fns: IMG_FNS, vars: ['IMG_SWITCHES', 'IMG_NUMBER_FIELDS'], env: { tk: tkId } }, '{ IMG_SWITCHES, IMG_NUMBER_FIELDS }');
   const cfg = imgPublic();
-  const want = { 'sw-img-enabled': 'enabled', 'sw-img-thinking': 'thinking', 'sw-img-follow': 'follow', 'sw-img-manga': 'manga' };
+  const want = { 'sw-img-enabled': 'enabled', 'sw-img-thinking': 'thinking', 'sw-img-follow': 'follow' };
   assert.deepEqual(T.IMG_SWITCHES.map((f) => f.id).sort(), Object.keys(want).sort());
   for (const f of T.IMG_SWITCHES) {
     assert.deepEqual(f.patch(true), { image: { [want[f.id]]: true } });
@@ -3458,41 +3489,292 @@ test('圖片翻譯：翻頁後自動翻譯（image.follow，plans/yakuru-page-fo
   assert.equal(f.get(imgPublic(config.defaultConfig().image)), true, '預設開');
 });
 
-test('圖片翻譯：漫畫頁先找對話框再翻（image.manga，plans/yakuru-manga-two-stage.md）——在翻頁後自動翻譯之後、用法之前多一列開關；三語文字；伺服器沒有這個鍵時那一列藏起來；開關送得過伺服器驗證', () => {
-  const row = markupTag('row-img-manga');
-  assert.match(row, /^<div class="imt-row" id="row-img-manga">$/);
-  const sw = markupTag('sw-img-manga');
-  assert.equal(attrOf(sw, 'role'), 'switch');
-  assert.equal(attrOf(sw, 'aria-labelledby'), 'lbl-img-manga');
-  const card = HTML.slice(HTML.indexOf('id="h-img"'), HTML.indexOf('id="st-image"'));
-  const at = ['row-img-follow', 'row-img-manga', 'row-img-how'].map((id) => card.indexOf(`id="${id}"`));
-  assert.ok(at[0] >= 0 && at[1] > at[0] && at[2] > at[1], JSON.stringify(at));
-  const want = {
-    'zh-TW': ['漫畫頁先找對話框再翻', '開著時，黑白漫畫頁會先在這台電腦找出對話框，再請 Claude 讀字翻譯，譯文畫回對話框裡；彩色頁、橫書的漫畫和一般圖片照原本的做法。關掉就全部照原本的做法。'],
-    en: ['Find speech bubbles first on comic pages', 'When on, black-and-white comic pages are first searched on this computer for speech bubbles, then Claude reads and translates the text, and the translation is drawn back into the bubbles. Color pages, comics written horizontally, and other images are translated the usual way. When off, everything is translated the usual way.'],
-    ja: ['漫画ページは先に吹き出しを探して翻訳', 'オンのときは、白黒の漫画ページはこのパソコンで先に吹き出しを見つけてから Claude に文字を読んで翻訳させ、訳文を吹き出しの中に描き戻します。カラーのページ、横書きの漫画、ふつうの画像はこれまでどおりの方法で翻訳します。オフにするとすべてこれまでどおりの方法で翻訳します。'],
+// 翻譯引擎（image.translator，plans/yakuru-image-one-pipeline.md 第 1 節）
+const IMG_TR_FNS = ['imageAvailable', 'img', 'renderImageTranslator', 'mangaLocalInstalled', 'imgTranslatorOptions', 'renderMangaGate', 'compAvailable', 'gateMissing', 'haasGateOff', 'setGated'];
+const IMG_ON = { enabled: true, minSize: 100, thinking: false, follow: true, translator: 'claude' };
+const imgWith = (translator) => ({ ...IMG_ON, translator });
+function imgTrScenario(image, { comp = null, meta = {}, plamo = null } = {}) {
+  const nodes = {};
+  const node = (id) => (nodes[id] = nodes[id] || { id, hidden: true, inert: false, _cls: new Set(), get classList() { const s = this._cls; return { toggle: (c, on) => (on ? s.add(c) : s.delete(c)) }; } });
+  const dd = { opts: null, value: undefined, setOptions(o) { this.opts = o; }, setValue(v) { this.value = v; } };
+  const env = {
+    state: { settings: image === undefined ? { general: {} } : { general: {}, image }, meta, comp, haasStatus: null }, $: node,
+    t: (k) => `<${k}>`, tk: tkId, hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k), plamoUsable: () => plamo, ddImgTranslator: dd,
   };
+  run({ fns: IMG_TR_FNS, vars: GATE_VARS, env }, 'renderImageTranslator()');
+  const hint = nodes['img-local-gate'] && {
+    shown: !nodes['img-local-gate'].hidden, warn: nodes['img-local-gate']._cls.has('imt-row-warn'),
+    text: ['tip', 'missing'].filter((k) => !nodes[`img-local-gate-${k}`].hidden).join(),
+  };
+  return {
+    nodes, dd, hint, disabled: (dd.opts || []).filter((o) => o.disabled).map((o) => o.value),
+    thinkingOff: Boolean(nodes['row-img-thinking'] && nodes['row-img-thinking'].inert && nodes['row-img-thinking']._cls.has('imt-gated')),
+    plamoGate: nodes['img-plamo-gate'] && !nodes['img-plamo-gate'].hidden,
+  };
+}
+
+test('圖片翻譯的卡片只有一個「翻譯引擎」下拉（總開關下面、預設隱藏）；舊的漫畫開關與兩列拿掉；下拉送出 image.translator；提示各有「去安裝」', () => {
+  const card = HTML.slice(HTML.indexOf('id="h-img"'), HTML.indexOf('id="st-image"'));
+  assert.equal(card.split('id="slot-').length - 1, 1);
+  assert.doesNotMatch(HTML, /img-manga|img\.manga|mangaEngine|mangaTranslator|image\.manga/);
+  assert.match(markupTag('row-img-translator'), /^<div class="imt-row" id="row-img-translator" hidden>$/);
+  assert.match(markup, /id="img-local-gate" hidden>.*<a href="#env" data-gate="mangaLocal" data-i18n="gate\.goInstall"><\/a><\/div>/);
+  assert.match(markup, /id="img-plamo-gate" hidden>.*<a href="#env" data-gate="plamo" data-i18n="gate\.goInstall"><\/a><\/div>/);
+  assert.match(mainCode, /labelId: 'lbl-img-translator',\n    onChange: function \(v\) \{ save\('image', \{ image: \{ translator: v \} \}\); \}/);
+  assert.match(mainCode, /\$\('slot-img-translator'\)\.appendChild\(ddImgTranslator\.el\);/);
+  assert.match(extractFn('renderCompGates'), /renderLiveAsr\(\);\n\s*renderImageTranslator\(\);/);
+  assert.match(extractFn('route'), /page === 'image'\) renderImageTranslator\(\);/);
+  for (const [from, to] of [['save', 'renderAll'], ['renderAll', 'applyUiLang'], ['applyUiLang', 'renderEnv'], ['renderEnv', 'renderCompGates']]) {
+    assert.ok(extractFn(from).includes(`${to}(`), `存檔、換語言後要重畫：${from} → ${to}`);
+  }
+  assert.doesNotMatch(extractFn('renderImageTranslator'), /save\(|api\(|state\.settings\s*=/, '只改畫面、不送設定');
+});
+
+test('翻譯引擎的文字：三語都說清楚送出什麼、試用、元件名稱一致；不用術語，也不寫「本機模式」', () => {
+  const want = {
+    'zh-TW': [/只送出讀到的文字，不送圖片/, /不會用到 Claude/, /試用，翻譯可能不準/, /一般圖片會把圖片交給 Claude/],
+    en: [/only the text that was read is sent, not the image/, /Neither uses Claude/, /experimental, so translations may be inaccurate/, /the image itself goes to Claude/],
+    ja: [/文字だけを送り、画像は送りません/, /Claude は使わず/, /試験提供中で、翻訳が正確でない/, /画像を Claude に渡します/],
+  };
+  const name = { 'zh-TW': '「漫畫本機翻譯」', en: '"Local manga translation"', ja: '「漫画のローカル翻訳」' };
   for (const lang of LANGS) {
-    assert.deepEqual([I18N[lang]['img.mangaTitle'], I18N[lang]['img.mangaDesc']], want[lang], lang);
-    assert.equal(I18N[lang]['field.image.manga'], want[lang][0], `${lang} 錯誤訊息的欄位名`);
-    assert.equal(I18N[lang]['detail.image.manga'], I18N[lang]['detail.image.thinking'], `${lang} 只收布林`);
+    const d = I18N[lang];
+    for (const re of want[lang]) assert.match(d['img.translatorDesc'], re, lang);
+    for (const k of ['img.localTip', 'img.localMissing']) assert.ok(d[k].includes(name[lang]), `${lang} ${k}`);
+    assert.ok(d['comp.nameMangaLocal'].startsWith(name[lang].slice(1, -1)), lang);
+    assert.equal(d['field.image.translator'], d['img.translatorTitle']);
+    assert.equal(d['detail.image.translator'], d['detail.live.engine']);
+    for (const k of ['img.translatorDesc', 'img.localTip', 'img.localMissing']) assert.doesNotMatch(d[k], /manga-local|llama|torch|CUDA|VRAM|OCR/i, `${lang} ${k}`);
+    for (const [k, v] of Object.entries(d)) assert.doesNotMatch(v, /本機模式|\blocal mode\b|ローカルモード|選「本機」/, `${lang} ${k}`);
   }
-  function scenario(image) {
-    const nodes = { 'nav-image': { hidden: true }, 'page-image': { hidden: false }, 'row-img-thinking': { hidden: true }, 'row-img-follow': { hidden: true }, 'row-img-manga': { hidden: false } };
-    const switches = {};
-    const env = { tk: tkId, state: { settings: { general: {}, image }, page: 'image' }, $: (id) => nodes[id] || { id },
-      setSwitch: (b, on) => { switches[b.id] = on; }, syncNumber: () => {}, route: () => {} };
-    run({ fns: [...IMG_FNS, 'renderImage'], vars: ['IMG_SWITCHES', 'IMG_NUMBER_FIELDS'], env }, 'renderImage()');
-    return { hidden: nodes['row-img-manga'].hidden, on: switches['sw-img-manga'] };
+});
+
+test('翻譯引擎的選項與提示：舊伺服器藏起來；元件沒裝時 Google、PLaMo 不能選——選 Claude 是一行提示，選 Google／PLaMo 是醒目的「不能翻」；裝好都可選；PLaMo 用不了只擋 PLaMo', () => {
+  assert.equal(run({ fns: IMG_TR_FNS, vars: GATE_VARS, env: { state: { settings: null } } }, 'renderImageTranslator()'), undefined);
+  for (const image of [undefined, { enabled: true, minSize: 100, manga: true, mangaEngine: 'local' }]) {
+    const old = imgTrScenario(image);
+    assert.deepEqual([old.nodes['row-img-translator'].hidden, old.dd.opts, old.thinkingOff], [true, null, false]);
   }
-  assert.deepEqual(scenario({ enabled: true, minSize: 100, thinking: false, follow: true }), { hidden: true, on: false }, '舊伺服器沒有這個鍵：藏起來');
-  assert.deepEqual(scenario({ enabled: true, minSize: 100, thinking: false, follow: true, manga: true }), { hidden: false, on: true });
-  assert.deepEqual(scenario({ enabled: true, minSize: 100, thinking: false, follow: true, manga: false }), { hidden: false, on: false });
-  const T = run({ fns: IMG_FNS, vars: ['IMG_SWITCHES', 'IMG_NUMBER_FIELDS'], env: { tk: tkId } }, '{ IMG_SWITCHES }');
-  const f = T.IMG_SWITCHES.find((x) => x.id === 'sw-img-manga');
-  assert.deepEqual(f.patch(false), { image: { manga: false } });
-  assert.ok(serverAccepts(f.patch(true)) && serverAccepts(f.patch(false)));
-  assert.equal(f.get(imgPublic(config.defaultConfig().image)), true, '預設開');
+  for (const meta of [{}, { mangaLocal: { installed: false } }, { mangaLocal: null }, { mangaLocal: { installed: 'yes' } }]) {
+    const r = imgTrScenario(IMG_ON, { meta });
+    assert.deepEqual([r.nodes['row-img-translator'].hidden, r.dd.value, r.disabled], [false, 'claude', ['google', 'plamo']]);
+    assert.deepEqual(r.hint, { shown: true, warn: false, text: 'tip' });
+  }
+  for (const v of ['google', 'plamo']) {
+    const r = imgTrScenario(imgWith(v));
+    assert.deepEqual([r.dd.value, r.disabled, r.hint], [v, ['google', 'plamo'], { shown: true, warn: true, text: 'missing' }]);
+  }
+  const ok = { mangaLocal: { installed: true } };
+  let r = imgTrScenario(IMG_ON, { meta: ok, plamo: true });
+  assert.deepEqual([r.disabled, r.hint.shown, r.plamoGate], [[], false, false]);
+  assert.deepEqual(r.dd.opts, [
+    { value: 'google', label: '<model.google>', short: '<model.google.short>' }, { value: 'plamo', label: '<model.plamo>' }, { value: 'claude', label: 'Claude' },
+  ]);
+  r = imgTrScenario(imgWith('plamo'), { meta: ok, plamo: false });
+  assert.deepEqual([r.dd.value, r.disabled, r.dd.opts[1].label, r.plamoGate], ['plamo', ['plamo'], '<model.plamoMissing>', true]);
+  assert.equal(imgTrScenario(imgWith('plamo'), { plamo: false }).plamoGate, false, '元件沒裝時只留一行提示');
+  for (const v of ['claude', 'google']) assert.equal(imgTrScenario(imgWith(v), { meta: ok, plamo: false }).plamoGate, false, `選 ${v}：沒有顯示卡的人不該一直看到 PLaMo 的提示`);
+});
+
+test('翻譯引擎：元件裝了沒以環境頁的清單為準，清單沒有這一項才看 meta', () => {
+  const all = (status) => Object.fromEntries(componentsMod.COMPONENT_IDS.map((id) => [id, status]));
+  const shown = (comp, installed) => imgTrScenario(IMG_ON, { comp: compList(comp), meta: { mangaLocal: { installed } } }).hint.shown;
+  assert.equal(shown(all('installed'), false), false, '環境頁剛裝好');
+  assert.equal(shown({ ...all('installed'), 'manga-local': 'missing' }, true), true, '環境頁剛移除');
+  assert.equal(shown({ 'python-env': 'installed', 'image-render': 'installed' }, true), false, '舊伺服器的清單沒有這一項');
+});
+
+test('「先思考」只有選 Claude 才能按；圖片翻譯的套件沒裝時跟著整張卡變灰', () => {
+  const all = Object.fromEntries(componentsMod.COMPONENT_IDS.map((id) => [id, 'installed']));
+  const off = (v, comp = all) => imgTrScenario(imgWith(v), { comp: compList(comp) }).thinkingOff;
+  assert.deepEqual([off('google'), off('plamo'), off('claude')], [true, true, false]);
+  assert.equal(off('claude', { ...all, 'image-render': 'missing' }), true);
+});
+
+test('翻譯紀錄表：模型欄 local（圖片翻譯選 Google／PLaMo）顯示三語的「本機」短名，不顯示原字串；Google 與 Claude 模型照舊', () => {
+  const mk = (tag, cls, text) => ({ tag, cls, textContent: text, title: '', children: [], appendChild(c) { this.children.push(c); } });
+  const nodes = { 'history-body': { children: [], replaceChildren() { this.children = []; }, appendChild(c) { this.children.push(c); } }, 'history-wrap': {}, 'history-empty': {} };
+  const env = {
+    $: (id) => nodes[id], el: mk, formatTime: () => 'T', codeLabel: (p, v) => `${p}${v}`, formatDuration: () => 'D',
+    t: (k) => `<${k}>`, tk: tkId, hasKey: () => true, setTitle: () => {},
+  };
+  run({ fns: ['renderHistory'], vars: ['MODEL_LABELS'], env }, `renderHistory(${JSON.stringify([
+    { task: 'image', model: 'local', ok: true }, { task: 'image', model: 'google', ok: true }, { task: 'image', model: 'sonnet', ok: true }, { task: 'image', model: 'qwen', ok: true },
+  ])})`);
+  assert.deepEqual(nodes['history-body'].children.map((tr) => tr.children[2].textContent), ['<img.localShort>', 'Google', 'Sonnet', 'qwen']);
+  for (const lang of LANGS) assert.ok(I18N[lang]['img.localShort'] && I18N[lang]['img.localShort'] !== 'local', lang);
+});
+
+test('圖片翻譯：找不到 Claude 時，選 Google／PLaMo → 圖片頁不提示、模型分頁不標、環境頁不列為暫停；選 Claude 或舊伺服器照舊', () => {
+  function marks(image, iso = { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' }) {
+    const nodes = {};
+    const $ = (id) => (nodes[id] = nodes[id] || { hidden: true });
+    const settings = { ...config.toPublicSettings(config.defaultConfig()), image };
+    run({ fns: ['liveAvailable', 'lv', 'mdl', 'plamoTaskList', 'plamoSelectable', 'claudeMissing', 'claudeOnlyTask', 'renderClaudeMarks'], env: { state: { settings, meta: {}, iso, comp: null }, $ } }, 'renderClaudeMarks()');
+    return [nodes['img-claude-gate'].hidden, nodes['m-claude-image'].hidden];
+  }
+  const paused = (image) => /圖片翻譯/.test(fallbackText(clState('missing'), { ...config.toPublicSettings(config.defaultConfig()), image }));
+  for (const [image, hidden] of [[imgWith('google'), true], [imgWith('plamo'), true], [IMG_ON, false], [{ enabled: true, minSize: 100 }, false]]) {
+    assert.deepEqual(marks(image), [hidden, hidden], JSON.stringify(image));
+    assert.equal(paused(image), !hidden, JSON.stringify(image));
+  }
+  assert.deepEqual(marks(IMG_ON, null), [true, true], 'Claude 找得到：都不顯示');
+});
+
+test('圖片翻譯：Claude 沒裝或沒登入而暫時改用 Google（plans/yakuru-image-one-pipeline.md 第 1 節）：圖片頁說明只送文字、不標「需要 Claude Code」；沒有替代引擎照舊標；三語文案', () => {
+  let fallbackShown = null;
+  function marks(image, iso = { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' }, claude = null) {
+    const nodes = {};
+    const $ = (id) => (nodes[id] = nodes[id] || { hidden: true });
+    const settings = { ...config.toPublicSettings(config.defaultConfig()), image };
+    run({ fns: ['liveAvailable', 'lv', 'mdl', 'plamoTaskList', 'plamoSelectable', 'claudeMissing', 'claudeOnlyTask', 'renderClaudeMarks'], env: { state: { settings, meta: {}, iso, comp: null, claude }, $ } }, 'renderClaudeMarks()');
+    fallbackShown = !nodes['img-claude-fallback'].hidden;
+    return [nodes['img-claude-gate'].hidden, nodes['m-claude-image'].hidden];
+  }
+  const google = { ...CL_NONE, image: 'google' };
+  for (const st of ['missing', 'not-logged-in']) {
+    assert.deepEqual(marks(IMG_ON, undefined, clState(st, google)), [true, true], st);
+    assert.equal(fallbackShown, true, st);
+    assert.equal(fallbackText(clState(st, google), { models: { image: 'opus' }, image: IMG_ON }), '目前暫時改用：圖片翻譯→Google 翻譯');
+  }
+  assert.deepEqual(marks(IMG_ON, undefined, clState('missing')), [false, false], '沒有替代引擎：照舊標');
+  assert.equal(fallbackShown, false);
+  marks(imgWith('google'), undefined, clState('missing', google));
+  assert.equal(fallbackShown, false, '剛改選 Google、狀態還是舊的：不說暫時改用');
+  assert.match(markupTag('img-claude-fallback'), /\shidden[\s>]/);
+  for (const [lang, words] of [['zh-TW', ['Google', '不送圖片']], ['en', ['Google', 'not the image']], ['ja', ['Google', '画像は送りません']]]) {
+    for (const w of words) assert.ok(I18N[lang]['img.claudeFallback'].includes(w) && I18N[lang]['img.needClaude'].includes(w), `${lang} ${w}`);
+    assert.ok(/沒裝或沒登入|isn't installed or signed in|ログインしていない/.test(I18N[lang]['img.translatorDesc']), lang);
+  }
+});
+
+test('翻譯引擎的文字：三語都寫明很長的圖、本機讀字失敗時，選 Claude 會把圖片交給 Claude', () => {
+  const want = {
+    'zh-TW': /一般圖片會把圖片交給 Claude[^。]*很長的圖[^。]*讀字失敗[^。]*。/,
+    en: /the image itself goes to Claude[^.]*very long images[^.]*reading the text on this computer fails/,
+    ja: /とても長い画像[^。]*読み取りに失敗[^。]*画像を Claude に渡します/,
+  };
+  for (const lang of LANGS) assert.match(I18N[lang]['img.translatorDesc'], want[lang], lang);
+  const installed = { 'zh-TW': /裝了「漫畫本機翻譯」元件時，漫畫在這台電腦讀字/, en: /with the "Local manga translation" component installed, comic text is read/, ja: /「漫画のローカル翻訳」コンポーネントがあれば、漫画はこのパソコンで/ };
+  for (const lang of LANGS) assert.match(I18N[lang]['img.translatorDesc'], installed[lang], `${lang} 讀字在本機要裝元件`);
+});
+
+test('翻譯引擎的選項過得了伺服器驗證（config.js）、和伺服器的清單一樣；亂填被拒；預設 Claude', () => {
+  const values = run({ fns: ['imgTranslatorOptions'], env: { t: (k) => k, tk: tkId } }, 'imgTranslatorOptions(true, true)').map((o) => o.value);
+  assert.deepEqual(values, [...config.IMAGE_TRANSLATORS]);
+  for (const v of values) assert.ok(serverAccepts({ image: { translator: v } }), v);
+  assert.ok(!serverAccepts({ image: { translator: 'deepl' } }));
+  assert.equal(imgPublic(config.defaultConfig().image).image.translator, 'claude');
+});
+
+const imgSettings = (image, models = {}) => config.toPublicSettings(config.deepMerge(config.defaultConfig(), { models, image }));
+const IMG_META = (installed) => ({ allowedModels: [...config.ALLOWED_MODELS], plamoTasks: [...config.PLAMO_TASKS], googleTasks: [...config.GOOGLE_TASKS, 'live'], mangaLocal: { installed } });
+
+test('模型分頁的圖片那一格：也列 PLaMo 3 與 Google（變灰規則和圖片翻譯頁同一套）、選著的照常顯示；變灰時下面一行說明＋「去安裝」；舊伺服器只有 Claude', () => {
+  const claude = [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']];
+  const all = (over = {}) => compList({ ...Object.fromEntries(componentsMod.COMPONENT_IDS.map((id) => [id, 'installed'])), ...over });
+  const found = { state: 'stopped', serverFound: true, modelFound: true };
+  const on = [...claude, ['plamo', 'model.plamo'], ['google', 'model.google']];
+  const off = [...claude, ['plamo', 'model.plamo', 'disabled'], ['google', 'model.google', 'disabled']];
+  const noPlamo = [...claude, PLAMO_OFF, ['google', 'model.google']];
+  const cases = [
+    ['裝好、選 Claude', { translator: 'claude' }, IMG_META(true), { plamoStatus: found }, on, 'sonnet', null],
+    ['裝好、選 Google', { translator: 'google' }, IMG_META(true), { plamoStatus: found }, on, 'google', null],
+    ['裝好、選 PLaMo', { translator: 'plamo' }, IMG_META(true), { plamoStatus: found }, on, 'plamo', null],
+    ['沒裝、選 Claude', { translator: 'claude' }, IMG_META(false), { plamoStatus: found }, off, 'sonnet', [false, 'tip']],
+    ['沒裝、選著 Google', { translator: 'google' }, IMG_META(false), { plamoStatus: found }, off, 'google', [true, 'missing']],
+    ['裝好、PLaMo 找不到檔、選著 PLaMo', { translator: 'plamo' }, IMG_META(true), { plamoStatus: { ...found, modelFound: false } }, noPlamo, 'plamo', null],
+    ['清單：剛裝好', { translator: 'claude' }, IMG_META(false), { plamoStatus: found, comp: all() }, on, 'sonnet', null],
+    ['清單：剛移除', { translator: 'google' }, IMG_META(true), { plamoStatus: found, comp: all({ 'manga-local': 'missing' }) }, off, 'google', [true, 'missing']],
+    ['清單：沒有 llama-server', { translator: 'claude' }, IMG_META(true), { plamoStatus: found, comp: all({ 'llama-server': 'missing' }) }, noPlamo, 'sonnet', null],
+  ];
+  for (const [name, image, meta, ctx, opts, value, gate] of cases) {
+    const got = modelOptionsFor(meta, { settings: imgSettings(image, { image: 'sonnet' }), ...ctx });
+    assert.deepEqual([got.image, got._values.image, got._imgGate], [opts, value, gate], name);
+  }
+  assert.equal(modelOptionsFor(IMG_META(true), { settings: imgSettings({}) })._raw.image.find((o) => o.value === 'google').short, '<model.google.short>');
+  const old = modelOptionsFor(IMG_META(false), { settings: imgPublic({ enabled: true, minSize: 100 }) });
+  assert.deepEqual([old.image, old._values.image, old._imgGate], [claude, 'opus', null], '舊伺服器');
+  const row = HTML.slice(HTML.indexOf('id="slot-m-image"'), HTML.indexOf('id="slot-m-live"'));
+  assert.match(row, /id="m-img-gate" hidden><span id="m-img-gate-tip" data-i18n="img\.localTip"><\/span><span id="m-img-gate-missing" data-i18n="img\.localMissing" hidden><\/span> <a href="#env" data-gate="mangaLocal" data-i18n="gate\.goInstall"><\/a>/);
+});
+
+test('模型分頁的圖片那一格：選著 Google／PLaMo 而且漫畫元件裝好時，下面提示還在試用；選 Claude、沒裝元件、舊伺服器不提示；三語', () => {
+  const all = (over = {}) => compList({ ...Object.fromEntries(componentsMod.COMPONENT_IDS.map((id) => [id, 'installed'])), ...over });
+  const shown = (image, installed, comp = null) => modelOptionsFor(IMG_META(installed), { settings: imgSettings(image), comp })._imgExperimental;
+  for (const translator of ['google', 'plamo']) {
+    assert.equal(shown({ translator }, true), true, translator);
+    assert.equal(shown({ translator }, false), false, `${translator} 沒裝`);
+    assert.equal(shown({ translator }, false, all()), true, `${translator} 清單：剛裝好`);
+    assert.equal(shown({ translator }, true, all({ 'manga-local': 'missing' })), false, `${translator} 清單：剛移除`);
+  }
+  assert.equal(shown({ translator: 'claude' }, true), false, 'Claude');
+  assert.equal(modelOptionsFor(IMG_META(true), { settings: imgPublic({ enabled: true, minSize: 100 }) })._imgExperimental, false, '舊伺服器');
+  const row = HTML.slice(HTML.indexOf('id="slot-m-image"'), HTML.indexOf('id="slot-m-live"'));
+  assert.match(row, /<p class="imt-row-desc" id="m-img-experimental" data-i18n="img\.experimental" hidden><\/p>/);
+  assert.deepEqual(LANGS.map((lang) => I18N[lang]['img.experimental']), [
+    '圖片翻譯用 Google 翻譯或 PLaMo 3 還在試用，可能不準。',
+    'Translating images with Google Translate or PLaMo 3 is still experimental and may be inaccurate.',
+    '画像翻訳での Google 翻訳と PLaMo 3 は試用中です。正確でない場合があります。',
+  ]);
+});
+
+test('模型分頁的圖片那一格送出：Google／PLaMo 只改 image.translator；Claude 模型同一次送 models.image 與 translator claude；舊伺服器只送 models.image；都過得了伺服器驗證', () => {
+  const T = run({ fns: ['modelPatch', 'liveAvailable', 'lv', 'mdl', 'imageAvailable', 'img'] }, 'modelPatch');
+  const s = imgSettings({ translator: 'google' });
+  const sent = [[T('image', 'google', s), { image: { translator: 'google' } }], [T('image', 'plamo', s), { image: { translator: 'plamo' } }],
+    [T('image', 'sonnet', s), { models: { image: 'sonnet' }, image: { translator: 'claude' } }],
+    [T('image', 'sonnet', imgPublic({ enabled: true, minSize: 100 })), { models: { image: 'sonnet' } }]];
+  for (const [got, want] of sent) { assert.deepEqual(got, want); assert.ok(serverAccepts(got), JSON.stringify(got)); }
+});
+
+test('模型分頁與圖片翻譯頁是同一個設定：任一邊改、存檔成功或失敗、重讀之後兩邊都一致', async () => {
+  const dd = () => ({ opts: [], value: null, setOptions(o) { this.opts = o; }, setValue(v) { this.value = v; } });
+  const node = () => ({ hidden: true, classList: { toggle() {} } });
+  const nodes = {};
+  let server = imgSettings({ translator: 'claude' }, { image: 'opus' });
+  let refuse = false;
+  const state = { settings: server, meta: IMG_META(true), comp: null, page: 'models', plamoStatus: null, liveStatus: null, haasStatus: null };
+  const tab = dd();
+  const page = dd();
+  const errors = [];
+  let redrawn;
+  const env = {
+    ...gateEnv(), state, $: (id) => (nodes[id] ||= node()), t: tkId, tk: tkId, modelDropdowns: { image: tab }, ddImgTranslator: page, saveChain: Promise.resolve(), savesPending: 0,
+    MODEL_LABELS: run({ vars: ['MODEL_LABELS'] }, 'MODEL_LABELS'), msg: tkId, setStatus() {}, setRestart() {}, plamoPage: () => false, refreshLiveStatus() {},
+    setErrorStatus: (section, e) => errors.push([section, e.details[0].path]), document: { dispatchEvent() {} }, CustomEvent: class {},
+    renderPlamoSize() {}, renderPlamoParallel() {}, renderVram() {}, renderAll() {}, renderWebpage() {}, renderWrite() {}, renderImage() {}, renderLive() {}, renderChat: () => redrawn(),
+    api: async (method, p, patch) => {
+      if (method === 'GET') return { settings: server, meta: state.meta };
+      if (refuse) throw Object.assign(new Error('x'), { code: 'INVALID_SETTINGS', details: [{ path: 'image.translator' }] });
+      assert.ok(serverAccepts(patch), JSON.stringify(patch));
+      server = config.deepMerge(server, patch);
+      return { settings: server, restartRequired: false };
+    },
+  };
+  const own = ['renderPlamoSize', 'plamoSizeOptions', 'renderPlamoParallel'];
+  const page$ = run({ fns: ['save', 'renderImageTranslator', 'haasGateOff', 'setGated', ...MODEL_OPT_FNS.filter((n) => !own.includes(n))], env }, '{ save, modelPatch, renderModelOptions, renderImageTranslator }');
+  const go = async (section, patch) => {
+    await new Promise((r) => { redrawn = r; page$.save(section, patch); });
+    page$.renderModelOptions();
+    page$.renderImageTranslator();
+    return [tab.value, page.value, server.models.image];
+  };
+  const pick = (v) => go('models', page$.modelPatch('image', v, state.settings));
+  assert.deepEqual(await pick('google'), ['google', 'google', 'opus']);
+  assert.deepEqual(await pick('sonnet'), ['sonnet', 'claude', 'sonnet']);
+  assert.deepEqual(await go('image', { image: { translator: 'plamo' } }), ['plamo', 'plamo', 'sonnet']);
+  assert.deepEqual(await go('image', { image: { translator: 'claude' } }), ['sonnet', 'claude', 'sonnet']);
+  refuse = true;
+  assert.deepEqual(await pick('google'), ['sonnet', 'claude', 'sonnet'], '存檔失敗：兩邊都還原');
+  assert.deepEqual(errors, [['models', 'image.translator']]);
+  server = config.deepMerge(server, { image: { translator: 'google' } });
+  assert.deepEqual(await pick('haiku'), ['google', 'google', 'sonnet'], '失敗後重讀到別處改的值');
+});
+
+test('模型分頁的 Google 說明也列出圖片翻譯（看 image.translator）', () => {
+  const got = modelOptionsFor(IMG_META(true), { settings: imgSettings({ translator: 'google' }) });
+  assert.equal(got._googleNoteText, '<models.googleNote|list=<task.image>>');
 });
 
 test('圖片翻譯的版本提示：< 0.10.0 顯示太舊、偵測不到顯示沒裝、>= 0.10.0 隱藏；跟著 renderUserscript() 重畫；腳本本身就是 0.10.0 以上', () => {
@@ -3765,7 +4047,7 @@ test('直播字幕：側欄項目在「服務與功能」群組、圖片翻譯�
   assert.equal(attrOf(lines, 'aria-labelledby'), 'lbl-live-lines');
 });
 
-test('0.14.1 直播字幕的原文顯示跟「閱讀方式」：直播分頁拿掉「顯示原文」開關（只留說明列、沒有控制項），三語說明寫明依「閱讀方式」與下次開啟生效；「閱讀方式」說明也寫到直播字幕', () => {
+test('0.14.1 直播字幕的原文顯示跟「閱讀方式」：直播分頁拿掉「顯示原文」開關（只留說明列、沒有控制項），三語說明寫明依「閱讀方式」；「閱讀方式」說明也寫到直播字幕', () => {
   assert.doesNotMatch(HTML, /sw-live-bilingual/, '開關拿掉了');
   const T = run({ fns: LIVE_FNS, vars: LIVE_TABLES, env: { tk: tkId } }, '{ LIVE_SWITCHES }');
   assert.ok(T.LIVE_SWITCHES.every((f) => !JSON.stringify(f.patch(true)).includes('bilingual')), '設定頁不再送 live.bilingual');
@@ -3773,13 +4055,11 @@ test('0.14.1 直播字幕的原文顯示跟「閱讀方式」：直播分頁拿�
   const row = HTML.slice(at, HTML.indexOf('id="lbl-live-shortcut"', at));
   assert.ok(row.includes('data-i18n="live.bilingualTitle"') && row.includes('data-i18n="live.bilingualDesc"'));
   assert.doesNotMatch(row, /<button|<input|imt-row-ctl/, '只是說明，沒有控制項');
-  const next = { 'zh-TW': /下次開啟/, en: /next time/, ja: /次に/ };
   for (const lang of LANGS) {
     const d = I18N[lang];
     assert.ok(d['live.bilingualDesc'].includes(d['reading.title']), `${lang} live.bilingualDesc 要寫「${d['reading.title']}」`);
     assert.ok(d['live.bilingualDesc'].includes(d['nav.general']), `${lang} live.bilingualDesc 要寫在哪一頁（${d['nav.general']}）`);
     for (const k of ['reading.dualTitle', 'reading.translationTitle']) assert.ok(d['live.bilingualDesc'].includes(d[k]), `${lang} live.bilingualDesc 要寫 ${d[k]}`);
-    assert.match(d['live.bilingualDesc'], next[lang], `${lang} 下次開啟生效`);
     assert.ok(d['reading.desc'].includes(d['live.title']), `${lang} reading.desc 要寫到${d['live.title']}`);
   }
 });
@@ -4334,7 +4614,7 @@ test('模型分頁的本機翻譯模型區塊：狀態文字三語（已載入�
     'plamo.error', 'plamo.release', 'plamo.reload', 'plamo.missing', 'plamo.scopeTitle', 'plamo.scopeDesc', 'plamo.thinkingNA', 'model.plamo', 'model.plamoMissing', 'models.plamoNote',
     'err.PLAMO_NOT_RELEASING', 'err.PLAMO_IN_USE', 'err.PLAMO_NOT_WANTED', 'err.PLAMO_NOT_READY', 'err.PLAMO_TRUNCATED', 'err.PLAMO_EMPTY', 'err.PLAMO_HTTP_ERROR'];
   for (const k of keys) for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
-  const scope = { 'zh-TW': [/寫作輔助/, /圖片翻譯/, /Sonnet/, /讀音/], en: [/writing assistant/, /image translation/, /Sonnet/, /readings/], ja: [/文章作成アシスト/, /画像翻訳/, /Sonnet/, /読み/] };
+  const scope = { 'zh-TW': [/寫作輔助/, /圖片翻譯/, /Sonnet/, /讀音/], en: [/writing assistant/, /image translation/i, /Sonnet/, /readings/], ja: [/文章作成アシスト/, /画像翻訳/, /Sonnet/, /読み/] };
   for (const lang of LANGS) {
     assert.deepEqual(placeholders(I18N[lang]['plamo.releasing']), ['{sec}'], lang);
     for (const re of scope[lang]) assert.match(I18N[lang]['plamo.scopeDesc'], re, `${lang} 寫明不提供的功能與人名對照表用 Sonnet、字典模式不可用`);
@@ -4435,7 +4715,7 @@ test('Codex#1 模型（或直播）分頁開著時存設定成功後重讀一次
         if (m === 'PUT') return { ok: true, settings: state.settings, restartRequired: false };
         return { live: { pythonFound: true }, plamo: after };
       },
-      renderAll() {}, renderWebpage() {}, renderWrite() {}, renderImage() {}, renderLive() { finish(); },
+      renderAll() {}, renderWebpage() {}, renderWrite() {}, renderImage() {}, renderLive() { finish(); }, renderChat() {},
       renderLivePython() {}, renderLiveFast() {}, renderLiveModel() {}, renderModelOptions() {}, renderLiveAsr() {}, renderLiveWhisper() {},
       setTimeout: (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout: () => {}, plamoPollTimer: null,
     };
@@ -4465,17 +4745,17 @@ test('Codex#1 模型（或直播）分頁開著時存設定成功後重讀一次
   assert.deepEqual(r.calls, ['PUT /api/settings'], '不在這兩頁不重讀');
 });
 
-test('模型分頁的 PLaMo 選項：meta.plamoTasks 的用途（網頁、反白、輸入框、影片字幕）與直播（有 live.engine）多一個「PLaMo 3（本機）」，寫作、圖片沒有；檔案不在時變灰（已選就照常顯示、標示找不到）；直播下拉值看 live.engine；送出的更新過得了伺服器驗證', () => {
+test('模型分頁的 PLaMo 選項：meta.plamoTasks 的用途（網頁、反白、輸入框、影片字幕）與直播（有 live.engine）多一個「PLaMo 3（本機）」，寫作沒有；檔案不在時變灰（已選就照常顯示、標示找不到）；直播下拉值看 live.engine；送出的更新過得了伺服器驗證', () => {
   const meta = { allowedModels: [...config.ALLOWED_MODELS], plamoTasks: [...config.PLAMO_TASKS] };
   const fresh = config.toPublicSettings(config.defaultConfig());
   const claudeOnly = [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']];
   let got = modelOptionsFor(meta, { settings: fresh, plamoStatus: { state: 'stopped', serverFound: true, modelFound: true } });
   for (const task of ['webpage', 'selection', 'input', 'subtitles', 'live']) assert.deepEqual(got[task], [...claudeOnly, ['plamo', 'model.plamo']], task);
-  for (const task of ['write', 'image']) assert.deepEqual(got[task], claudeOnly, `${task} 不提供 PLaMo`);
+  assert.deepEqual(got.write, claudeOnly, '寫作不提供 PLaMo');
   assert.equal(got._note, false, '有 plamoTasks 才顯示說明');
   // 舊伺服器（沒有 plamoTasks）：都只有 Claude、說明藏起來
   got = modelOptionsFor({ allowedModels: [...config.ALLOWED_MODELS] }, { settings: fresh });
-  for (const task of Object.keys(got)) assert.deepEqual(got[task], claudeOnly, task);
+  for (const task of Object.keys(got)) if (task !== 'image') assert.deepEqual(got[task], claudeOnly, task);
   assert.equal(got._note, true);
   // 檔案不在：一律變灰（A128：看得到但不能選）；已選的照常顯示（值不改）
   const chosen = config.toPublicSettings(config.deepMerge(config.defaultConfig(), { models: { webpage: 'plamo' }, live: { engine: 'plamo' } }));
@@ -4849,7 +5129,7 @@ test('辨識引擎（Haas）：字典三語都有新鍵、佔位符一致；live
 // 底層鍵不變：選 Whisper 某個大小＝live.asrEngine 'whisper'＋live.whisperModel；選 Haas＝live.asrEngine 'haas'（whisperModel 不動，切回時用）；
 // 舊伺服器沒有 live.asrEngine → 只列 Whisper、只送 whisperModel
 const asrWithEngine = (v, extra = {}) => config.toPublicSettings(config.deepMerge(config.defaultConfig(), { live: { asrEngine: v, ...extra } }));
-const ASR_WHISPER_OPTS = config.WHISPER_MODELS.map((m) => [m, `Whisper ${m}`]);
+const ASR_WHISPER_OPTS = config.WHISPER_MODELS.map((m) => [m, '<ai.tagged>']);
 
 test('語音辨識合併下拉：選項（新伺服器＝Whisper 各大小＋Haas-ja；舊伺服器只有 Whisper）、值（選 Haas 顯示 Haas，否則顯示 Whisper 大小）', () => {
   const T = run({ fns: ['liveAvailable', 'lv', 'liveAsrOptions', 'liveAsrValue'], vars: ['LIVE_WHISPER_MODELS', ...ASR_VARS], env: { tk: tkId, t: (k) => `<${k}>` } },
@@ -4867,6 +5147,38 @@ test('語音辨識合併下拉：選項（新伺服器＝Whisper 各大小＋Haa
   assert.equal(T.liveAsrValue(asrWithEngine('haas', { whisperModel: 'medium' })), 'haas', '選 Haas：顯示 Haas（whisperModel 留著不顯示）');
   assert.equal(T.liveAsrValue(config.toPublicSettings(config.defaultConfig())), 'large-v3-turbo', '預設');
   assert.equal(T.liveAsrValue(livePublic()), 'medium', '舊伺服器：顯示 whisperModel');
+});
+
+test('語音辨識合併下拉的短標：Whisper 四個大小都有說明、不在表裡的大小只有名稱（不加冒號）；按鈕用短名（名稱＋記憶體）；Haas-ja 沒裝也有說明、仍不能選；三語', () => {
+  const vt = { 'whisper:large-v3-turbo': { mb: 2662 }, 'whisper:medium': { mb: 2048 }, 'haas:ja': { mb: 1024 } };
+  const want = {
+    'zh-TW': ['Whisper large-v3-turbo：快，偶爾聽錯', 'Haas-ja：更快，較準，只有日文', 'Haas-ja（未安裝）', '・約 2.6 GB', 'Whisper medium：慢，較常聽錯', 'Whisper small：快，常聽錯', 'Whisper large-v3：慢，偶爾聽錯'],
+    en: ['Whisper large-v3-turbo: fast, some mistakes', 'Haas-ja: faster, more accurate, Japanese only', 'Haas-ja (not installed)', ' · about 2.6 GB', 'Whisper medium: slow, more mistakes', 'Whisper small: fast, many mistakes', 'Whisper large-v3: slow, some mistakes'],
+    ja: ['Whisper large-v3-turbo：速い・聞き間違いあり', 'Haas-ja：より速い・より正確・日本語のみ', 'Haas-ja（未インストール）', '・約 2.6 GB', 'Whisper medium：遅い・聞き間違いやや多い', 'Whisper small：速い・聞き間違い多い', 'Whisper large-v3：遅い・聞き間違いあり'],
+  };
+  for (const [lang, [turbo, haas, missing, gb, medium, small, large]] of Object.entries(want)) {
+    const t = (k, vars) => { assert.ok(k in I18N[lang], `${lang} ${k}`); return I18N[lang][k].replace(/\{(\w+)\}/g, (m, n) => (vars && n in vars ? String(vars[n]) : m)); };
+    const T = run({ fns: ['liveAvailable', 'lv', 'liveAsrOptions'], vars: ['LIVE_WHISPER_MODELS', ...ASR_VARS], env: { tk: tkId, t } }, '{ liveAsrOptions }');
+    const fresh = config.toPublicSettings(config.defaultConfig());
+    const list = T.liveAsrOptions(fresh, { vt });
+    assert.deepEqual(list.map((o) => o.value), ['large-v3-turbo', 'large-v3', 'medium', 'small', 'haas'], lang);
+    assert.equal(list[0].label, turbo + gb, lang);
+    assert.equal(list[0].short, `Whisper large-v3-turbo${gb}`, lang);
+    assert.deepEqual([list[1].label, list[1].short], [large, 'Whisper large-v3'], `${lang}：沒估計`);
+    const sizeOf = (n) => t('vram.optSuffix', { gb: n });
+    assert.deepEqual([list[2].label, list[2].short], [medium + sizeOf('2.0'), `Whisper medium${sizeOf('2.0')}`], lang);
+    assert.deepEqual([list[3].label, list[3].short], [small, 'Whisper small'], `${lang}：沒估計`);
+    assert.equal(list[4].label, haas + sizeOf('1.0'), lang);
+    assert.equal(list[4].short, `Haas-ja${sizeOf('1.0')}`, lang);
+    const off = T.liveAsrOptions(fresh, { vt, haasOff: true })[4];
+    assert.deepEqual(off, { value: 'haas', label: haas + missing.slice('Haas-ja'.length), short: missing, disabled: true }, lang);
+    assert.doesNotMatch(JSON.stringify([list, off]), /undefined/, lang);
+    assert.equal(T.liveAsrOptions(fresh)[0].label, turbo, `${lang} 沒有估計表`);
+    assert.deepEqual(T.liveAsrOptions(livePublic()).map((o) => o.value), ['large-v3-turbo', 'large-v3', 'medium', 'small'], `${lang} 舊伺服器`);
+    // 短標表裡沒有的大小：只有名稱＋記憶體、不加冒號，按鈕不另給短名
+    const U = run({ fns: ['liveAvailable', 'lv', 'liveAsrOptions'], vars: ASR_VARS, env: { tk: tkId, t, LIVE_WHISPER_MODELS: ['unlisted'] } }, '{ liveAsrOptions }');
+    assert.deepEqual(U.liveAsrOptions(livePublic(), { vt: { 'whisper:unlisted': { mb: 1024 } } }), [{ value: 'unlisted', label: `Whisper unlisted${sizeOf('1.0')}` }], lang);
+  }
 });
 
 test('語音辨識合併下拉：送出——選 Whisper 大小送 asrEngine＋whisperModel、選 Haas 只送 asrEngine、舊伺服器只送 whisperModel，都過得了伺服器驗證；haasUrl／haasModel 任何寫法都不送、也被伺服器拒；切換語言時重畫', () => {
@@ -5018,9 +5330,9 @@ test('語音辨識合併下拉：renderLiveAsr()——畫選項與值；選 Haas
   assert.deepEqual([r.nodes['live-asr-haas-gate'].hidden, r.values.includes('haas')], [true, false]);
   // 顯示卡記憶體估計加在選項後面（meta.vram）
   r = scenario(asrWithEngine('whisper'), ok, { meta: { vram: { models: { 'whisper:small': { mb: 1024 }, 'haas:ja': { mb: 2048 } } } } });
-  assert.equal(r.dd.options.find((o) => o.value === 'small').label, 'Whisper small' + 'vram.optSuffix|{"gb":"1.0"}');
+  assert.equal(r.dd.options.find((o) => o.value === 'small').label, 'ai.tagged|{"model":"Whisper small","tag":"live.asrTagSmall"}' + 'vram.optSuffix|{"gb":"1.0"}');
   assert.equal(r.dd.options.find((o) => o.value === 'haas').label, 'live.asrHaas' + 'vram.optSuffix|{"gb":"2.0"}');
-  assert.equal(r.dd.options.find((o) => o.value === 'medium').label, 'Whisper medium', '表裡沒有的不加');
+  assert.equal(r.dd.options.find((o) => o.value === 'medium').label, 'ai.tagged|{"model":"Whisper medium","tag":"live.asrTagMedium"}', '表裡沒有的不加');
   // 位址與模型名只用 textContent 寫進畫面
   assert.doesNotMatch(extractFn('renderLiveAsr'), /innerHTML|setAttribute/);
 });
@@ -5055,9 +5367,9 @@ test('語音辨識合併下拉：字典——拿掉的鍵三語都不存在；�
   // 伺服器實際行為（live.js onSettingsChange → live-whisper.js onConfigChange）：whisperModel／asrEngine 一改就停掉辨識程式，
   // 字幕正開著就馬上用新設定重開（載入完才再收音訊）；沒開著就等下次開始。所以說明寫「馬上生效」，不寫「下次開始時」
   const want = {
-    'zh-TW': [/Whisper/, /多國語言/, /越大越準/, /顯示卡記憶體/, /下載/, /Haas-ja/, /只聽得懂日文/, /馬上生效/, /重新載入/],
-    en: [/Whisper/, /many languages/, /[Bb]igger/, /graphics memory/, /download/, /Haas-ja/, /only Japanese/, /right away/, /reload/],
-    ja: [/Whisper/, /多くの言語/, /大きいほど/, /グラフィックメモリ/, /ダウンロード/, /Haas-ja/, /日本語だけ/, /すぐに反映/, /読み込み直/],
+    'zh-TW': [/Whisper/, /多國語言/, /建議用 large-v3-turbo/, /越大越吃顯示卡記憶體/, /下載/, /Haas-ja/, /只聽得懂日文/, /馬上生效/, /重新載入/],
+    en: [/Whisper/, /many languages/, /large-v3-turbo is recommended/, /bigger sizes use more graphics memory/, /download/, /Haas-ja/, /only Japanese/, /right away/, /reload/],
+    ja: [/Whisper/, /多くの言語/, /おすすめは large-v3-turbo/, /大きいほどグラフィックメモリを多く/, /ダウンロード/, /Haas-ja/, /日本語だけ/, /すぐに反映/, /読み込み直/],
   };
   const nextTime = { 'zh-TW': /下次開始/, en: /next time/i, ja: /次に/ };
   const engine = { 'zh-TW': /辨識引擎|引擎/, en: /engine/i, ja: /エンジン/ };
@@ -5334,10 +5646,10 @@ function fakeDom() {
   return { document: doc, FakeNode };
 }
 
-const COMP_VARS = ['COMP_ACTIONS', 'COMP_NAMES', 'COMP_STATUS', 'COMP_PHASES', 'COMP_BLOCKERS', 'COMP_WARNINGS', 'COMP_FEATURES', 'COMP_MANUAL', 'COMP_PLAMO_FILES', 'COMP_VRAM_KEYS'];
+const COMP_VARS = ['COMP_ACTIONS', 'COMP_NAMES', 'COMP_STATUS', 'COMP_PHASES', 'COMP_BLOCKERS', 'COMP_WARNINGS', 'COMP_FEATURES', 'COMP_MANUAL', 'COMP_PLAMO_FILES', 'COMP_VRAM_KEYS', 'COMP_CF_NOTES'];
 const COMP_ROW_FNS = ['el', 'hasOwn', 'setTitle', 'formatSize', 'compSize', 'compName', 'compStatusText', 'compBadgeClass', 'compPhaseText', 'compProgressPct', 'compList',
   'compMetaLine', 'compUsesLine', 'compNotes', 'safeHttpsUrl', 'siteName', 'compButton', 'compLinkLine', 'compExtraLine', 'compRowSig', 'buildCompRow', 'updateCompProgress',
-  'compRestoreFocus', 'renderCompList', 'vramModels'];
+  'compRestoreFocus', 'renderCompList', 'vramModels', 'compTakeover', 'compTakeoverLines', 'compElapsedText', 'scheduleCompTick'];
 const tVars = (k, vars) => (vars ? `${k}|${JSON.stringify(vars)}` : k);
 // 組一個能畫元件列的環境；回傳畫列的函式與假 DOM
 function compHarness({ state = {}, calls = [], recheckBusy = false } = {}) {
@@ -5347,6 +5659,7 @@ function compHarness({ state = {}, calls = [], recheckBusy = false } = {}) {
     document: dom.document, state: { compBusy: null, compConfirm: null, comp: null, compErr: null, meta: null, ...state }, uiLang: 'zh-TW',
     t: tVars, tk: tkId, formatApiError: (e) => `err:${e.code}`, serverText: () => '', $: (id) => (id === 'comp-list' ? list : null),
     compRows: {}, compPlaceholder: false, compRecheckBusy: recheckBusy,
+    compTickTimer: null, setTimeout: (fn, ms) => { calls.push(['timer', ms, fn]); return calls.length; }, clearTimeout() {},
     compSend: (id, action) => calls.push(['send', id, action]),
     compOpenConfirm: (id, action) => calls.push(['open', id, action]),
     compCloseConfirm: (focusBack) => calls.push(['close', focusBack]),
@@ -5354,7 +5667,7 @@ function compHarness({ state = {}, calls = [], recheckBusy = false } = {}) {
   const src = [...COMP_VARS.map(extractVar), ...COMP_ROW_FNS.map(extractFn)].join('\n');
   const names = Object.keys(env);
   // eslint-disable-next-line no-new-func
-  const api = new Function(...names, `${src}\nreturn { buildCompRow, renderCompList, compNotes, rows: () => compRows };`)(...names.map((k) => env[k]));
+  const api = new Function(...names, `${src}\nreturn { buildCompRow, renderCompList, compNotes, compRowSig, scheduleCompTick, rows: () => compRows };`)(...names.map((k) => env[k]));
   return { ...api, env, dom, list, calls };
 }
 const compBase = (over = {}) => ({
@@ -5430,7 +5743,7 @@ test('可選元件的文案：external／unavailable／EXTERNAL_ENV／自訂路�
   const zh = I18N['zh-TW'];
   assert.equal(zh['comp.stExternal'], '已經有了（不是由這裡安裝）');
   assert.equal(zh['comp.stUnavailable'], '還不能自動安裝');
-  assert.equal(zh['comp.bkExternalEnv'], '這個 Python 環境不是由這裡安裝的：請手動補套件，或把它改名後由這裡重新安裝');
+  assert.equal(zh['comp.bkExternalEnv'], '語音字幕用的舊環境不能加裝這個功能，要先換成新的');
   assert.match(zh['comp.customMissing'], /找不到；在這裡安裝不會讓功能恢復，要先把 config\.json 裡那個鍵清空/);
   assert.equal(zh['comp.warnNoGpu'], '沒有顯示卡會用 CPU，很慢');
   assert.match(zh['claude.envNotice'], /沒有 Claude Code 也能用.*Google 翻譯.*NVIDIA 顯示卡.*本機模型/);
@@ -5675,6 +5988,41 @@ test('確認框：元件另外列的來源與授權（extraSources）在來源�
   assert.equal(row2.all().filter((n) => n.className === 'imt-comp-cf-line').length, 4);
 });
 
+test('確認框（漫畫本機翻譯）：按下安裝前多一行說明（內容、非官方來源的提醒），放在「另外會下載」上面；三語都點名個人帳號發佈的 lama_large_512px.ckpt、不再提 big-lama.pt', () => {
+  const extraSources = [{ name: 'lama_large_512px.ckpt: unofficial, personal upload (dreMaz/AnimeMangaInpainting)', url: 'https://huggingface.co/dreMaz/AnimeMangaInpainting', license: 'MIT (model card)' }];
+  for (const id of ['manga-local', 'manga-ocr-vl']) {
+    const c = compBase({ id, features: ['image'], sourcePage: 'https://pytorch.org/', licensePage: 'https://github.com/pytorch/pytorch/blob/main/LICENSE', extraSources, actions: { install: true, remove: false, cancel: false } });
+    const h = compHarness({ state: { compConfirm: { id, action: 'install' } } });
+    const lines = h.buildCompRow(c).node.all().filter((n) => n.className === 'imt-comp-cf-line').map((n) => n.textContent);
+    assert.equal(lines.length, 6, '下載大小、占用、來源、授權、說明、另外會下載');
+    assert.equal(lines[4], id === 'manga-local' ? 'comp.cfNoteMangaLocal' : 'comp.cfNoteMangaOcrVl');
+    assert.match(lines[5], /^comp\.cfExtra/);
+    // 移除的確認框不加
+    const h2 = compHarness({ state: { compConfirm: { id, action: 'remove' } } });
+    assert.ok(!h2.buildCompRow({ ...c, status: 'installed' }).node.textContent.includes('comp.cfNote'));
+  }
+  // 別的元件不加
+  const h3 = compHarness({ state: { compConfirm: { id: 'asr', action: 'install' } } });
+  assert.ok(!h3.buildCompRow(compBase({ id: 'asr', actions: { install: true, remove: false, cancel: false } })).node.textContent.includes('comp.cfNote'));
+  const v = run({ vars: COMP_VARS, env: { tk: tkId } }, '{ COMP_CF_NOTES }');
+  for (const [id, k] of Object.entries(v.COMP_CF_NOTES)) {
+    assert.ok(componentsMod.COMPONENT_IDS.includes(id), id);
+    assert.ok(KEYS.includes(k), k);
+  }
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    assert.ok(d['comp.cfNoteMangaLocal'].includes('lama_large_512px.ckpt') && !d['comp.cfNoteMangaLocal'].includes('big-lama'), `${lang} 只點名漫畫版權重`);
+    assert.match(d['comp.cfNoteMangaLocal'], { 'zh-TW': /由個人帳號發佈，不是原作者的官方來源/, en: /published by a personal account, not by the original authors/, ja: /個人アカウントの公開で、原作者の公式配布ではありません/ }[lang], lang);
+    assert.match(d['env.gpuDesc'], { 'zh-TW': /圖片翻譯的「漫畫本機翻譯」有顯示卡會快很多、沒有也能用/, en: /"Local manga translation" component for images is much faster with one but works without it/, ja: /「漫画のローカル翻訳」は、あるとずっと速くなります（なくても使えます）/ }[lang], lang);
+    assert.ok(d['comp.cfNoteMangaLocal'].includes(d['comp.cfExtra'].replace(/[：:]\s*$/, '')), `${lang} 說明裡指到的「另外會下載」和那一行的標籤同一個詞`);
+    assert.ok(/PaddleOCR-VL/.test(d['comp.nameMangaOcrVl']), lang);
+    // PaddleOCR-VL 的說明照實測：整體和內建的差不多準（不說「比較準」），強項是對話框外的字與橫排字；寫出約 4.6 GB
+    assert.doesNotMatch(d['comp.cfNoteMangaOcrVl'], /比內建的讀字模型準|more accurately than the built-in|より漫画の文字を正確に/, `${lang} 不說比內建的準`);
+    assert.match(d['comp.cfNoteMangaOcrVl'], { 'zh-TW': /差不多準.*不在對話框裡的字、橫排字/, en: /about as accurate.*outside speech bubbles and horizontal text/, ja: /ほぼ同じ.*吹き出しの外の文字や横書きの文字/ }[lang], lang);
+    assert.ok(d['comp.cfNoteMangaOcrVl'].includes('4.6 GB'), `${lang} 寫出約 4.6 GB`);
+  }
+});
+
 test('元件清單：內容沒變的列不重建（進度條原地更新、焦點不掉）；變了才重建並把焦點放回同一個按鈕；沒有資料時顯示一行字', () => {
   const h = compHarness();
   const job = { id: 'asr', action: 'install', phase: 'download', progress: { done: 1, total: 4 }, cancelRequested: false, cancellable: true };
@@ -5704,6 +6052,215 @@ test('元件清單：內容沒變的列不重建（進度條原地更新、焦�
   h.env.state.compErr = { code: 'NOT_FOUND' };
   h.renderCompList();
   assert.equal(h.list.textContent, 'err:NOT_FOUND', '從來沒讀到：顯示原因');
+});
+
+test('元件列的進度文字：有總量、沒有總量、幾個套件、沒有數字時寫經過多久；舊伺服器沒有新欄位時照舊', (t) => {
+  let clock = 1000;
+  t.mock.method(Date, 'now', () => clock);
+  const h = compHarness({ state: { compAt: 1000 } });
+  const show = (job) => {
+    h.env.state.comp = { components: [compBase({ id: 'asr', status: 'installing', job: { id: 'asr', action: 'install', phase: 'pip-download', cancelRequested: false, cancellable: true, ...job } })] };
+    h.renderCompList();
+    const r = h.rows().asr;
+    return [r.num.textContent, r.track.classList.contains('is-indeterminate'), r.track.getAttribute('aria-valuenow')];
+  };
+  const step = { step: 3, steps: 7, elapsedMs: 80000 };
+  assert.deepEqual(show({ ...step, progress: { done: 536870912, total: 1503238553, unit: 'bytes' } }), ['comp.progress|{"done":"512 MB","total":"1.4 GB","pct":35}', false, '35']);
+  assert.ok(h.rows().asr.node.textContent.includes('comp.step|{"step":3,"steps":7,"phase":"comp.phPipDownload"}'));
+  assert.deepEqual(show({ ...step, progress: { done: 536870912, total: null, unit: 'bytes' } }), ['512 MB', true, null]);
+  assert.deepEqual(show({ ...step, progress: { done: 12, total: 31, unit: 'packages' } }), ['comp.progressPackages|{"done":12,"total":31}', false, '38']);
+  assert.deepEqual(show({ ...step, progress: null }), ['comp.elapsedMin|{"m":1,"s":20}', true, null]);
+  assert.deepEqual(show({ ...step, elapsedMs: 59999, progress: null }), ['comp.elapsedSec|{"s":59}', true, null]);
+  clock = 2500;
+  assert.deepEqual(show({ ...step, elapsedMs: 59999, progress: null }), ['comp.elapsedMin|{"m":1,"s":1}', true, null], '加上收到之後又過的時間');
+  assert.deepEqual(show({ progress: null }), ['', true, null], '舊伺服器');
+  assert.ok(!h.rows().asr.node.textContent.includes('comp.step'));
+  assert.deepEqual(show({ progress: { done: 1048576, total: 2097152 } }), ['comp.progress|{"done":"1.0 MB","total":"2.0 MB","pct":50}', false, '50'], '舊伺服器的下載');
+  assert.deepEqual(show({ phase: 'rollback', step: null, steps: null, elapsedMs: 0, progress: null }), ['comp.elapsedSec|{"s":1}', true, null]);
+  assert.ok(!h.rows().asr.node.textContent.includes('comp.step'), '還原沒有步數');
+});
+
+test('元件列的秒數：每秒原地更新，不重建列、焦點不掉、不在會被念出來的區域；伺服器的新值來了就以它為準；離開分頁就停', (t) => {
+  let clock = 50000;
+  t.mock.method(Date, 'now', () => clock);
+  const job = takeoverJob({ phase: 'venv', step: 3, steps: 8, elapsedMs: 4300, progress: null });
+  const comps = (j) => ({ job: { ...j, elapsedMs: j.elapsedMs + 5 }, components: [compBase({ status: 'installing', job: j, actions: { install: false, remove: false, cancel: true } }), mangaBlocked()] });
+  const h = compHarness({ state: { page: 'env', compAt: clock, comp: comps(job) } });
+  h.renderCompList();
+  h.scheduleCompTick();
+  const [node, manga] = [h.rows()['python-env'].node, h.rows()['manga-local'].node];
+  const num = () => h.rows()['python-env'].num.textContent;
+  node.querySelector('[data-act="cancel"]').focus();
+  assert.equal(num(), 'comp.elapsedSec|{"s":4}');
+  const tick = () => { const [, ms, fn] = h.calls.pop(); clock += ms; fn(); return ms; };
+  assert.equal(tick(), 700, '對齊列上那個秒數的下一秒（頂層的 job 晚幾毫秒才算）');
+  assert.equal(num(), 'comp.elapsedSec|{"s":5}');
+  assert.equal(tick(), 1000);
+  assert.equal(num(), 'comp.elapsedSec|{"s":6}');
+  h.env.state.comp = comps({ ...job, elapsedMs: 9000 });
+  h.env.state.compAt = clock;
+  h.renderCompList();
+  assert.equal(num(), 'comp.elapsedSec|{"s":9}');
+  assert.equal(h.rows()['python-env'].node, node);
+  assert.equal(h.rows()['manga-local'].node, manga, '漫畫那一列也不重建');
+  assert.ok(manga.textContent.includes('comp.tkRunning|{"phase":"comp.step|{\\"step\\":3,\\"steps\\":8,\\"phase\\":\\"comp.phVenv\\"}","name":"comp.namePython"}'), manga.textContent);
+  assert.equal(h.dom.document.activeElement, node.querySelector('[data-act="cancel"]'));
+  assert.doesNotMatch(markupTag('comp-list'), /aria-live|role=/);
+  assert.ok(node.all().every((n) => n.getAttribute('aria-live') === null && n.getAttribute('role') !== 'status'));
+  h.calls.length = 0;
+  for (const over of [{ page: 'server' }, { comp: comps({ ...job, elapsedMs: undefined }) }, { comp: { job: null, components: [] } }, { comp: null }]) {
+    Object.assign(h.env.state, { page: 'env', comp: comps(job) }, over);
+    h.scheduleCompTick();
+  }
+  h.env.state.comp = comps(job);
+  h.dom.document.hidden = true;
+  h.scheduleCompTick();
+  assert.deepEqual(h.calls, []);
+  assert.match(extractFn('renderEnv'), /scheduleCompTick\(\);/);
+  assert.match(extractAsyncFn('refreshComponents'), /state\.comp = d;\s*state\.compAt = Date\.now\(\);/);
+});
+
+test('進度的三語句子', () => {
+  const say = (lang, key, vars) => Object.entries(vars).reduce((s, [k, v]) => s.replace(`{${k}}`, v), I18N[lang][key]);
+  const all = (key, vars) => LANGS.map((lang) => say(lang, key, vars));
+  assert.deepEqual(LANGS, ['zh-TW', 'en', 'ja']);
+  assert.deepEqual(all('comp.step', { step: 3, steps: 7, phase: 'X' }), ['第 3 步，共 7 步・X', 'Step 3 of 7 · X', '手順 3／7・X']);
+  assert.deepEqual(all('comp.progress', { done: '512 MB', total: '1.4 GB', pct: 36 }), ['512 MB／1.4 GB・36%', '512 MB / 1.4 GB · 36%', '512 MB／1.4 GB・36%']);
+  assert.deepEqual(all('comp.progressPackages', { done: 12, total: 31 }), ['12／31 個', '12 / 31 packages', '12／31 個']);
+  assert.deepEqual(all('comp.elapsedSec', { s: 20 }), ['已 20 秒', '20 sec elapsed', '20 秒経過']);
+  assert.deepEqual(all('comp.elapsedMin', { m: 1, s: 20 }), ['已 1 分 20 秒', '1 min 20 sec elapsed', '1 分 20 秒経過']);
+});
+
+const TAKEOVER = { available: true, downloadSize: 1610612736, installedSize: 4617089843, restores: ['image-render', 'asr'], blockers: [] };
+const oldEnv = (over = {}) => compBase({ status: 'external', takeover: TAKEOVER, ...over });
+const mangaBlocked = (over = {}) => compBase({ id: 'manga-local', status: 'blocked', features: ['image'], deps: ['python-env', 'image-render'], blockers: ['EXTERNAL_ENV'], ...over });
+const takeoverState = (env, over = {}) => ({ comp: { job: null, recovery: null, components: [env, mangaBlocked()], ...over } });
+const takeoverJob = (over = {}) => ({ id: 'python-env', action: 'takeover', phase: 'download', progress: { done: 1, total: 4 }, cancelRequested: false, cancellable: true, ...over });
+
+test('換成新的：被舊環境擋住的元件列和 Python 環境那一列都有按鈕，開同一個確認框，兩邊都送 python-env', () => {
+  const env = oldEnv();
+  const h = compHarness({ state: takeoverState(env) });
+  for (const c of [env, mangaBlocked()]) {
+    const row = h.buildCompRow(c).node;
+    assert.deepEqual(row.buttons().map((b) => [b.dataset.act, b.textContent, b.disabled]), [['takeover', 'comp.takeover', false]], c.id);
+    row.buttons()[0].click();
+    assert.deepEqual(h.calls.pop(), ['open', c.id, 'takeover']);
+    const open = compHarness({ state: { ...takeoverState(env), compConfirm: { id: c.id, action: 'takeover' } } });
+    const box = open.buildCompRow(c).node;
+    const text = box.textContent;
+    for (const s of ['comp.tkConfirm', 'comp.cfDownload|{"size":"1.5 GB"}', 'comp.cfInstalled|{"size":"4.3 GB"}', 'comp.tkCfLive', 'comp.tkCfKeep', 'comp.tkCfRestores|{"list":"comp.nameImagecomp.listSepcomp.nameAsrShort"}', 'comp.tkCfModel']) {
+      assert.ok(text.includes(s), `${c.id} 確認框缺 ${s}`);
+    }
+    assert.equal(text.includes('comp.tkCfThen|{"name":"comp.nameMangaLocal"}'), c.id === 'manga-local');
+    assert.equal(box.querySelector('[data-act="cf-ok"]').textContent, 'comp.tkOk');
+    box.querySelector('[data-act="cf-ok"]').click();
+    assert.deepEqual(open.calls.pop(), ['send', 'python-env', 'takeover']);
+  }
+  assert.ok(h.compNotes(env).some((n) => n.text === 'comp.tkOld'));
+  const both = mangaBlocked({ blockers: ['EXTERNAL_ENV', 'NO_NVIDIA_GPU'] });
+  const other = compHarness({ state: { ...takeoverState(env), compConfirm: { id: both.id, action: 'takeover' } } });
+  assert.ok(!other.buildCompRow(both).node.textContent.includes('comp.tkCfThen'), '還有別的原因擋著：不說換好就能裝');
+});
+
+test('換成新的：裝回的功能照 restores 列、不認得的代號不列；舊環境不能用時不說字幕照常能用', () => {
+  const textOf = (env) => compHarness({ state: { ...takeoverState(env), compConfirm: { id: 'python-env', action: 'takeover' } } }).buildCompRow(env).node.textContent;
+  let text = textOf(oldEnv({ takeover: { ...TAKEOVER, restores: ['image-render', 'x'] } }));
+  assert.ok(text.includes('comp.tkCfRestores|{"list":"comp.nameImage"}') && !text.includes('comp.tkCfModel'));
+  text = textOf(oldEnv({ takeover: { ...TAKEOVER, restores: [] } }));
+  assert.ok(!text.includes('comp.tkCfRestores'));
+  const broken = oldEnv({ status: 'blocked', blockers: ['TARGET_EXISTS'] });
+  text = textOf(broken);
+  assert.ok(text.includes('comp.tkBroken') && !text.includes('comp.bkTargetExists') && !text.includes('comp.tkCfLive'));
+  assert.ok(text.includes('comp.takeover'));
+});
+
+test('換成新的：不能換時沒有按鈕、寫原因；別的工作進行中時沒有按鈕也不寫原因；開著的確認框跟著收掉', () => {
+  const env = oldEnv({ takeover: { ...TAKEOVER, available: false, blockers: ['LOW_DISK', 'NEW_CODE'] } });
+  const h = compHarness({ state: { ...takeoverState(env), compConfirm: { id: 'manga-local', action: 'takeover' } } });
+  for (const c of [env, mangaBlocked()]) {
+    const row = h.buildCompRow(c).node;
+    assert.deepEqual(row.buttons(), [], c.id);
+    assert.ok(row.textContent.includes('comp.tkCannot|{"reason":"comp.bkLowDisk"}'), c.id);
+    assert.ok(row.textContent.includes('comp.tkCannot|{"reason":"comp.bkUnknown|{\\"code\\":\\"NEW_CODE\\"}"}'), c.id);
+  }
+  const none = compHarness({ state: takeoverState(oldEnv({ takeover: null })) });
+  assert.deepEqual(none.compNotes(mangaBlocked()).map((n) => n.text), ['comp.bkExternalEnv', 'comp.tkCannotNow']);
+  assert.deepEqual(none.compNotes(oldEnv({ takeover: null })), []);
+  const job = { id: 'llama-server', action: 'install', phase: 'download', progress: null };
+  const busy = compHarness({ state: takeoverState(oldEnv(), { job }) });
+  assert.deepEqual(busy.buildCompRow(oldEnv()).node.buttons(), []);
+  assert.deepEqual(busy.compNotes(mangaBlocked()).map((n) => n.text), ['comp.bkExternalEnv']);
+  const sending = compHarness({ state: { ...takeoverState(oldEnv()), compBusy: { id: 'asr', action: 'remove' } } });
+  assert.equal(sending.buildCompRow(mangaBlocked()).node.buttons()[0].disabled, true);
+});
+
+test('換成新的：進行中 Python 環境那一列有階段、進度、取消；漫畫那一列也寫正在換，階段變了會重畫', () => {
+  const job = takeoverJob({ phase: 'waiting', progress: null });
+  const env = oldEnv({ status: 'installing', takeover: null, job, actions: { install: false, remove: false, cancel: true } });
+  const h = compHarness({ state: takeoverState(env, { job }) });
+  const row = h.buildCompRow(env).node;
+  assert.ok(row.textContent.includes('comp.stTakeover') && row.textContent.includes('comp.phWaiting'));
+  assert.deepEqual(row.buttons().map((b) => [b.textContent, b.disabled]), [['comp.cancel', false]]);
+  row.buttons()[0].click();
+  assert.deepEqual(h.calls.pop(), ['send', 'python-env', 'cancel']);
+  assert.doesNotMatch(h.buildCompRow({ ...env, downloadSize: 26214400, installedSize: 104857600 }).node.textContent, /comp\.(download|installedSize)\|/);
+  const running = 'comp.tkRunning|{"phase":"comp.phWaiting","name":"comp.namePython"}';
+  assert.deepEqual(h.compNotes(mangaBlocked()).map((n) => n.text), [running]);
+  assert.deepEqual(h.compNotes(mangaBlocked({ blockers: ['EXTERNAL_ENV', 'NEEDS_PYTHON_ENV', 'LOW_DISK'] })).map((n) => n.text), [running, 'comp.bkLowDisk']);
+  assert.deepEqual(h.buildCompRow(mangaBlocked()).node.buttons(), []);
+  const before = h.compRowSig(mangaBlocked());
+  h.env.state.comp.job = takeoverJob({ phase: 'swap' });
+  assert.notEqual(h.compRowSig(mangaBlocked()), before);
+});
+
+test('換成新的：完成後寫舊的保留在哪個資料夾；失敗寫舊的沒動、可以再按；復原沒做完時不說舊的沒動', () => {
+  const h = compHarness();
+  const kept = h.compNotes(compBase({ status: 'installed', takeover: null, keptOldEnv: 'whisper-venv.old-20261224-ab12' })).map((n) => n.text);
+  assert.deepEqual(kept, ['comp.tkKept|{"dir":"%LOCALAPPDATA%\\\\Yakuru\\\\whisper-venv.old-20261224-ab12"}']);
+  const failed = oldEnv({ errorCode: 'COMPONENT_FILE_LOCKED' });
+  const f = compHarness({ state: takeoverState(failed) });
+  const want = 'comp.tkFailed|{"reason":"err:COMPONENT_FILE_LOCKED"}';
+  assert.deepEqual(f.compNotes(failed).map((n) => n.text), [want, 'comp.tkAgain', 'comp.tkOld']);
+  assert.deepEqual(f.compNotes(mangaBlocked()).map((n) => n.text), ['comp.bkExternalEnv', want, 'comp.tkAgain']);
+  const pending = oldEnv({ status: 'failed', errorCode: 'RECOVERY_INCOMPLETE', actions: { install: true, remove: false, cancel: false } });
+  const p = compHarness({ state: takeoverState(pending, { recovery: { id: 'python-env' } }) });
+  const text = [pending, mangaBlocked()].map((c) => p.buildCompRow(c).node.textContent).join();
+  assert.ok(!text.includes('comp.tkFailed') && !text.includes('comp.tkAgain') && text.includes('comp.failedReason|{"reason":"err:RECOVERY_INCOMPLETE"}'));
+  assert.deepEqual(p.buildCompRow(pending).node.buttons().map((b) => [b.dataset.act, b.textContent]), [['takeover', 'comp.repair']]);
+  for (const takeover of [null, { ...TAKEOVER, available: false, blockers: [] }, { ...TAKEOVER, available: false, blockers: ['LOW_DISK'] }]) {
+    const stuck = { ...pending, takeover };
+    const q = compHarness({ state: takeoverState(stuck, { recovery: { id: 'python-env' } }) });
+    const row = q.buildCompRow(stuck).node;
+    assert.deepEqual(row.buttons().map((b) => [b.dataset.act, b.textContent]), [['install', 'comp.repair']]);
+    assert.ok(!(row.textContent + q.buildCompRow(mangaBlocked()).node.textContent).includes('comp.tkCannot'));
+  }
+});
+
+test('換成新的：打開確認框、送出 takeover 都收；換環境期間直播與圖片設定不變灰', async () => {
+  const state = { compBusy: null, compConfirm: null, comp: null };
+  run({ fns: ['compOpenConfirm'], env: { state, compRecheckBusy: false, renderCompList() {}, compFocus() {} } }, 'compOpenConfirm("manga-local", "takeover")');
+  assert.deepEqual(state.compConfirm, { id: 'manga-local', action: 'takeover' });
+  assert.ok(run({ vars: ['COMP_ACTIONS'] }, 'COMP_ACTIONS').includes('takeover'));
+  const avail = (job, components) => run({ fns: ['compAvailable'], env: { state: { comp: { job, components } } } }, 'compAvailable');
+  const comps = [{ id: 'python-env', status: 'installing' }, { id: 'asr', status: 'blocked', blockers: ['NEEDS_PYTHON_ENV'] }, { id: 'image-render', status: 'blocked', blockers: ['EXTERNAL_ENV'] }];
+  let f = avail(takeoverJob(), comps);
+  assert.deepEqual(['python-env', 'asr', 'image-render'].map(f), [null, null, false]);
+  f = avail(takeoverJob({ action: 'install' }), comps);
+  assert.deepEqual(['python-env', 'asr'].map(f), [false, false]);
+});
+
+test('換成新的：三語都有字、按鈕名稱和句子裡提到的一致；元件區給一般人看的進度與錯誤不寫套件、虛擬環境', () => {
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    for (const k of ['comp.tkAgain', 'comp.desc']) assert.ok(d[k].includes(d['comp.takeover']), `${lang} ${k}`);
+    assert.ok(d['comp.tkKept'].includes('{dir}'), lang);
+    assert.ok(d['comp.tkCfKeep'].includes('whisper-venv.old-'), `${lang} 確認框寫舊資料夾名的開頭`);
+    assert.doesNotMatch(d['comp.nameAsrShort'] || '模型', /模型|model|モデル/i, `${lang} 換環境不下載模型，確認框的名稱不提模型`);
+    assert.match(d['comp.nameAsr'], /模型|model|モデル/i, `${lang} 元件列的名稱照舊`);
+    for (const k of ['comp.bkExternalEnv', 'comp.phPipDownload', 'comp.phVenv', 'comp.phPipInstall', 'err.COMPONENT_PIP_FAILED', 'err.COMPONENT_VENV_FAILED', 'err.COMPONENT_PIN_CONFLICT']) {
+      assert.doesNotMatch(d[k], /套件|虛擬環境|packages?\b|virtual environment|パッケージ|仮想環境/i, `${lang} ${k}`);
+    }
+  }
 });
 
 test('環境頁的頁首提示：清單無效、找不到安裝位置、安裝紀錄讀不懂、上次的工作沒收完（有代號／讀不懂）各一則，都帶代碼', () => {
@@ -5843,7 +6400,7 @@ const clState = (state, fallback = CL_NONE, probing = false) => ({ state, since:
 function fallbackText(cl, s, lang = 'zh-TW') {
   const dict = I18N[lang];
   const t = (k, vars) => String(dict[k]).replace(/\{(\w+)\}/g, (m, n) => (vars && n in vars ? vars[n] : m));
-  return run({ vars: ['CLAUDE_FALLBACK_ORDER'], fns: ['liveAvailable', 'lv', 'mdl', 'modelValue', 'claudeUsesTask', 'claudeFallbackText'], env: { t, tk: tkId } }, `claudeFallbackText(${JSON.stringify(cl)}, ${JSON.stringify(s)})`);
+  return run({ vars: ['CLAUDE_FALLBACK_ORDER'], fns: ['liveAvailable', 'lv', 'mdl', 'imageAvailable', 'img', 'modelValue', 'claudeUsesTask', 'claudeFallbackText'], env: { t, tk: tkId } }, `claudeFallbackText(${JSON.stringify(cl)}, ${JSON.stringify(s)})`);
 }
 
 test('暫時改用的一列：字典三語都有、佔位符一致；只在沒裝／沒登入時有字，列出有備援的功能（只列非 null）與設定用 Claude 而沒有替代引擎的功能（暫停）', () => {
@@ -5878,7 +6435,7 @@ test('暫時改用的一列：字典三語都有、佔位符一致；只在沒�
 function envInfo({ comp = { env: { node: 'v22', claude: { found: true, version: '2.1.0' }, gpu: null, diskFreeBytes: null } }, iso = { ok: true, reasonCode: null }, claude = null, settings = null } = {}) {
   const nodes = {};
   const $ = (id) => (nodes[id] = nodes[id] || { textContent: '', hidden: false, removeAttribute() {} });
-  run({ vars: ['CLAUDE_FALLBACK_ORDER'], fns: ['isoReasonText', 'claudeMissing', 'setTitle', 'formatSize', 'liveAvailable', 'lv', 'mdl', 'modelValue', 'claudeUsesTask', 'claudeFallbackText', 'renderEnvInfo'],
+  run({ vars: ['CLAUDE_FALLBACK_ORDER'], fns: ['isoReasonText', 'claudeMissing', 'setTitle', 'formatSize', 'liveAvailable', 'lv', 'mdl', 'imageAvailable', 'img', 'modelValue', 'claudeUsesTask', 'claudeFallbackText', 'renderEnvInfo'],
     env: { state: { comp, iso, claude, settings }, $, t: tVars, tk: tkId, hasKey: (k) => k === 'isoReason.CLAUDE_NOT_FOUND' } }, 'renderEnvInfo()');
   return nodes;
 }
@@ -6395,7 +6952,7 @@ test('開始使用：guideEngineState()——找不到／檢查中／可以用�
   assert.equal(f({ ok: false, reasonCode: 'CLAUDE_UNUSABLE' }, false), 'unusable');
   assert.equal(f({ ok: false, reasonCode: 'NO_INIT' }, false), 'failed');
   const table = run({ vars: ['GS_ENGINE'], env: { tk: tkId } }, 'GS_ENGINE');
-  assert.deepEqual(Object.keys(table).sort(), ['checking', 'credit', 'failed', 'login', 'missing', 'notFound', 'ok', 'unusable']);
+  assert.deepEqual(Object.keys(table).sort(), ['checking', 'credit', 'failed', 'login', 'missing', 'notFound', 'ok', 'otherAi', 'unusable']);
   assert.equal(table.missing.env, true, '找不到時帶到「環境」分頁');
   assert.equal(table.ok.env, false);
   assert.deepEqual(Object.keys(table).filter((k) => table[k].install).sort(), ['missing', 'notFound'], '只有沒裝時給官方安裝說明');
@@ -6573,7 +7130,7 @@ test('開始使用：腳本屬性變動、切換語言（renderUserscript）、C
   assert.match(extractFn('route'), /if \(state\.loaded && page === 'start'\) renderGuide\(\);/);
 });
 
-test('開始使用：文案——三語都寫出 userscriptAutoUpdate、config.json 與設定檔位置，說明設定頁沒有開關；第 4 步寫明寫作輔助與圖片翻譯要 Claude Code；第 2 步寫出擴充功能頁的網址', () => {
+test('開始使用：文案——三語都寫出 userscriptAutoUpdate、config.json 與設定檔位置，說明設定頁沒有開關；第 4 步提到 Claude Code 與 Google 翻譯；第 2 步寫出擴充功能頁的網址', () => {
   for (const lang of LANGS) {
     const how = I18N[lang]['gs.autoHow'] || '';
     for (const s of ['userscriptAutoUpdate', 'config.json', '%LOCALAPPDATA%\\Yakuru\\data\\', 'false']) assert.ok(how.includes(s), `${lang} gs.autoHow 缺 ${s}`);
@@ -6583,7 +7140,6 @@ test('開始使用：文案——三語都寫出 userscriptAutoUpdate、config.j
     assert.ok(s4.includes('Claude Code') && s4.includes('Google'), `${lang} gs.s4Desc`);
   }
   assert.match(I18N['zh-TW']['gs.autoHow'] || '', /設定頁/);
-  assert.match(I18N['zh-TW']['gs.s4Desc'] || '', /圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code/);
   assert.match(I18N['zh-TW']['gs.doneDesc'] || '', /不寫進設定檔/);
 });
 
@@ -6830,16 +7386,16 @@ test('直播字幕外觀（A132）：直播分頁沒有自己的字級列（row-
   assert.ok(HTML.includes('href="#subtitles" data-page="subtitles"'), '#subtitles 是「影片字幕」分頁的路由');
 });
 
-test('直播字幕外觀（A132）：說明三語都有、沒有佔位符、不寫內部代號；說明寫到跟「影片字幕」共用與下次開啟生效；連結文字點名「影片字幕」分頁（和側欄同名）；影片字幕的外觀說明補一句「也套用到直播字幕」', () => {
+test('直播字幕外觀（A132）：說明三語都有、沒有佔位符、不寫內部代號；說明寫到跟「影片字幕」共用；連結文字點名「影片字幕」分頁（和側欄同名）；影片字幕的外觀說明補一句「也套用到直播字幕」', () => {
   for (const k of LIVE_STYLE_KEYS) for (const lang of LANGS) {
     assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
     assert.deepEqual(placeholders(I18N[lang][k]), [], `${lang} ${k} 沒有佔位符`);
     assert.doesNotMatch(I18N[lang][k], /fontPercent|subtitles\.|px\b/, `${lang} ${k} 不寫內部代號`);
   }
   const want = {
-    'zh-TW': { desc: [/字級/, /字色/, /底色/, /共用/, /下次開啟/], sub: /直播字幕/ },
-    en: { desc: [/font size/i, /color/i, /background/i, /shared/i, /next time/i], sub: /live captions/i },
-    ja: { desc: [/文字サイズ/, /文字色/, /背景/, /共通/, /次に/], sub: /ライブ字幕/ },
+    'zh-TW': { desc: [/字級/, /字色/, /底色/, /共用/], sub: /直播字幕/ },
+    en: { desc: [/font size/i, /color/i, /background/i, /shared/i], sub: /live captions/i },
+    ja: { desc: [/文字サイズ/, /文字色/, /背景/, /共通/], sub: /ライブ字幕/ },
   };
   for (const lang of LANGS) {
     const d = I18N[lang];
@@ -6970,6 +7526,19 @@ function ddHarness() {
   return run({ fns: ['el', 'cloneTpl', 'createDropdown'], vars: ['openDropdown', 'ddSeq'], env }, '{ createDropdown }');
 }
 
+test('下拉選單：noDot 的目前值（「請重新選擇」）不顯示圓點；換回一般值又出現；單純 disabled 的照常有圓點', () => {
+  const { createDropdown } = ddHarness();
+  const dd = createDropdown({ labelId: 'lbl', variant: 'scene', onChange: () => {} });
+  dd.setOptions([{ value: 'a', label: 'Alpha' }, { value: 'p', label: 'PLaMo', disabled: true }, { value: 'x', label: '請重新選擇', disabled: true, noDot: true }]);
+  const dot = dd.el.children[0].children[0];
+  dd.setValue('x');
+  assert.deepEqual([dot.hidden, dot.textContent], [true, '']);
+  dd.setValue('a');
+  assert.deepEqual([dot.hidden, dot.textContent], [false, 'A']);
+  dd.setValue('p');
+  assert.deepEqual([dot.hidden, dot.textContent], [false, 'P']);
+});
+
 test('下拉選單：選項可帶 disabled——標 aria-disabled、點了／滑過去沒反應、方向鍵與 Home／End 跳過、打開時目前值不能選就停在第一個能選的；全部不能選也不壞', () => {
   const { createDropdown } = ddHarness();
   const changes = [];
@@ -7085,7 +7654,7 @@ test('A128 元件判斷：compAvailable（裝好、手動放的、自訂路徑�
   assert.equal(g.gateMissing('haas'), '', '探到使用者自己開的服務 → 不擋');
   const tables = run({ vars: GATE_VARS }, `{ ${GATE_VARS.join(', ')} }`);
   assert.deepEqual(tables, {
-    GATE_NEEDS: { live: ['python-env', 'asr'], img: ['python-env', 'image-render'], plamo: ['llama-server'], haas: ['haas-ja'] },
+    GATE_NEEDS: { live: ['python-env', 'asr'], img: ['python-env', 'image-render'], plamo: ['llama-server'], haas: ['haas-ja'], mangaLocal: ['python-env', 'image-render', 'manga-local'] },
     GATE_PLAMO_MODELS: ['plamo-2b', 'plamo-8b', 'plamo-31b'],
   });
   for (const id of [...Object.values(tables.GATE_NEEDS).flat(), ...tables.GATE_PLAMO_MODELS]) assert.ok(componentsMod.COMPONENT_IDS.includes(id), id);
@@ -7101,6 +7670,7 @@ test('A128 renderCompGates：缺元件的功能變灰（class＋inert，不改�
     const env = {
       state: { comp, settings, meta: { plamoTasks }, haasStatus: null }, $: node, hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
       renderModelOptions: () => redraw.push('models'), renderLiveModel: () => redraw.push('liveModel'), renderLiveAsr: () => redraw.push('liveAsr'),
+      renderImageTranslator: () => redraw.push('imageTranslator'), renderChat: () => {},
     };
     run({ fns: ['compAvailable', 'gateMissing', 'haasGateOff', 'setGated', 'setGatedRows', 'renderCompGates', 'plamoTaskList'], vars: GATE_VARS, env }, 'renderCompGates()');
     const gated = (id) => [nodes[id]._cls.has('imt-gated'), nodes[id].inert];
@@ -7111,7 +7681,7 @@ test('A128 renderCompGates：缺元件的功能變灰（class＋inert，不改�
   assert.deepEqual([r.nodes['live-comp-gate'].hidden, r.gated('live-card-rest'), r.nodes['img-comp-gate'].hidden, r.gated('img-card-rest')], [false, [true, true], false, [true, true]]);
   for (const id of ['live-card', 'row-live-enabled', 'img-card', 'row-img-enabled']) assert.deepEqual(r.gated(id), [false, false], `總開關按得到 ${id}`);
   assert.deepEqual([r.nodes['m-plamo-gate'].hidden, r.nodes['m-plamo-comp-gate'].hidden, r.gated('m-plamo-card'), r.gated('m-plamo-gl-card')], [false, false, [true, true], [true, true]]);
-  assert.deepEqual(r.redraw, ['models', 'liveModel', 'liveAsr']);
+  assert.deepEqual(r.redraw, ['models', 'liveModel', 'liveAsr', 'imageTranslator'], '翻譯引擎最後畫（變灰蓋在整張卡的變灰之後）');
   r = R(compList(all('missing')), { plamoTasks: [] });
   assert.deepEqual([r.nodes['m-plamo-gate'].hidden, r.gated('m-plamo-card')], [true, [false, false]], '舊伺服器沒有 PLaMo：不提示');
   r = R(compList(all('installed')));
@@ -7122,7 +7692,7 @@ test('A128 renderCompGates：缺元件的功能變灰（class＋inert，不改�
   assert.doesNotMatch(extractFn('renderCompGates'), /save\(|api\(|state\.settings\s*=/, '只改畫面、不送設定');
   // 「去安裝」連結：都是 #env、帶 data-gate；點了記下要捲到的元件（環境頁讀完元件清單時捲過去）
   const links = [...markup.matchAll(/<a href="([^"]*)" data-gate="([^"]+)" data-i18n="gate\.goInstall"><\/a>/g)];
-  assert.deepEqual(links.map((m) => m[2]).sort(), ['haas', 'img', 'live', 'live', 'plamo', 'plamo', 'plamoSize']);
+  assert.deepEqual(links.map((m) => m[2]).sort(), ['haas', 'img', 'live', 'live', 'mangaLocal', 'mangaLocal', 'plamo', 'plamo', 'plamo', 'plamoSize']);
   assert.ok(links.every((m) => m[1] === '#env'));
   assert.match(mainCode, /closest\('a\[data-gate\]'\)[\s\S]{0,120}state\.compScrollTo = gateMissing\(a\.getAttribute\('data-gate'\)\) \|\| null;/);
   assert.match(extractFn('renderCompList'), /state\.compScrollTo/, '環境頁畫完元件清單時捲過去');
@@ -7141,7 +7711,7 @@ test('元件壓灰保守版：總開關永遠能按；直播卡只有 Python 環
     }
     const env = {
       state: { comp, settings: {}, meta: { plamoTasks: ['webpage'] }, haasStatus: null }, $: node, hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
-      renderModelOptions: () => {}, renderLiveModel: () => {}, renderLiveAsr: () => {},
+      renderModelOptions: () => {}, renderLiveModel: () => {}, renderLiveAsr: () => {}, renderImageTranslator: () => {}, renderChat: () => {},
     };
     const helpers = ['setGated', 'setGatedRows'].filter((n) => mainCode.includes(`\n  function ${n}(`));
     run({ fns: ['compAvailable', 'gateMissing', 'haasGateOff', ...helpers, 'renderCompGates', 'plamoTaskList'], vars: GATE_VARS, env }, 'renderCompGates()');
@@ -7183,7 +7753,7 @@ test('元件壓灰保守版：總開關永遠能按；直播卡只有 Python 環
 test('A131 顯示卡記憶體：設定頁的估計（vramEstimate）和伺服器 vram.js 的 estimateSelectionVramMb 同一套規則（PLaMo 大小＋同時翻幾段、Whisper 大小、Haas-ja、自己開的 Haas 不算）', () => {
   const vramMod = require('../vram');
   const vt = vramMod.publicTable().models;
-  const vramEstimate = run({ fns: ['vramEstimate', 'mdl', 'lv', 'liveAvailable', 'plamoTaskList'], vars: ['LIVE_ASR_NAMES'], env: { state: { meta: { plamoTasks: [...config.PLAMO_TASKS] } } } }, 'vramEstimate');
+  const vramEstimate = run({ fns: ['vramEstimate', 'mdl', 'lv', 'liveAvailable', 'imageAvailable', 'img', 'plamoTaskList'], vars: ['LIVE_ASR_NAMES'], env: { state: { meta: { plamoTasks: [...config.PLAMO_TASKS] } } } }, 'vramEstimate');
   const cases = [
     {},
     { models: { webpage: 'plamo' } },
@@ -7193,6 +7763,11 @@ test('A131 顯示卡記憶體：設定頁的估計（vramEstimate）和伺服器
     { live: { enabled: true, asrEngine: 'haas' } },
     { live: { enabled: true, asrEngine: 'haas', engine: 'plamo' }, plamo: { size: '2b', parallel: 2 } },
     { live: { enabled: false, asrEngine: 'haas' }, models: { input: 'plamo' } },
+    { chat: { engine: 'plamo' } },
+    { chat: { enabled: false, engine: 'plamo' }, plamo: { size: '8b', parallel: 2 } },
+    { image: { translator: 'plamo' }, plamo: { size: '8b' } },
+    { image: { enabled: false, translator: 'plamo' } },
+    { image: { translator: 'google' } },
   ];
   for (const c of cases) {
     const s = config.toPublicSettings(config.deepMerge(config.defaultConfig(), c));
@@ -7213,7 +7788,7 @@ test('A131 顯示卡記憶體卡片：總量／估計／實際已用；估計超
     const env = {
       state: { settings, meta, gpu, gpuBusy: busy, haasStatus: null, comp: null }, $: node, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), tk: tkId,
     };
-    run({ fns: ['vramModels', 'vramGb', 'vramEstimate', 'renderVram', 'haasMode', 'mdl', 'lv', 'liveAvailable', 'plamoTaskList'], vars: ['LIVE_ASR_NAMES', 'VRAM_FULL_RATIO'], env }, 'renderVram()');
+    run({ fns: ['vramModels', 'vramGb', 'vramEstimate', 'renderVram', 'haasMode', 'mdl', 'lv', 'liveAvailable', 'imageAvailable', 'img', 'plamoTaskList'], vars: ['LIVE_ASR_NAMES', 'VRAM_FULL_RATIO'], env }, 'renderVram()');
     const red = (id) => nodes[id]._cls.has('imt-vram-over');
     return { nodes, red };
   }
@@ -7314,6 +7889,48 @@ test('圖片翻譯（分頁畫面＋翻頁後自動翻譯）：用法寫明開�
     for (const re of want[lang]) assert.match(d, re, `${lang} img.howDesc`);
     assert.ok(d.includes(I18N[lang]['img.followTitle']), `${lang} 開關名稱和標題一致`);
   }
+});
+
+test('YouTube 聊天室翻譯（plans/yakuru-youtube-chat.md）：卡片在網頁翻譯下面、預設隱藏；三語齊全、寫明選 Google 會送到 Google；開關與引擎送得過伺服器驗證', () => {
+  const sec = markupTag('sec-chat');
+  assert.match(sec, /\shidden[\s>]/);
+  const general = HTML.slice(HTML.indexOf('id="page-general"'), HTML.indexOf('id="page-floating-ball"'));
+  const at = ['sec-webpage', 'sec-chat', 'sw-chat-enabled', 'slot-chat-engine', 'slot-chat-display', 'st-chat', 'sec-wp-sites'].map((id) => general.indexOf(`id="${id}"`));
+  assert.ok(at.every((x, i) => x >= 0 && (i === 0 || x > at[i - 1])), JSON.stringify(at));
+  assert.equal(attrOf(markupTag('sw-chat-enabled'), 'aria-labelledby'), 'lbl-chat-enabled');
+  for (const lang of LANGS) {
+    for (const k of ['chat.title', 'chat.desc', 'chat.enabledTitle', 'chat.enabledDesc', 'chat.engineTitle', 'chat.engineDesc', 'chat.displayTitle', 'chat.displayDesc', 'chat.display.follow', 'chat.display.dual', 'chat.display.translation']) assert.ok(I18N[lang][k] && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
+    for (const p of leafPaths(config.defaultConfig().chat, 'chat')) for (const kind of ['field', 'detail']) assert.ok(I18N[lang][`${kind}.${p}`], `${lang} 缺 ${kind}.${p}`);
+    assert.match(I18N[lang]['chat.engineDesc'], /Google/);
+  }
+  assert.match(I18N['zh-TW']['chat.engineDesc'], /留言會送到 Google/);
+  assert.match(I18N['zh-TW']['chat.desc'], /看直播時也能在懸浮球面板開關/);
+  for (const display of ['follow', 'dual', 'translation']) assert.ok(serverAccepts({ chat: { display } }), display);
+  const sw = run({ fns: ['chatAvailable', 'chatOf'], vars: ['CHAT_SWITCH'], env: { tk: tkId } }, 'CHAT_SWITCH');
+  assert.deepEqual(sw.patch(false), { chat: { enabled: false } });
+  assert.ok(serverAccepts(sw.patch(true)) && serverAccepts({ chat: { engine: 'google' } }) && serverAccepts({ chat: { engine: 'plamo' } }));
+  assert.match(extractFn('save'), /renderLive\(\); renderChat\(\);/);
+  assert.match(loadSrc(), /renderChat\(\);/);
+  assert.match(extractFn('applyUiLang'), /renderChat\(\);/);
+});
+
+test('YouTube 聊天室翻譯：renderChat() 依伺服器有沒有 settings.chat 藏／顯整張卡片；引擎只有 Google 與 PLaMo，本機模型確定不在時 PLaMo 變灰', () => {
+  function scenario(settings, usable = null) {
+    const nodes = { 'sec-chat': { hidden: null } };
+    const seen = { opts: null, value: null, on: null, modes: null, mode: null };
+    const env = {
+      tk: tkId, t: tkId, state: { settings }, $: (id) => nodes[id] || { id }, setSwitch: (b, on) => { seen.on = on; }, plamoUsable: () => usable,
+      ddChatEngine: { setOptions: (o) => { seen.opts = o.map((x) => [x.value, !!x.disabled]); }, setValue: (v) => { seen.value = v; } },
+      ddChatDisplay: { setOptions: (o) => { seen.modes = o.map((x) => x.value); }, setValue: (v) => { seen.mode = v; } },
+    };
+    run({ fns: ['chatAvailable', 'chatOf', 'renderChat'], vars: ['CHAT_SWITCH'], env }, 'renderChat()');
+    return { hidden: nodes['sec-chat'].hidden, ...seen };
+  }
+  assert.deepEqual(scenario({ general: {} }), { hidden: true, opts: null, value: null, on: null, modes: null, mode: null });
+  const modes = ['follow', 'dual', 'translation'];
+  assert.deepEqual(scenario({ chat: { enabled: true, engine: 'google', display: 'follow' } }), { modes, mode: 'follow', hidden: false, opts: [['google', false], ['plamo', false]], value: 'google', on: true });
+  assert.deepEqual(scenario({ chat: { enabled: false, engine: 'plamo', display: 'translation' } }, false), { modes, mode: 'translation', hidden: false, opts: [['google', false], ['plamo', true]], value: 'plamo', on: false });
+  assert.doesNotThrow(() => scenario(null));
 });
 
 test('翻譯前先查作品譯名的開關（plans/yakuru-work-terms.md）：在語言那張卡片、名稱指到標題；三語的說明都寫到 Claude 與 15 秒', () => {

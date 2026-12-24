@@ -221,18 +221,18 @@ test('輸入框（PLaMo）：回 { translation, sameLang }；不寫快取、不�
   assert.equal(s.srv.history.list().length, 0);
 });
 
-test('影片字幕（PLaMo）：cues 格式同 Claude；逐句帶這段前 2 句原文＋譯文當上下文；人名對照表當詞彙表；快取鍵含指紋、不含思考；交件／取件照常', async (t) => {
+test('影片字幕（PLaMo）：cues 格式同 Claude；連續 4 格接成一次送、下一組帶上一組原文＋譯文當上下文；人名對照表當詞彙表；快取鍵含指紋、不含思考；交件／取件照常', async (t) => {
   const s = await startServer(t, { settings: { ...ALL_PLAMO, ticketMode: true } });
   const body = { targetLang: 'zh-TW', title: 'T', cues: [{ id: 'x1', text: '一句' }, { id: 'x2', text: '' }, { id: 'x3', text: '二句' }, { id: 'x4', text: 'タロウ三句' }, { id: 'x5', text: '四句' }], glossary: [{ source: 'タロウ', target: '太郎' }] };
   const r = await s.post('/translate/subtitles', body);
   assert.equal(r.status, 200, r.text);
-  assert.deepEqual(r.json.cues, [{ id: 'x1', text: '譯:一句' }, { id: 'x2', text: '' }, { id: 'x3', text: '譯:二句' }, { id: 'x4', text: '譯:タロウ三句' }, { id: 'x5', text: '譯:四句' }]);
+  assert.deepEqual(r.json.cues, [{ id: 'x1', text: '譯:一句' }, { id: 'x2', text: '' }, { id: 'x3', text: '二句' }, { id: 'x4', text: 'タロウ三句' }, { id: 'x5', text: '四句' }]);
   const c = s.completions();
-  assert.equal(c.length, 4, '空白句不送');
-  assert.ok(c[3].prompt.includes('<|plamo:msg|>二句') && c[3].prompt.includes('<|plamo:msg|>タロウ三句') && !c[3].prompt.includes('<|plamo:msg|>一句'), '只帶前 2 句');
-  assert.ok(c[2].prompt.includes('<|plamo:index|>タロウ<|plamo:item|>太郎'));
+  assert.equal(c.length, 1, '4 格一次送、空白格不送');
+  assert.ok(c[0].prompt.includes('<|plamo:msg|>一句\n二句\nタロウ三句\n四句'), '換行接起來');
+  assert.ok(c[0].prompt.includes('<|plamo:index|>タロウ<|plamo:item|>太郎'));
   const req = subtitles.validateRequest(body);
-  const key = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(req, true), plamoGlossary: glossaryFingerprint(s.srv.store.get()) } });
+  const key = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(req, true), plamoGlossary: glossaryFingerprint(s.srv.store.get()), plamoGroup: 1 } });
   assert.ok(await s.srv.cache.get(key), '快取鍵');
   assert.equal((await s.put({ subtitles: { thinking: false } })).status, 200);
   assert.equal((await s.post('/translate/subtitles', body)).headers['x-cache'], 'HIT', '思考開關不影響 PLaMo 的鍵');
@@ -334,7 +334,7 @@ test('修訂 9／修訂 4 伺服器上限：網頁 60 段共 20000 字、單段 
   r = await s.post('/translate/subtitles', { cues });
   assert.equal(r.status, 200, r.text);
   assert.equal(r.json.cues.length, 600);
-  assert.ok(r.json.cues.every((c, i) => c.text === `譯:セリフ${i}`));
+  assert.ok(r.json.cues.every((c, i) => c.text === (i % 4 === 0 ? `譯:セリフ${i}` : `セリフ${i}`)));
 });
 
 test('修訂 5 崩潰自動重啟（真管理器＋假 llama-server）：翻到一半 llama-server 掛掉 → 這筆 503 PLAMO_CRASHED；重啟等待期間來的請求先等、重啟好就翻完', async (t) => {
@@ -457,11 +457,12 @@ test('Codex#5 字幕的前文：取送來的前文最後 2 句（合計有上限
   assert.deepEqual(r.json.cues, [{ id: 1, text: '譯:本文' }], '回應只有本文');
   const c = s.completions();
   const last = c.at(-1).prompt;
-  assert.ok(last.includes('<|plamo:msg|>前文二') && last.includes('<|plamo:msg|>譯:前文二') && last.includes('<|plamo:msg|>前文三') && last.includes('<|plamo:msg|>譯:前文三'), '最後 2 句前文（原文＋譯文）當上下文');
+  assert.ok(last.includes('<|plamo:msg|>前文二') && last.includes('<|plamo:msg|>譯:前文二') && last.includes('<|plamo:msg|>前文三'), '最後 2 句前文（原文＋譯文）當上下文');
+  assert.ok(c[0].prompt.includes('<|plamo:msg|>前文二\n前文三'), '前文合成一組先翻');
   assert.ok(!c.some((x) => x.prompt.includes('前文一')), '更早的前文不送');
   const req = subtitles.validateRequest(body);
   const used = { ...req, context: [{ text: '前文二' }, { text: '前文三' }] };
-  const key = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(used, true), plamoGlossary: glossaryFingerprint(s.srv.store.get()) } });
+  const key = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(used, true), plamoGlossary: glossaryFingerprint(s.srv.store.get()), plamoGroup: 1 } });
   assert.ok(await s.srv.cache.get(key), '快取鍵用實際送進推論的前文');
   const again = await s.post('/translate/subtitles', { ...body, context: [{ text: '別的' }, { text: '前文二' }, { text: '前文三' }] });
   assert.equal(again.headers['x-cache'], 'HIT');
@@ -480,7 +481,7 @@ test('Codex 驗收#3 字幕：前文有一句翻失敗（非致命）、要求�
   assert.equal(r.status, 200, r.text);
   assert.deepEqual(r.json.cues, [{ id: 1, text: '譯:本文' }]);
   const req = subtitles.validateRequest(body);
-  const key = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(req, true), plamoGlossary: glossaryFingerprint(s.srv.store.get()) } });
+  const key = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(req, true), plamoGlossary: glossaryFingerprint(s.srv.store.get()), plamoGroup: 1 } });
   assert.equal(await s.srv.cache.get(key), null, '不寫快取');
   const again = await s.post('/translate/subtitles', body);
   assert.equal(again.headers['x-cache'], 'MISS', '下次重試');
@@ -563,7 +564,7 @@ test('品質重現：影片字幕「これはテストです」→ 那句顯示�
   const r = await s.post('/translate/subtitles', body);
   assert.equal(r.status, 200, r.text);
   assert.deepEqual(r.json.cues, [{ id: 'a', text: 'これはテストです' }, { id: 'b', text: '譯:二句' }]);
-  const keyOf = (b) => makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(subtitles.validateRequest(b), true), plamoGlossary: glossaryFingerprint(s.srv.store.get()) } });
+  const keyOf = (b) => makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(subtitles.validateRequest(b), true), plamoGlossary: glossaryFingerprint(s.srv.store.get()), plamoGroup: 1 } });
   assert.equal(await s.srv.cache.get(keyOf(body)), null, '有一句退回 → 整段不寫');
   const ctx = { targetLang: 'zh-TW', context: [{ text: 'これはテストです' }], cues: [{ id: 1, text: '本文' }] };
   const r2 = await s.post('/translate/subtitles', ctx);
@@ -705,15 +706,15 @@ test('品質包 3 讀快取時檢查：反白快取裡的壞譯文 → 當沒命
   const ok = await s.post('/translate/selection', { text: 'ありがとう' });
   assert.deepEqual([ok.headers['x-cache'], ok.json.translation], ['HIT', '謝謝']);
   const body = { targetLang: 'zh-TW', cues: [{ id: 'a', text: '一句目' }, { id: 'b', text: 'おはようございます' }] };
-  const key = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(subtitles.validateRequest(body), true), plamoGlossary: fp } });
+  const key = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(subtitles.validateRequest(body), true), plamoGlossary: fp, plamoGroup: 1 } });
   await s.srv.cache.set(key, { task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, data: { cues: [{ id: 'a', text: '第一句' }, { id: 'b', text: 'おはようございます' }] } });
   const before = s.completions().length;
   const sub = await s.post('/translate/subtitles', body);
   assert.equal(sub.headers['x-cache'], 'MISS');
-  assert.equal(s.completions().length - before, 3, '整段重翻（第二句帶著上一句當上下文、回聲譯文判壞 → 不帶上下文再一次）');
+  assert.equal(s.completions().length - before, 4, '整段重翻（併送的回聲譯文判壞 → 逐格；第二句帶上下文判壞 → 不帶上下文再一次）');
   assert.deepEqual(sub.json.cues, [{ id: 'a', text: '譯:一句目' }, { id: 'b', text: 'おはようございます' }]);
   const good = { targetLang: 'zh-TW', cues: [{ id: 'a', text: 'おはようございます' }] };
-  const gkey = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(subtitles.validateRequest(good), true), plamoGlossary: fp } });
+  const gkey = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(subtitles.validateRequest(good), true), plamoGlossary: fp, plamoGroup: 1 } });
   await s.srv.cache.set(gkey, { task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, data: { cues: [{ id: 'a', text: '早安' }] } });
   const g = await s.post('/translate/subtitles', good);
   assert.deepEqual([g.headers['x-cache'], g.json.cues], ['HIT', [{ id: 'a', text: '早安' }]]);
@@ -723,7 +724,7 @@ test('品質包 3：影片字幕讀快取時的檢查用請求的人名對照表
   const s = await startServer(t, { settings: ALL_PLAMO });
   const fp = glossaryFingerprint(s.srv.store.get());
   const body = { targetLang: 'zh-TW', cues: [{ id: 'a', text: 'みこちゃんがかわいい' }], glossary: [{ source: 'みこちゃん', target: 'みこちゃん' }] };
-  const key = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(subtitles.validateRequest(body), true), plamoGlossary: fp } });
+  const key = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(subtitles.validateRequest(body), true), plamoGlossary: fp, plamoGroup: 1 } });
   await s.srv.cache.set(key, { task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, data: { cues: [{ id: 'a', text: 'みこちゃん好可愛' }] } });
   const r = await s.post('/translate/subtitles', body);
   assert.deepEqual([r.headers['x-cache'], r.json.cues], ['HIT', [{ id: 'a', text: 'みこちゃん好可愛' }]]);
@@ -759,4 +760,46 @@ test('品質：Claude 引擎的路徑不受譯文檢查影響——網頁與反�
   assert.equal(sel.status, 200, sel.text);
   assert.equal(sel.json.translation, '譯:これは テストです');
   assert.equal(s.completions().length, 0, '不送 PLaMo');
+});
+
+const moSubKey = (s, body) => makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(subtitles.validateRequest(body), true), plamoGlossary: glossaryFingerprint(s.srv.store.get()), plamoGroup: 1 } });
+const msgOf = (text) => `<|plamo:msg|>${text}`;
+
+test('影片字幕（PLaMo、zh-TW）：整句「人稱＋も」固定譯成「我也是」（併送時蓋掉、退回逐格時不送），並以這個譯文當後面句子與前文的上下文', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const body = { targetLang: 'zh-TW', context: [{ text: '私も！' }], cues: [{ id: 1, text: ' 僕も ' }, { id: 2, text: '本文' }, { id: 3, text: 'ｵﾚも。' }, { id: 4, text: 'あたしも!!' }] };
+  const r = await s.post('/translate/subtitles', body);
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.json.cues, [{ id: 1, text: '我也是' }, { id: 2, text: '譯:本文' }, { id: 3, text: '我也是。' }, { id: 4, text: '我也是！！' }]);
+  const c = s.completions();
+  assert.equal(c.length, 3, '併送 1 次（回聲判壞再不帶上下文 1 次）→ 退回逐格，只有「本文」單獨送');
+  assert.ok(c[0].prompt.includes(msgOf(' 僕も \n本文\nｵﾚも。\nあたしも!!')), '固定短句放進組裡送');
+  for (const part of [msgOf('私も！'), msgOf('我也是！'), msgOf(' 僕も '), msgOf('我也是')]) assert.ok(c[2].prompt.includes(part), part);
+  assert.equal((await s.srv.cache.get(moSubKey(s, body))).data.cues[0].text, '我也是');
+});
+
+test('影片字幕（PLaMo）：快取裡舊的「我也」讀出來時換成「我也是」，不重翻', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const body = { targetLang: 'zh-TW', cues: [{ id: 'a', text: '俺も' }, { id: 'b', text: '本文' }] };
+  await s.srv.cache.set(moSubKey(s, body), { task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, data: { cues: [{ id: 'a', text: '我也' }, { id: 'b', text: '本文譯' }] } });
+  const r = await s.post('/translate/subtitles', body);
+  assert.deepEqual([r.headers['x-cache'], r.json.cues], ['HIT', [{ id: 'a', text: '我也是' }, { id: 'b', text: '本文譯' }]]);
+  assert.equal(s.completions().length, 0);
+});
+
+test('影片字幕（PLaMo）：使用者對照表（請求的 glossary、設定的 live.plamoGlossary）有同一句時照使用者的；不是整句、沒說完、疑問、其他目標語言不套用', async (t) => {
+  const s = await startServer(t, { settings: { ...ALL_PLAMO, live: { plamoGlossary: [{ source: '私も', target: '人家也要' }] } } });
+  const sent = async (body) => {
+    const before = s.completions().length;
+    const r = await s.post('/translate/subtitles', body);
+    assert.equal(r.status, 200, r.text);
+    assert.ok(!r.json.cues.some((c) => c.text.startsWith('我也是')), r.text);
+    return s.completions().slice(before).map((c) => c.prompt).join('\n');
+  };
+  assert.ok((await sent({ targetLang: 'zh-TW', cues: [{ id: 1, text: '僕も' }], glossary: [{ source: '僕も', target: '本大爺也是' }] })).includes(msgOf('僕も')));
+  assert.ok((await sent({ targetLang: 'zh-TW', cues: [{ id: 1, text: '私も！' }] })).includes(msgOf('私も！')));
+  for (const text of ['僕も。。。', '僕も。。', '僕も。!', '僕も…', '僕も...', '僕も？', '僕も、', '僕も―', '僕もだ', '君も', 'うちも', '僕 も']) {
+    assert.ok((await sent({ targetLang: 'zh-TW', cues: [{ id: 1, text }] })).includes(msgOf(text)), text);
+  }
+  assert.ok((await sent({ targetLang: 'en', cues: [{ id: 1, text: 'ぼくも' }] })).includes(msgOf('ぼくも')));
 });

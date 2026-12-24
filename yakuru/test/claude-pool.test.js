@@ -8,6 +8,7 @@ const path = require('node:path');
 
 const claude = require('../claude');
 const { createWarmPool, MAX_SIZE } = require('../claude-pool');
+const { fastKill, createPidWatch, pidExists } = require('../test-fixtures/process-check');
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-claude.js');
 const CONFIG = Object.freeze({ claude: { command: process.execPath, argsPrefix: [FAKE] } });
@@ -16,7 +17,7 @@ const CUES = [{ id: 'c1', text: 'こんにちは' }, { id: 'c2', text: 'さよ�
 const GOOD = { cues: [{ id: 'c1', text: '譯:こんにちは' }, { id: 'c2', text: '譯:さようなら' }] };
 
 let root;
-const allPids = new Set();
+const procs = createPidWatch();
 const allLogs = [];
 test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-pool-test-')); });
 test.after(async () => {
@@ -28,14 +29,6 @@ test.after(async () => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const cwd = () => path.join(root, 'cwd');
 
-function isPidAlive(pid) {
-  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
-}
-async function waitGone(pid, ms = 5000) {
-  const end = Date.now() + ms;
-  while (isPidAlive(pid)) { if (Date.now() > end) return false; await sleep(25); }
-  return true;
-}
 async function until(fn, label, ms = 8000) {
   const end = Date.now() + ms;
   while (!(await fn())) { if (Date.now() > end) throw new Error(`等待逾時：${label}`); await sleep(20); }
@@ -48,14 +41,11 @@ function newLog() {
 }
 function rows(file) {
   if (!fs.existsSync(file)) return [];
-  const list = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-  list.forEach((r) => allPids.add(r.pid));
-  return list;
+  return procs.addRows(fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 }
 
-async function fastKill(child) {
-  try { child.kill(); } catch { }
-  return { clean: true };
+function idlePids(pool) {
+  return pool.idlePids().map((pid) => procs.add(pid, Date.now()));
 }
 
 function quietLog() {
@@ -109,7 +99,7 @@ test('第一批冷啟動（同一組 stream-json 引數）並補滿池子；第�
   assert.deepEqual(first.argv.slice(0, 7), ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--input-format', 'stream-json']);
   assert.ok(first.argv.includes('--strict-mcp-config'), '隔離旗標照帶');
   await until(() => pool.idleCount() === 2, '補滿 2 個');
-  const idle = pool.idlePids();
+  const idle = idlePids(pool);
   assert.equal(idle.includes(first.pid), false, '第一批是自己啟動的，不是池子裡的');
   await sleep(150);
   const t0 = Date.now();
@@ -130,7 +120,7 @@ test('兩份系統提示交替（一般／帶標記）：兩組各自保留、�
   const logFile = newLog();
   await run(pool, logFile, { systemPrompt: 'A' });
   await until(() => pool.idleCount() === 2, 'A 組補滿');
-  const groupA = pool.idlePids();
+  const groupA = idlePids(pool);
   await run(pool, logFile, { systemPrompt: 'B' });
   await until(() => pool.idleCount() === 4, 'A、B 各 2 個');
   assert.equal(pool.groupCount(), 2);
@@ -159,7 +149,7 @@ test('組數滿、最久沒用的那組已閒置 evictAfterMs 以上 → 新條�
   const logFile = newLog();
   await run(pool, logFile, { systemPrompt: 'A' });
   await until(() => pool.idleCount() === 2, 'A 組補滿');
-  const groupA = pool.idlePids();
+  const groupA = idlePids(pool);
   await sleep(400);
   await run(pool, logFile, { systemPrompt: 'B' });
   await until(() => pool.idleCount() === 4, 'A、B 各 2 個');
@@ -167,25 +157,35 @@ test('組數滿、最久沒用的那組已閒置 evictAfterMs 以上 → 新條�
   await run(pool, logFile, { systemPrompt: 'C' });
   assert.equal(pool.stats().bypassed, 0);
   assert.equal(pool.groupCount(), 2);
-  for (const pid of groupA) assert.equal(await waitGone(pid), true, `A 組的 ${pid} 被結束`);
-  for (const pid of groupB) assert.equal(isPidAlive(pid), true, `B 組的 ${pid} 留著`);
+  for (const pid of groupA) await procs.waitGone(pid, 5000, `A 組的 ${pid} 被結束`);
+  for (const pid of groupB) assert.equal(pidExists(pid), true, `B 組的 ${pid} 留著`);
   await until(() => pool.idleCount() === 4, 'B、C 各 2 個');
   await pool.close();
 });
 
 test('閒置 idleMs 沒人拿：全部結束、不再補；下一次 take 才重新補', async () => {
-  const { pool } = makePool({ idleMs: 400 });
+  const opened = [];
+  const spawnChild = (spec) => {
+    const started = claude.spawnChild(spec);
+    procs.add(started.child.pid, Date.now());
+    opened.push(started.child);
+    return started;
+  };
+  const { pool, lines } = makePool({ idleMs: 400, spawnChild });
   const logFile = newLog();
   await run(pool, logFile);
-  await until(() => pool.idleCount() === 2, '補滿');
-  const pids = pool.idlePids();
-  await until(() => pool.idleCount() === 0, '閒置收掉', 3000);
-  for (const pid of pids) assert.equal(await waitGone(pid), true);
+  assert.equal(opened.length, 2, '補滿 2 個');
+  await until(() => pool.idleCount() === 0, '閒置收掉');
+  assert.ok(lines.some((l) => l.includes('這組全部結束')), '是閒置到期收掉的');
+  assert.equal(pool.stats().diedIdle, 0, '不是自己結束的');
+  for (const child of opened) await procs.waitGone(child.pid);
   await sleep(200);
-  assert.equal(pool.idleCount(), 0, '不會自己再補');
+  assert.equal(opened.length, 2, '不會自己再補');
+  assert.equal(pool.idleCount(), 0);
   await run(pool, logFile);
-  await until(() => pool.idleCount() === 2, '再次使用後補滿');
+  assert.equal(opened.length, 4, '再次使用後補滿');
   await pool.close();
+  for (const child of opened) await procs.waitGone(child.pid);
 });
 
 test('閒置中自己結束的行程：從池子移除、不立刻補（記一筆警告）', async () => {
@@ -205,9 +205,9 @@ test('close()：閒置的全部結束；之後 take 回 null、不再補', async
   const logFile = newLog();
   await run(pool, logFile);
   await until(() => pool.idleCount() === 2, '補滿');
-  const pids = pool.idlePids();
+  const pids = idlePids(pool);
   await pool.close();
-  for (const pid of pids) assert.equal(await waitGone(pid), true);
+  for (const pid of pids) await procs.waitGone(pid);
   assert.equal(pool.enabled(), false);
   assert.equal(pool.take({ resolved: RESOLVED, args: ['-p'], env: {}, cwd: cwd() }), null);
   assert.equal(pool.idleCount(), 0);
@@ -328,12 +328,12 @@ test('dropIdle（plans/yakuru-api-credit.md）：閒置的全部收掉、池子�
   assert.equal(pool.take(want({})), null);
   const used = pool.take(want({}));
   assert.ok(used, '第二次拿到預熱行程');
-  const idle = pool.idlePids();
+  const idle = idlePids(pool);
   assert.equal(idle.length, 1);
   pool.dropIdle();
   assert.deepEqual([pool.idleCount(), pool.groupCount(), pool.enabled()], [0, 0, true]);
-  assert.equal(await waitGone(idle[0]), true);
-  assert.equal(isPidAlive(used.child.pid), true, '已經拿走的照跑');
+  await procs.waitGone(idle[0]);
+  assert.equal(pidExists(used.child.pid), true, '已經拿走的照跑');
   assert.equal(pool.take(want({ ANTHROPIC_AUTH_TOKEN: undefined })), null);
   assert.equal('ANTHROPIC_AUTH_TOKEN' in specs.at(-1), true, '補進來的是新環境（分組的鍵看不出這個差別）');
   await fastKill(used.child);
@@ -343,6 +343,6 @@ test('dropIdle（plans/yakuru-api-credit.md）：閒置的全部收掉、池子�
 
 test('收尾：所有假替身都已結束', async () => {
   for (const f of allLogs) rows(f);
-  assert.ok(allPids.size > 5);
-  for (const pid of allPids) assert.equal(await waitGone(pid, 15000), true, `pid ${pid} 仍存在`);
+  assert.ok(procs.size() > 5);
+  await procs.waitAllGone(15000, '所有假替身都已結束');
 });

@@ -6,6 +6,7 @@ tags: [ssrf, security, image-translation, fetch, userscript, connect]
 status: stable
 sources:
   - plans/done/imt-lite-m7-image.md
+  - plans/yakuru-image-long.md（長圖改在伺服器端切）
 ---
 
 # 圖片由本機伺服器代下載，並照 SSRF 的規矩擋內網、限大小、不帶 cookie
@@ -27,7 +28,7 @@ sources:
 
 ## 分工
 
-伺服器不裝第三方套件、不縮圖不切圖，長圖要切成幾段，在瀏覽器端做。
+下載這一步不裝第三方套件，也不改動圖的內容。要處理像素的事（切長圖、擦字、畫譯文）都在本機伺服器這邊，交給圖片翻譯的 Python 環境做，不放在瀏覽器：腳本只能連 `127.0.0.1`，別的網域的圖畫到畫布上就讀不到像素，瀏覽器切不了。長圖怎麼切見 [long-image-split](long-image-split.md)。
 
 ## 已知不修
 

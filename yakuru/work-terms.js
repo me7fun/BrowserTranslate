@@ -25,8 +25,17 @@ const DEFAULT_LIMITS = Object.freeze({
 });
 const TITLE = Object.freeze({ task: 'work-title', model: 'haiku', promptVersion: 'work-title-v1' });
 const TERMS = Object.freeze({ task: 'work-terms', model: 'sonnet', promptVersion: 'work-terms-v1' });
+// 選了 GPT／Gemini 的人不拿 Claude 去查：GPT 自己查（實測的是 Luna）；Gemini 只看已有的快取（plans/yakuru-other-ai.md「作品譯名（P7）」）
+const GPT_MODEL = 'gpt-luna';
+const CLAUDE_KINDS = Object.freeze({ title: TITLE, terms: TERMS });
+const GPT_KINDS = Object.freeze({ title: Object.freeze({ ...TITLE, model: GPT_MODEL }), terms: Object.freeze({ ...TERMS, model: GPT_MODEL }) });
+const KINDS = Object.freeze({
+  claude: Object.freeze({ ask: CLAUDE_KINDS, read: Object.freeze([CLAUDE_KINDS]) }),
+  gpt: Object.freeze({ ask: GPT_KINDS, read: Object.freeze([CLAUDE_KINDS, GPT_KINDS]) }),
+  gemini: Object.freeze({ ask: null, read: Object.freeze([CLAUDE_KINDS, GPT_KINDS]) }),
+});
 const THINKING_OFF_ENV = Object.freeze({ MAX_THINKING_TOKENS: '0' });
-const NOT_REMEMBERED = new Set(['SHUTTING_DOWN', 'CLAUDE_NOT_LOGGED_IN', 'CLAUDE_NOT_FOUND']);
+const NOT_REMEMBERED = new Set(['SHUTTING_DOWN', 'CLAUDE_NOT_LOGGED_IN', 'CLAUDE_NOT_FOUND', 'AI_NOT_LOGGED_IN', 'AI_NOT_FOUND']);
 
 const UNSAFE_RE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff<>{}⟦⟧]/;
 const URL_RE = /:\/\/|\bwww\./i;
@@ -116,6 +125,13 @@ function createWorkTerms(deps) {
   const { store, cache, ensureIsolation, claudeOptions = {}, now = Date.now } = deps;
   const runTitle = deps.runClaude || runClaudeJson;
   const runSearch = deps.runClaudeSearch || runClaudeSearchJson;
+  const lookups = {
+    claude: { ...KINDS.claude, name: 'claude', runTitle, runSearch, ensureIsolation, options: claudeOptions },
+    gemini: { ...KINDS.gemini, name: 'gemini' },
+    gpt: deps.gpt
+      ? { ...KINDS.gpt, name: 'gpt', runTitle: deps.gpt.run, runSearch: (opts) => deps.gpt.run({ ...opts, search: true }), ensureIsolation: deps.gpt.ensureIsolation, options: {} }
+      : { ...KINDS.gpt, name: 'gpt', ask: null },
+  };
   const log = deps.log || { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
   const L = { ...DEFAULT_LIMITS, ...deps.limits };
 
@@ -169,8 +185,8 @@ function createWorkTerms(deps) {
     while (failedUntil.size > L.maxFails) failedUntil.delete(failedUntil.keys().next().value);
   }
 
-  const titleKey = (title) => makeKey({ ...TITLE, input: { title } });
-  const termsKey = (work, targetLang) => makeKey({ ...TERMS, input: { work, targetLang } });
+  const titleKey = (title, kinds) => makeKey({ ...kinds.title, input: { title } });
+  const termsKey = (work, targetLang, kinds) => makeKey({ ...kinds.terms, input: { work, targetLang } });
 
   async function readCache(key) {
     try {
@@ -189,26 +205,36 @@ function createWorkTerms(deps) {
     }
   }
 
-  async function cachedWork(title) {
-    const hit = await readCache(titleKey(title));
+  async function firstCached(by, read) {
+    for (const kinds of by.read) {
+      const found = await read(kinds);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+  const cachedWork = (title, by) => firstCached(by, (kinds) => readWork(title, kinds));
+  const cachedTerms = (work, targetLang, by) => firstCached(by, (kinds) => readTerms(work, targetLang, kinds));
+
+  async function readWork(title, kinds) {
+    const hit = await readCache(titleKey(title, kinds));
     if (!hit || !isWorkAnswer(hit.data)) return undefined;
     const work = hit.data.work === null ? null : cleanWork(hit.data.work);
     const age = now() - Date.parse(hit.createdAt);
     return age < (work === null ? NOT_WORK_TTL_MS : WORK_TTL_MS) ? work : undefined;
   }
-  async function cachedTerms(work, targetLang) {
-    const hit = await readCache(termsKey(work, targetLang));
+  async function readTerms(work, targetLang, kinds) {
+    const hit = await readCache(termsKey(work, targetLang, kinds));
     if (!hit || !hit.data || !Array.isArray(hit.data.entries)) return undefined;
     const entries = cleanEntries(hit.data.entries);
     const age = now() - Date.parse(hit.createdAt);
     return age < (entries.length ? TERMS_TTL_MS : EMPTY_TERMS_TTL_MS) ? entries : undefined;
   }
 
-  async function ask(kind, key, run, { prompt, timeoutMs, validate }) {
+  async function ask(kind, key, run, options, { prompt, timeoutMs, validate }) {
     const start = now();
     try {
       const res = await run({
-        ...claudeOptions, env: { ...claudeOptions.env, ...THINKING_OFF_ENV },
+        ...options, env: { ...options.env, ...THINKING_OFF_ENV },
         model: kind.model, systemPrompt: loadPrompt(kind.promptVersion), prompt, timeoutMs, validate, config: store.get(),
       });
       return { res, durationMs: now() - start };
@@ -224,61 +250,64 @@ function createWorkTerms(deps) {
     log.info(`[yakuru] ${ts()} 查作品譯名 task=${kind.task} model=${kind.model} durationMs=${durationMs} result=ok retried=${Boolean(res.retried)} ${extra}${formatUsage(res.rawEnvelope)}${Number.isFinite(cost) ? ` costUsd=${cost}` : ''}`);
   }
 
-  async function findWork(title) {
-    const known = await cachedWork(title);
+  async function findWork(title, by) {
+    const known = await cachedWork(title, by);
     if (known !== undefined) return known;
-    const key = titleKey(title);
+    const kind = by.ask.title;
+    const key = titleKey(title, by.ask);
     if (hasFailed(key) || !enabled()) return null;
-    const got = await ask(TITLE, key, runTitle, { prompt: buildTitlePrompt(title), timeoutMs: L.titleTimeoutMs, validate: validateWork });
+    const got = await ask(kind, key, by.runTitle, by.options, { prompt: buildTitlePrompt(title), timeoutMs: L.titleTimeoutMs, validate: validateWork });
     const work = got.res.data.work === null ? null : cleanWork(got.res.data.work);
-    logDone(TITLE, got, `isWork=${work !== null}`);
-    await writeCache(key, TITLE, { work });
+    logDone(kind, got, `isWork=${work !== null}`);
+    await writeCache(key, kind, { work });
     return work;
   }
 
-  async function findTerms(work, targetLang) {
-    const known = await cachedTerms(work, targetLang);
+  async function findTerms(work, targetLang, by) {
+    const known = await cachedTerms(work, targetLang, by);
     if (known !== undefined) return known;
-    const key = termsKey(work, targetLang);
+    const kind = by.ask.terms;
+    const key = termsKey(work, targetLang, by.ask);
     if (hasFailed(key) || !enabled()) return [];
-    const got = await ask(TERMS, key, runSearch, { prompt: buildTermsPrompt(work, targetLang), timeoutMs: L.termsTimeoutMs, validate: validateTerms });
+    const got = await ask(kind, key, by.runSearch, by.options, { prompt: buildTermsPrompt(work, targetLang), timeoutMs: L.termsTimeoutMs, validate: validateTerms });
     const entries = cleanEntries(got.res.data.entries);
-    logDone(TERMS, got, `entries=${entries.length}`);
-    await writeCache(key, TERMS, { entries: entries.map((e) => [e.source, e.target]) });
+    logDone(kind, got, `entries=${entries.length}`);
+    await writeCache(key, kind, { entries: entries.map((e) => [e.source, e.target]) });
     return entries;
   }
 
-  async function settledAlready(title, targetLang) {
-    const work = await cachedWork(title);
+  async function settledAlready(title, targetLang, by) {
+    const work = await cachedWork(title, by);
     if (work === null) return [];
-    if (work === undefined) return hasFailed(titleKey(title)) ? [] : undefined;
-    const entries = await cachedTerms(work, targetLang);
+    if (work === undefined) return !by.ask || hasFailed(titleKey(title, by.ask)) ? [] : undefined;
+    const entries = await cachedTerms(work, targetLang, by);
     if (entries !== undefined) return entries;
-    return hasFailed(termsKey(work, targetLang)) ? [] : undefined;
+    return !by.ask || hasFailed(termsKey(work, targetLang, by.ask)) ? [] : undefined;
   }
 
-  async function lookup(title, targetLang) {
-    const settled = await settledAlready(title, targetLang);
+  async function lookup(title, targetLang, by) {
+    const settled = await settledAlready(title, targetLang, by);
     if (settled !== undefined) return settled;
     const work = await inSlot(titleSlots, async () => {
-      if (ensureIsolation) await ensureIsolation();
-      return once(titlesRunning, title, () => findWork(title));
+      if (by.ensureIsolation) await by.ensureIsolation();
+      return once(titlesRunning, `${by.name}\n${title}`, () => findWork(title, by));
     });
     if (work === null) return [];
-    const entries = await inSlot(termsSlots, () => once(termsRunning, `${targetLang}\n${work}`, () => findTerms(work, targetLang)));
+    const entries = await inSlot(termsSlots, () => once(termsRunning, `${by.name}\n${targetLang}\n${work}`, () => findTerms(work, targetLang, by)));
     return entries || [];
   }
 
-  async function forTitle({ title, targetLang } = {}) {
+  async function forTitle({ title, targetLang, provider = 'claude' } = {}) {
     let timer = null;
     try {
       if (!enabled()) return [];
       const t = lookupTitle(title);
       if (t === null) return [];
-      const key = `${targetLang}\n${t}`;
+      const by = lookups[provider];
+      const key = `${by.name}\n${targetLang}\n${t}`;
       let job = jobs.get(key);
       if (!job) {
-        job = { startedAt: now(), promise: lookup(t, targetLang).catch(() => []).finally(() => jobs.delete(key)) };
+        job = { startedAt: now(), promise: lookup(t, targetLang, by).catch(() => []).finally(() => jobs.delete(key)) };
         jobs.set(key, job);
       }
       const left = L.waitMs - (now() - job.startedAt);
@@ -292,10 +321,11 @@ function createWorkTerms(deps) {
     }
   }
 
-  return { forTitle, matchTerms, termsBlock };
+  const forProvider = (provider) => ({ forTitle: (q) => forTitle({ ...q, provider }), matchTerms, termsBlock });
+  return { forTitle, forProvider, matchTerms, termsBlock };
 }
 
 module.exports = {
   createWorkTerms, matchTerms, termsBlock, cleanEntries, lookupTitle, buildTitlePrompt, buildTermsPrompt,
-  WAIT_MS, MAX_TERMS, TERMS_TTL_MS, EMPTY_TERMS_TTL_MS, WORK_TTL_MS, NOT_WORK_TTL_MS, TITLE, TERMS,
+  WAIT_MS, MAX_TERMS, TERMS_TTL_MS, EMPTY_TERMS_TTL_MS, WORK_TTL_MS, NOT_WORK_TTL_MS, TITLE, TERMS, GPT_MODEL,
 };

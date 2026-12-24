@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 
-const MAX_LIFE_MS = Number(process.env.FAKE_CLAUDE_MAX_LIFE_MS || 60000);
+const MAX_LIFE_MS = Number(process.env.FAKE_CLAUDE_MAX_LIFE_MS || 180000);
 const RETRY_MARKER = '【上一次的回覆無法使用】';
 const argv = process.argv.slice(2);
 const env = process.env;
@@ -25,7 +25,7 @@ const KEY_ERRORS = {
 
 function logLaunch(extra) {
   if (!env.FAKE_CLAUDE_LOG) return;
-  fs.appendFileSync(env.FAKE_CLAUDE_LOG, JSON.stringify({ pid: process.pid, argv, ...extra, ...(KEY_SCENARIO ? { apiKey: HAS_KEY } : {}) }) + '\n');
+  fs.appendFileSync(env.FAKE_CLAUDE_LOG, JSON.stringify({ pid: process.pid, aliveAt: Date.now(), argv, ...extra, ...(KEY_SCENARIO ? { apiKey: HAS_KEY } : {}) }) + '\n');
 }
 
 function keyError() {
@@ -104,9 +104,13 @@ function pooledPrompt(raw) {
   return '';
 }
 
+function isImageTextRequest(prompt) {
+  return prompt.split('\n')[0].includes('從同一頁圖片讀出來的文字') && Array.isArray(parseInput(prompt).items);
+}
+
 function isWebpageRequest(prompt) {
   const input = parseInput(prompt);
-  return Array.isArray(input.items) && !('cues' in input) && !('speakers' in input);
+  return !isImageTextRequest(prompt) && Array.isArray(input.items) && !('cues' in input) && !('speakers' in input);
 }
 
 function isSelectionRequest(prompt) {
@@ -289,6 +293,7 @@ async function main() {
   const glossaryReq = isGlossaryRequest(prompt);
   const mode = glossaryReq ? glossaryMode() : (env.FAKE_CLAUDE_MODE || 'ok');
   const webpageReq = !glossaryReq && isWebpageRequest(prompt);
+  const imageTextReq = !glossaryReq && isImageTextRequest(prompt);
   const writeReq = !glossaryReq && !webpageReq && isWriteRequest(prompt);
   const inputReq = !glossaryReq && !webpageReq && !writeReq && isInputRequest(prompt);
   const selectionReq = !glossaryReq && !webpageReq && !writeReq && !inputReq && isSelectionRequest(prompt);
@@ -296,7 +301,8 @@ async function main() {
   const selectionLog = selectionReq ? { task: 'selection', thinkingTokens } : {};
   const inputLog = inputReq ? { task: 'input', thinkingTokens } : {};
   const writeLog = writeReq ? { task: 'write', thinkingTokens } : {};
-  logLaunch({ kind: 'json', ...(streaming ? { stream: true } : {}), ...(pooled ? { pooled: true } : {}), mode, prompt, retry: prompt.includes(RETRY_MARKER), ...(glossaryReq ? { task: 'glossary' } : {}), ...(webpageReq ? { task: 'webpage' } : {}), ...selectionLog, ...inputLog, ...writeLog, ...(notLoggedIn() ? { auth: 'not-logged-in' } : {}) });
+  const imageTextLog = imageTextReq ? { task: 'image-text', thinkingTokens } : {};
+  logLaunch({ kind: 'json', ...(streaming ? { stream: true } : {}), ...(pooled ? { pooled: true } : {}), mode, prompt, retry: prompt.includes(RETRY_MARKER), ...(glossaryReq ? { task: 'glossary' } : {}), ...(webpageReq ? { task: 'webpage' } : {}), ...selectionLog, ...inputLog, ...writeLog, ...imageTextLog, ...(notLoggedIn() ? { auth: 'not-logged-in' } : {}) });
 
   if (notLoggedIn()) {
     if (env.FAKE_CLAUDE_DELAY_MS) await sleep(Number(env.FAKE_CLAUDE_DELAY_MS));
@@ -341,6 +347,10 @@ async function main() {
     const speakers = parseInput(prompt).speakers;
     good = { entries: speakers.map((s) => ({ source: s, target: `名${String(s).replace(/[（）()]/g, '')}` })) };
     wrongIds = { entries: good.entries.slice(1) };
+  } else if (imageTextReq) {
+    const items = parseInput(prompt).items;
+    good = { items: items.map((it) => [it.id, `譯:${it.text}`]) };
+    wrongIds = { items: items.map((it) => [it.id + 1000, 'x']) };
   } else if (webpageReq) {
     const items = parseInput(prompt).items;
     good = { items: items.map((it) => ({ id: it.id, text: `譯:${it.text}` })) };
@@ -447,7 +457,7 @@ async function main() {
     case 'ok-then-exit': await respondData(good); process.exit(2); break;
     case 'ok-then-linger': await respondData(good); await sleep(Number(env.FAKE_CLAUDE_LINGER_MS || 3000)); process.exit(0); break;
     case 'exit-error': process.stderr.write('fake: something broke\n'); process.exit(2); break;
-    case 'is-error': await emitEnvelope({ is_error: true, subtype: 'error_during_execution', result: 'fake failure' }); break;
+    case 'is-error': await emitEnvelope({ is_error: true, subtype: 'error_during_execution', result: env.FAKE_CLAUDE_ERROR_TEXT || 'fake failure' }); break;
     case 'bad-envelope': await emitRaw('not an envelope at all'); break;
     case 'leak-stderr': process.stderr.write(`${firstInputText(prompt)} fake stderr\n`); process.exit(2); break;
     case 'leak-result': await emitEnvelope({ is_error: true, subtype: 'error_during_execution', result: `${firstInputText(prompt)} fake failure` }); break;
@@ -586,7 +596,7 @@ async function imageMain() {
     case 'bad-once': out(result({ result: isRetry ? JSON.stringify(good) : `${env.FAKE_CLAUDE_BAD_TEXT || 'QZBADOUT'} 不是 JSON` })); break;
     case 'schema-once': out(result({ result: JSON.stringify(isRetry ? good : wrong) })); break;
     case 'schema-always': out(result({ result: JSON.stringify(wrong) })); break;
-    case 'is-error': out(result({ is_error: true, subtype: 'error_during_execution', result: 'fake failure' })); break;
+    case 'is-error': out(result({ is_error: true, subtype: 'error_during_execution', result: env.FAKE_CLAUDE_ERROR_TEXT || 'fake failure' })); break;
     case 'ok-then-exit': out(result({ result: JSON.stringify(good) })); exitCode = 2; break;
     case 'exit-error': process.stderr.write('fake: something broke\n'); process.exit(2); break;
     case 'leak-stderr': process.stderr.write(`${good.blocks ? good.blocks[0] && good.blocks[0].src : good.items[0] && good.items[0][1]} fake stderr\n`); process.exit(2); break;
