@@ -256,8 +256,8 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
   for (const gone of ['runChecks', 'check-translate', 'checks-done', 'captions-fallback-classes', 'firstCueText(']) {
     assert.ok(!code.includes(gone), gone);
   }
-  assert.equal((SOURCE.match(/0\.15\.82\b/g) || []).length, 2);
-  assert.equal((SOURCE.match(/0\.15\.81\b/g) || []).length, 0, '上一版（0.15.82）的版本字串不殘留');
+  assert.equal((SOURCE.match(/0\.15\.83\b/g) || []).length, 2);
+  assert.equal((SOURCE.match(/0\.15\.82\b/g) || []).length, 0, '上一版（0.15.82）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.14\.\d/g) || []).length, 0, '上一版（0.14.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.13\.\d/g) || []).length, 0, '上一版（0.13.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.1[12]\.\d/g) || []).length, 0, '上一版（0.11.x、0.12.x）的版本字串不殘留');
