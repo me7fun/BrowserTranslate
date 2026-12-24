@@ -584,6 +584,20 @@ test('換環境：條件不符時拒絕，什麼都不動；空的 python\\ 可�
   for (const [id, x] of Object.entries(await by(c3))) assert.equal('takeover' in x, id === 'python-env', id);
 });
 
+test('換環境：清單把要裝回的元件標成不能裝 → 不給換（409，不是 500）；上次沒收完也一樣', async (t) => {
+  const manifest = H.fullManifest();
+  manifest.components.asr = { available: false };
+  const s = setup(t);
+  const comp = s.make({ manifest });
+  assert.equal((await by(comp))['python-env'].takeover, null);
+  await expectHttp(takeover(comp), 409, 'COMPONENT_NOT_INSTALLABLE');
+  await crashAt(s, { hook: 'afterOldRenamed' });
+  fs.mkdirSync(at(s, 'whisper-venv'));
+  const stuck = await restart(s, { manifest });
+  assert.equal((await by(stuck))['python-env'].takeover, null);
+  await expectHttp(takeover(stuck), 409, 'COMPONENT_UNAVAILABLE');
+});
+
 test('換環境：交易紀錄被改壞（保留資料夾指到別處）→ 不刪不搬，算還原失敗', async (t) => {
   const s = setup(t);
   await crashAt(s, { hook: 'afterOldRenamed' });

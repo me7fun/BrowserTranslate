@@ -18,7 +18,7 @@
 // - 工作：同時只一個（COMPONENT_BUSY）。交易紀錄 components\job.json（先寫暫存檔再改名）：每進一個階段先改紀錄再動手；
 //   正常結束（成功或已還原）才刪。階段：stopping → download → pip-download → python-install（解 NuGet 套件）→ venv → pip-install →
 //   place → extract → swap → selftest → committing → cleanup →（本機翻譯）warmup（安裝）；stopping → removing → committing（移除）；
-//   失敗時 rollback。只有 stopping／download／pip-download 可以取消；其他階段收到取消先記下，到下一個安全點才停並還原
+//   失敗時 rollback。只有 stopping／download／pip-download／waiting（換環境）可以取消；其他階段收到取消先記下，到下一個安全點才停並還原
 //  （暖機在提交之後：取消只停暖機，元件維持已安裝）。
 // - 換資料夾的暫存與備份用引擎專用的名稱（<目標>.imt-new-／.imt-old-<工作代號>），只動交易紀錄記下的；使用者的 .new／.old 不碰。
 // - 下載的保留：失敗（不是取消）時大小與 SHA-256 都驗過的下載檔、pip 的 wheels 資料夾留在 downloads\，下次裝同一個元件時
@@ -1216,11 +1216,13 @@ function createComponents(opts = {}) {
 
   function requestTakeover(id, f) {
     if (!takeoverPending()) assertTakeover(f);
+    const plan = takeoverInfo(f);
+    if (!plan) throw httpErr(409, 'COMPONENT_UNAVAILABLE', '這個元件還不能自動安裝');
     lastError.delete(id);
     const held = takeoverPending() && takeoverHoldsLock(pending);
     job = {
       id, action: 'takeover', phase: 'download', progress: null, cancelRequested: false, ctl: new AbortController(), resources: held ? ['venv'] : [],
-      restores: takeoverInfo(f).restores, snapshot: snapshotOf(f),
+      restores: plan.restores, snapshot: snapshotOf(f),
     };
     info(`id=${id} action=takeover event=start`);
     job.promise = runJob(job);
@@ -1831,7 +1833,6 @@ function createComponents(opts = {}) {
     }
   }
 
-  // ---- 換環境 ----
   function takeoverRestores(j) {
     const r = j.takeover && j.takeover.restores;
     return TAKEOVER_RESTORES.filter((id) => Array.isArray(r) && r.includes(id));
