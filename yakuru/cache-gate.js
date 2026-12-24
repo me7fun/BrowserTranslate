@@ -3,7 +3,7 @@
    createCacheGate() → { turn({ model, systemPrompt, signal }) }；每台伺服器一份，一次呼叫拿一個 turn：
      enter(lease, renew) → 可以送的時候回 lease（等過就用 renew() 重拿）；等待中被中止也會立刻回來，由呼叫者看 signal
      sawLine(line)       CLI 的每行輸出；看到回應開始就放行同組
-     leave(ok)           這一批結束，可重複叫；沒開始就結束也放行同組 */
+     leave(ok)           這一批結束，可重複叫；沒開始就結束也放行同組，因失敗（不是中止）的話同組暫時不再等 */
 
 // 官方的有效期是 5 分鐘、從請求送出起算、每次讀到就延長（https://platform.claude.com/docs/en/build-with-claude/prompt-caching），留半分鐘餘裕
 const CACHE_TTL_MS = 4.5 * 60 * 1000;
@@ -26,8 +26,8 @@ function createCacheGate({
   const groups = new Map();
 
   function groupOf(key) {
-    for (const [k, g] of groups) if (k !== key && !g.leader && g.readyUntil <= now()) groups.delete(k);
-    if (!groups.has(key)) groups.set(key, { readyUntil: 0, leader: null, waiters: new Set() });
+    for (const [k, g] of groups) if (k !== key && !g.leader && g.readyUntil <= now() && g.failedUntil <= now()) groups.delete(k);
+    if (!groups.has(key)) groups.set(key, { readyUntil: 0, failedUntil: 0, leader: null, waiters: new Set() });
     return groups.get(key);
   }
 
@@ -52,13 +52,14 @@ function createCacheGate({
   function turn({ model, systemPrompt, signal }) {
     let entered = false;
     let pass = null;
-    const keyOf = (lease) => (lease && lease.source === 'credit' ? JSON.stringify([model, systemPrompt, lease.gen]) : null);
+    const keyOf = (lease) => (lease && lease.source === 'credit' ? JSON.stringify([model, systemPrompt, lease.gen, lease.bare === true]) : null);
 
     function markStarted() {
       if (!pass || pass.started) return;
       pass.started = true;
       const group = groupOf(pass.key);
       group.readyUntil = Math.max(group.readyUntil, pass.sentAt + ttlMs);
+      group.failedUntil = 0;
       group.leader = null;
       release(group);
     }
@@ -72,6 +73,8 @@ function createCacheGate({
       const group = groups.get(mine.key);
       if (!group || group.leader !== mine) return;
       group.leader = null;
+      // 第一批沒開始就失敗（API 過載、金鑰無效）時，再一批批試只會讓錯誤一波波才出現（plans/yakuru-api-credit.md「實作補充」）
+      if (!mine.started && !(signal && signal.aborted)) group.failedUntil = now() + ttlMs;
       release(group);
     }
 
@@ -92,7 +95,7 @@ function createCacheGate({
       for (let key = keyOf(lease); key; key = keyOf(lease)) {
         const group = groupOf(key);
         const ready = group.readyUntil > now();
-        if (ready || !group.leader) { send(key, group, !ready); return lease; }
+        if (ready || !group.leader) { send(key, group, !ready && group.failedUntil <= now()); return lease; }
         const left = maxWaitMs - (now() - Math.min(since, group.leader.sentAt));
         if (left > 0) {
           await waitForStart(group, left, signal);

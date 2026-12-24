@@ -83,16 +83,71 @@ test('不同說明、模型、計費世代互不等；haiku、月費、沒有 le
   assert.deepEqual(await passed(...all), all.map(() => true));
 });
 
-test('第一批沒開始就結束（失敗、逾時）→ 立刻全部放行，下一批重新當第一批', async () => {
-  const { join } = unit();
+test('第一批沒開始就失敗 → 立刻全部放行，之後新來的也不等；有人開始後恢復', async () => {
+  const { clock, join } = unit();
   const [a, b, c] = [join(), join(), join()];
   await tick();
   a.turn.leave(false);
   assert.deepEqual(await passed(b, c), [true, true]);
+  join({ systemPrompt: 'T' });
   const [d, e] = [join(), join()];
-  assert.deepEqual(await passed(d, e), [true, false]);
+  assert.deepEqual(await passed(d, e), [true, true], '別的鍵順手回收時，失敗狀態要留著');
   b.turn.sawLine(START);
-  assert.deepEqual(await passed(e), [true], '被放行的那幾批先開始也算');
+  clock.advance(CACHE_TTL_MS);
+  assert.deepEqual(await passed(join(), join()), [true, false], '恢復正常');
+});
+
+test('失敗之前就送出的那批開始了 → 清掉失敗狀態', async () => {
+  const { clock, join } = unit();
+  const a = join();
+  const b = join();
+  await tick();
+  clock.advance(MAX_START_WAIT_MS);
+  await tick();
+  clock.advance(5000);
+  a.turn.leave();
+  b.turn.sawLine(START);
+  clock.advance(CACHE_TTL_MS - 5000);
+  assert.deepEqual(await passed(join(), join()), [true, false]);
+});
+
+test('失敗狀態過了快取有效期就清掉', async () => {
+  const { clock, join } = unit();
+  const a = join();
+  await tick();
+  a.turn.leave();
+  clock.advance(CACHE_TTL_MS - 1);
+  assert.deepEqual(await passed(join(), join()), [true, true]);
+  clock.advance(1);
+  assert.deepEqual(await passed(join(), join()), [true, false]);
+});
+
+test('第一批被中止不算失敗：下一批接手，其餘照樣等', async () => {
+  const { join } = unit();
+  const lead = new AbortController();
+  const a = join({ signal: lead.signal });
+  const b = join();
+  await tick();
+  lead.abort();
+  a.turn.leave();
+  await tick();
+  const [d, e] = [join(), join()];
+  assert.deepEqual(await passed(b, d, e), [true, true, false]);
+  b.turn.sawLine(START);
+  assert.deepEqual(await passed(e), [true], '原本等著的那批先開始也算');
+});
+
+test('帶不帶 --bare 互不共用', async () => {
+  const { credit, join } = unit();
+  const bare = { ...credit(), bare: true };
+  const a = join();
+  const b = join({ lease: bare });
+  const c = join({ lease: bare });
+  assert.deepEqual(await passed(a, b, c), [true, true, false]);
+  a.turn.sawLine(START);
+  assert.deepEqual(await passed(c, join({ lease: { ...credit(), bare: false } })), [false, true]);
+  b.turn.sawLine(START);
+  assert.deepEqual(await passed(c), [true]);
 });
 
 test('第一批被中止 → 不等行程收尾就放行別人；等待中被中止 → 立刻結束、不重新拿 lease', async () => {
