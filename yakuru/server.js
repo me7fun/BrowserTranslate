@@ -21,6 +21,7 @@ const { TaskQueue, DEFAULT_MAX_PENDING } = require('./queue');
 const { TranslationHistory } = require('./history');
 const claude = require('./claude');
 const { createWarmPool } = require('./claude-pool');
+const { createCacheGate } = require('./cache-gate');
 const { createClaudeCredit } = require('./claude-credit');
 const { createAiProviders } = require('./ai-providers');
 const { AiCliError } = require('./ai-common');
@@ -747,7 +748,7 @@ async function createServer(options = {}) {
     const deps = { ...baseDeps, ensureIsolation: gatedIsolation(newScript) };
     if (snap.provider !== 'gpt' && snap.provider !== 'gemini') return deps;
     return {
-      ...deps, engine: snap.engine, ensureIsolation: gatedAi(snap, newScript), runAi: ai.runner(snap.provider), claudeOptions: {}, warmPool: undefined,
+      ...deps, engine: snap.engine, ensureIsolation: gatedAi(snap, newScript), runAi: ai.runner(snap.provider), claudeOptions: {}, warmPool: undefined, cacheGate: undefined,
       ...(baseDeps.workTerms ? { workTerms: baseDeps.workTerms.forProvider(snap.provider) } : {}),
     };
   }
@@ -827,10 +828,10 @@ async function createServer(options = {}) {
     return { ...ai.summary(), fallback };
   }
 
-  // warmPool 只有網頁翻譯會用；google：網頁、反白、影片字幕選 Google 時用
+  // warmPool、cacheGate 只有網頁翻譯會用；google：網頁、反白、影片字幕選 Google 時用
   // workTerms：網頁、影片字幕、反白用 Claude 翻時先查作品的譯名（plans/yakuru-work-terms.md）
   const workTerms = createWorkTerms({ store, cache, log, ensureIsolation: gatedIsolation(true), claudeOptions, gpt: { run: ai.runner('gpt'), ensureIsolation: gatedAi({ provider: 'gpt', engine: WORK_TERMS_GPT_MODEL }, true) } });
-  const subtitleDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, plamo: plamoTranslator, warmPool, google: googleTranslator, workTerms };
+  const subtitleDeps = { store, cache, queue, history, log, ensureIsolation, claudeOptions, plamo: plamoTranslator, warmPool, cacheGate: createCacheGate(), google: googleTranslator, workTerms };
   // 輸入框翻譯刻意不給 cache、history：使用者打的字不落地、不進翻譯紀錄（選 Google 時也一樣）
   const inputDeps = { store, queue, log, ensureIsolation, claudeOptions, plamo: plamoTranslator, google: googleTranslator };
   // 寫作輔助同理：草稿與參考內容不落地、不進翻譯紀錄（選 Google 時只有「翻譯」能用，見 write.js）

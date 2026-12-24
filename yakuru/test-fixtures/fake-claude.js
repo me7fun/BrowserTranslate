@@ -417,7 +417,9 @@ async function main() {
   const emitEnvelope = async (fields) => {
     if (!streaming) { process.stdout.write(envelope(fields)); return; }
     await streamInit();
+    if (env.FAKE_CLAUDE_START_HOLD_FILE) await waitForFile(env.FAKE_CLAUDE_START_HOLD_FILE);
     if (typeof fields.result === 'string') {
+      await writeLine(JSON.stringify({ type: 'stream_event', event: { type: 'message_start', message: { role: 'assistant', content: [] } } }));
       await writeLine(delta({ type: 'thinking_delta', thinking: '想一下（應被忽略）' }));
       const size = Math.max(1, Number(env.FAKE_CLAUDE_DELTA_CHARS || 6));
       const parts = [];
