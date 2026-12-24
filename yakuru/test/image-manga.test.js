@@ -21,11 +21,19 @@ const claudeDeps = (opts = {}) => makeDeps({ ...opts, settings: deepMerge({ imag
 const fail = (code, reason) => () => renderError(code, reason);
 const countCalls = (t) => ({ text: t.claudeText.calls.length, image: t.claude.calls.length, analyze: t.host.calls.analyze.length, render: t.host.calls.render.length });
 
-test('isComicPage：直排的塊至少一塊、而且佔全部（含不翻的）一半以上才算漫畫；是不是對話框不影響', () => {
-  const page = (...dirs) => isComicPage({ blocks: dirs.map((dir, i) => blk(i + 1, { dir })) });
+const routeOf = async (t) => { const hit = await t.deps.cache.get(comicRouteKey(sha256(SAMPLE))); return hit ? hit.data.comic : null; };
+const setRoute = (t, comic) => t.deps.cache.set(comicRouteKey(sha256(SAMPLE)), { task: 'image-route', model: 'local', promptVersion: 'x', data: { comic } });
+
+test('isComicPage：直排的塊至少一塊、佔全部（含不翻的）一半以上，而且幾乎沒有顏色或有 2 塊直排對話框，才算漫畫', () => {
+  const page = (...dirs) => isComicPage({ color: 0, blocks: dirs.map((dir, i) => blk(i + 1, { dir })) });
   assert.deepEqual([page('v'), page('v', 'h'), page('v', 'h', 'h'), page('h', 'h'), page()], [true, true, false, false, false]);
-  assert.equal(isComicPage({ blocks: [freeBlk(1), freeBlk(2)] }), true, '沒有對話框的直排頁');
-  assert.equal(isComicPage({ blocks: [blk(1), blk(2, { dir: 'h', skip: 'sfx' }), blk(3, { dir: 'h', skip: 'sfx' })] }), false, '不翻的塊也算進總數');
+  assert.equal(isComicPage({ color: 0, blocks: [freeBlk(1), freeBlk(2)] }), true, '沒有對話框的黑白直排頁');
+  assert.equal(isComicPage({ color: 0, blocks: [blk(1), blk(2, { dir: 'h', skip: 'sfx' }), blk(3, { dir: 'h', skip: 'sfx' })] }), false, '不翻的塊也算進總數');
+  const one = [blk(1), freeBlk(2)];
+  assert.deepEqual([0.0499, 0.05].map((color) => isComicPage({ color, blocks: one })), [true, false], '顏色門檻');
+  assert.equal(isComicPage({ color: 1, blocks: [blk(1), blk(2)] }), true, '彩色、2 塊直排對話框');
+  assert.equal(isComicPage({ color: 1, blocks: [blk(1), freeBlk(2), blk(3, { dir: 'h' })] }), false, '框外字與橫排的對話框不算');
+  assert.equal(isComicPage({ color: 1, blocks: [blk(1), blk(2), ...[3, 4, 5].map((id) => blk(id, { dir: 'h' }))] }), false, '直排不到一半');
 });
 
 test('Claude 的快取鍵：和 Google 不同；模型、思考、提示版本都換鍵；Google 的鍵不受模型與思考影響', () => {
@@ -53,7 +61,7 @@ test('選 Claude、漫畫頁：本機拆字 → 只把文字交給 Claude（沒�
   assert.deepEqual([call.model, call.timeoutMs, call.env.MAX_THINKING_TOKENS], ['opus', 120000, '0']);
   assert.ok(t.isolation.calls >= 2, '一開始與輪到時各自檢一次');
   assert.deepEqual(t.deps.history.list().map((r) => [r.model, r.route, r.ok, r.count, r.cached]), [['opus', 'manga', true, 3, false]]);
-  assert.equal(await has(t.deps.cache, comicRouteKey(sha256(SAMPLE))), false);
+  assert.equal(await routeOf(t), true);
   assert.ok(await has(t.deps.cache, localTextCacheKey(comicArgs())));
   assert.equal((await run(req(), t.deps)).cached, true);
   assert.deepEqual(countCalls(t), { text: 1, image: 0, analyze: 1, render: 1 });
@@ -80,6 +88,35 @@ test('選 Claude、一般圖片（橫排為主、完全沒字）：走一段式�
   const d = claudeDeps({ host: fakeHost({ analyze: () => ({ ...plainPage(), degraded: true }) }) });
   await run(req(), d.deps);
   assert.equal(await has(d.deps.cache, comicRouteKey(sha256(SAMPLE))), false, '退 CPU 的這次不記');
+  const c = claudeDeps({ host: fakeHost({ analyze: () => analyzeOk(undefined, { degraded: true, device: 'cpu' }) }) });
+  await run(req(), c.deps);
+  assert.deepEqual([countCalls(c).render, await routeOf(c)], [1, null], '退 CPU 的漫畫頁也不記');
+});
+
+const bannerBlocks = () => [freeBlk(1), freeBlk(2), freeBlk(3, { dir: 'h' }), freeBlk(4, { dir: 'h' })];
+const colorBanner = () => analyzeOk(bannerBlocks(), { why: 'no-bubble', color: 0.3 });
+
+test('選 Claude：彩色、沒有對話框的橫幅（4 塊有 2 塊直排）走一段式並記住；彩色但有 2 塊直排對話框、黑白沒有對話框的走本機', async () => {
+  const cases = [
+    ['彩色橫幅', colorBanner, { text: 0, image: 1, analyze: 1, render: 0 }, false],
+    ['彩色漫畫頁', () => analyzeOk([blk(1), blk(2), freeBlk(3, { dir: 'h' })], { color: 0.3 }), { text: 1, image: 0, analyze: 1, render: 1 }, true],
+    ['黑白、沒有對話框', () => analyzeOk(bannerBlocks(), { why: 'no-bubble' }), { text: 1, image: 0, analyze: 1, render: 1 }, true],
+  ];
+  for (const [name, analyze, want, comic] of cases) {
+    const t = claudeDeps({ host: fakeHost({ analyze }) });
+    await run(req(), t.deps);
+    assert.deepEqual([countCalls(t), await routeOf(t)], [want, comic], name);
+    assert.ok(t.logs.some((l) => /漫畫本機找字 .* color=0(\.3)? /.test(l)), name);
+  }
+});
+
+test('選 Google：同一張彩色橫幅照樣走本機、不叫 Claude、不寫路線紀錄；再來直接用快取，有「一般圖片」紀錄也一樣', async () => {
+  const t = makeDeps({ host: fakeHost({ analyze: colorBanner }) });
+  assert.equal((await run(req(), t.deps)).result.blocks.length, 4);
+  assert.equal(await routeOf(t), null);
+  await setRoute(t, false);
+  assert.equal((await run(req(), t.deps)).cached, true);
+  assert.deepEqual([countCalls(t), t.google.calls.length], [{ text: 0, image: 0, analyze: 1, render: 1 }, 1]);
 });
 
 const cachedPage = (dst) => ({ task: 'image', model: 'opus', promptVersion: 'x', data: {
@@ -105,9 +142,76 @@ test('選 Claude、元件裝了、只有一段式的譯圖快取：漫畫頁照�
   const both = claudeDeps();
   await both.deps.cache.set(oneStageKey(), cachedPage('一段式'));
   await both.deps.cache.set(localRenderCacheKey(comicArgs()), cachedPage('本機'));
+  await setRoute(both, true);
   const v = await run(req(), both.deps);
   assert.deepEqual([v.cached, dsts(v)], [true, ['本機']]);
   assert.deepEqual(countCalls(both), { text: 0, image: 0, analyze: 0, render: 0 });
+});
+
+async function withOldCache(opts, { route, blocks, render = true, text = true }) {
+  const t = claudeDeps(opts);
+  if (render) await t.deps.cache.set(localRenderCacheKey(comicArgs()), cachedPage('舊圖'));
+  if (text) {
+    await t.deps.cache.set(localTextCacheKey(comicArgs()), { task: 'image', model: 'opus', promptVersion: LOCAL_VERSION, data: {
+      route: 'local', width: W, height: H, blocks, items: [[1, '舊字']],
+    } });
+  }
+  if (route !== undefined) await setRoute(t, route);
+  return t;
+}
+const NONE = { text: 0, image: 0, analyze: 0, render: 0 };
+
+test('選 Claude、本機譯圖快取：紀錄是漫畫 → 直接用；紀錄是一般圖片 → 走一段式、不拿舊圖', async () => {
+  const comic = await withOldCache({ host: fakeHost({ analyze: colorBanner }) }, { route: true, blocks: bannerBlocks() });
+  const v = await run(req(), comic.deps);
+  assert.deepEqual([v.cached, dsts(v), countCalls(comic)], [true, ['舊圖'], NONE]);
+
+  const plain = await withOldCache({}, { route: false, blocks: [blk(1), blk(2)] });
+  assert.deepEqual(dsts(await run(req(), plain.deps)), ['一']);
+  assert.deepEqual(countCalls(plain), { ...NONE, image: 1 });
+});
+
+test('選 Claude、沒有路線紀錄、文字快取有 2 塊直排對話框（不看顏色就能確定）→ 用快取並補記是漫畫', async () => {
+  const blocks = [blk(1), blk(2), freeBlk(3, { dir: 'h' })];
+  const t = await withOldCache({}, { blocks });
+  const v = await run(req(), t.deps);
+  assert.deepEqual([v.cached, dsts(v), countCalls(t), await routeOf(t)], [true, ['舊圖'], NONE, true]);
+
+  const onlyText = await withOldCache({}, { blocks, render: false });
+  const w = await run(req(), onlyText.deps);
+  assert.deepEqual([w.cached, dsts(w), countCalls(onlyText), await routeOf(onlyText)], [true, ['舊字'], { ...NONE, render: 1 }, true]);
+});
+
+test('選 Claude、沒有路線紀錄、從快取看不出來 → 重跑找字再判斷，不拿舊圖也不拿舊譯文；之後都不再拿到舊的', async () => {
+  const olds = [
+    ['沒有對話框', { blocks: bannerBlocks() }],
+    ['只有 1 塊直排對話框', { blocks: [blk(1), freeBlk(2)] }],
+    ['沒有文字快取', { text: false }],
+    ['只有文字快取', { blocks: bannerBlocks(), render: false }],
+  ];
+  for (const [name, old] of olds) {
+    const plain = await withOldCache({ host: fakeHost({ analyze: colorBanner }) }, old);
+    for (const cached of [false, true]) {
+      const v = await run(req(), plain.deps);
+      assert.deepEqual([v.cached, dsts(v), countCalls(plain)], [cached, ['一'], { ...NONE, image: 1, analyze: 1 }], name);
+    }
+    assert.equal(await routeOf(plain), false, name);
+
+    const comic = await withOldCache({ host: fakeHost({ analyze: () => analyzeOk(bannerBlocks()) }) }, old);
+    for (const cached of [false, true]) {
+      const v = await run(req(), comic.deps);
+      assert.deepEqual([v.cached, dsts(v), countCalls(comic)], [cached, ['譯1', '譯2', '譯3', '譯4'], { text: 1, image: 0, analyze: 1, render: 1 }], name);
+    }
+    assert.equal(await routeOf(comic), true, name);
+  }
+});
+
+test('選 Claude、沒有路線紀錄、從快取看不出來，但元件沒裝或維護中（沒辦法重跑找字）→ 照舊給本機譯圖快取，不補記', async () => {
+  for (const opts of [{ host: fakeHost({ available: false }) }, { maintenance: () => true }]) {
+    const t = await withOldCache(opts, { blocks: bannerBlocks() });
+    const v = await run(req(), t.deps);
+    assert.deepEqual([v.cached, dsts(v), countCalls(t), await routeOf(t), t.builtin.calls.length], [true, ['舊圖'], NONE, null, 0]);
+  }
 });
 
 test('選 Claude：路線快取記著「一般圖片」、或元件沒裝，又有一段式的譯圖快取 → 直接用，不找字、不叫 Claude', async () => {
@@ -192,7 +296,7 @@ test('選 Claude：找字失敗、輸出不合、貼字失敗 → 走一段式�
     assert.deepEqual(v.result.blocks.map((b) => b.dst), ['一'], name);
     assert.deepEqual(countCalls(t), want, name);
     assert.deepEqual(t.deps.history.list().map((r) => [r.route, r.ok]), [[undefined, true]], name);
-    assert.equal(await has(t.deps.cache, comicRouteKey(sha256(SAMPLE))), false, name);
+    assert.equal(await routeOf(t), want.render ? true : null, name);
     assert.ok(t.logs.some((l) => /圖片翻譯路線 .*route=one-stage .*reason=/.test(l)), name);
     assert.equal(t.builtin.calls.length, 0, `${name}：有裝元件就不走內建漫畫流程`);
   }

@@ -18,10 +18,12 @@
 #       裝置：--device auto → 有 CUDA 且空的顯存 ≥ MIN_FREE_CUDA 用 cuda，否則 cpu。
 #       讀字器：--reader paddle 而且給了 --vl-dir、是 cuda、空的顯存 ≥ MIN_FREE_VL → 試 PaddleOCR-VL，載不起來退 manga-ocr；回實際用的。
 #   - {cmd:'analyze', imageBase64, mediaType, width, height}
-#       → {ok, version, why, reader, device, blocks:[{id, box, parts, kind, bubble, dir, font, score, neighbors,
+#       → {ok, version, why, reader, device, color, blocks:[{id, box, parts, kind, bubble, dir, font, score, neighbors,
 #          src, conf, hitLimit, skip}], ms:{detect, ocr, total}[, degraded:true]}
 #       每張圖都照樣分塊、讀字、分類（不分是不是漫畫）；圖上找不到字＝blocks 是空的、照樣 ok。
-#       why＝找字看到什麼（'bubble-text'｜'bubble'｜'no-bubble'），只給 Node 記 log。src 超過 MAX_SRC_CHARS 截斷並標 skip:'runaway'。
+#       why＝找字看到什麼（'bubble-text'｜'bubble'｜'no-bubble'），只給 Node 記 log。
+#       color＝有顏色的像素比例（0..1，四捨五入 4 位；manga_detect.colorful_frac 算透明已合成白底的圖），Node 用來分漫畫頁。
+#       src 超過 MAX_SRC_CHARS 截斷並標 skip:'runaway'。
 #   - {cmd:'render', imageBase64, mediaType, width, height, targetLang, blocks, items:[{id, dst}]}
 #       blocks＝Node 驗證過的 analyze 結果（這裡再做一次形狀檢查：框在圖內、id 唯一）；worker 不存狀態、不重找字、不重讀字。
 #       → {ok, mediaType, base64, width, height, stats, drawnIds:[id…][, device:'cpu', degraded:true]}
@@ -559,7 +561,7 @@ def analyze(models, req):
     return {
         # 沒有塊時不碰讀字器：退 CPU 那組的讀字器可能還沒載入、reader_name 是 None，改回它會用的那個（Node 只收已知的名字）
         'ok': True, 'version': VERSION, 'why': why_of(det), 'reader': models.reader_name or models.want_reader, 'device': models.device,
-        'blocks': out, 'ms': {'detect': t_det, 'ocr': t_ocr, 'total': ms_since(t0)},
+        'color': round(manga_render().detector().colorful_frac(work), 4), 'blocks': out, 'ms': {'detect': t_det, 'ocr': t_ocr, 'total': ms_since(t0)},
     }
 
 

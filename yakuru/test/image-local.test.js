@@ -22,7 +22,8 @@ test('checkAnalyzeOutput：合法輸出照收（neighbors 去重）；沒有塊�
   assert.equal(a.blocks.length, 2);
   assert.deepEqual(a.blocks[0].neighbors, [2]);
   assert.deepEqual(a.ms, { detect: 0, ocr: 3, total: 0 });
-  assert.equal(a.degraded, false);
+  assert.deepEqual([a.degraded, a.color], [false, 0]);
+  for (const color of [0.0213, 1]) assert.equal(checkAnalyzeOutput(analyzeOk([], { color }), WH).color, color);
   assert.deepEqual(checkAnalyzeOutput(analyzeOk([], { why: 'no-bubble' }), WH).blocks, []);
   assert.equal(checkAnalyzeOutput(analyzeOk([], { why: '有 空白' }), WH).why, null);
   assert.equal(checkAnalyzeOutput(analyzeOk([], { degraded: true, device: 'cpu' }), WH).degraded, true);
@@ -35,6 +36,7 @@ test('checkAnalyzeOutput：不合 → IMAGE_RENDER_FAILED（版本、多的欄�
     { ...analyzeOk(), manga: true },
     { ...analyzeOk(), reader: 'tesseract' },
     { ...analyzeOk(), device: 'tpu' },
+    ...[undefined, null, '0.1', true, [0.1], NaN, Infinity, -0.01, 1.01].map((color) => analyzeOk(undefined, { color })),
     analyzeOk([blk(2)]),
     analyzeOk([blk(1), blk(1)]),
     analyzeOk([blk(1, { box: [0, 0, W + 1, 10] })]),
@@ -439,7 +441,7 @@ test('完全沒字的圖：不翻譯、不叫 render；回 blocks=[]、rendered=
   assert.equal(v2.cached, true);
   assert.deepEqual(v2.result, v.result);
   assert.equal(t.host.calls.analyze.length, 1);
-  assert.ok(t.logs.some((l) => /漫畫本機找字 .* result=ok why=no-bubble blocks=0 /.test(l)), t.logs.join('\n'));
+  assert.ok(t.logs.some((l) => /漫畫本機找字 .* result=ok why=no-bubble color=0 blocks=0 /.test(l)), t.logs.join('\n'));
 });
 
 test('失敗不退回 Claude：元件沒裝 → MANGA_LOCAL_NOT_INSTALLED；worker 錯誤原樣；輸出不合 → IMAGE_RENDER_FAILED；紀錄一筆失敗；不寫快取', async () => {

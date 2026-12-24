@@ -100,7 +100,7 @@ Python 模組放 `yakuru/render/mangalocal/`（套件；worker 用檔案路徑�
 
 **閱讀順序**：日漫右上到左下——照 `manga_detect.py` 現有的排法（由上而下分帶、帶內由右而左；跨頁先右頁）重寫在 `boxes.py`。
 
-**`analyze` 回應**：`{ok, version, why, reader, device, jobId, blocks:[{id, box:[x1,y1,x2,y2], kind:'bubble'|'free', dir:'v'|'h', font, src, conf, skip:null|原因, neighbors:[id…]}], ms:{detect, ocr, total}}`。id 照閱讀順序 1..N。不判斷「是不是漫畫」：每張圖都分塊讀字，`why` 只供紀錄（有沒有對話框）。一般圖片的品質限制見報告「要留意的」。
+**`analyze` 回應**：`{ok, version, why, reader, device, color, jobId, blocks:[{id, box:[x1,y1,x2,y2], kind:'bubble'|'free', dir:'v'|'h', font, src, conf, skip:null|原因, neighbors:[id…]}], ms:{detect, ocr, total}}`。id 照閱讀順序 1..N。不判斷「是不是漫畫」：每張圖都分塊讀字，`why` 只供紀錄（有沒有對話框）；`color` 是有顏色的像素比例（0..1），Node 選 Claude 時用來分漫畫頁。一般圖片的品質限制見報告「要留意的」。
 
 ### 3. 翻譯（Node，`image-local.js`）
 
