@@ -3075,7 +3075,11 @@
       "comp.phRemoving": "刪除檔案",
       "comp.phRecovering": "收拾上次沒做完的工作",
       "comp.phUnknown": "處理中（{phase}）",
-      "comp.progress": "{done} / {total}（{pct}%）",
+      "comp.step": "第 {step} 步，共 {steps} 步・{phase}",
+      "comp.progress": "{done}／{total}・{pct}%",
+      "comp.progressPackages": "{done}／{total} 個",
+      "comp.elapsedSec": "已 {s} 秒",
+      "comp.elapsedMin": "已 {m} 分 {s} 秒",
       "comp.takeover": "換成新的",
       "comp.stTakeover": "正在換成新的",
       "comp.tkOld": "這是以前手動裝的。現在的功能照常能用，但不能加裝新的功能；要加裝就先換成新的。",
@@ -4219,7 +4223,11 @@
       "comp.phRemoving": "Deleting files",
       "comp.phRecovering": "Finishing the previous job",
       "comp.phUnknown": "Working ({phase})",
-      "comp.progress": "{done} / {total} ({pct}%)",
+      "comp.step": "Step {step} of {steps} · {phase}",
+      "comp.progress": "{done} / {total} · {pct}%",
+      "comp.progressPackages": "{done} / {total} packages",
+      "comp.elapsedSec": "{s} sec elapsed",
+      "comp.elapsedMin": "{m} min {s} sec elapsed",
       "comp.takeover": "Replace with a new one",
       "comp.stTakeover": "Being replaced",
       "comp.tkOld": "This was installed by hand earlier. What works now keeps working, but new features can't be added until it is replaced with a new one.",
@@ -5363,7 +5371,11 @@
       "comp.phRemoving": "ファイルを削除中",
       "comp.phRecovering": "前回の作業の後始末中",
       "comp.phUnknown": "処理中（{phase}）",
-      "comp.progress": "{done} / {total}（{pct}%）",
+      "comp.step": "手順 {step}／{steps}・{phase}",
+      "comp.progress": "{done}／{total}・{pct}%",
+      "comp.progressPackages": "{done}／{total} 個",
+      "comp.elapsedSec": "{s} 秒経過",
+      "comp.elapsedMin": "{m} 分 {s} 秒経過",
       "comp.takeover": "新しいものに入れ替える",
       "comp.stTakeover": "入れ替え中",
       "comp.tkOld": "以前に手動で入れたものです。今ある機能はそのまま使えますが、新しい機能は追加できません。追加するには、先に新しいものに入れ替えてください。",
@@ -6392,6 +6404,7 @@
     credit: null,         // 最近一次 GET /api/claude-credit（舊伺服器沒有 → null；plans/yakuru-api-credit.md）
     ai: null,             // 最近一次 GET /api/ai（舊伺服器沒有 → null；plans/yakuru-other-ai.md）
     comp: null,           // 最近一次成功的 GET /api/components（環境頁）
+    compAt: 0,            // comp 是什麼時候收到的（毫秒；秒數從這裡往上加）
     compErr: null,        // 最近一次 GET /api/components 的錯誤（成功就清掉）
     compBusy: null,       // 送出中的 POST /api/components/*：{ id, action }
     compConfirm: null,    // 打開中的確認框：{ id, action }（install｜remove）
@@ -9368,6 +9381,7 @@
   // 按「安裝」「移除」先在那一列打開確認框，按確定才送 POST（內文只有 { id, confirm: true }）；「取消」照 actions.cancel 可按
   //（不能中途停的階段伺服器會延到安全點）
   var compPollTimer = null;
+  var compTickTimer = null;
   var compSeq = 0;
   var compRecheckBusy = false;
   var compRefreshQueued = false; // 重新檢查在途時有一般重讀被擋下：重新檢查回來後補讀一次
@@ -9390,9 +9404,10 @@
     var p = job && job.phase;
     // 使用者要求取消後的還原：不是「失敗」
     if (p === 'rollback' && job.cancelRequested === true) return t(tk('comp.phCancelRollback'));
-    return hasOwn(COMP_PHASES, p) ? t(COMP_PHASES[p]) : t(tk('comp.phUnknown'), { phase: String(p) });
+    var text = hasOwn(COMP_PHASES, p) ? t(COMP_PHASES[p]) : t(tk('comp.phUnknown'), { phase: String(p) });
+    return job && job.step > 0 && job.steps > 0 ? t(tk('comp.step'), { step: job.step, steps: job.steps, phase: text }) : text;
   }
-  // 進度百分比：progress 有 done／total 才算；沒有（安裝程式、pip 等）回 null＝不確定進度的樣式
+  // 進度百分比：progress 有 done／total 才算；沒有數字或不知道總量回 null＝不確定進度的樣式
   function compProgressPct(p) {
     if (!p || typeof p !== 'object') return null;
     var done = Number(p.done);
@@ -9684,7 +9699,7 @@
   }
   // 一列的「內容簽名」：除了進度數字以外的全部（含介面語言、確認框、送出中、重新檢查在途、復原沒做完）；簽名沒變就不重建那一列
   function compRowSig(c) {
-    var job = c.job && typeof c.job === 'object' ? [c.job.action, c.job.phase, c.job.cancelRequested, c.job.cancellable] : null;
+    var job = c.job && typeof c.job === 'object' ? [c.job.action, c.job.phase, c.job.step, c.job.steps, c.job.cancelRequested, c.job.cancellable] : null;
     var plain = {};
     Object.keys(c).forEach(function (k) { if (k !== 'job') plain[k] = c[k]; });
     var cf = state.compConfirm && state.compConfirm.id === c.id ? state.compConfirm.action : '';
@@ -9804,19 +9819,37 @@
     rec.node = row;
     return rec;
   }
+  function compElapsedText(ms) {
+    var sec = Math.floor(Math.max(0, ms) / 1000);
+    return sec < 60 ? t(tk('comp.elapsedSec'), { s: sec }) : t(tk('comp.elapsedMin'), { m: Math.floor(sec / 60), s: sec % 60 });
+  }
   function updateCompProgress(rec, job) {
     if (!rec.track) return;
-    var pct = compProgressPct(job && job.progress);
+    var p = job && job.progress;
+    var pct = compProgressPct(p);
     rec.track.classList.toggle('is-indeterminate', pct === null);
-    if (pct === null) {
-      rec.track.removeAttribute('aria-valuenow');
-      rec.bar.style.width = '';
-      rec.num.textContent = '';
-      return;
-    }
-    rec.track.setAttribute('aria-valuenow', String(pct));
-    rec.bar.style.width = pct + '%';
-    rec.num.textContent = t(tk('comp.progress'), { done: formatSize(job.progress.done), total: formatSize(job.progress.total), pct: pct });
+    if (pct === null) rec.track.removeAttribute('aria-valuenow');
+    else rec.track.setAttribute('aria-valuenow', String(pct));
+    rec.bar.style.width = pct === null ? '' : pct + '%';
+    var text = '';
+    if (pct !== null) {
+      text = p.unit === 'packages' ? t(tk('comp.progressPackages'), { done: p.done, total: p.total })
+        : t(tk('comp.progress'), { done: formatSize(p.done), total: formatSize(p.total), pct: pct });
+    } else if (p && p.unit === 'bytes') text = formatSize(p.done) || '';
+    else if (job && typeof job.elapsedMs === 'number') text = compElapsedText(job.elapsedMs + Date.now() - state.compAt);
+    if (rec.num.textContent !== text) rec.num.textContent = text;
+  }
+  function scheduleCompTick() {
+    clearTimeout(compTickTimer);
+    compTickTimer = null;
+    var job = compHasJob(state.comp) ? state.comp.job : null;
+    if (state.page !== 'env' || document.hidden || !job || typeof job.elapsedMs !== 'number') return;
+    compTickTimer = setTimeout(function () {
+      if (state.comp && Array.isArray(state.comp.components)) {
+        state.comp.components.forEach(function (c) { if (c && compRows[c.id]) updateCompProgress(compRows[c.id], c.job); });
+      }
+      scheduleCompTick();
+    }, 1000 - Math.max(0, job.elapsedMs + Date.now() - state.compAt) % 1000);
   }
   // 重建後把焦點放回同一個按鈕；那個按鈕不在了（例如確認後確認框收起）就依序找「取消」、第一個可按的按鈕、整列
   function compRestoreFocus(rec, act) {
@@ -9883,6 +9916,7 @@
     renderEnvInfo();
     renderEnvNotices();
     renderCompList();
+    scheduleCompTick();
     renderClaudeMarks();
     renderCompGates(); // 元件裝好或移除後，其他分頁的變灰跟著變（不用重新整理頁面）
   }
@@ -10083,6 +10117,7 @@
       if (state.comp || recheck) setStatus('env', 'error', function () { return formatApiError(failed); }, null, serverText(failed));
     } else {
       state.comp = d;
+      state.compAt = Date.now();
       state.compErr = null;
       if (recheck) setStatus('env', 'success', msg('status.refreshed'));
       else if (statusData.env && (statusData.env.kind === 'error' || statusData.env.kind === 'pending')) setStatus('env', '', null);
