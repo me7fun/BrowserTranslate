@@ -17,6 +17,7 @@
 - [manga-two-stage](/decisions/manga-two-stage.md) — （已被 manga-local-pipeline 取代）漫畫頁先由本機規則找對話框、Claude 讀圖翻譯；還用得到的是：Claude 一次給框、讀字、翻譯時框會偏 40–140 px，規則式找框的坑，以及 Qwen3-VL 讀字試過未採用。
 - [other-ai-cli-translation](/decisions/other-ai-cli-translation.md) — 沒有 Claude 的人可用已登入的 codex（GPT）或 agy（Gemini）翻譯，比 Claude 慢也接、預設不啟用；兩支關工具與檢查的方法不同，agy 會留對話紀錄，要連 brain 資料夾一起刪、不能只信結束碼，codex 會連全域 AGENTS.md 一起送，條款沒寫明；使用者自己貼 API 金鑰先不做。
 - [plamo-finetune-deferred](/decisions/plamo-finetune-deferred.md) — 訓練（微調）本機翻譯模型 PLaMo 先不做：它出廠就是翻譯專用、再教進步有限，標記放錯位置改從送法下手；附授權、模型、工具、顯示卡、教材來源（不用 Claude 譯文）與現成替代，下次先做「訓幾步、合併、轉 GGUF、載得起來」小實驗。
+- [plamo-subtitle-group](/decisions/plamo-subtitle-group.md) — 一句台詞常被字幕檔拆成兩格，逐格送 PLaMo 會各翻各的，多帶前文也救不了；改成連續 4 格用換行接起來送、依行拆回，行數不對退回逐格，不去猜哪兩格是同一句；每組 8 格時 8B 會拆不回去。
 - [player-auto-seek-vs-user-seek](/decisions/player-auto-seek-vs-user-seek.md) — Prime Video 在廣告期間會自己發出 seeking，字幕對齊把它當使用者跳轉就藏起譯文約 19.5 秒；改以廣告開始時的正片位置為錨過濾樣本後暫定偏移，通則是靠播放器事件對時間的功能都會被平台自己的自動跳轉騙到。
 - [public-repo-test-images](/decisions/public-repo-test-images.md) — 公開的 repo 只放有公開授權的測試圖（附授權全文）與自製圖；商業網站截圖只放在 repo 外的本機樣本資料夾，且每一類回歸至少要有一張圖抓得到。
 - [server-fetches-images](/decisions/server-fetches-images.md) — 腳本只能連 127.0.0.1，所以圖片翻譯的圖由本機伺服器代下載；不帶 cookie、擋內網位址、限大小與型別、可帶 Referer。以後新增任何由伺服器代抓網址的功能都照這套。
