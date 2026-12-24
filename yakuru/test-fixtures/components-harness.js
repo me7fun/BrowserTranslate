@@ -44,7 +44,7 @@ async function startFakeHttps() {
   return { routes, hits, get, close, port };
 }
 
-// ctl：{ fail: Set, delay: {}, log: 檔案 }（測試中途可以改）
+// ctl：{ fail: Set, delay: {}, log: 檔案, hf?: 假的 HF 快取資料夾 }（測試中途可以改）
 function fakeSpawn(ctl) {
   return (cmd, args, opts) => childProcess.spawn(process.execPath, [FAKE_TOOL, cmd, ...args], {
     ...opts,
@@ -53,6 +53,7 @@ function fakeSpawn(ctl) {
       FAKE_TOOL_FAIL: [...ctl.fail].join(','),
       FAKE_TOOL_DELAY: Object.entries(ctl.delay).map(([k, v]) => `${k}=${v}`).join(','),
       FAKE_TOOL_LOG: ctl.log || '',
+      FAKE_TOOL_HF: ctl.hf || '',
     },
   });
 }

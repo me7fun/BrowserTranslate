@@ -2994,12 +2994,13 @@
       "gs.doneBtn": "完成",
       "gs.doneAlready": "已完成，之後不會自動顯示這一頁。隨時可以從側欄的「開始使用」回來。",
       "comp.title": "可選元件",
-      "comp.desc": "圖片翻譯、直播字幕與本機翻譯要用到的程式和模型，裝在 %LOCALAPPDATA%\\Yakuru\\ 底下。已經手動裝好的會顯示「已經有了」，這裡不會動它。",
+      "comp.desc": "圖片翻譯、直播字幕與本機翻譯要用到的程式和模型，裝在 %LOCALAPPDATA%\\Yakuru\\ 底下。已經手動裝好的會顯示「已經有了」，除非按「換成新的」，這裡不會動它。",
       "comp.loading": "讀取中…",
       "comp.disabled": "目前不能在這裡管理元件（原因見上方）。",
       "comp.namePython": "Python 環境",
       "comp.nameImage": "圖片翻譯的 Python 套件",
       "comp.nameAsr": "語音辨識（faster-whisper 與模型）",
+      "comp.nameAsrShort": "語音辨識",
       "comp.nameLlama": "本機翻譯程式（llama-server）",
       "comp.namePlamo2b": "本機翻譯模型 PLaMo 3（2B）",
       "comp.namePlamo8b": "本機翻譯模型 PLaMo 3（8B）",
@@ -3032,7 +3033,7 @@
       "comp.bkNoGpu": "沒有 NVIDIA 顯示卡（這個元件只能用 NVIDIA 顯示卡）",
       "comp.bkLowVram": "顯示卡記憶體不夠",
       "comp.bkLowDisk": "磁碟空間不夠（要有下載大小加裝好後的大小，再多 1 GB）",
-      "comp.bkExternalEnv": "這個 Python 環境不是由這裡安裝的：請手動補套件，或把它改名後由這裡重新安裝",
+      "comp.bkExternalEnv": "語音字幕用的舊環境不能加裝這個功能，要先換成新的",
       "comp.bkTargetExists": "安裝位置已經有別的檔案（不是由這裡安裝的）：請先移走或改名",
       "comp.bkUnknown": "前置條件不符（代碼 {code}）",
       "comp.warnNoGpu": "沒有顯示卡會用 CPU，很慢",
@@ -3059,10 +3060,10 @@
       "comp.sending": "送出中…",
       "comp.phStopping": "準備中（停下閒置的相關程式）",
       "comp.phDownload": "下載中",
-      "comp.phPipDownload": "下載 Python 套件",
+      "comp.phPipDownload": "下載需要的程式",
       "comp.phPythonInstall": "安裝 Python",
-      "comp.phVenv": "建立虛擬環境",
-      "comp.phPipInstall": "安裝 Python 套件",
+      "comp.phVenv": "準備執行環境",
+      "comp.phPipInstall": "安裝需要的程式",
       "comp.phPlace": "放置檔案",
       "comp.phExtract": "解壓縮",
       "comp.phSwap": "換上新檔案",
@@ -3075,6 +3076,24 @@
       "comp.phRecovering": "收拾上次沒做完的工作",
       "comp.phUnknown": "處理中（{phase}）",
       "comp.progress": "{done} / {total}（{pct}%）",
+      "comp.takeover": "換成新的",
+      "comp.stTakeover": "正在換成新的",
+      "comp.tkOld": "這是以前手動裝的。現在的功能照常能用，但不能加裝新的功能；要加裝就先換成新的。",
+      "comp.tkBroken": "這裡有一份舊的環境，已經不能用了，要換成新的",
+      "comp.tkCannot": "現在還不能換：{reason}",
+      "comp.tkCannotNow": "現在不能在這裡換",
+      "comp.tkRunning": "正在換成新的環境：{phase}。進度和取消在「{name}」那一列。",
+      "comp.tkFailed": "沒有換成功：{reason}。舊的沒有動到。",
+      "comp.tkAgain": "可以再按一次「換成新的」",
+      "comp.tkKept": "舊的保留在 {dir}，確定都正常後可以自己刪掉",
+      "comp.tkConfirm": "要把舊的環境換成新的嗎？",
+      "comp.tkCfLive": "下載和安裝時，語音字幕照常能用；最後換上時會停幾秒。",
+      "comp.tkCfKeep": "舊的會改名留著，不會刪掉。資料夾名開頭是 whisper-venv.old-，換好後這一頁會寫完整名稱。",
+      "comp.tkCfRestores": "會一起裝好：{list}",
+      "comp.tkCfModel": "已經下載的 Whisper 模型會留著，不用重新下載。",
+      "comp.tkCfThen": "換好後，再回來安裝「{name}」。",
+      "comp.tkOk": "確定換成新的",
+      "comp.phWaiting": "等語音字幕或圖片翻譯用完，就會換上",
       "comp.cfInstall": "要安裝「{name}」嗎？",
       "comp.cfRemove": "要移除「{name}」嗎？這裡裝的檔案會被刪除，之後要用再安裝一次。",
       "comp.cfDownload": "下載大小：{size}",
@@ -3114,15 +3133,15 @@
       "err.COMPONENT_NO_JOB": "這個元件沒有進行中的安裝",
       "err.COMPONENT_NOT_CANCELLABLE": "現在不能取消（移除、或已經裝好正在收尾）",
       "err.COMPONENT_INTERNAL": "安裝時發生內部錯誤",
-      "err.COMPONENT_PIP_FAILED": "安裝 Python 套件失敗",
-      "err.COMPONENT_PIN_CONFLICT": "Python 環境裡已經有同名但版本不同的套件；為了不換掉它，沒有安裝",
+      "err.COMPONENT_PIP_FAILED": "安裝需要的程式失敗",
+      "err.COMPONENT_PIN_CONFLICT": "環境裡已經有同一個程式的別的版本；為了不弄壞現有的功能，沒有安裝",
       "err.COMPONENT_DAMAGED": "安裝紀錄和實際檔案對不上（檔案可能被改過或刪掉）",
       "err.RECOVERY_INCOMPLETE": "上次的安裝或移除沒有收完（可能有檔案被占用）",
       "err.COMPONENT_DOWNLOAD_FAILED": "下載失敗",
       "err.COMPONENT_REDIRECT_BLOCKED": "下載被轉到不允許的網站，已停止",
       "err.COMPONENT_HASH_MISMATCH": "下載的檔案和清單記載的不符（大小或雜湊），已刪除",
       "err.COMPONENT_SELFTEST_FAILED": "裝好後的自我檢查沒有通過，已還原",
-      "err.COMPONENT_VENV_FAILED": "建立 Python 虛擬環境失敗",
+      "err.COMPONENT_VENV_FAILED": "準備執行環境失敗",
       "err.COMPONENT_BAD_ARCHIVE": "壓縮檔的內容不安全或損壞，已拒絕",
       "err.COMPONENT_EXTRACT_FAILED": "解壓縮失敗",
       "err.COMPONENT_FILE_LOCKED": "有檔案被占用或沒有權限，無法搬移或刪除（關掉正在使用那個資料夾的程式後再試）",
@@ -4119,12 +4138,13 @@
       "gs.doneBtn": "Done",
       "gs.doneAlready": "Done. This page won't open automatically anymore; you can return any time from \"Get started\" in the sidebar.",
       "comp.title": "Optional components",
-      "comp.desc": "Programs and models used by image translation, live captions and local translation, installed under %LOCALAPPDATA%\\Yakuru\\. Anything you already installed by hand shows as \"Already present\" and is left alone.",
+      "comp.desc": "Programs and models used by image translation, live captions and local translation, installed under %LOCALAPPDATA%\\Yakuru\\. Anything you already installed by hand shows as \"Already present\" and is left alone unless you click \"Replace with a new one\".",
       "comp.loading": "Loading…",
       "comp.disabled": "Components can't be managed here right now (see the notice above).",
       "comp.namePython": "Python environment",
       "comp.nameImage": "Python packages for image translation",
       "comp.nameAsr": "Speech recognition (faster-whisper and model)",
+      "comp.nameAsrShort": "Speech recognition",
       "comp.nameLlama": "Local translation server (llama-server)",
       "comp.namePlamo2b": "Local translation model PLaMo 3 (2B)",
       "comp.namePlamo8b": "Local translation model PLaMo 3 (8B)",
@@ -4157,7 +4177,7 @@
       "comp.bkNoGpu": "No NVIDIA graphics card (this component needs one)",
       "comp.bkLowVram": "Not enough video memory",
       "comp.bkLowDisk": "Not enough disk space (needs the download size plus the installed size, plus 1 GB)",
-      "comp.bkExternalEnv": "This Python environment was not installed from here: add the packages by hand, or rename it and reinstall it from here",
+      "comp.bkExternalEnv": "The old environment used by live captions can't take this feature; replace it with a new one first",
       "comp.bkTargetExists": "Other files are already at the install location (not installed from here): move or rename them first",
       "comp.bkUnknown": "A requirement is not met (code {code})",
       "comp.warnNoGpu": "Without a graphics card it runs on the CPU, which is very slow",
@@ -4184,10 +4204,10 @@
       "comp.sending": "Sending…",
       "comp.phStopping": "Preparing (stopping idle related programs)",
       "comp.phDownload": "Downloading",
-      "comp.phPipDownload": "Downloading Python packages",
+      "comp.phPipDownload": "Downloading the programs it needs",
       "comp.phPythonInstall": "Installing Python",
-      "comp.phVenv": "Creating the virtual environment",
-      "comp.phPipInstall": "Installing Python packages",
+      "comp.phVenv": "Preparing the environment",
+      "comp.phPipInstall": "Installing the programs it needs",
       "comp.phPlace": "Placing files",
       "comp.phExtract": "Extracting",
       "comp.phSwap": "Swapping in the new files",
@@ -4200,6 +4220,24 @@
       "comp.phRecovering": "Finishing the previous job",
       "comp.phUnknown": "Working ({phase})",
       "comp.progress": "{done} / {total} ({pct}%)",
+      "comp.takeover": "Replace with a new one",
+      "comp.stTakeover": "Being replaced",
+      "comp.tkOld": "This was installed by hand earlier. What works now keeps working, but new features can't be added until it is replaced with a new one.",
+      "comp.tkBroken": "There is an old environment here that no longer works; it needs to be replaced with a new one",
+      "comp.tkCannot": "It can't be replaced yet: {reason}",
+      "comp.tkCannotNow": "It can't be replaced from here right now",
+      "comp.tkRunning": "Replacing the old environment: {phase}. See the \"{name}\" row for progress or to cancel.",
+      "comp.tkFailed": "The replacement failed: {reason}. The old one was not touched.",
+      "comp.tkAgain": "You can click \"Replace with a new one\" again",
+      "comp.tkKept": "The old one is kept at {dir}; you can delete it yourself once everything works",
+      "comp.tkConfirm": "Replace the old environment with a new one?",
+      "comp.tkCfLive": "Live captions keep working while it downloads and installs; they stop for a few seconds at the final switch.",
+      "comp.tkCfKeep": "The old one is renamed and kept, not deleted. Its folder name starts with whisper-venv.old-; this page shows the full name afterwards.",
+      "comp.tkCfRestores": "Also installed: {list}",
+      "comp.tkCfModel": "Whisper models you already downloaded are kept; no need to download them again.",
+      "comp.tkCfThen": "When it is done, come back and install \"{name}\".",
+      "comp.tkOk": "Replace",
+      "comp.phWaiting": "Waiting for live captions or image translation to finish, then it will switch",
       "comp.cfInstall": "Install \"{name}\"?",
       "comp.cfRemove": "Remove \"{name}\"? The files installed here will be deleted; install it again when you need it.",
       "comp.cfDownload": "Download size: {size}",
@@ -4239,15 +4277,15 @@
       "err.COMPONENT_NO_JOB": "This component has no install in progress",
       "err.COMPONENT_NOT_CANCELLABLE": "This can't be cancelled now (a removal, or the install is already done and finishing up)",
       "err.COMPONENT_INTERNAL": "An internal error occurred during installation",
-      "err.COMPONENT_PIP_FAILED": "Installing the Python packages failed",
-      "err.COMPONENT_PIN_CONFLICT": "The Python environment already has a package with the same name but a different version; nothing was installed so it would not be replaced",
+      "err.COMPONENT_PIP_FAILED": "Installing the programs it needs failed",
+      "err.COMPONENT_PIN_CONFLICT": "The environment already has a different version of the same program; nothing was installed, so existing features keep working",
       "err.COMPONENT_DAMAGED": "The install record doesn't match the files (they may have been changed or deleted)",
       "err.RECOVERY_INCOMPLETE": "The last install or removal didn't finish cleanly (a file may be in use)",
       "err.COMPONENT_DOWNLOAD_FAILED": "The download failed",
       "err.COMPONENT_REDIRECT_BLOCKED": "The download was redirected to a site that is not allowed, so it was stopped",
       "err.COMPONENT_HASH_MISMATCH": "The downloaded file didn't match the list (size or hash) and was deleted",
       "err.COMPONENT_SELFTEST_FAILED": "The self-check after installing failed, so it was rolled back",
-      "err.COMPONENT_VENV_FAILED": "Creating the Python virtual environment failed",
+      "err.COMPONENT_VENV_FAILED": "Preparing the environment failed",
       "err.COMPONENT_BAD_ARCHIVE": "The archive contents are unsafe or damaged and were rejected",
       "err.COMPONENT_EXTRACT_FAILED": "Extracting failed",
       "err.COMPONENT_FILE_LOCKED": "A file is in use or access was denied, so it couldn't be moved or deleted (close any program using that folder and try again)",
@@ -5244,12 +5282,13 @@
       "gs.doneBtn": "完了",
       "gs.doneAlready": "完了しました。このページはもう自動で表示されません。サイドバーの「はじめに」からいつでも戻れます。",
       "comp.title": "オプションのコンポーネント",
-      "comp.desc": "画像翻訳、ライブ字幕、ローカル翻訳で使うプログラムとモデルで、%LOCALAPPDATA%\\Yakuru\\ の下にインストールします。手動でインストール済みのものは「すでにあります」と表示され、ここでは変更しません。",
+      "comp.desc": "画像翻訳、ライブ字幕、ローカル翻訳で使うプログラムとモデルで、%LOCALAPPDATA%\\Yakuru\\ の下にインストールします。手動でインストール済みのものは「すでにあります」と表示され、「新しいものに入れ替える」を押さないかぎり変更しません。",
       "comp.loading": "読み込み中…",
       "comp.disabled": "現在ここではコンポーネントを管理できません（理由は上を参照）。",
       "comp.namePython": "Python 環境",
       "comp.nameImage": "画像翻訳用の Python パッケージ",
       "comp.nameAsr": "音声認識（faster-whisper とモデル）",
+      "comp.nameAsrShort": "音声認識",
       "comp.nameLlama": "ローカル翻訳プログラム（llama-server）",
       "comp.namePlamo2b": "ローカル翻訳モデル PLaMo 3（2B）",
       "comp.namePlamo8b": "ローカル翻訳モデル PLaMo 3（8B）",
@@ -5282,7 +5321,7 @@
       "comp.bkNoGpu": "NVIDIA のグラフィックカードがありません（このコンポーネントには必要です）",
       "comp.bkLowVram": "ビデオメモリが足りません",
       "comp.bkLowDisk": "ディスクの空きが足りません（ダウンロードサイズとインストール後のサイズに加えて 1 GB 必要です）",
-      "comp.bkExternalEnv": "この Python 環境はここからインストールしたものではありません。パッケージを手動で追加するか、名前を変えてからここで入れ直してください",
+      "comp.bkExternalEnv": "ライブ字幕で使っている古い環境にはこの機能を追加できません。先に新しいものに入れ替えてください",
       "comp.bkTargetExists": "インストール先に別のファイルがあります（ここからのインストールではありません）。先に移動するか名前を変えてください",
       "comp.bkUnknown": "前提条件を満たしていません（コード {code}）",
       "comp.warnNoGpu": "グラフィックカードがないと CPU で動くため、とても遅くなります",
@@ -5309,10 +5348,10 @@
       "comp.sending": "送信中…",
       "comp.phStopping": "準備中（待機中の関連プログラムを停止）",
       "comp.phDownload": "ダウンロード中",
-      "comp.phPipDownload": "Python パッケージをダウンロード中",
+      "comp.phPipDownload": "必要なプログラムをダウンロード中",
       "comp.phPythonInstall": "Python をインストール中",
-      "comp.phVenv": "仮想環境を作成中",
-      "comp.phPipInstall": "Python パッケージをインストール中",
+      "comp.phVenv": "実行環境を準備中",
+      "comp.phPipInstall": "必要なプログラムをインストール中",
       "comp.phPlace": "ファイルを配置中",
       "comp.phExtract": "展開中",
       "comp.phSwap": "新しいファイルに入れ替え中",
@@ -5325,6 +5364,24 @@
       "comp.phRecovering": "前回の作業の後始末中",
       "comp.phUnknown": "処理中（{phase}）",
       "comp.progress": "{done} / {total}（{pct}%）",
+      "comp.takeover": "新しいものに入れ替える",
+      "comp.stTakeover": "入れ替え中",
+      "comp.tkOld": "以前に手動で入れたものです。今ある機能はそのまま使えますが、新しい機能は追加できません。追加するには、先に新しいものに入れ替えてください。",
+      "comp.tkBroken": "ここにある古い環境はもう使えません。新しいものに入れ替える必要があります",
+      "comp.tkCannot": "今はまだ入れ替えられません：{reason}",
+      "comp.tkCannotNow": "今はここから入れ替えられません",
+      "comp.tkRunning": "新しい環境に入れ替えています：{phase}。進み具合の確認とキャンセルは「{name}」の行でできます。",
+      "comp.tkFailed": "入れ替えに失敗しました：{reason}。古いものはそのまま残っています。",
+      "comp.tkAgain": "「新しいものに入れ替える」をもう一度押せます",
+      "comp.tkKept": "古いものは {dir} に残してあります。問題なく動くことを確認したら、自分で削除してかまいません",
+      "comp.tkConfirm": "古い環境を新しいものに入れ替えますか？",
+      "comp.tkCfLive": "ダウンロードとインストールの間もライブ字幕は使えます。最後に入れ替えるときだけ数秒止まります。",
+      "comp.tkCfKeep": "古いものは名前を変えて残します。削除はしません。フォルダー名は whisper-venv.old- で始まり、入れ替え後はこのページで完全な名前を確認できます。",
+      "comp.tkCfRestores": "一緒にインストールするもの：{list}",
+      "comp.tkCfModel": "ダウンロード済みの Whisper モデルはそのまま使えます。ダウンロードし直す必要はありません。",
+      "comp.tkCfThen": "終わったら、ここに戻って「{name}」をインストールしてください。",
+      "comp.tkOk": "入れ替える",
+      "comp.phWaiting": "ライブ字幕や画像翻訳が終わりしだい入れ替えます",
       "comp.cfInstall": "「{name}」をインストールしますか？",
       "comp.cfRemove": "「{name}」を削除しますか？ここでインストールしたファイルは削除されます。必要になったらもう一度インストールしてください。",
       "comp.cfDownload": "ダウンロードサイズ：{size}",
@@ -5364,15 +5421,15 @@
       "err.COMPONENT_NO_JOB": "このコンポーネントには進行中のインストールがありません",
       "err.COMPONENT_NOT_CANCELLABLE": "今はキャンセルできません（削除中、またはインストール済みで仕上げ中）",
       "err.COMPONENT_INTERNAL": "インストール中に内部エラーが発生しました",
-      "err.COMPONENT_PIP_FAILED": "Python パッケージのインストールに失敗しました",
-      "err.COMPONENT_PIN_CONFLICT": "Python 環境に同じ名前で別バージョンのパッケージがあります。置き換えないようにするため、インストールしませんでした",
+      "err.COMPONENT_PIP_FAILED": "必要なプログラムのインストールに失敗しました",
+      "err.COMPONENT_PIN_CONFLICT": "環境に同じプログラムの別のバージョンがあります。今ある機能を壊さないように、インストールしませんでした",
       "err.COMPONENT_DAMAGED": "インストール記録と実際のファイルが一致しません（変更または削除された可能性があります）",
       "err.RECOVERY_INCOMPLETE": "前回のインストールまたは削除が最後まで終わっていません（ファイルが使用中の可能性があります）",
       "err.COMPONENT_DOWNLOAD_FAILED": "ダウンロードに失敗しました",
       "err.COMPONENT_REDIRECT_BLOCKED": "ダウンロードが許可されていないサイトに転送されたため、停止しました",
       "err.COMPONENT_HASH_MISMATCH": "ダウンロードしたファイルが一覧の記載（サイズまたはハッシュ）と一致しないため、削除しました",
       "err.COMPONENT_SELFTEST_FAILED": "インストール後のセルフチェックに失敗したため、元に戻しました",
-      "err.COMPONENT_VENV_FAILED": "Python の仮想環境の作成に失敗しました",
+      "err.COMPONENT_VENV_FAILED": "実行環境の準備に失敗しました",
       "err.COMPONENT_BAD_ARCHIVE": "アーカイブの内容が安全でないか壊れているため、拒否しました",
       "err.COMPONENT_EXTRACT_FAILED": "展開に失敗しました",
       "err.COMPONENT_FILE_LOCKED": "ファイルが使用中か権限がないため、移動または削除できませんでした（そのフォルダーを使っているプログラムを閉じてから再試行してください）",
@@ -5916,7 +5973,7 @@
   // POST /api/claude/recheck：伺服器重新找 claude、需要時重跑自檢、確認登入（伺服器那邊最多約 30 秒），多留一點
   var CLAUDE_RECHECK_TIMEOUT_MS = 45000;
   // 可選元件：代號、狀態、階段、原因碼 → 字典鍵（代號與碼的正本是 components.js；不認得的顯示通用句＋代碼本身）
-  var COMP_ACTIONS = ['install', 'remove', 'cancel'];
+  var COMP_ACTIONS = ['install', 'remove', 'cancel', 'takeover'];
   var COMP_NAMES = {
     'python-env': tk('comp.namePython'), 'image-render': tk('comp.nameImage'), asr: tk('comp.nameAsr'),
     'llama-server': tk('comp.nameLlama'), 'plamo-2b': tk('comp.namePlamo2b'), 'plamo-8b': tk('comp.namePlamo8b'),
@@ -5932,7 +5989,7 @@
     stopping: tk('comp.phStopping'), download: tk('comp.phDownload'), 'pip-download': tk('comp.phPipDownload'),
     'python-install': tk('comp.phPythonInstall'), venv: tk('comp.phVenv'), 'pip-install': tk('comp.phPipInstall'),
     place: tk('comp.phPlace'), extract: tk('comp.phExtract'), swap: tk('comp.phSwap'), selftest: tk('comp.phSelftest'),
-    committing: tk('comp.phCommitting'), cleanup: tk('comp.phCleanup'), rollback: tk('comp.phRollback'),
+    committing: tk('comp.phCommitting'), cleanup: tk('comp.phCleanup'), rollback: tk('comp.phRollback'), waiting: tk('comp.phWaiting'),
     removing: tk('comp.phRemoving'), recovering: tk('comp.phRecovering')
   };
   var COMP_BLOCKERS = {
@@ -9320,6 +9377,7 @@
   function compName(id) { return hasOwn(COMP_NAMES, id) ? t(COMP_NAMES[id]) : String(id); }
   function compStatusText(c) {
     if (c.job && c.job.action === 'recover') return t(tk('comp.stRecovering'));
+    if (c.job && c.job.action === 'takeover') return t(tk('comp.stTakeover'));
     return hasOwn(COMP_STATUS, c.status) ? t(COMP_STATUS[c.status]) : String(c.status);
   }
   function compBadgeClass(c) {
@@ -9361,7 +9419,7 @@
     var parts = [];
     var ver = c.status === 'installed' || c.status === 'removing' ? c.version : c.status === 'external' ? null : c.availableVersion;
     if (typeof ver === 'string' && ver) parts.push(t(tk('comp.version'), { v: ver }));
-    if (c.status !== 'external' && c.status !== 'unavailable') {
+    if (c.status !== 'external' && c.status !== 'unavailable' && !(c.job && c.job.action === 'takeover')) {
       var dl = compSize(c.downloadSize);
       if (dl) parts.push(t(tk('comp.download'), { size: dl }));
       var inst = compSize(c.installedSize);
@@ -9383,18 +9441,71 @@
     if (deps.length) parts.push(t(tk('comp.needs'), { list: deps.map(compName).join(t('comp.listSep')) }));
     return parts.join(t('iso.sep'));
   }
+  function compTakeover(c) {
+    var d = state.comp && typeof state.comp === 'object' ? state.comp : {};
+    var isEnv = c.id === 'python-env';
+    var blockers = Array.isArray(c.blockers) ? c.blockers : [];
+    var env = isEnv ? c : (Array.isArray(d.components) ? d.components : []).filter(function (x) { return !!x && x.id === 'python-env'; })[0] || {};
+    var job = d.job || env.job || null;
+    if (job && job.action === 'takeover') {
+      return !isEnv && (blockers.indexOf('EXTERNAL_ENV') !== -1 || blockers.indexOf('NEEDS_PYTHON_ENV') !== -1) ? { phase: compPhaseText(job) } : null;
+    }
+    if (job || (!isEnv && (c.status === 'unavailable' || blockers.indexOf('EXTERNAL_ENV') === -1))) return null;
+    var info = env.takeover && typeof env.takeover === 'object' ? env.takeover : null;
+    if (!info && isEnv) return null;
+    var pending = env.errorCode === 'RECOVERY_INCOMPLETE' || !!(d.recovery && d.recovery.id === 'python-env');
+    return {
+      phase: '', available: !!info && info.available === true, info: info || {}, usable: env.status === 'external',
+      pending: pending, failed: env.errorCode && !pending ? env.errorCode : '',
+      only: !isEnv && blockers.length === 1
+    };
+  }
+  function compTakeoverLines(c, tko) {
+    var size = function (n) { return { size: compSize(n) || t(tk('comp.cfUnknown')) }; };
+    var restores = (Array.isArray(tko.info.restores) ? tko.info.restores : []).filter(function (id) { return hasOwn(COMP_NAMES, id); });
+    var lines = [t(tk('comp.cfDownload'), size(tko.info.downloadSize)), t(tk('comp.cfInstalled'), size(tko.info.installedSize))];
+    if (tko.usable) lines.push(t(tk('comp.tkCfLive')));
+    lines.push(t(tk('comp.tkCfKeep')));
+    if (restores.length) lines.push(t(tk('comp.tkCfRestores'), { list: restores.map(function (id) { return id === 'asr' ? t(tk('comp.nameAsrShort')) : compName(id); }).join(t('comp.listSep')) }));
+    if (restores.indexOf('asr') !== -1) lines.push(t(tk('comp.tkCfModel')));
+    if (tko.only) lines.push(t(tk('comp.tkCfThen'), { name: compName(c.id) }));
+    return lines;
+  }
   // 那一列下面的說明：失敗原因、不能安裝的原因、自訂路徑、提醒、手動放檔的位置。kind：bad＝紅字、warn＝橘字、''＝一般
   function compNotes(c) {
     var notes = [];
-    if (c.errorCode) {
+    var tko = compTakeover(c);
+    var isEnv = c.id === 'python-env';
+    var blockerText = function (b) { return hasOwn(COMP_BLOCKERS, b) ? t(COMP_BLOCKERS[b]) : t(tk('comp.bkUnknown'), { code: String(b) }); };
+    var takeoverFailed = function () {
+      notes.push({ kind: 'bad', text: t(tk('comp.tkFailed'), { reason: formatApiError({ code: tko.failed }) }) });
+      if (tko.available) notes.push({ kind: '', text: t(tk('comp.tkAgain')) });
+    };
+    if (isEnv && tko && tko.failed) takeoverFailed();
+    else if (c.errorCode) {
       var reason = formatApiError({ code: c.errorCode });
       if (c.status === 'failed') notes.push({ kind: 'bad', text: t(tk('comp.failedReason'), { reason: reason }) });
       else if (c.status !== 'installing' && c.status !== 'removing') notes.push({ kind: 'bad', text: t(tk('comp.lastError'), { reason: reason }) });
     }
     // 不能裝（unavailable）的列不列前置條件：反正不能裝，只留「還不能自動安裝」與手動放檔的說明
     (c.status !== 'unavailable' && Array.isArray(c.blockers) ? c.blockers : []).forEach(function (b) {
-      notes.push({ kind: 'warn', text: hasOwn(COMP_BLOCKERS, b) ? t(COMP_BLOCKERS[b]) : t(tk('comp.bkUnknown'), { code: String(b) }) });
+      if (tko && tko.phase && (b === 'EXTERNAL_ENV' || b === 'NEEDS_PYTHON_ENV')) return;
+      if (isEnv && tko && b === 'LOW_DISK') return;
+      notes.push({ kind: 'warn', text: isEnv && tko && b === 'TARGET_EXISTS' ? t(tk('comp.tkBroken')) : blockerText(b) });
     });
+    if (tko && tko.phase) notes.unshift({ kind: '', text: t(tk('comp.tkRunning'), { phase: tko.phase, name: compName('python-env') }) });
+    else if (tko) {
+      if (!isEnv && tko.failed) takeoverFailed();
+      if (isEnv && tko.usable) notes.push({ kind: '', text: t(tk('comp.tkOld')) });
+      if (!tko.available && !tko.pending) {
+        var why = Array.isArray(tko.info.blockers) ? tko.info.blockers : [];
+        why.forEach(function (b) { notes.push({ kind: 'warn', text: t(tk('comp.tkCannot'), { reason: blockerText(b) }) }); });
+        if (!why.length) notes.push({ kind: 'warn', text: t(tk('comp.tkCannotNow')) });
+      }
+    }
+    if (isEnv && typeof c.keptOldEnv === 'string' && c.keptOldEnv) {
+      notes.push({ kind: '', text: t(tk('comp.tkKept'), { dir: '%LOCALAPPDATA%\\Yakuru\\' + c.keptOldEnv }) });
+    }
     var eff = c.effective && typeof c.effective === 'object' ? c.effective : null;
     if (eff && eff.using === 'custom') {
       if (eff.customFound === false) notes.push({ kind: 'bad', text: t(tk('comp.customMissing')) });
@@ -9578,7 +9689,7 @@
     Object.keys(c).forEach(function (k) { if (k !== 'job') plain[k] = c[k]; });
     var cf = state.compConfirm && state.compConfirm.id === c.id ? state.compConfirm.action : '';
     var repair = !!(state.comp && state.comp.recovery && state.comp.recovery.id === c.id);
-    return JSON.stringify([uiLang, !!state.compBusy, compRecheckBusy, repair, cf, job, plain]);
+    return JSON.stringify([uiLang, !!state.compBusy, compRecheckBusy, repair, cf, job, plain, compTakeover(c)]);
   }
   function buildCompRow(c) {
     var rec = { node: null, track: null, bar: null, num: null };
@@ -9614,12 +9725,17 @@
     var job = c.job && typeof c.job === 'object' ? c.job : null;
     var busy = !!state.compBusy || compRecheckBusy;
     var actions = el('div', 'imt-comp-actions');
-    if (job && job.action === 'install') {
+    if (job && (job.action === 'install' || job.action === 'takeover')) {
       actions.appendChild(compButton(t(job.cancelRequested ? tk('comp.cancelling') : tk('comp.cancel')), 'cancel',
         busy || job.cancelRequested === true || acts.cancel !== true,
         function () { compSend(c.id, 'cancel'); }));
     }
-    if (acts.install === true) {
+    var tko = compTakeover(c);
+    var canTakeover = !!tko && tko.available === true;
+    if (canTakeover) {
+      actions.appendChild(compButton(t(tko.pending ? tk('comp.repair') : tk('comp.takeover')), 'takeover', busy, function () { compOpenConfirm(c.id, 'takeover'); }));
+    }
+    if (acts.install === true && !canTakeover) {
       // 復原沒做完（頁首提示叫人按「修復」）：同一個伺服器工作階段裡 errorCode 是原本的失敗碼，所以也看 recovery
       var recovering = c.errorCode === 'RECOVERY_INCOMPLETE' || !!(state.comp && state.comp.recovery && state.comp.recovery.id === c.id);
       var label = recovering ? tk('comp.repair') : c.status !== 'failed' ? tk('comp.install') : tk('comp.retry');
@@ -9653,13 +9769,13 @@
 
     // 確認框（沿用快取「清除」那種卡片內的確認列；Esc＝取消）
     var cf = state.compConfirm && state.compConfirm.id === c.id ? state.compConfirm.action : '';
-    if (cf === 'install' || cf === 'remove') {
+    if (cf === 'install' || cf === 'remove' || (cf === 'takeover' && canTakeover)) {
       var cbox = el('div', 'imt-confirm');
       cbox.setAttribute('role', 'group');
       var cfId = 'comp-cf-' + c.id;
       cbox.setAttribute('aria-labelledby', cfId);
       var ctext = el('div', 'imt-comp-cf-text');
-      var ctitle = el('div', 'imt-comp-cf-title', t(cf === 'install' ? tk('comp.cfInstall') : tk('comp.cfRemove'), { name: compName(c.id) }));
+      var ctitle = el('div', 'imt-comp-cf-title', cf === 'takeover' ? t(tk('comp.tkConfirm')) : t(cf === 'install' ? tk('comp.cfInstall') : tk('comp.cfRemove'), { name: compName(c.id) }));
       ctitle.id = cfId;
       ctext.appendChild(ctitle);
       if (cf === 'install') {
@@ -9672,10 +9788,11 @@
         var extra = compExtraLine(c.extraSources);
         if (extra) ctext.appendChild(extra);
       }
+      if (cf === 'takeover') compTakeoverLines(c, tko).forEach(function (text) { ctext.appendChild(el('div', 'imt-comp-cf-line', text)); });
       cbox.appendChild(ctext);
       var cacts = el('div', 'imt-actions');
       cacts.appendChild(compButton(t(tk('comp.cfCancel')), 'cf-cancel', false, function () { compCloseConfirm(true); }));
-      var ok = compButton(t(cf === 'install' ? tk('comp.cfOkInstall') : tk('comp.cfOkRemove')), 'cf-ok', busy, function () { compSend(c.id, cf); });
+      var ok = compButton(t(cf === 'takeover' ? tk('comp.tkOk') : cf === 'install' ? tk('comp.cfOkInstall') : tk('comp.cfOkRemove')), 'cf-ok', busy, function () { compSend(cf === 'takeover' ? 'python-env' : c.id, cf); });
       ok.classList.add('imt-btn--primary');
       cacts.appendChild(ok);
       cbox.appendChild(cacts);
@@ -9703,7 +9820,7 @@
   }
   // 重建後把焦點放回同一個按鈕；那個按鈕不在了（例如確認後確認框收起）就依序找「取消」、第一個可按的按鈕、整列
   function compRestoreFocus(rec, act) {
-    var order = [act, 'cancel', 'install', 'remove'];
+    var order = [act, 'cancel', 'install', 'takeover', 'remove'];
     for (var i = 0; i < order.length; i++) {
       var b = order[i] ? rec.node.querySelector('[data-act="' + order[i] + '"]') : null;
       if (b && !b.disabled) { b.focus(); return; }
@@ -9782,6 +9899,7 @@
     if (c.status === 'installed' || c.status === 'external') return true;
     var eff = c.effective && typeof c.effective === 'object' ? c.effective : null;
     if (eff && eff.using === 'custom' && eff.customFound !== false) return true;
+    if (d.job && d.job.action === 'takeover' && (id === 'python-env' || (Array.isArray(c.blockers) && c.blockers.indexOf('NEEDS_PYTHON_ENV') !== -1))) return null;
     return false;
   }
   // 功能（live｜img｜plamo｜plamoSize｜haas）缺哪個元件：回第一個確定沒裝的代號（「去安裝」捲到它）；不缺或不知道 → ''
@@ -9977,7 +10095,7 @@
     }
   }
   function compOpenConfirm(id, action) {
-    if (state.compBusy || compRecheckBusy || (action !== 'install' && action !== 'remove')) return;
+    if (state.compBusy || compRecheckBusy || (action !== 'install' && action !== 'remove' && action !== 'takeover')) return;
     state.compConfirm = { id: id, action: action };
     renderCompList();
     compFocus(id, 'cf-cancel');

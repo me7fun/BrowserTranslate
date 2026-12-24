@@ -212,6 +212,37 @@ test('維護鎖：安裝 Python 套件期間開直播字幕 → 503 COMPONENT_MA
   await s.req({ method: 'POST', path: '/translate/live/stop', headers: s.auth(), body: { sessionId: after.json.sessionId } });
 });
 
+test('換環境的路由：權限與內文驗證同 install；下載期間直播字幕照常能開，字幕開著時等到關掉才換上', async (t) => {
+  const s = await startServer(t, { settings: { live: { enabled: true } } });
+  H.makeVenv(s.env.root, { numpy: '1', 'opencv-python-headless': '1', pillow: '1', 'faster-whisper': '1', onnxruntime: '1', ctranslate2: '1' });
+  const body = { id: 'python-env', confirm: true };
+  assert.equal((await s.post('takeover', body, {})).status, 401);
+  assert.equal((await s.post('takeover', body, { 'Sec-Fetch-Site': 'cross-site', Origin: 'https://evil.example' })).status, 403);
+  assert.equal((await s.req({ path: '/api/components/takeover', headers: s.auth() })).status, 405);
+  for (const bad of [{ id: 'python-env' }, { id: 'asr', confirm: true }, { ...body, url: 'https://x' }, []]) {
+    assert.equal((await s.post('takeover', bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await s.post('takeover', { ...body, pad: 'x'.repeat(200000) })).status, (await s.post('install', { ...body, pad: 'x'.repeat(200000) })).status);
+  s.ctl.delay['pip-download'] = 300;
+  const r = await s.post('takeover', body);
+  assert.equal(r.status, 202, r.text);
+  assert.deepEqual(r.json, { ok: true, id: 'python-env', action: 'takeover', phase: 'download' });
+  await until(async () => (await s.get()).json.job?.phase === 'pip-download', 'pip-download');
+  const live = await s.req({ method: 'POST', path: '/translate/live/start', headers: s.auth(), body: {} });
+  assert.equal(live.status, 200, live.text);
+  await until(async () => (await s.get()).json.job?.phase === 'waiting', 'waiting');
+  await sleep(100);
+  assert.equal((await s.get()).json.job.phase, 'waiting');
+  await s.req({ method: 'POST', path: '/translate/live/stop', headers: s.auth(), body: { sessionId: live.json.sessionId } });
+  await s.waitIdle();
+  const g = await s.get();
+  const p = g.json.components.find((c) => c.id === 'python-env');
+  assert.equal(p.status, 'installed', JSON.stringify(p));
+  assert.match(p.keptOldEnv, /^whisper-venv\.old-/);
+  assert.ok(!g.text.includes(JSON.stringify(s.env.root).slice(1, -1)), '回應沒有完整路徑');
+  assert.equal((await s.post('takeover', body)).status, 409);
+});
+
 test('直播字幕使用中 → 安裝語音辨識套件 409 COMPONENT_IN_USE（不強停）', async (t) => {
   const s = await startServer(t, { settings: { live: { enabled: true } } });
   assert.equal((await s.post('install', { id: 'python-env', confirm: true })).status, 202);

@@ -5537,7 +5537,7 @@ function fakeDom() {
 const COMP_VARS = ['COMP_ACTIONS', 'COMP_NAMES', 'COMP_STATUS', 'COMP_PHASES', 'COMP_BLOCKERS', 'COMP_WARNINGS', 'COMP_FEATURES', 'COMP_MANUAL', 'COMP_PLAMO_FILES', 'COMP_VRAM_KEYS', 'COMP_CF_NOTES'];
 const COMP_ROW_FNS = ['el', 'hasOwn', 'setTitle', 'formatSize', 'compSize', 'compName', 'compStatusText', 'compBadgeClass', 'compPhaseText', 'compProgressPct', 'compList',
   'compMetaLine', 'compUsesLine', 'compNotes', 'safeHttpsUrl', 'siteName', 'compButton', 'compLinkLine', 'compExtraLine', 'compRowSig', 'buildCompRow', 'updateCompProgress',
-  'compRestoreFocus', 'renderCompList', 'vramModels'];
+  'compRestoreFocus', 'renderCompList', 'vramModels', 'compTakeover', 'compTakeoverLines'];
 const tVars = (k, vars) => (vars ? `${k}|${JSON.stringify(vars)}` : k);
 // 組一個能畫元件列的環境；回傳畫列的函式與假 DOM
 function compHarness({ state = {}, calls = [], recheckBusy = false } = {}) {
@@ -5554,7 +5554,7 @@ function compHarness({ state = {}, calls = [], recheckBusy = false } = {}) {
   const src = [...COMP_VARS.map(extractVar), ...COMP_ROW_FNS.map(extractFn)].join('\n');
   const names = Object.keys(env);
   // eslint-disable-next-line no-new-func
-  const api = new Function(...names, `${src}\nreturn { buildCompRow, renderCompList, compNotes, rows: () => compRows };`)(...names.map((k) => env[k]));
+  const api = new Function(...names, `${src}\nreturn { buildCompRow, renderCompList, compNotes, compRowSig, rows: () => compRows };`)(...names.map((k) => env[k]));
   return { ...api, env, dom, list, calls };
 }
 const compBase = (over = {}) => ({
@@ -5630,7 +5630,7 @@ test('可選元件的文案：external／unavailable／EXTERNAL_ENV／自訂路�
   const zh = I18N['zh-TW'];
   assert.equal(zh['comp.stExternal'], '已經有了（不是由這裡安裝）');
   assert.equal(zh['comp.stUnavailable'], '還不能自動安裝');
-  assert.equal(zh['comp.bkExternalEnv'], '這個 Python 環境不是由這裡安裝的：請手動補套件，或把它改名後由這裡重新安裝');
+  assert.equal(zh['comp.bkExternalEnv'], '語音字幕用的舊環境不能加裝這個功能，要先換成新的');
   assert.match(zh['comp.customMissing'], /找不到；在這裡安裝不會讓功能恢復，要先把 config\.json 裡那個鍵清空/);
   assert.equal(zh['comp.warnNoGpu'], '沒有顯示卡會用 CPU，很慢');
   assert.match(zh['claude.envNotice'], /沒有 Claude Code 也能用.*Google 翻譯.*NVIDIA 顯示卡.*本機模型/);
@@ -5939,6 +5939,138 @@ test('元件清單：內容沒變的列不重建（進度條原地更新、焦�
   h.env.state.compErr = { code: 'NOT_FOUND' };
   h.renderCompList();
   assert.equal(h.list.textContent, 'err:NOT_FOUND', '從來沒讀到：顯示原因');
+});
+
+const TAKEOVER = { available: true, downloadSize: 1610612736, installedSize: 4617089843, restores: ['image-render', 'asr'], blockers: [] };
+const oldEnv = (over = {}) => compBase({ status: 'external', takeover: TAKEOVER, ...over });
+const mangaBlocked = (over = {}) => compBase({ id: 'manga-local', status: 'blocked', features: ['image'], deps: ['python-env', 'image-render'], blockers: ['EXTERNAL_ENV'], ...over });
+const takeoverState = (env, over = {}) => ({ comp: { job: null, recovery: null, components: [env, mangaBlocked()], ...over } });
+const takeoverJob = (over = {}) => ({ id: 'python-env', action: 'takeover', phase: 'download', progress: { done: 1, total: 4 }, cancelRequested: false, cancellable: true, ...over });
+
+test('換成新的：被舊環境擋住的元件列和 Python 環境那一列都有按鈕，開同一個確認框，兩邊都送 python-env', () => {
+  const env = oldEnv();
+  const h = compHarness({ state: takeoverState(env) });
+  for (const c of [env, mangaBlocked()]) {
+    const row = h.buildCompRow(c).node;
+    assert.deepEqual(row.buttons().map((b) => [b.dataset.act, b.textContent, b.disabled]), [['takeover', 'comp.takeover', false]], c.id);
+    row.buttons()[0].click();
+    assert.deepEqual(h.calls.pop(), ['open', c.id, 'takeover']);
+    const open = compHarness({ state: { ...takeoverState(env), compConfirm: { id: c.id, action: 'takeover' } } });
+    const box = open.buildCompRow(c).node;
+    const text = box.textContent;
+    for (const s of ['comp.tkConfirm', 'comp.cfDownload|{"size":"1.5 GB"}', 'comp.cfInstalled|{"size":"4.3 GB"}', 'comp.tkCfLive', 'comp.tkCfKeep', 'comp.tkCfRestores|{"list":"comp.nameImagecomp.listSepcomp.nameAsrShort"}', 'comp.tkCfModel']) {
+      assert.ok(text.includes(s), `${c.id} 確認框缺 ${s}`);
+    }
+    assert.equal(text.includes('comp.tkCfThen|{"name":"comp.nameMangaLocal"}'), c.id === 'manga-local');
+    assert.equal(box.querySelector('[data-act="cf-ok"]').textContent, 'comp.tkOk');
+    box.querySelector('[data-act="cf-ok"]').click();
+    assert.deepEqual(open.calls.pop(), ['send', 'python-env', 'takeover']);
+  }
+  assert.ok(h.compNotes(env).some((n) => n.text === 'comp.tkOld'));
+  const both = mangaBlocked({ blockers: ['EXTERNAL_ENV', 'NO_NVIDIA_GPU'] });
+  const other = compHarness({ state: { ...takeoverState(env), compConfirm: { id: both.id, action: 'takeover' } } });
+  assert.ok(!other.buildCompRow(both).node.textContent.includes('comp.tkCfThen'), '還有別的原因擋著：不說換好就能裝');
+});
+
+test('換成新的：裝回的功能照 restores 列、不認得的代號不列；舊環境不能用時不說字幕照常能用', () => {
+  const textOf = (env) => compHarness({ state: { ...takeoverState(env), compConfirm: { id: 'python-env', action: 'takeover' } } }).buildCompRow(env).node.textContent;
+  let text = textOf(oldEnv({ takeover: { ...TAKEOVER, restores: ['image-render', 'x'] } }));
+  assert.ok(text.includes('comp.tkCfRestores|{"list":"comp.nameImage"}') && !text.includes('comp.tkCfModel'));
+  text = textOf(oldEnv({ takeover: { ...TAKEOVER, restores: [] } }));
+  assert.ok(!text.includes('comp.tkCfRestores'));
+  const broken = oldEnv({ status: 'blocked', blockers: ['TARGET_EXISTS'] });
+  text = textOf(broken);
+  assert.ok(text.includes('comp.tkBroken') && !text.includes('comp.bkTargetExists') && !text.includes('comp.tkCfLive'));
+  assert.ok(text.includes('comp.takeover'));
+});
+
+test('換成新的：不能換時沒有按鈕、寫原因；別的工作進行中時沒有按鈕也不寫原因；開著的確認框跟著收掉', () => {
+  const env = oldEnv({ takeover: { ...TAKEOVER, available: false, blockers: ['LOW_DISK', 'NEW_CODE'] } });
+  const h = compHarness({ state: { ...takeoverState(env), compConfirm: { id: 'manga-local', action: 'takeover' } } });
+  for (const c of [env, mangaBlocked()]) {
+    const row = h.buildCompRow(c).node;
+    assert.deepEqual(row.buttons(), [], c.id);
+    assert.ok(row.textContent.includes('comp.tkCannot|{"reason":"comp.bkLowDisk"}'), c.id);
+    assert.ok(row.textContent.includes('comp.tkCannot|{"reason":"comp.bkUnknown|{\\"code\\":\\"NEW_CODE\\"}"}'), c.id);
+  }
+  const none = compHarness({ state: takeoverState(oldEnv({ takeover: null })) });
+  assert.deepEqual(none.compNotes(mangaBlocked()).map((n) => n.text), ['comp.bkExternalEnv', 'comp.tkCannotNow']);
+  assert.deepEqual(none.compNotes(oldEnv({ takeover: null })), []);
+  const job = { id: 'llama-server', action: 'install', phase: 'download', progress: null };
+  const busy = compHarness({ state: takeoverState(oldEnv(), { job }) });
+  assert.deepEqual(busy.buildCompRow(oldEnv()).node.buttons(), []);
+  assert.deepEqual(busy.compNotes(mangaBlocked()).map((n) => n.text), ['comp.bkExternalEnv']);
+  const sending = compHarness({ state: { ...takeoverState(oldEnv()), compBusy: { id: 'asr', action: 'remove' } } });
+  assert.equal(sending.buildCompRow(mangaBlocked()).node.buttons()[0].disabled, true);
+});
+
+test('換成新的：進行中 Python 環境那一列有階段、進度、取消；漫畫那一列也寫正在換，階段變了會重畫', () => {
+  const job = takeoverJob({ phase: 'waiting', progress: null });
+  const env = oldEnv({ status: 'installing', takeover: null, job, actions: { install: false, remove: false, cancel: true } });
+  const h = compHarness({ state: takeoverState(env, { job }) });
+  const row = h.buildCompRow(env).node;
+  assert.ok(row.textContent.includes('comp.stTakeover') && row.textContent.includes('comp.phWaiting'));
+  assert.deepEqual(row.buttons().map((b) => [b.textContent, b.disabled]), [['comp.cancel', false]]);
+  row.buttons()[0].click();
+  assert.deepEqual(h.calls.pop(), ['send', 'python-env', 'cancel']);
+  assert.doesNotMatch(h.buildCompRow({ ...env, downloadSize: 26214400, installedSize: 104857600 }).node.textContent, /comp\.(download|installedSize)\|/);
+  const running = 'comp.tkRunning|{"phase":"comp.phWaiting","name":"comp.namePython"}';
+  assert.deepEqual(h.compNotes(mangaBlocked()).map((n) => n.text), [running]);
+  assert.deepEqual(h.compNotes(mangaBlocked({ blockers: ['EXTERNAL_ENV', 'NEEDS_PYTHON_ENV', 'LOW_DISK'] })).map((n) => n.text), [running, 'comp.bkLowDisk']);
+  assert.deepEqual(h.buildCompRow(mangaBlocked()).node.buttons(), []);
+  const before = h.compRowSig(mangaBlocked());
+  h.env.state.comp.job = takeoverJob({ phase: 'swap' });
+  assert.notEqual(h.compRowSig(mangaBlocked()), before);
+});
+
+test('換成新的：完成後寫舊的保留在哪個資料夾；失敗寫舊的沒動、可以再按；復原沒做完時不說舊的沒動', () => {
+  const h = compHarness();
+  const kept = h.compNotes(compBase({ status: 'installed', takeover: null, keptOldEnv: 'whisper-venv.old-20261224-ab12' })).map((n) => n.text);
+  assert.deepEqual(kept, ['comp.tkKept|{"dir":"%LOCALAPPDATA%\\\\Yakuru\\\\whisper-venv.old-20261224-ab12"}']);
+  const failed = oldEnv({ errorCode: 'COMPONENT_FILE_LOCKED' });
+  const f = compHarness({ state: takeoverState(failed) });
+  const want = 'comp.tkFailed|{"reason":"err:COMPONENT_FILE_LOCKED"}';
+  assert.deepEqual(f.compNotes(failed).map((n) => n.text), [want, 'comp.tkAgain', 'comp.tkOld']);
+  assert.deepEqual(f.compNotes(mangaBlocked()).map((n) => n.text), ['comp.bkExternalEnv', want, 'comp.tkAgain']);
+  const pending = oldEnv({ status: 'failed', errorCode: 'RECOVERY_INCOMPLETE', actions: { install: true, remove: false, cancel: false } });
+  const p = compHarness({ state: takeoverState(pending, { recovery: { id: 'python-env' } }) });
+  const text = [pending, mangaBlocked()].map((c) => p.buildCompRow(c).node.textContent).join();
+  assert.ok(!text.includes('comp.tkFailed') && !text.includes('comp.tkAgain') && text.includes('comp.failedReason|{"reason":"err:RECOVERY_INCOMPLETE"}'));
+  assert.deepEqual(p.buildCompRow(pending).node.buttons().map((b) => [b.dataset.act, b.textContent]), [['takeover', 'comp.repair']]);
+  for (const takeover of [null, { ...TAKEOVER, available: false, blockers: [] }, { ...TAKEOVER, available: false, blockers: ['LOW_DISK'] }]) {
+    const stuck = { ...pending, takeover };
+    const q = compHarness({ state: takeoverState(stuck, { recovery: { id: 'python-env' } }) });
+    const row = q.buildCompRow(stuck).node;
+    assert.deepEqual(row.buttons().map((b) => [b.dataset.act, b.textContent]), [['install', 'comp.repair']]);
+    assert.ok(!(row.textContent + q.buildCompRow(mangaBlocked()).node.textContent).includes('comp.tkCannot'));
+  }
+});
+
+test('換成新的：打開確認框、送出 takeover 都收；換環境期間直播與圖片設定不變灰', async () => {
+  const state = { compBusy: null, compConfirm: null, comp: null };
+  run({ fns: ['compOpenConfirm'], env: { state, compRecheckBusy: false, renderCompList() {}, compFocus() {} } }, 'compOpenConfirm("manga-local", "takeover")');
+  assert.deepEqual(state.compConfirm, { id: 'manga-local', action: 'takeover' });
+  assert.ok(run({ vars: ['COMP_ACTIONS'] }, 'COMP_ACTIONS').includes('takeover'));
+  const avail = (job, components) => run({ fns: ['compAvailable'], env: { state: { comp: { job, components } } } }, 'compAvailable');
+  const comps = [{ id: 'python-env', status: 'installing' }, { id: 'asr', status: 'blocked', blockers: ['NEEDS_PYTHON_ENV'] }, { id: 'image-render', status: 'blocked', blockers: ['EXTERNAL_ENV'] }];
+  let f = avail(takeoverJob(), comps);
+  assert.deepEqual(['python-env', 'asr', 'image-render'].map(f), [null, null, false]);
+  f = avail(takeoverJob({ action: 'install' }), comps);
+  assert.deepEqual(['python-env', 'asr'].map(f), [false, false]);
+});
+
+test('換成新的：三語都有字、按鈕名稱和句子裡提到的一致；元件區給一般人看的進度與錯誤不寫套件、虛擬環境', () => {
+  for (const lang of LANGS) {
+    const d = I18N[lang];
+    for (const k of ['comp.tkAgain', 'comp.desc']) assert.ok(d[k].includes(d['comp.takeover']), `${lang} ${k}`);
+    assert.ok(d['comp.tkKept'].includes('{dir}'), lang);
+    assert.ok(d['comp.tkCfKeep'].includes('whisper-venv.old-'), `${lang} 確認框寫舊資料夾名的開頭`);
+    assert.doesNotMatch(d['comp.nameAsrShort'] || '模型', /模型|model|モデル/i, `${lang} 換環境不下載模型，確認框的名稱不提模型`);
+    assert.match(d['comp.nameAsr'], /模型|model|モデル/i, `${lang} 元件列的名稱照舊`);
+    for (const k of ['comp.bkExternalEnv', 'comp.phPipDownload', 'comp.phVenv', 'comp.phPipInstall', 'err.COMPONENT_PIP_FAILED', 'err.COMPONENT_VENV_FAILED', 'err.COMPONENT_PIN_CONFLICT']) {
+      assert.doesNotMatch(d[k], /套件|虛擬環境|packages?\b|virtual environment|パッケージ|仮想環境/i, `${lang} ${k}`);
+    }
+  }
 });
 
 test('環境頁的頁首提示：清單無效、找不到安裝位置、安裝紀錄讀不懂、上次的工作沒收完（有代號／讀不懂）各一則，都帶代碼', () => {

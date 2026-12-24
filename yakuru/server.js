@@ -1793,7 +1793,7 @@ async function createServer(options = {}) {
   }
   // ---- 可選元件（plans/imt-lite-dist-stage2.md 的 API 節）----
   // GET /api/components[?recheck=1] → { manifestError, env, job, recovery, stateUnreadable, components: [...] }（recheck＝重跑自檢、重查顯示卡）
-  // POST /api/components/install、/remove { id, confirm: true } → 202 { ok, id, action, phase }；POST /api/components/cancel { id } → 202
+  // POST /api/components/install、/remove、/takeover（只收 python-env） { id, confirm: true } → 202 { ok, id, action, phase }；POST /api/components/cancel { id } → 202
   // 內文只收這幾個鍵（不收網址、路徑、版本）；授權同其他設定 API（通行碼或設定頁同源）
   async function handleComponentsGet(req, res) {
     apiAuth(req);
@@ -1998,6 +1998,7 @@ async function createServer(options = {}) {
     '/api/components': { GET: handleComponentsGet },
     '/api/components/install': { POST: componentsAction('install') },
     '/api/components/remove': { POST: componentsAction('remove') },
+    '/api/components/takeover': { POST: componentsAction('takeover') },
     '/api/components/cancel': { POST: componentsAction('cancel') },
     '/api/update/check': { POST: handleUpdateCheck },
     '/api/ai': { GET: handleAiGet },
