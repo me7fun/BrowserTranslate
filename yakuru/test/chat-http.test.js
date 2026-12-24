@@ -120,7 +120,7 @@ async function startServer(t, edit = () => {}) {
 test('HTTP：升級前的設定檔（沒有 chat、網頁翻譯是 haiku）→ 補成開＋google；走 Google、假 Claude 0 次、不寫快取檔、不記歷史', async (t) => {
   const s = await startServer(t, (c) => { delete c.chat; });
   const got = await request(s.port, { method: 'GET', p: '/api/settings' });
-  assert.deepEqual(got.json.settings.chat, { enabled: true, engine: 'google' });
+  assert.deepEqual(got.json.settings.chat, { enabled: true, engine: 'google', display: 'follow' });
   for (let i = 0; i < 2; i++) {
     const r = await s.post({ body: BODY });
     assert.equal(r.status, 200, JSON.stringify(r.json));

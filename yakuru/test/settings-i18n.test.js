@@ -7568,15 +7568,17 @@ test('YouTube 聊天室翻譯（plans/yakuru-youtube-chat.md）：卡片在網�
   const sec = markupTag('sec-chat');
   assert.match(sec, /\shidden[\s>]/);
   const general = HTML.slice(HTML.indexOf('id="page-general"'), HTML.indexOf('id="page-floating-ball"'));
-  const at = ['sec-webpage', 'sec-chat', 'sw-chat-enabled', 'slot-chat-engine', 'st-chat', 'sec-wp-sites'].map((id) => general.indexOf(`id="${id}"`));
+  const at = ['sec-webpage', 'sec-chat', 'sw-chat-enabled', 'slot-chat-engine', 'slot-chat-display', 'st-chat', 'sec-wp-sites'].map((id) => general.indexOf(`id="${id}"`));
   assert.ok(at.every((x, i) => x >= 0 && (i === 0 || x > at[i - 1])), JSON.stringify(at));
   assert.equal(attrOf(markupTag('sw-chat-enabled'), 'aria-labelledby'), 'lbl-chat-enabled');
   for (const lang of LANGS) {
-    for (const k of ['chat.title', 'chat.desc', 'chat.enabledTitle', 'chat.enabledDesc', 'chat.engineTitle', 'chat.engineDesc']) assert.ok(I18N[lang][k] && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
+    for (const k of ['chat.title', 'chat.desc', 'chat.enabledTitle', 'chat.enabledDesc', 'chat.engineTitle', 'chat.engineDesc', 'chat.displayTitle', 'chat.displayDesc', 'chat.display.follow', 'chat.display.dual', 'chat.display.translation']) assert.ok(I18N[lang][k] && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
     for (const p of leafPaths(config.defaultConfig().chat, 'chat')) for (const kind of ['field', 'detail']) assert.ok(I18N[lang][`${kind}.${p}`], `${lang} 缺 ${kind}.${p}`);
     assert.match(I18N[lang]['chat.engineDesc'], /Google/);
   }
   assert.match(I18N['zh-TW']['chat.engineDesc'], /留言會送到 Google/);
+  assert.match(I18N['zh-TW']['chat.desc'], /看直播時也能在懸浮球面板開關/);
+  for (const display of ['follow', 'dual', 'translation']) assert.ok(serverAccepts({ chat: { display } }), display);
   const sw = run({ fns: ['chatAvailable', 'chatOf'], vars: ['CHAT_SWITCH'], env: { tk: tkId } }, 'CHAT_SWITCH');
   assert.deepEqual(sw.patch(false), { chat: { enabled: false } });
   assert.ok(serverAccepts(sw.patch(true)) && serverAccepts({ chat: { engine: 'google' } }) && serverAccepts({ chat: { engine: 'plamo' } }));
@@ -7588,17 +7590,19 @@ test('YouTube 聊天室翻譯（plans/yakuru-youtube-chat.md）：卡片在網�
 test('YouTube 聊天室翻譯：renderChat() 依伺服器有沒有 settings.chat 藏／顯整張卡片；引擎只有 Google 與 PLaMo，本機模型確定不在時 PLaMo 變灰', () => {
   function scenario(settings, usable = null) {
     const nodes = { 'sec-chat': { hidden: null } };
-    const seen = { opts: null, value: null, on: null };
+    const seen = { opts: null, value: null, on: null, modes: null, mode: null };
     const env = {
       tk: tkId, t: tkId, state: { settings }, $: (id) => nodes[id] || { id }, setSwitch: (b, on) => { seen.on = on; }, plamoUsable: () => usable,
       ddChatEngine: { setOptions: (o) => { seen.opts = o.map((x) => [x.value, !!x.disabled]); }, setValue: (v) => { seen.value = v; } },
+      ddChatDisplay: { setOptions: (o) => { seen.modes = o.map((x) => x.value); }, setValue: (v) => { seen.mode = v; } },
     };
     run({ fns: ['chatAvailable', 'chatOf', 'renderChat'], vars: ['CHAT_SWITCH'], env }, 'renderChat()');
     return { hidden: nodes['sec-chat'].hidden, ...seen };
   }
-  assert.deepEqual(scenario({ general: {} }), { hidden: true, opts: null, value: null, on: null });
-  assert.deepEqual(scenario({ chat: { enabled: true, engine: 'google' } }), { hidden: false, opts: [['google', false], ['plamo', false]], value: 'google', on: true });
-  assert.deepEqual(scenario({ chat: { enabled: false, engine: 'plamo' } }, false), { hidden: false, opts: [['google', false], ['plamo', true]], value: 'plamo', on: false });
+  assert.deepEqual(scenario({ general: {} }), { hidden: true, opts: null, value: null, on: null, modes: null, mode: null });
+  const modes = ['follow', 'dual', 'translation'];
+  assert.deepEqual(scenario({ chat: { enabled: true, engine: 'google', display: 'follow' } }), { modes, mode: 'follow', hidden: false, opts: [['google', false], ['plamo', false]], value: 'google', on: true });
+  assert.deepEqual(scenario({ chat: { enabled: false, engine: 'plamo', display: 'translation' } }, false), { modes, mode: 'translation', hidden: false, opts: [['google', false], ['plamo', true]], value: 'plamo', on: false });
   assert.doesNotThrow(() => scenario(null));
 });
 

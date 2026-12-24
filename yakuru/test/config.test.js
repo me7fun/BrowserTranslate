@@ -2384,14 +2384,16 @@ test('放寬：已退役的鍵（google、input.triggerSpaces）照舊安靜丟�
 });
 
 test('chat（YouTube 聊天室翻譯，plans/yakuru-youtube-chat.md）：預設開＋google；引擎只收 google、plamo；設定頁送得出；壞值退到關／google；舊設定檔沒有這個區塊 → 補預設、不記警告', async () => {
-  assert.deepEqual(defaultConfig().chat, { enabled: true, engine: 'google' });
-  assert.deepEqual(toPublicSettings(defaultConfig()).chat, { enabled: true, engine: 'google' });
+  assert.deepEqual(defaultConfig().chat, { enabled: true, engine: 'google', display: 'follow' });
+  assert.deepEqual(toPublicSettings(defaultConfig()).chat, { enabled: true, engine: 'google', display: 'follow' });
   for (const engine of ['google', 'plamo']) {
     assert.deepEqual(checkPatch({ chat: { engine } }).paths, [], engine);
     assert.deepEqual(sanitizePatch({ chat: { engine } }), { errors: [], patch: { chat: { engine } } });
   }
   for (const engine of ['claude', 'haiku', 'sonnet', 'opus', '', null, 1]) assert.deepEqual(checkPatch({ chat: { engine } }).paths, ['chat.engine'], String(engine));
   for (const v of ['true', 1, 0, null, {}]) assert.deepEqual(checkPatch({ chat: { enabled: v } }).paths, ['chat.enabled'], JSON.stringify(v));
+  for (const display of ['follow', 'dual', 'translation']) assert.deepEqual(sanitizePatch({ chat: { display } }), { errors: [], patch: { chat: { display } } });
+  for (const display of ['both', '', null, true]) assert.deepEqual(checkPatch({ chat: { display } }).paths, ['chat.display'], String(display));
   assert.ok(sanitizePatch({ chat: { model: 'haiku' } }).errors.length, '不認得的欄位');
   const load = async (name, chat) => {
     const p = freshPath(name);
@@ -2402,9 +2404,10 @@ test('chat（YouTube 聊天室翻譯，plans/yakuru-youtube-chat.md）：預設�
     const { config, warnings } = await loadOrCreateConfig(p);
     return [config.chat, warnings.map((w) => [w.path, w.fallback])];
   };
-  assert.deepEqual(await load('chat-missing'), [{ enabled: true, engine: 'google' }, []]);
-  assert.deepEqual(await load('chat-off', { enabled: false, engine: 'plamo' }), [{ enabled: false, engine: 'plamo' }, []]);
-  assert.deepEqual(await load('chat-bad', { enabled: 'yes', engine: 'haiku' }), [{ enabled: false, engine: 'google' }, [['chat.enabled', 'conservative'], ['chat.engine', 'default']]]);
+  assert.deepEqual(await load('chat-missing'), [{ enabled: true, engine: 'google', display: 'follow' }, []]);
+  assert.deepEqual(await load('chat-off', { enabled: false, engine: 'plamo' }), [{ enabled: false, engine: 'plamo', display: 'follow' }, []]);
+  assert.deepEqual(await load('chat-bad', { enabled: 'yes', engine: 'haiku' }), [{ enabled: false, engine: 'google', display: 'follow' }, [['chat.enabled', 'conservative'], ['chat.engine', 'default']]]);
+  assert.deepEqual(await load('chat-bad-display', { enabled: true, engine: 'plamo', display: 'x' }), [{ enabled: true, engine: 'plamo', display: 'follow' }, [['chat.display', 'default']]]);
 });
 
 test('general.workTerms（plans/yakuru-work-terms.md）：預設開；舊檔沒有這個鍵 → 開；關掉照用；壞值 → 關', async () => {
