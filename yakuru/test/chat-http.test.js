@@ -162,3 +162,65 @@ test('HTTP：整句全大寫的留言照樣送 Google、回譯文', async (t) =>
   assert.deepEqual(r.json, { items: [{ id: '0', text: '谷:HELLO' }, { id: '1', text: '谷:THANKS' }] });
   assert.ok(s.google.length >= 1);
 });
+
+const PHRASE_ITEMS = { items: [{ id: 'a', text: '  Me   Too. ' }, { id: 'b', text: 'Hello there' }, { id: 'c', text: 'I’m down!' }, { id: 'd', text: 'gg!!' }, { id: 'e', text: 'same…' }, { id: 'f', text: 'LOL！' }, { id: 'g', text: 'おつ。' }, { id: 'h', text: 'me too?' }], targetLang: 'zh-TW' };
+
+test('translateChat：整句是常見聊天短句（zh-TW）→ 用固定譯文、驚嘆號留全形；google 與 plamo 都套，其他句子照引擎', async () => {
+  for (const [engine, mark] of [['google', '谷'], ['plamo', '梅']]) {
+    const u = unitDeps(withChat({ enabled: true, engine }));
+    const out = await translateChat(PHRASE_ITEMS, u.deps).promise;
+    assert.deepEqual(out.items, [
+      { id: 'a', text: '我也是' }, { id: 'b', text: `${mark}:Hello there` }, { id: 'c', text: '算我一個！' }, { id: 'd', text: 'GG！！' },
+      { id: 'e', text: '我也是' }, { id: 'f', text: '笑死！' }, { id: 'g', text: '辛苦啦' }, { id: 'h', text: `${mark}:me too?` },
+    ], engine);
+  }
+});
+
+test('translateChat 短句表：沒帶 targetLang 照預設 zh-TW 套用；其他目標語言不套；壞的請求照舊 400', async () => {
+  const u = unitDeps(withChat({ enabled: true }));
+  const items = [{ id: '0', text: 'me too' }];
+  assert.deepEqual((await translateChat({ items }, u.deps).promise).items, [{ id: '0', text: '我也是' }]);
+  for (const targetLang of ['ja', 'zh-CN']) {
+    assert.deepEqual((await translateChat({ items, targetLang }, u.deps).promise).items, [{ id: '0', text: '谷:me too' }], targetLang);
+  }
+  for (const body of [null, {}, { items: 'me too' }, { items: [null] }, { items, targetLang: 'xx' }]) {
+    assert.throws(() => translateChat(body, u.deps), (e) => e.status === 400, JSON.stringify(body));
+  }
+});
+
+test('translateChat 短句表：引擎翻不出來的命中句拿掉 fallback；cancel、promote 照常轉給引擎', async () => {
+  const seen = { cancel: 0, promote: 0 };
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const u = unitDeps(withChat({ enabled: true, engine: 'plamo' }));
+  u.deps.plamo = { begin: () => ({ translate: async () => { await gate; throw Object.assign(new Error('bad'), { code: 'PLAMO_INVALID' }); }, end() {}, cancel() { seen.cancel++; }, promote() { seen.promote++; } }) };
+  const job = translateChat({ items: [{ id: 1, text: 'me too' }, { id: 2, text: 'Hello there' }] }, u.deps);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(job.promote(), true);
+  release();
+  assert.deepEqual((await job.promise).items, [{ id: 1, text: '我也是' }, { id: 2, text: 'Hello there', fallback: true }]);
+  assert.equal(seen.promote, 1);
+  const stopped = translateChat({ items: [{ id: 1, text: 'me too' }] }, u.deps);
+  assert.equal(stopped.cancel(), true);
+  await assert.rejects(stopped.promise);
+});
+
+test('translateChat 短句表：引擎是 plamo 而使用者對照表有同一原文 → 保留引擎結果；google 不看這張表', async () => {
+  const items = [{ id: 'a', text: 'gg!!' }, { id: 'b', text: 'Me  Too.' }, { id: 'c', text: 'lol' }];
+  for (const [engine, want] of [['plamo', ['梅:gg!!', '梅:Me  Too.', '笑死']], ['google', ['GG！！', '我也是', '笑死']]]) {
+    const u = unitDeps(deepMerge(withChat({ enabled: true, engine }), { live: { plamoGlossary: [{ source: 'GG', target: '打得漂亮' }, { source: 'me too.', target: '俺也一樣' }] } }));
+    const out = await translateChat({ items }, u.deps).promise;
+    assert.deepEqual(out.items.map((it) => it.text), want, engine);
+  }
+});
+
+test('聊天短句表：每一句腳本都送得出來、而且鍵已經是正規化後的樣子', () => {
+  const { CHAT_PHRASES, normalizeChatPhrase } = require('../chat-phrases');
+  const { chatTextPlan } = require('../userscript/translate.user.js');
+  const keys = Object.keys(CHAT_PHRASES);
+  assert.ok(keys.length >= 40, String(keys.length));
+  for (const key of keys) {
+    assert.deepEqual(chatTextPlan(key, 'zh-TW'), { text: key, tail: '' }, key);
+    assert.equal(normalizeChatPhrase(key).key, key, key);
+  }
+});

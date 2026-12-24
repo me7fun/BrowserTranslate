@@ -760,3 +760,44 @@ test('品質：Claude 引擎的路徑不受譯文檢查影響——網頁與反�
   assert.equal(sel.json.translation, '譯:これは テストです');
   assert.equal(s.completions().length, 0, '不送 PLaMo');
 });
+
+const moSubKey = (s, body) => makeKey({ task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, input: { ...subtitles.cacheInput(subtitles.validateRequest(body), true), plamoGlossary: glossaryFingerprint(s.srv.store.get()) } });
+const msgOf = (text) => `<|plamo:msg|>${text}`;
+
+test('影片字幕（PLaMo、zh-TW）：整句「人稱＋も」固定譯成「我也是」、不送模型，並以這個譯文當後面句子與前文的上下文', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const body = { targetLang: 'zh-TW', context: [{ text: '私も！' }], cues: [{ id: 1, text: ' 僕も ' }, { id: 2, text: '本文' }, { id: 3, text: 'ｵﾚも。' }, { id: 4, text: 'あたしも!!' }] };
+  const r = await s.post('/translate/subtitles', body);
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.json.cues, [{ id: 1, text: '我也是' }, { id: 2, text: '譯:本文' }, { id: 3, text: '我也是。' }, { id: 4, text: '我也是！！' }]);
+  const c = s.completions();
+  assert.equal(c.length, 1, '只有「本文」送模型');
+  for (const part of [msgOf('私も！'), msgOf('我也是！'), msgOf(' 僕も '), msgOf('我也是')]) assert.ok(c[0].prompt.includes(part), part);
+  assert.equal((await s.srv.cache.get(moSubKey(s, body))).data.cues[0].text, '我也是');
+});
+
+test('影片字幕（PLaMo）：快取裡舊的「我也」讀出來時換成「我也是」，不重翻', async (t) => {
+  const s = await startServer(t, { settings: ALL_PLAMO });
+  const body = { targetLang: 'zh-TW', cues: [{ id: 'a', text: '俺も' }, { id: 'b', text: '本文' }] };
+  await s.srv.cache.set(moSubKey(s, body), { task: 'subtitles', model: 'plamo', promptVersion: subtitles.PROMPT_VERSION, data: { cues: [{ id: 'a', text: '我也' }, { id: 'b', text: '本文譯' }] } });
+  const r = await s.post('/translate/subtitles', body);
+  assert.deepEqual([r.headers['x-cache'], r.json.cues], ['HIT', [{ id: 'a', text: '我也是' }, { id: 'b', text: '本文譯' }]]);
+  assert.equal(s.completions().length, 0);
+});
+
+test('影片字幕（PLaMo）：使用者對照表（請求的 glossary、設定的 live.plamoGlossary）有同一句時照使用者的；不是整句、沒說完、疑問、其他目標語言不套用', async (t) => {
+  const s = await startServer(t, { settings: { ...ALL_PLAMO, live: { plamoGlossary: [{ source: '私も', target: '人家也要' }] } } });
+  const sent = async (body) => {
+    const before = s.completions().length;
+    const r = await s.post('/translate/subtitles', body);
+    assert.equal(r.status, 200, r.text);
+    assert.ok(!r.json.cues.some((c) => c.text.startsWith('我也是')), r.text);
+    return s.completions().slice(before).map((c) => c.prompt).join('\n');
+  };
+  assert.ok((await sent({ targetLang: 'zh-TW', cues: [{ id: 1, text: '僕も' }], glossary: [{ source: '僕も', target: '本大爺也是' }] })).includes(msgOf('僕も')));
+  assert.ok((await sent({ targetLang: 'zh-TW', cues: [{ id: 1, text: '私も！' }] })).includes(msgOf('私も！')));
+  for (const text of ['僕も。。。', '僕も。。', '僕も。!', '僕も…', '僕も...', '僕も？', '僕も、', '僕も―', '僕もだ', '君も', 'うちも', '僕 も']) {
+    assert.ok((await sent({ targetLang: 'zh-TW', cues: [{ id: 1, text }] })).includes(msgOf(text)), text);
+  }
+  assert.ok((await sent({ targetLang: 'en', cues: [{ id: 1, text: 'ぼくも' }] })).includes(msgOf('ぼくも')));
+});

@@ -456,6 +456,15 @@ function plamoContextOf(context) {
   return out;
 }
 
+const ME_TOO_RE = /^((?:僕|ぼく|ボク|俺|おれ|オレ|私|わたし|ワタシ|わたくし|あたし|アタシ)も)(。|!+)?$/;
+function meTooOf(text, targetLang, glossary) {
+  if (targetLang !== 'zh-TW') return null;
+  const norm = (v) => String(v).normalize('NFKC').trim();
+  const m = ME_TOO_RE.exec(norm(text));
+  if (!m || glossary.some((g) => norm(g.source) === m[0] || norm(g.source) === m[1])) return null;
+  return `我也是${(m[2] ?? '').replace(/!/g, '！')}`;
+}
+
 function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }) {
   const { glossaryFingerprint, plamoGlossaryOf, httpError, isFatal, checkCachedPlamo } = require('./plamo-translate');
   const { cache, history } = deps;
@@ -464,6 +473,8 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
   const usedContext = plamoContextOf(req.context);
   const key = makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input: { ...cacheInput({ ...req, context: usedContext }, true), plamoGlossary: glossaryFingerprint(settings) } });
   const validate = makeOutputValidator(req.cues);
+  const userGlossary = [...(Array.isArray(req.glossary) ? req.glossary : []), ...plamoGlossaryOf(settings)];
+  const fixedOf = (text) => meTooOf(text, req.targetLang, userGlossary);
   let session = null;
   let cancelled = false;
   let finished = false;
@@ -475,11 +486,10 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
       try { hit = await cache.get(key); } catch (e) { log.warn(`[yakuru] ${ts()} 警告：讀取快取失敗，當作沒有快取：${e && e.code}`); }
       if (hit) { try { validate(hit.data); } catch { hit = null; } }
       if (hit) {
-        const glossary = [...(Array.isArray(req.glossary) ? req.glossary : []), ...plamoGlossaryOf(settings)];
         for (let i = 0; i < req.cues.length && hit; i++) {
           const src = req.cues[i].text;
-          if (src.trim() === '') continue;
-          const v = checkCachedPlamo({ src, dst: hit.data.cues[i].text, targetLang: req.targetLang, glossary });
+          if (src.trim() === '' || fixedOf(src) !== null) continue;
+          const v = checkCachedPlamo({ src, dst: hit.data.cues[i].text, targetLang: req.targetLang, glossary: userGlossary });
           if (!v.ok) {
             log.warn(`[yakuru] ${ts()} 影片字幕 task=${TASK} model=${model} event=plamo-cache-invalid reason=${v.reason}（快取裡有一句譯文沒通過檢查，整段當沒命中、重翻）`);
             hit = null;
@@ -492,7 +502,7 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
         const durationMs = Date.now() - t0;
         log.info(`[yakuru] ${ts()} 翻譯命中快取 task=${TASK} model=${model} cues=${count} cached=true`);
         history.add({ task: TASK, model, count, durationMs, cached: true, retried: false, ok: true });
-        return { cues: req.cues.map((c, i) => ({ id: c.id, text: hit.data.cues[i].text })), cached: true, retried: false, durationMs };
+        return { cues: req.cues.map((c, i) => ({ id: c.id, text: fixedOf(c.text) ?? hit.data.cues[i].text })), cached: true, retried: false, durationMs };
       }
       if (!deps.plamo) throw Object.assign(new Error('no plamo'), { code: 'PLAMO_MISSING' });
       session = deps.plamo.begin({ caller: TASK, timeoutMs, urgent: promoted, glossary: plamoGlossaryOf(settings), settings });
@@ -504,6 +514,8 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
       let contextFailed = false;
       try {
         for (const c of usedContext) {
+          const fixed = fixedOf(c.text);
+          if (fixed !== null) { recent.push({ src: c.text, dst: fixed }); continue; }
           try {
             const r = await session.translate(c.text, { targetLang: req.targetLang, history: recent.slice(-2), extraGlossary: req.glossary });
             recent.push({ src: c.text, dst: r.dst });
@@ -514,6 +526,8 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
         }
         for (const c of req.cues) {
           if (c.text.trim() === '') { out.push(c.text); continue; }
+          const fixed = fixedOf(c.text);
+          if (fixed !== null) { out.push(fixed); recent.push({ src: c.text, dst: fixed }); continue; }
           let r;
           try {
             r = await session.translate(c.text, { targetLang: req.targetLang, history: recent.slice(-2), extraGlossary: req.glossary });
