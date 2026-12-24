@@ -10,8 +10,8 @@
 //     -I -c "import a, b; from c.d import e"（照 venv 裡的 fake-site.json 判斷套件在不在）；
 //     -I -c "…all(u.find_spec(m) for m in ('a', 'b'))…"（漫畫的輕量檢查：只看套件在不在）；
 //     -I -c "import torch, …; print(torch.__version__, torch.cuda.is_available())"（漫畫的安裝 selftest：印「torch 版本 True」）
-//     -I -B -c "…download_model(…)…" <模型>（換環境時比對模型位置）：在 FAKE_TOOL_HF 裡找 models--*--faster-whisper-<模型>\snapshots\<一個>\model.bin，
-//       印 { path }；沒有 → path 是 null
+//     -I -B -c "…download_model(…)…" <模型>（換環境時比對模型位置）：在 FAKE_TOOL_HF 裡找 models--*--faster-whisper-<模型>\snapshots\<一個>，
+//       印 { path }（和真的一樣不管檔案齊不齊）；沒有 → path 是 null
 //   其他 python.exe（受管的 Python）：-I -m venv <dir> → 建 <dir>\Scripts\python.exe、pyvenv.cfg（home＝這個 python 的資料夾）、fake-site.json
 // 環境變數：
 //   FAKE_TOOL_FAIL＝逗號分隔的失敗點：venv、pip-list、pip-download、pip-install（先裝一個新套件再失敗）、
@@ -128,7 +128,7 @@ async function main() {
       try {
         const repo = fs.readdirSync(hub).find((n) => n.startsWith('models--') && n.endsWith(`--faster-whisper-${a[2]}`));
         const snaps = path.join(hub, repo, 'snapshots');
-        found = fs.readdirSync(snaps).map((n) => path.join(snaps, n)).find((d) => fs.existsSync(path.join(d, 'model.bin'))) || null;
+        found = fs.readdirSync(snaps).map((n) => path.join(snaps, n))[0] || null;
       } catch { found = null; }
       if (isNew && fail.has('new-model')) found = null;
       process.stdout.write(`${JSON.stringify({ path: found })}\n`);

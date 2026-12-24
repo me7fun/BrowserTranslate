@@ -29,11 +29,12 @@ const TURBO = 'large-v3-turbo';
 const NUPKG = 'api.nuget.org/v3-flatcontainer/python/3.13.1/python.3.13.1.nupkg';
 const PREP = ['download', 'python-install', 'venv', 'pip-download', 'pip-install', 'selftest', 'waiting'];
 
-function addHfModel(env, model, { complete = true } = {}) {
-  const dir = path.join(env.hf, `models--x--faster-whisper-${model}`, 'snapshots', 'abc');
+const hfFiles = (model) => ['model.bin', 'config.json', 'tokenizer.json', ...(model.startsWith('large-v3') ? ['preprocessor_config.json', 'vocabulary.json'] : ['vocabulary.txt'])];
+function addHfModel(env, model, { without = [], owner = 'x' } = {}) {
+  const dir = path.join(env.hf, `models--${owner}--faster-whisper-${model}`, 'snapshots', 'abc');
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'config.json'), '{}');
-  if (complete) fs.writeFileSync(path.join(dir, 'model.bin'), 'm');
+  for (const n of hfFiles(model)) if (!without.includes(n)) fs.writeFileSync(path.join(dir, n), 'm');
+  return dir;
 }
 function tree(dir) {
   const out = {};
@@ -59,11 +60,7 @@ function setup(t, { packages = { ...IMAGE, ...ASR }, model = TURBO, broken = fal
     fs.writeFileSync(path.join(env.root, 'whisper-venv', 'mine.txt'), 'user');
   }
   if (model) addHfModel(env, model);
-  if (managedHf) {
-    const dir = path.join(env.hf, 'models--mobiuslabsgmbh--faster-whisper-large-v3-turbo', 'snapshots', 'abc');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'model.bin'), 'm');
-  }
+  if (managedHf) addHfModel(env, TURBO, { owner: 'mobiuslabsgmbh' });
   const before = tree(path.join(env.root, 'whisper-venv'));
   const make = (more = {}) => C.createComponents(H.componentOptions(env, fake, ctl, {
     maintenance: C.createMaintenance(), getConfig: () => ({ live: { asrEngine: 'whisper', whisperModel: model || TURBO, ...config } }),
@@ -103,7 +100,7 @@ async function assertUntouched(s, comp, label = '') {
   assert.equal(c['image-render'].status, 'external', label);
   assert.deepEqual(c['manga-local'].blockers.includes('EXTERNAL_ENV'), true, label);
 }
-async function assertSwitched(s, comp, label = '') {
+async function assertSwitched(s, comp, label = '', asr = 'installed') {
   const [k] = kept(s);
   assert.match(k || '', /^whisper-venv\.old-\d{8}-[0-9a-f]{8}$/, label);
   assert.equal(kept(s).length, 1, label);
@@ -114,7 +111,9 @@ async function assertSwitched(s, comp, label = '') {
   assert.deepEqual(comp.maintenance.held(), [], label);
   assert.deepEqual(Object.keys(readState(s)).sort(), ['asr', 'image-render', 'python-env'], label);
   const c = await by(comp);
-  for (const id of ['python-env', 'image-render', 'asr']) assert.equal(c[id].status, 'installed', `${label} ${id}`);
+  for (const id of ['python-env', 'image-render']) assert.equal(c[id].status, 'installed', `${label} ${id}`);
+  assert.equal(c.asr.status, asr, `${label} asr`);
+  assert.equal(c.asr.actions.install, asr === 'missing', `${label} asr 安裝鈕`);
   assert.equal(c['python-env'].keptOldEnv, k, label);
   assert.equal(c['python-env'].takeover, null, label);
   assert.equal(c['manga-local'].status, 'missing', label);
@@ -191,7 +190,8 @@ test('換環境：舊環境能用時只裝回它做得到的功能；不能用�
   assert.deepEqual(c['python-env'].takeover.restores, ['image-render', 'asr']);
   await run(comp);
   c = await by(comp);
-  for (const id of ['python-env', 'image-render', 'asr']) assert.equal(c[id].status, 'installed', id);
+  for (const id of ['python-env', 'image-render']) assert.equal(c[id].status, 'installed', id);
+  assert.equal(c.asr.status, 'missing', '電腦上沒有模型');
   assert.deepEqual(tree(at(broken, kept(broken)[0])), broken.before);
 
   const dead = setup(t);
@@ -413,22 +413,22 @@ test('換環境：新的刪不掉但舊的已經回原位 → 紀錄留著、鎖
 });
 
 test('換環境：只有其他大小模型的 HF 快取、快取缺檔、完全沒有模型 → 都能換；新環境找不到舊的找得到的模型 → 還原', async (t) => {
-  for (const [label, o] of [
-    ['其他大小', { model: 'medium', managedHf: false }],
-    ['完全沒有', { model: null, managedHf: false }],
+  for (const [label, o, asr] of [
+    ['其他大小', { model: 'medium', managedHf: false }, 'installed'],
+    ['完全沒有', { model: null, managedHf: false }, 'missing'],
   ]) {
     const s = setup(t, o);
     const comp = s.make();
     assert.deepEqual((await by(comp))['python-env'].takeover.restores, ['image-render', 'asr'], label);
     await run(comp);
-    await assertSwitched(s, comp, label);
+    await assertSwitched(s, comp, label, asr);
     assert.ok(H.toolLog(s.ctl).filter((l) => l.tool === 'model-probe').every((l) => l.args.at(-1) === (o.model || TURBO)), label);
   }
   const partial = setup(t, { model: null, managedHf: false });
-  addHfModel(partial.env, TURBO, { complete: false });
+  addHfModel(partial.env, TURBO, { without: ['model.bin'] });
   const c1 = partial.make();
   await run(c1);
-  await assertSwitched(partial, c1, '缺檔');
+  await assertSwitched(partial, c1, '缺檔', 'missing');
 
   for (const phase of ['selftest', 'swap']) {
     const s = setup(t);
@@ -506,7 +506,7 @@ test('換環境：停不掉閒置的常駐行程 → COMPONENT_IN_USE、還原�
   await assertUntouched(s2, s2.make());
 });
 
-test('換環境：modelExternal 的語音辨識——沒有受管模型也是已安裝；移除只移除套件；中途當掉再移除也不動模型；重裝不換掉使用者的模型資料夾', async (t) => {
+test('換環境：modelExternal 的語音辨識——沒有受管模型、快取裡有就是已安裝；移除只移除套件；中途當掉再移除也不動模型；重裝不換掉使用者的模型資料夾', async (t) => {
   const s = setup(t);
   const mine = at(s, 'models', 'whisper', TURBO, 'mine.bin');
   fs.mkdirSync(path.dirname(mine), { recursive: true });
@@ -532,6 +532,110 @@ test('換環境：modelExternal 的語音辨識——沒有受管模型也是已
   assert.deepEqual(Object.keys(H.readSite(s.env.root)).sort(), ['numpy', 'opencv-python-headless', 'pillow', 'pip']);
   c = await by(comp2);
   assert.equal(c['image-render'].status, 'installed');
+});
+
+const SITE = ['ctranslate2', 'faster-whisper', 'numpy', 'onnxruntime', 'opencv-python-headless', 'pillow', 'pip'];
+const site = (s) => Object.keys(H.readSite(s.env.root)).sort();
+const managedModel = (s, ...p) => at(s, 'models', 'whisper', TURBO, ...p);
+
+test('換環境後沒有 Whisper 模型：語音辨識可以按安裝，裝好後模型與套件都記在這裡，移除時一起移除', async (t) => {
+  const s = setup(t, { model: null, managedHf: false });
+  const comp = s.make();
+  await run(comp);
+  const { packages } = readState(s).asr;
+  assert.equal(packages.length, 3);
+  const c = (await by(comp)).asr;
+  assert.equal(c.status, 'missing');
+  assert.deepEqual(c.blockers, []);
+  assert.equal(c.errorCode, null);
+  assert.equal(c.actions.install, true);
+  assert.equal(c.actions.remove, true);
+  fake.hits.length = 0;
+  await run(comp, 'install', 'asr');
+  assert.equal(fake.hits.length, 5, '下載受管模型的五個檔');
+  const r = readState(s).asr;
+  assert.ok(!('modelExternal' in r));
+  assert.deepEqual(r.packages, packages, '套件紀錄沿用');
+  assert.ok(fs.existsSync(managedModel(s, 'model.bin')));
+  assert.equal((await by(s.make())).asr.status, 'installed');
+  assert.deepEqual(site(s), SITE);
+  await run(comp, 'remove', 'asr');
+  assert.ok(!fs.existsSync(managedModel(s)));
+  assert.ok(!('asr' in readState(s)));
+  assert.deepEqual(site(s), ['numpy', 'opencv-python-headless', 'pillow', 'pip']);
+});
+
+test('換環境後沒有 Whisper 模型：安裝失敗、取消、當掉 → 紀錄與套件原樣，之後可以再裝', async (t) => {
+  for (const how of ['fail', 'cancel', 'crash']) {
+    const s = setup(t, { model: null, managedHf: false });
+    await run(s.make());
+    const before = readState(s);
+    let comp = s.make({ testHooks: { onPhase: async (p) => {
+      if (p !== 'selftest') return;
+      if (how === 'crash') throw C.CRASH;
+      if (how === 'cancel') await comp.request('cancel', { id: 'asr' });
+      else s.ctl.fail.add('selftest');
+    } } });
+    await run(comp, 'install', 'asr');
+    s.ctl.fail.clear();
+    if (how === 'crash') { comp = s.make(); await comp.start(); }
+    assert.deepEqual(readState(s), before, how);
+    assert.deepEqual(site(s), SITE, how);
+    assert.ok(!fs.existsSync(managedModel(s)), how);
+    const c = (await by(comp)).asr;
+    assert.equal(c.status, how === 'fail' ? 'failed' : 'missing', how);
+    assert.equal(c.actions.install, true, how);
+    const again = s.make();
+    await run(again, 'install', 'asr');
+    assert.equal((await by(again)).asr.status, 'installed', how);
+  }
+});
+
+test('換環境後沒有 Whisper 模型：直接移除只動套件，Python 環境之後也能移除；使用者自己的模型資料夾擋安裝、不擋移除', async (t) => {
+  const s = setup(t, { model: null, managedHf: false });
+  const comp = s.make();
+  await run(comp);
+  fs.mkdirSync(managedModel(s), { recursive: true });
+  fs.writeFileSync(managedModel(s, 'mine.bin'), 'user');
+  const c = (await by(comp)).asr;
+  assert.equal(c.status, 'blocked');
+  assert.deepEqual(c.blockers, ['TARGET_EXISTS']);
+  assert.equal(c.actions.install, false);
+  assert.equal(c.actions.remove, true);
+  await expectHttp(comp.request('install', { id: 'asr', confirm: true }), 409, 'COMPONENT_BLOCKED');
+  await run(comp, 'remove', 'asr');
+  assert.ok(!('asr' in readState(s)));
+  assert.deepEqual(tree(managedModel(s)), { 'mine.bin': 'user' });
+  await run(comp, 'remove', 'image-render');
+  assert.equal((await by(comp))['python-env'].actions.remove, true);
+});
+
+test('換環境後的語音辨識看設定的 Whisper 大小在不在快取：其他大小有就算有、換成沒有的大小就能安裝、缺任何必要檔算沒有', async (t) => {
+  const s = setup(t, { model: 'small', managedHf: false });
+  const live = { asrEngine: 'whisper', whisperModel: 'small' };
+  const comp = s.make({ getConfig: () => ({ live }) });
+  await run(comp);
+  const status = async () => (await by(comp)).asr.status;
+  assert.equal(await status(), 'installed');
+  live.whisperModel = 'medium';
+  assert.equal(await status(), 'missing');
+  live.whisperModel = 'small';
+  assert.equal(await status(), 'installed');
+  for (const model of ['small', TURBO]) {
+    live.whisperModel = model;
+    const dir = addHfModel(s.env, model);
+    for (const n of hfFiles(model)) {
+      fs.renameSync(path.join(dir, n), path.join(dir, 'away'));
+      await comp.describe({ recheck: true });
+      assert.equal(await status(), 'missing', `${model} 缺 ${n}`);
+      fs.renameSync(path.join(dir, 'away'), path.join(dir, n));
+    }
+    await comp.describe({ recheck: true });
+    assert.equal(await status(), 'installed', model);
+  }
+  s.ctl.fail.add('model-probe');
+  await comp.describe({ recheck: true });
+  assert.equal(await status(), 'installed', '查不出來時不當成沒有');
 });
 
 test('換環境：受管的 Whisper 模型完整時照用，紀錄不加 modelExternal、不比對 HF 快取', async (t) => {

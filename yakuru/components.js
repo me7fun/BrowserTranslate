@@ -64,7 +64,7 @@
 //   還沒提交的還原（restoreOldEnv）照磁碟上 F／N／K 在不在決定，先確認舊的回到 F 才刪 N 與 python\；F 是不是新的看 newId（資料夾識別碼）。
 //   還原不了而且舊的不在 F → venv 鎖留著（takeoverHoldsLock），下次啟動或再按一次時重試。
 //   工作期間各元件的「有沒有」用開工時的快照（job.snapshot，也寫進交易紀錄）。
-//   asr 的紀錄帶 modelExternal＝模型不是這裡放的（HF 快取）：狀態與移除只看套件，不動模型資料夾。
+//   asr 的紀錄帶 modelExternal＝模型不是這裡放的（HF 快取）：移除只動套件；設定的模型離線找不到時算 missing，可以安裝受管的模型。
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -166,9 +166,12 @@ const MODEL_PROBE = [
   '    p = download_model(sys.argv[1], local_files_only=True)',
   'except Exception:',
   '    p = None',
-  "ok = isinstance(p, str) and os.path.isfile(os.path.join(p, 'model.bin'))",
+  'ok = isinstance(p, str) and os.path.isdir(p)',
   "print(json.dumps({'path': os.path.normcase(os.path.realpath(p)) if ok else None}))",
 ].join('\n');
+const whisperFilesPresent = (model, dir) => WHISPER_MODEL_FILES.every((n) => isFile(path.join(dir, n))
+  || (n === 'vocabulary.json' && isFile(path.join(dir, 'vocabulary.txt')))
+  || (n === 'preprocessor_config.json' && !model.startsWith('large-v3')));
 // Python 的 NuGet 套件：只取 zip 裡 tools/ 底下（python.exe、Lib（含 pip、venv、ensurepip）…），去掉這一層解到 python\
 const PYTHON_PKG_PREFIX = 'tools/';
 // 元件代號 → 暖機用哪個大小的模型（PLaMo 模型的安裝優先用剛裝的那個）
@@ -807,11 +810,11 @@ function createComponents(opts = {}) {
     return good;
   }
   // 快取：同一輪 describe 的並行呼叫共用；資源被鎖（工作進行中）時不跑，用舊的快取（沒有就 null）
-  function selftest(key) {
+  function selftest(key, run = () => runSelftest(key).catch(() => false)) {
     if (selfCache.has(key)) return Promise.resolve(selfCache.get(key));
     if (maintenance.locked(resourceOf(key))) return Promise.resolve(null);
     if (selfInflight.has(key)) return selfInflight.get(key);
-    const p = runSelftest(key).catch(() => false).then((v) => {
+    const p = run().then((v) => {
       selfInflight.delete(key);
       selfCache.set(key, v);
       return v;
@@ -891,6 +894,11 @@ function createComponents(opts = {}) {
     if (f.venv) for (const k of ['python-env', 'image-render', 'asr', 'manga-local']) tasks.push(selftest(k).then((v) => { f.self[k] = v; }));
     if (f.llama && state.components['llama-server']) tasks.push(selftest('llama-server').then((v) => { f.self['llama-server'] = v; }));
     if (f.haasSpeech && state.components['haas-ja']) tasks.push(selftest('haas-ja').then((v) => { f.self['haas-ja'] = v; }));
+    const asr = state.components.asr;
+    if (f.venv && asr && asr.modelExternal === true && !f.managedModel) {
+      const model = currentWhisperModel();
+      tasks.push(selftest(`asr-model:${model}`, () => locateModel(P.venvPython, model).then(Boolean, () => null)).then((v) => { f.externalModel = v; }));
+    }
     const gpuP = gpuInfo();
     await Promise.all(tasks);
     f.gpu = await gpuP;
@@ -929,7 +937,8 @@ function createComponents(opts = {}) {
         }
         if (envP === 'external') p = pkgs && (!model || model.any) ? 'external' : 'external-env';
         else if (envP === 'installed') {
-          if (rec) p = pkgs && (!model || model.managed || rec.modelExternal === true) ? 'installed' : 'damaged';
+          if (rec && pkgs && model && !model.managed && rec.modelExternal === true) p = f.externalModel === false ? 'missing' : 'installed';
+          else if (rec) p = pkgs && (!model || model.managed) ? 'installed' : 'damaged';
           else p = pkgs && (!model || model.any) ? 'external' : 'missing';
         } else p = rec ? 'damaged' : 'missing';
         if (p === 'missing' && model && model.foreign) p = 'occupied';
@@ -1070,8 +1079,7 @@ function createComponents(opts = {}) {
     const busy = Boolean(job) || pendingElsewhere(id);
     const canInstall = !busy && !takeoverPending() && !stateError && available && blockers.length === 0
       && (status === 'missing' || status === 'failed');
-    const canRemove = !busy && !stateError && Boolean(rec) && !hasDependents
-      && (status === 'installed' || status === 'failed');
+    const canRemove = !busy && !stateError && Boolean(rec) && !hasDependents;
     return {
       id, status, presence, available, rec, blockers, warnings, errorCode, hasDependents, canInstall, canRemove,
     };
@@ -1907,7 +1915,9 @@ function createComponents(opts = {}) {
   async function locateModel(py, model) {
     const r = await runTool(py, ['-I', '-B', '-c', MODEL_PROBE, model], { timeoutMs: L.selftestMs, env: { HF_HUB_OFFLINE: '1', HF_HUB_DISABLE_TELEMETRY: '1' } });
     if (!ok(r)) throw toolError(r, 'COMPONENT_SELFTEST_FAILED');
-    try { return JSON.parse(r.stdout.trim().split(/\r?\n/).pop()).path || null; } catch { throw new ComponentError('COMPONENT_SELFTEST_FAILED', 'model-probe'); }
+    let found;
+    try { found = JSON.parse(r.stdout.trim().split(/\r?\n/).pop()).path; } catch { throw new ComponentError('COMPONENT_SELFTEST_FAILED', 'model-probe'); }
+    return typeof found === 'string' && whisperFilesPresent(model, found) ? found : null;
   }
   async function takeoverSelftest(dir, restores, model) {
     const py = venvPythonOf(dir);

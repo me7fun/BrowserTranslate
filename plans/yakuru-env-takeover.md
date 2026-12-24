@@ -17,15 +17,15 @@
 
 1. 引擎新增動作 `takeover`（只收 `{ id: 'python-env', confirm: true }`），路由 `POST /api/components/takeover`，驗證、權限、大小限制和 install 相同；`cancel` 照用。
 2. 可以做的條件：`python-env` 沒有紀錄、`whisper-venv\` 非空（能用＝external；不能用＝occupied）、`python\` 不存在或是空的、清單可用、磁碟夠、沒有別的工作或待復原。`python\` 有東西又沒紀錄時維持現在的擋法。
-3. 要裝回的功能：舊環境能用時，譯圖自檢過就裝回譯圖，語音辨識自檢過就裝回語音辨識——**不看有沒有模型、也不看是哪個大小**（使用者可能用其他大小的 Whisper，第一次用時才下載）。舊環境不能用時，兩個都裝。模型不重下、不搬動。
+3. 要裝回的功能：舊環境能用時，譯圖自檢過就裝回譯圖，語音辨識自檢過就裝回語音辨識——**不看有沒有模型、也不看是哪個大小**（使用者可能用其他大小的 Whisper；語音辨識一律離線，不會自己下載，沒有模型時換完再從設定頁按「安裝」）。舊環境不能用時，兩個都裝。模型不重下、不搬動。
 4. 階段與鎖：
    - `download`、`pip-download`（可取消，沿用保留下載的規則，python-env、image-render、asr 的下載都不可被 `pruneDownloads` 清掉）→ `python-install`（`python\` 換上，原本就沒有東西）→ `venv`（建在 `whisper-venv.imt-new-<tag>`）→ `pip-install`（逐一裝）→ `selftest`（在暫存環境跑全部要裝回的自檢）。這些階段不鎖 venv、不停常駐行程，語音字幕照常。pip 下載要有 pip：用暫存環境的 pip，所以 python 與 venv 先建好再下載套件。
    - `waiting`：取得 venv 鎖並檢查使用中；使用中就放鎖、等一下再試，可取消。
    - `swap`：停掉閒置的常駐行程 → `whisper-venv` 改名成 `whisper-venv.old-<日期>-<tag>` → 暫存環境改名成 `whisper-venv` → 在正式位置再跑一次自檢 → `committing` 寫紀錄 → 放鎖。
    - 改名不會弄壞環境：引擎與 worker 一律用 `Scripts\python.exe -m …` 或直接跑腳本；只有 `Scripts\*.exe` 內嵌舊路徑，產品不用它們。實作時用真的 venv 改名後 import、`pip list`、再裝一個套件驗證。
 5. 紀錄與自檢：
-   - `python-env`、`image-render`、`asr` 各寫自己的紀錄（`packages` 照各自安裝前後的差）。受管 Whisper 模型資料夾不完整時，asr 的紀錄加 `modelExternal: true`：`presenceOf` 對這種紀錄只看套件（模型由 worker 照原本的規則找 HF 快取）；移除時只移除套件，不動使用者的模型。
-   - 接管用的 asr 自檢和一般安裝分開：套件 import 得到；再用設定檔現在的模型（`live.whisperModel` 或受管資料夾，和 `live-whisper.js` 同一個決定）比對舊、新兩個環境離線解析模型的結果（worker 用的同一個 faster-whisper 函式、不連網、不載入模型）：舊的找得到，新的也要找得到同一個位置，否則失敗還原。舊的本來就找不到（還沒下載）→ 不當成失敗。暫存位置與正式位置各跑一次。
+   - `python-env`、`image-render`、`asr` 各寫自己的紀錄（`packages` 照各自安裝前後的差）。受管 Whisper 模型資料夾不完整時，asr 的紀錄加 `modelExternal: true`：`presenceOf` 對這種紀錄看套件，再用 worker 同一個函式離線找設定的模型（`live.whisperModel`），必要檔都在才算 installed；找不到或缺檔 → missing，可以按「安裝」下載受管的模型，沿用套件紀錄，提交後拿掉 `modelExternal`。查不出來（資源被鎖、指令失敗）時不當成沒有。使用者自己的模型資料夾占住位置時擋安裝、不擋移除；移除時只移除套件，不動使用者的模型。
+   - 接管用的 asr 自檢和一般安裝分開：套件 import 得到；再用設定檔現在的模型（`live.whisperModel` 或受管資料夾，和 `live-whisper.js` 同一個決定）比對舊、新兩個環境離線解析模型的結果（worker 用的同一個 faster-whisper 函式、不連網、不載入模型）：舊的找得到，新的也要找得到同一個位置，否則失敗還原。舊的本來就找不到（電腦上沒有或缺檔）→ 不當成失敗。暫存位置與正式位置各跑一次。
 6. 還原與復原：交易紀錄（`action: 'takeover'`）每進一階段先寫，記下三個位置（正式 F、暫存 N、保留 K）。已 `committing` → 補寫完紀錄。還沒 → 照磁碟上實際的樣子還原，每一步都可以重跑：
    | K 在 | F 在 | N 在 | 動作 |
    |---|---|---|---|
@@ -58,3 +58,4 @@
 
 ## 審查紀錄
 - Codex 審計畫 1 次：3 條（只改一次名的復原、其他大小的 Whisper 模型、asr 自檢不認 HF 快取）都成立，已改進上面。
+- 實作後審查 1 條：電腦上沒有可用的 Whisper 模型時，換完環境仍顯示已安裝、沒有安裝鈕，字幕卻因 worker 一律離線而報 `WHISPER_MODEL_MISSING`。成立，已改成可以按「安裝」。
