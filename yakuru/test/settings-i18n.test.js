@@ -6064,6 +6064,7 @@ test('換成新的：進行中 Python 環境那一列有階段、進度、取消
   assert.deepEqual(row.buttons().map((b) => [b.textContent, b.disabled]), [['comp.cancel', false]]);
   row.buttons()[0].click();
   assert.deepEqual(h.calls.pop(), ['send', 'python-env', 'cancel']);
+  assert.doesNotMatch(h.buildCompRow({ ...env, downloadSize: 26214400, installedSize: 104857600 }).node.textContent, /comp\.(download|installedSize)\|/);
   const running = 'comp.tkRunning|{"phase":"comp.phWaiting","name":"comp.namePython"}';
   assert.deepEqual(h.compNotes(mangaBlocked()).map((n) => n.text), [running]);
   assert.deepEqual(h.compNotes(mangaBlocked({ blockers: ['EXTERNAL_ENV', 'NEEDS_PYTHON_ENV', 'LOW_DISK'] })).map((n) => n.text), [running, 'comp.bkLowDisk']);
@@ -6087,6 +6088,13 @@ test('換成新的：完成後寫舊的保留在哪個資料夾；失敗寫舊�
   const text = [pending, mangaBlocked()].map((c) => p.buildCompRow(c).node.textContent).join();
   assert.ok(!text.includes('comp.tkFailed') && !text.includes('comp.tkAgain') && text.includes('comp.failedReason|{"reason":"err:RECOVERY_INCOMPLETE"}'));
   assert.deepEqual(p.buildCompRow(pending).node.buttons().map((b) => [b.dataset.act, b.textContent]), [['takeover', 'comp.repair']]);
+  for (const takeover of [null, { ...TAKEOVER, available: false, blockers: [] }, { ...TAKEOVER, available: false, blockers: ['LOW_DISK'] }]) {
+    const stuck = { ...pending, takeover };
+    const q = compHarness({ state: takeoverState(stuck, { recovery: { id: 'python-env' } }) });
+    const row = q.buildCompRow(stuck).node;
+    assert.deepEqual(row.buttons().map((b) => [b.dataset.act, b.textContent]), [['install', 'comp.repair']]);
+    assert.ok(!(row.textContent + q.buildCompRow(mangaBlocked()).node.textContent).includes('comp.tkCannot'));
+  }
 });
 
 test('換成新的：打開確認框、送出 takeover 都收；換環境期間直播與圖片設定不變灰', async () => {

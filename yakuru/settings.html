@@ -9414,7 +9414,7 @@
     var parts = [];
     var ver = c.status === 'installed' || c.status === 'removing' ? c.version : c.status === 'external' ? null : c.availableVersion;
     if (typeof ver === 'string' && ver) parts.push(t(tk('comp.version'), { v: ver }));
-    if (c.status !== 'external' && c.status !== 'unavailable') {
+    if (c.status !== 'external' && c.status !== 'unavailable' && !(c.job && c.job.action === 'takeover')) {
       var dl = compSize(c.downloadSize);
       if (dl) parts.push(t(tk('comp.download'), { size: dl }));
       var inst = compSize(c.installedSize);
@@ -9492,7 +9492,7 @@
     else if (tko) {
       if (!isEnv && tko.failed) takeoverFailed();
       if (isEnv && tko.usable) notes.push({ kind: '', text: t(tk('comp.tkOld')) });
-      if (!tko.available) {
+      if (!tko.available && !tko.pending) {
         var why = Array.isArray(tko.info.blockers) ? tko.info.blockers : [];
         why.forEach(function (b) { notes.push({ kind: 'warn', text: t(tk('comp.tkCannot'), { reason: blockerText(b) }) }); });
         if (!why.length) notes.push({ kind: 'warn', text: t(tk('comp.tkCannotNow')) });
