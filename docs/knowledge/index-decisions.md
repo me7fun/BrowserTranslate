@@ -25,6 +25,7 @@
 - [settings-live-apply](/decisions/settings-live-apply.md) — 設定頁存檔後，外觀、位置與還沒翻的頁面立刻換；會讓已翻好內容重送的設定（語言、範圍、顯示方式、模型）下次翻譯才換，打開面板只讀設定不重翻；新增設定時先照這個歸類。
 - [short-paragraph-page-title](/decisions/short-paragraph-page-title.md) — 平假名寫的短詞缺主題時 Claude 會誤判，附上頁面標題後 27 格全對、每批多約 135 token；只附給 Claude 的短段落，快取鍵含標題雜湊，推翻了先前網頁翻譯不帶頁面標題的做法。
 - [tab-follow-element-capture](/decisions/tab-follow-element-capture.md) — 分享分頁時譯圖會被拍進串流，舊做法一有點擊、按鍵、滾輪就先藏譯圖再比，譯圖會閃回原圖；改成跟讀開著時用 Element Capture 只拍閱讀器容器、每半秒直接比底下；學 DOM 變動與 cropTo 沒採用，附上線限制。
+- [webpage-prompt-shortening](/decisions/webpage-prompt-shortening.md) — 網頁翻譯的固定說明試過縮短四成，每頁只省約 6%、日文短詞有疑慮，沒採用；要省花費先換單價低的模型
 - [webtoon-local-pipeline](/decisions/webtoon-local-pipeline.md) — 條漫（直式長圖、韓漫）本機翻譯只切段找字、其餘整張做；日文、韓文都沒過驗收、沒上線，卡在對話框被切在兩張圖中間與短句讀錯；附段高比較、韓文只能用 PaddleOCR-VL，以及先接起相鄰兩張圖、收新樣本重驗的定案。
 - [windows-download-warning-signing](/decisions/windows-download-warning-signing.md) — 下載的程式跳不跳 Windows 警告，先看有沒有「來自網路」的標記、再看信譽；沒簽章不能指望靠下載量，簽章（含 EV）也不會馬上不跳；目前建議先不簽、公開發佈後申請 SignPath（還沒定案）。
 - [work-terms-lookup](/decisions/work-terms-lookup.md) — 用 AI 翻譯前先認出作品、再上網查片名與角色名的譯名，分成兩次呼叫、翻譯那次不開工具；一次包辦要 13～19 秒不採用，只列 18 筆、不列演員才能在 15 秒內回來，片名要明講列進表。
