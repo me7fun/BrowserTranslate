@@ -181,7 +181,7 @@ function createLiveTranslator({
     try { resolved = resolveCommand(cfg); } catch { throw new LiveClaudeError('SPAWN_ERROR'); }
     let args;
     try {
-      args = claude.buildArgs({ model, systemPrompt: loadSystemPrompt(), outputFormat: 'stream-json', inputFormat: 'stream-json' });
+      args = claude.buildArgs({ model, systemPrompt: loadSystemPrompt(), outputFormat: 'stream-json', inputFormat: 'stream-json', env: { MAX_THINKING_TOKENS: '0' } });
     } catch { throw new LiveClaudeError('SPAWN_ERROR'); }
     let child;
     const spawnedAt = Date.now();

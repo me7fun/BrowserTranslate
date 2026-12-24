@@ -98,6 +98,7 @@ test('引數：完整 ISOLATION_FLAGS、stream-json 輸入輸出、--verbose、�
   assert.ok(!argv.includes('--include-partial-messages'));
   assert.equal(argv[argv.indexOf('--model') + 1], 'haiku');
   assert.equal(ls[0].thinkingTokens, '0');
+  assert.equal(argv[argv.indexOf('--effort') + 1], 'low', 'Haiku 不理 MAX_THINKING_TOKENS，要另帶 --effort low');
   assert.deepEqual(s.turns().map((r) => [r.n, r.text, r.recent, r.targetLang]), [[1, '一', 0, 'zh-TW'], [2, '二', 0, 'zh-TW'], [3, '三', 0, 'zh-TW']]);
   assert.equal(s.children.size, 1);
 });
@@ -237,6 +238,7 @@ test('輪換（模型／目標語言改變）：換新行程', async (t) => {
   const ls = s.launches();
   assert.equal(ls.length, 3);
   assert.equal(ls[1].argv[ls[1].argv.indexOf('--model') + 1], 'sonnet');
+  assert.equal(ls[1].argv.includes('--effort'), false, '只有 haiku 帶 --effort');
   assert.deepEqual(s.turns().map((r) => r.targetLang), ['zh-TW', 'zh-TW', 'en']);
 });
 

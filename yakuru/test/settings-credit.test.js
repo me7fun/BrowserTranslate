@@ -336,3 +336,21 @@ test('額度用完自動取消而且沒勾：只寫已用、剩餘金額欄留�
   assert.deepEqual([later.$('credit-usage').textContent, later.$('in-credit-left').value], [full, '187.66'], '紀錄還在但已不是用完狀態');
   assert.equal(later.$('credit-off').hidden, false);
 });
+
+test('花費說明：三語都有、在額度卡那一列原說明下方、固定顯示（不受勾選狀態影響）；分頁名稱照頁面', () => {
+  for (const [lang, cost, link] of [
+    ['zh-TW', '花費看模型：Haiku 最省，Sonnet 約貴 20 倍、Opus 約貴 40 倍。', '可在「模型」分頁更改。'],
+    ['en', 'Cost depends on the model: Haiku is cheapest, Sonnet costs about 20× and Opus about 40× as much.', 'Change it on the Models tab.'],
+    ['ja', '料金はモデルで変わります。Haiku が最安で、Sonnet は約 20 倍、Opus は約 40 倍です。', '「モデル」タブで変更できます。'],
+  ]) {
+    assert.equal(I18N[lang]['credit.cost'], cost, lang);
+    assert.equal(I18N[lang]['credit.costLink'], link, lang);
+    assert.ok(link.includes(I18N[lang]['nav.models']), lang);
+  }
+  const line = '<div class="imt-row-desc"><span data-i18n="credit.cost"></span> <a href="#models" data-i18n="credit.costLink"></a></div>';
+  const card = between('id="sec-credit"', 'id="st-credit"');
+  assert.equal(card.split(line).length, 2);
+  assert.ok(card.indexOf(line) > card.indexOf('data-i18n="credit.useDesc"'));
+  assert.ok(card.indexOf(line) < card.indexOf('id="credit-plan"'));
+  assert.doesNotMatch(block(), /credit\.cost/);
+});

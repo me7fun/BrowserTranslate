@@ -203,7 +203,7 @@ function resolveClaudeCommand(config, deps = {}) {
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 
-function buildArgs({ model, systemPrompt, jsonSchema, outputFormat = 'json', partial = false, inputFormat }) {
+function buildArgs({ model, systemPrompt, jsonSchema, outputFormat = 'json', partial = false, inputFormat, env }) {
   if (!ALLOWED_MODELS.includes(model)) throw new ClaudeError('SPAWN_ERROR', `不允許的模型：${model}`);
   if (typeof systemPrompt !== 'string' || systemPrompt === '') throw new ClaudeError('SPAWN_ERROR', '缺少系統提示');
   const args = ['-p', '--output-format', outputFormat];
@@ -212,7 +212,10 @@ function buildArgs({ model, systemPrompt, jsonSchema, outputFormat = 'json', par
     if (partial === true) args.push('--include-partial-messages');
   }
   if (inputFormat === 'stream-json') args.push('--input-format', 'stream-json');
-  args.push('--model', model, ...ISOLATION_FLAGS, '--system-prompt', systemPrompt);
+  args.push('--model', model, ...ISOLATION_FLAGS);
+  // Haiku 不理 MAX_THINKING_TOKENS，關思考要另帶旗標（docs/knowledge/integrations/claude-cli-headless-isolation.md）
+  if (model === 'haiku' && env && env.MAX_THINKING_TOKENS === '0') args.push('--effort', 'low');
+  args.push('--system-prompt', systemPrompt);
   if (jsonSchema) args.push('--json-schema', JSON.stringify(jsonSchema));
   return args;
 }
@@ -713,7 +716,7 @@ function retryPrompt(prompt, hint) {
 async function runClaudeJson(opts) {
   const { model, systemPrompt, jsonSchema, validate } = opts;
   return runAttempts(opts, {
-    makeArgs: () => buildArgs({ model, systemPrompt, jsonSchema }),
+    makeArgs: () => buildArgs({ model, systemPrompt, jsonSchema, env: opts.env }),
     newAttempt: () => ({ onLine: undefined, interpret: (r) => interpretExit(r, validate) }),
   });
 }
@@ -727,7 +730,7 @@ async function runClaudeJsonFast(opts) {
   let attempts = 0;
   return runAttempts(opts, {
     makeArgs: () => buildArgs({ model, systemPrompt, jsonSchema, outputFormat: 'stream-json', partial: true,
-      inputFormat: pooled ? 'stream-json' : undefined }),
+      inputFormat: pooled ? 'stream-json' : undefined, env: opts.env }),
     makeInput: pooled ? userMessageLine : undefined,
     takeWarm: pooled ? (spec) => pool.take(spec) : undefined,
     newAttempt: () => {
@@ -811,7 +814,7 @@ async function runClaudeJsonStream(opts) {
   const safe = (fn, ...a) => { if (typeof fn === 'function') { try { fn(...a); } catch { } } };
   let attempts = 0;
   return runAttempts(opts, {
-    makeArgs: () => buildArgs({ model, systemPrompt, jsonSchema, outputFormat: 'stream-json', partial: true }),
+    makeArgs: () => buildArgs({ model, systemPrompt, jsonSchema, outputFormat: 'stream-json', partial: true, env: opts.env }),
     newAttempt: () => {
       attempts += 1;
       if (attempts > 1) safe(onReset);
@@ -856,7 +859,7 @@ async function runClaudeImageJson(opts) {
   }
   const imageBlock = { type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.base64 } };
   return runAttempts(opts, {
-    makeArgs: () => buildArgs({ model, systemPrompt, outputFormat: 'stream-json', inputFormat: 'stream-json' }),
+    makeArgs: () => buildArgs({ model, systemPrompt, outputFormat: 'stream-json', inputFormat: 'stream-json', env: opts.env }),
     makeInput: (text) => `${JSON.stringify({
       type: 'user',
       message: { role: 'user', content: [imageBlock, { type: 'text', text }] },

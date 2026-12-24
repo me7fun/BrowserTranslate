@@ -88,6 +88,23 @@ test('池子關著：take 回 null、不啟動任何行程；runClaudeJsonFast �
   await pool.close();
 });
 
+test('haiku＋關思考：預先開好、取用與補開的行程 argv 全部相同且帶 --effort low', async () => {
+  const { pool } = makePool();
+  const logFile = newLog();
+  const env = { MAX_THINKING_TOKENS: '0' };
+  await run(pool, logFile, { env });
+  await until(() => pool.idleCount() === 2, '補滿 2 個');
+  idlePids(pool);
+  await run(pool, logFile, { env });
+  assert.equal(pool.stats().taken, 1, '第二批用的是預先開好的行程');
+  await until(() => pool.idleCount() === 2 && rows(logFile).filter((r) => r.kind === 'pool-spawn').length >= 4, '補回 2 個');
+  idlePids(pool);
+  const all = rows(logFile);
+  for (const r of all) assert.deepEqual(r.argv, all[0].argv);
+  assert.equal(all[0].argv[all[0].argv.indexOf('--effort') + 1], 'low');
+  await pool.close();
+});
+
 test('第一批冷啟動（同一組 stream-json 引數）並補滿池子；第二批用的是預先開好的行程，用完再補滿', async () => {
   const { pool } = makePool();
   const logFile = newLog();

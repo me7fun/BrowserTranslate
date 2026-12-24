@@ -141,7 +141,7 @@ function defaultConfig() {
     subtitles: {
       primeVideo: true,
       skipIfTargetLang: true,
-      // 字幕翻譯前要不要讓模型先思考：true＝不干預（照 claude -p 的預設）；false＝子行程帶 MAX_THINKING_TOKENS=0
+      // 字幕翻譯前要不要讓模型先思考：true＝不干預（照 claude -p 的預設）；false＝子行程帶 MAX_THINKING_TOKENS=0（Haiku 另帶 --effort low）
       thinking: true,
       offsetMs: 0,
       bottomPercent: 10,
@@ -156,7 +156,7 @@ function defaultConfig() {
       minChars: 2,               // 短於這個字元數的段落不翻
       immediateChars: 4999,      // 一開始就翻（不等捲動）的頁首字元額度
       translateToBottom: false,  // 進入翻譯後不等捲動、一路翻到底
-      // 翻譯前要不要讓模型先思考：false＝子行程帶 MAX_THINKING_TOKENS=0；true＝不干預（照 claude -p 的預設）
+      // 翻譯前要不要讓模型先思考：false＝子行程帶 MAX_THINKING_TOKENS=0（Haiku 另帶 --effort low）；true＝不干預（照 claude -p 的預設）
       thinking: false,
       // 行內重排（plans/imt-lite-web-inline-reorder.md）：腳本看它決定要不要送新格式（帶 units 的段落）；關著時伺服器也不收
       //（回 fallback＋noInline）。設定頁不顯示，只在 config.json 或 PUT /api/settings 改——出狀況時不用改版就能整個關掉
@@ -192,7 +192,7 @@ function defaultConfig() {
       shortcut: 'Alt+W',         // WRITE_SHORTCUTS 其中之一；'off'＝不用快捷鍵
       targetLang: 'auto',        // 請求沒寫 targetLang 時用這個（WRITE_TARGET_LANGS 其中之一）
       tone: 'neutral',           // 請求沒寫 tone 時用這個（WRITE_TONES 其中之一）
-      // 寫之前要不要讓模型先思考：true＝不干預（照 claude -p 的預設）；false＝子行程帶 MAX_THINKING_TOKENS=0。
+      // 寫之前要不要讓模型先思考：true＝不干預（照 claude -p 的預設）；false＝子行程帶 MAX_THINKING_TOKENS=0（Haiku 另帶 --effort low）。
       // 預設開：實測 Sonnet 開著 3.5–8 秒、關著 3.5–5.4 秒，差很小，寫作重品質
       thinking: true,
       blockedSites: [],          // 不使用寫作輔助的網站
@@ -202,7 +202,7 @@ function defaultConfig() {
     image: {
       enabled: true,             // false 時 POST /translate/image/submit 回 403 FEATURE_DISABLED
       minSize: 100,              // 腳本顯示按鈕的最小圖片尺寸（CSS 像素，寬或高小於它就不顯示；32–1000）
-      thinking: false,           // 翻譯前要不要讓模型先思考：false＝子行程帶 MAX_THINKING_TOKENS=0；true＝不干預
+      thinking: false,           // 翻譯前要不要讓模型先思考：false＝子行程帶 MAX_THINKING_TOKENS=0（Haiku 另帶 --effort low）；true＝不干預
       follow: true,              // 按 Alt+P 翻了畫面上的圖之後，換頁自動翻新的一頁（腳本讀；每一頁用掉一次圖片翻譯）
       translator: 'claude',      // IMAGE_TRANSLATORS 其中之一（plans/yakuru-image-one-pipeline.md）
     },
