@@ -78,7 +78,7 @@ test('第二階段純邏輯：匯出名稱齊全（瀏覽器段照這些名稱�
 
 test('標頭：版本、@connect、@grant、@match／@include、@run-at 與計畫 4.1 一致', () => {
   const h = us.parseUserscriptHeader(SOURCE);
-  assert.deepEqual(h.version, ['0.15.82']);
+  assert.deepEqual(h.version, ['0.15.83']);
   assert.equal(us.VERSION, h.version[0], '純邏輯段的 VERSION 要和標頭一致');
   assert.deepEqual(h.name, ['Yakuru']);
   assert.deepEqual(h.namespace, ['yakuru']);
@@ -257,7 +257,7 @@ test('靜態（瀏覽器段）：不開頁面可呼叫的入口、沒有動態�
     assert.ok(!code.includes(gone), gone);
   }
   assert.equal((SOURCE.match(/0\.15\.82\b/g) || []).length, 2);
-  assert.equal((SOURCE.match(/0\.15\.81\b/g) || []).length, 0, '上一版（0.15.81）的版本字串不殘留');
+  assert.equal((SOURCE.match(/0\.15\.81\b/g) || []).length, 0, '上一版（0.15.82）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.14\.\d/g) || []).length, 0, '上一版（0.14.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.13\.\d/g) || []).length, 0, '上一版（0.13.x）的版本字串不殘留');
   assert.equal((SOURCE.match(/0\.1[12]\.\d/g) || []).length, 0, '上一版（0.11.x、0.12.x）的版本字串不殘留');
