@@ -5255,9 +5255,9 @@ test('語音辨識合併下拉：字典——拿掉的鍵三語都不存在；�
   // 伺服器實際行為（live.js onSettingsChange → live-whisper.js onConfigChange）：whisperModel／asrEngine 一改就停掉辨識程式，
   // 字幕正開著就馬上用新設定重開（載入完才再收音訊）；沒開著就等下次開始。所以說明寫「馬上生效」，不寫「下次開始時」
   const want = {
-    'zh-TW': [/Whisper/, /多國語言/, /越大越準/, /顯示卡記憶體/, /下載/, /Haas-ja/, /只聽得懂日文/, /馬上生效/, /重新載入/],
-    en: [/Whisper/, /many languages/, /[Bb]igger/, /graphics memory/, /download/, /Haas-ja/, /only Japanese/, /right away/, /reload/],
-    ja: [/Whisper/, /多くの言語/, /大きいほど/, /グラフィックメモリ/, /ダウンロード/, /Haas-ja/, /日本語だけ/, /すぐに反映/, /読み込み直/],
+    'zh-TW': [/Whisper/, /多國語言/, /建議用 large-v3-turbo/, /越大越吃顯示卡記憶體/, /下載/, /Haas-ja/, /只聽得懂日文/, /馬上生效/, /重新載入/],
+    en: [/Whisper/, /many languages/, /large-v3-turbo is recommended/, /bigger sizes use more graphics memory/, /download/, /Haas-ja/, /only Japanese/, /right away/, /reload/],
+    ja: [/Whisper/, /多くの言語/, /おすすめは large-v3-turbo/, /大きいほどグラフィックメモリを多く/, /ダウンロード/, /Haas-ja/, /日本語だけ/, /すぐに反映/, /読み込み直/],
   };
   const nextTime = { 'zh-TW': /下次開始/, en: /next time/i, ja: /次に/ };
   const engine = { 'zh-TW': /辨識引擎|引擎/, en: /engine/i, ja: /エンジン/ };
