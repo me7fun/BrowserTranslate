@@ -2749,7 +2749,7 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
   const modelDropdowns = Object.fromEntries(tasks.map((k) => [k, fake()]));
   const nodes = { 'm-plamo-note': { hidden: true }, 'm-google-note': { hidden: true, textContent: '' }, 'm-google-limits': { hidden: true, textContent: '' }, 'row-m-plamo-size': { hidden: true }, 'm-plamo-size-override': { hidden: true },
     'm-plamo-size-gate': { hidden: true }, 'row-m-plamo-parallel': { hidden: true }, 'm-plamo-parallel-actual': { hidden: true, textContent: '' },
-    'm-img-gate': { hidden: true, warn: null, classList: { toggle(c, on) { assert.equal(c, 'imt-row-warn'); nodes['m-img-gate'].warn = on; } } }, 'm-img-gate-tip': {}, 'm-img-gate-missing': {} };
+    'm-img-gate': { hidden: true, warn: null, classList: { toggle(c, on) { assert.equal(c, 'imt-row-warn'); nodes['m-img-gate'].warn = on; } } }, 'm-img-gate-tip': {}, 'm-img-gate-missing': {}, 'm-img-experimental': { hidden: true } };
   const env = {
     ...gateEnv(), renderVram() {}, // 顯示卡記憶體卡片另有測試
     state: { meta, settings, plamoStatus, liveStatus, comp }, uiLang: 'zh-TW', UI_LANGS: LANGS,
@@ -2769,6 +2769,7 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
   Object.defineProperty(out, '_googleNote', { value: nodes['m-google-note'].hidden });
   Object.defineProperty(out, '_googleNoteText', { value: nodes['m-google-note'].textContent });
   Object.defineProperty(out, '_imgGate', { value: nodes['m-img-gate'].hidden ? null : [nodes['m-img-gate'].warn, ...['tip', 'missing'].filter((k) => !nodes[`m-img-gate-${k}`].hidden)] });
+  Object.defineProperty(out, '_imgExperimental', { value: !nodes['m-img-experimental'].hidden });
   Object.defineProperty(out, '_googleLimits', { value: nodes['m-google-limits'].hidden ? null : nodes['m-google-limits'].textContent });
   return out;
 }
@@ -3696,6 +3697,26 @@ test('模型分頁的圖片那一格：也列 PLaMo 3 與 Google（變灰規則�
   assert.deepEqual([old.image, old._values.image, old._imgGate], [claude, 'opus', null], '舊伺服器');
   const row = HTML.slice(HTML.indexOf('id="slot-m-image"'), HTML.indexOf('id="slot-m-live"'));
   assert.match(row, /id="m-img-gate" hidden><span id="m-img-gate-tip" data-i18n="img\.localTip"><\/span><span id="m-img-gate-missing" data-i18n="img\.localMissing" hidden><\/span> <a href="#env" data-gate="mangaLocal" data-i18n="gate\.goInstall"><\/a>/);
+});
+
+test('模型分頁的圖片那一格：選著 Google／PLaMo 而且漫畫元件裝好時，下面提示還在試用；選 Claude、沒裝元件、舊伺服器不提示；三語', () => {
+  const all = (over = {}) => compList({ ...Object.fromEntries(componentsMod.COMPONENT_IDS.map((id) => [id, 'installed'])), ...over });
+  const shown = (image, installed, comp = null) => modelOptionsFor(IMG_META(installed), { settings: imgSettings(image), comp })._imgExperimental;
+  for (const translator of ['google', 'plamo']) {
+    assert.equal(shown({ translator }, true), true, translator);
+    assert.equal(shown({ translator }, false), false, `${translator} 沒裝`);
+    assert.equal(shown({ translator }, false, all()), true, `${translator} 清單：剛裝好`);
+    assert.equal(shown({ translator }, true, all({ 'manga-local': 'missing' })), false, `${translator} 清單：剛移除`);
+  }
+  assert.equal(shown({ translator: 'claude' }, true), false, 'Claude');
+  assert.equal(modelOptionsFor(IMG_META(true), { settings: imgPublic({ enabled: true, minSize: 100 }) })._imgExperimental, false, '舊伺服器');
+  const row = HTML.slice(HTML.indexOf('id="slot-m-image"'), HTML.indexOf('id="slot-m-live"'));
+  assert.match(row, /<p class="imt-row-desc" id="m-img-experimental" data-i18n="img\.experimental" hidden><\/p>/);
+  assert.deepEqual(LANGS.map((lang) => I18N[lang]['img.experimental']), [
+    '圖片翻譯用 Google 翻譯或 PLaMo 3 還在試用，可能不準。',
+    'Translating images with Google Translate or PLaMo 3 is still experimental and may be inaccurate.',
+    '画像翻訳での Google 翻訳と PLaMo 3 は試用中です。正確でない場合があります。',
+  ]);
 });
 
 test('模型分頁的圖片那一格送出：Google／PLaMo 只改 image.translator；Claude 模型同一次送 models.image 與 translator claude；舊伺服器只送 models.image；都過得了伺服器驗證', () => {
