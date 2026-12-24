@@ -102,11 +102,26 @@ test('舊伺服器（404）：整塊不顯示、模型選單和以前一模一�
 test('選 Claude：只多選 AI 與短標；圖片、直播的選單照舊；沒有狀態行', async () => {
   const p = await opened();
   assert.deepEqual([p.$('sec-ai').hidden, p.dd.value, p.$('ai-state').hidden, p.$('ai-recheck').hidden, p.$('m-ai-image').hidden, p.$('models-desc').hidden], [false, 'claude', true, true, true, false]);
-  assert.deepEqual(labels(p.menu('webpage')), ['Opus：沒測過', 'Sonnet：快，較準', 'Haiku：慢，人名偶爾錯', 'PLaMo 3（本機）：快，俚語易錯', 'Google 翻譯（免費，內容送到 Google）：快，準度沒測']);
-  assert.equal(p.menu('webpage')[4].short, 'Google 翻譯：快，準度沒測');
+  assert.deepEqual(labels(p.menu('webpage')), ['Opus：稍慢，較準', 'Sonnet：快，較準', 'Haiku：慢，人名偶爾錯', 'PLaMo 3（本機）：快，俚語易錯', 'Google 翻譯（免費，內容送到 Google）：快，準度普通']);
+  assert.equal(p.menu('webpage')[4].short, 'Google 翻譯：快，準度普通');
   assert.equal(labels(p.menu('subtitles'))[2], 'Haiku：快，人名偶爾錯', '網頁以外 Haiku 是快的');
   assert.deepEqual(labels(p.menu('image')), ['Opus', 'Sonnet', 'Haiku']);
   assert.deepEqual(labels(p.menu('live')).slice(0, 3), ['Opus', 'Sonnet', 'Haiku']);
+});
+
+test('模型短標：三語的 Opus、Google 是新說法；整份字典沒有「沒測過」；沒有短標的模型只顯示名稱、沒有冒號', async () => {
+  const want = { 'zh-TW': ['稍慢，較準', '快，準度普通'], en: ['a bit slower, accurate', 'fast, fair accuracy'], ja: ['やや遅い・より正確', '速い・精度は普通'] };
+  for (const [lang, [opus, google]] of Object.entries(want)) {
+    assert.deepEqual([I18N[lang]['ai.tagSlightlySlow'], I18N[lang]['ai.tagGoogle']], [opus, google], lang);
+    assert.ok(!('ai.tagUntested' in I18N[lang]), `${lang} ai.tagUntested`);
+  }
+  assert.doesNotMatch(HTML, /沒測過|準度沒測|untested|未検証|tagUntested/i);
+  for (const lang of Object.keys(I18N)) {
+    const p = await opened({ lang });
+    const list = p.aiOptions('webpage', 'opus', [{ value: 'opus', label: 'Opus' }, { value: 'new-model', label: 'New Model' }, { value: 'x', label: 'X', short: 'x' }]);
+    assert.deepEqual(list.slice(1), [{ value: 'new-model', label: 'New Model' }, { value: 'x', label: 'X', short: 'x' }], lang);
+    assert.doesNotMatch(JSON.stringify(list.slice(1)), /：|: |undefined/, lang);
+  }
 });
 
 test('第一次選 GPT：先跳確認框、焦點在取消；取消、Esc、點外面都不送而且下拉回到 Claude', async () => {

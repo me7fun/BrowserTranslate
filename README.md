@@ -107,16 +107,18 @@ Yakuru 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chrome
 | --- | --- | --- | --- | --- | --- |
 | Claude | Sonnet | 3.0／2.7／1.8 | 較準 | 影片、文章 | Claude Code |
 | Claude | Haiku | 6.7／2.8／1.7 | 人名偶爾錯 | 反白 | Claude Code |
-| Claude | Opus | 沒測過 | 沒測過 | — | Claude Code |
+| Claude | Opus | 4.4／3.9／2.8 | 較準 | 想更講究時 | Claude Code |
 | GPT | 5.6 Luna | 8.3／5.8／4.1 | 人名偶爾錯 | 文章 | Codex |
 | GPT | 6 Astra | 8.3／6.6／4.4 | 較準 | 文章 | Codex |
 | Gemini | Helium | 6.4／5.6／5.3 | 較準 | 文章 | Antigravity CLI |
 | Gemini | Carbon | 8.7／8.5／8.0 | 較準 | 文章 | Antigravity CLI |
 | Gemini | Neon | 13.5／13.1／10.1 | 較準 | 不趕時間 | Antigravity CLI |
-| Google 翻譯 | — | 沒測過 | 沒測過 | 不想裝東西 | 不用 |
-| PLaMo | 2B、8B、31B | 沒測過 | 俚語易錯 | 不想送出內容 | NVIDIA 顯示卡 |
+| Google 翻譯 | — | — | — | 不想裝東西 | 不用 |
+| PLaMo | 2B、8B、31B | — | 俚語易錯 | 不想送出內容 | NVIDIA 顯示卡 |
 
-測試日期 2026-12-23，樣本少，速度會隨電腦和網路不同。
+測試日期 2026-12-23，Opus 是 2026-12-24；樣本少，速度會隨電腦和網路不同。
+
+直播字幕的語音辨識只比過 Whisper large-v3-turbo 和 Haas-ja（40 句日文）：Haas-ja 較快、較準，但只有日文。其他大小沒有比過，選單就不加說明。
 
 ## 文字會送到哪裡
 
