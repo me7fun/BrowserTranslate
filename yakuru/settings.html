@@ -1859,6 +1859,8 @@
                 <span class="imt-scene-name" id="lbl-m-image"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-image"/></svg><span data-i18n="task.image"></span><span class="imt-tag" id="m-claude-image" data-i18n="claude.needTag" hidden></span></span>
                 <span id="slot-m-image"></span>
               </div>
+              <p class="imt-row-desc" id="m-img-gate" hidden><span id="m-img-gate-tip" data-i18n="img.localTip"></span><span id="m-img-gate-missing" data-i18n="img.localMissing" hidden></span> <a href="#env" data-gate="mangaLocal" data-i18n="gate.goInstall"></a></p>
+              <p class="imt-row-desc" id="m-img-experimental" data-i18n="img.experimental" hidden></p>
               <p class="imt-row-desc" id="m-ai-image" data-i18n="ai.imageNote" hidden></p>
               <div class="imt-scene">
                 <span class="imt-scene-name" id="lbl-m-live"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-mic"/></svg><span data-i18n="task.live"></span><span class="imt-tag" id="m-claude-live" data-i18n="claude.needTag" hidden></span></span>
@@ -2536,6 +2538,7 @@
       "img.localShort": "本機",
       "img.localTip": "裝「漫畫本機翻譯」元件，漫畫連對話框外的字也會翻；裝好後也才能選 Google 翻譯或 PLaMo 3。",
       "img.localMissing": "「漫畫本機翻譯」元件沒裝，現在圖片都不能翻。請安裝元件，或改選 Claude。",
+      "img.experimental": "圖片翻譯用 Google 翻譯或 PLaMo 3 還在試用，可能不準。",
       "img.howTitle": "怎麼用",
       "img.howDesc": "游標移到圖片上 → 按右上角的「譯」→ 圖片中央顯示「翻譯中…」，等幾秒圖片就換成譯圖；按「原」換回原圖。文字多的圖片可能要 10 秒以上。同一張圖片再翻一次會直接用伺服器的快取。需要登入才看得到的圖片抓不到；有些網站不允許顯示譯圖，會提示並保留原圖。漫畫閱讀器這類把頁面畫在畫面上的網站，圖片上不會出現「譯」：按 Alt+P，畫面上看得到的頁面一起翻（游標經過這種頁面後，Tampermonkey 選單和懸浮球面板也會多一項「翻譯畫面上的圖」）；再按一次 Alt+P 換回原圖。有些網站把畫面保護起來（例如少年ジャンプ＋），按 Alt+P 時瀏覽器會問要不要分享這個分頁，按允許才讀得到；同一頁之後不用再按。這種頁面開著「翻頁後自動翻譯」時：在新版的 Edge 或 Chrome 上，按鍵、點擊或滾輪不會讓譯圖閃回原圖，換了頁約半秒內舊的譯圖會收掉，新的一頁接著自動翻譯；頁面捲到只剩一小部分看得到、或瀏覽器不支援時，按鍵、點擊或滾輪照舊會讓譯圖先藏起來，換了頁就翻新的一頁、沒換就顯示回來。關著時只要按鍵、點擊或滾輪，譯圖就會收掉，要再按一次 Alt+P。網站自己換頁（沒有按鍵、點擊或滾輪）時舊譯圖可能留著，動一下就會藏起來或收掉。翻譯用的是螢幕上顯示的大小，字太小時先把頁面放大。瀏覽器不能分享分頁、或頁面在內嵌框架裡時，會提示讀不到內容。",
 
@@ -3684,6 +3687,7 @@
       "img.localShort": "This computer",
       "img.localTip": "With the \"Local manga translation\" component installed, text outside speech bubbles in comics is translated too; you also need it to choose Google Translate or PLaMo 3.",
       "img.localMissing": "The \"Local manga translation\" component isn't installed, so no images can be translated right now. Install it, or choose Claude.",
+      "img.experimental": "Translating images with Google Translate or PLaMo 3 is still experimental and may be inaccurate.",
       "img.howTitle": "How to use it",
       "img.howDesc": "Move the pointer over an image → press \"T\" in the top-right corner → \"Translating…\" appears in the middle of the image, and after a few seconds the image is replaced by the translated one; press the button again to switch back. Images with a lot of text can take over 10 seconds. Translating the same image again uses the server's cache. Images that need you to sign in can't be downloaded; some sites don't allow showing the translated image, in which case you'll see a note and the original stays. On comic readers that draw pages on the screen, there is no \"T\" on those pages: press Alt+P to translate the pages you can see at once (after the pointer passes over such a page, the Tampermonkey menu and the floating ball panel also get \"Translate images on screen\"); press Alt+P again to switch back. Some sites protect what's on screen (for example Shonen Jump+): when you press Alt+P, the browser asks whether to share this tab, and the page can be read only if you allow it; after that you won't be asked again on the same page. On these pages, with \"Translate the next page automatically\" on: in recent versions of Edge or Chrome, a key press, click, or scroll doesn't make the translated images flash back to the original, and when the page changes, the old translated images are removed within about half a second and the new page is then translated automatically; if the page is scrolled so that only a small part of it is visible, or the browser doesn't support this, a key press, click, or scroll still hides the translated images first: if the page changed, the new page is translated; if not, they come back. With it off, any key press, click, or scroll removes the translated images, so press Alt+P again. If the site turns the page by itself (without a key press, click, or scroll), the old translation may stay until you do something. Translation uses the size shown on screen, so zoom in on the page first if the text is small. If the browser can't share the tab, or the page is inside an embedded frame, you'll see a note that it can't be read.",
 
@@ -4832,6 +4836,7 @@
       "img.localShort": "このパソコン",
       "img.localTip": "「漫画のローカル翻訳」コンポーネントを入れると、漫画の吹き出しの外の文字も翻訳されます。Google 翻訳や PLaMo 3 も、インストールすると選べます。",
       "img.localMissing": "「漫画のローカル翻訳」コンポーネントがインストールされていないため、今は画像を翻訳できません。インストールするか、Claude を選んでください。",
+      "img.experimental": "画像翻訳での Google 翻訳と PLaMo 3 は試用中です。正確でない場合があります。",
       "img.howTitle": "使い方",
       "img.howDesc": "画像にポインターを合わせる → 右上の「訳」を押す → 画像の中央に「翻訳中…」が出て、数秒で翻訳画像に差し替わります。「原」を押すと元の画像に戻ります。文字の多い画像は 10 秒以上かかることがあります。同じ画像をもう一度翻訳するとサーバーのキャッシュを使います。ログインしないと見られない画像は取得できません。翻訳画像の表示を許可しないサイトでは、お知らせを出して元の画像のままにします。画面にページを描く漫画ビューアーでは、そのページに「訳」は出ません。Alt+P を押すと、見えているページをまとめて翻訳します（ポインターがそのようなページを通ると、Tampermonkey のメニューとフローティングボールのパネルにも「画面の画像を翻訳」が加わります）。もう一度 Alt+P を押すと元に戻ります。画面を保護しているサイト（例：少年ジャンプ＋）では、Alt+P を押すとブラウザーがこのタブを共有するか確認します。許可すると読み取れます。同じページでは次から押す必要はありません。このようなページでは、「ページをめくったら自動で翻訳」がオンのとき、新しい Edge や Chrome では、キー操作・クリック・スクロールをしても翻訳画像が原画像に戻ってちらつくことはなく、ページが変わると約 0.5 秒で古い翻訳画像が消え、続けて新しいページを自動で翻訳します。ページのごく一部しか見えないところまでスクロールしたときや、ブラウザーが対応していないときは、これまでどおりキー操作・クリック・スクロールをすると翻訳画像がいったん隠れ、ページが変わっていれば新しいページを翻訳し、変わっていなければ元に戻ります。オフのときは、キー操作・クリック・スクロールをすると翻訳画像が消えるので、もう一度 Alt+P を押してください。サイトが自分でページを切り替えたとき（キー操作・クリック・スクロールなし）は古い翻訳画像が残ることがありますが、操作すると隠れるか消えます。翻訳には画面に表示されている大きさを使うので、文字が小さいときは先にページを拡大してください。ブラウザーがタブを共有できない場合や、ページが埋め込みフレームの中にある場合は、読み取れないとお知らせします。",
 
@@ -6941,7 +6946,7 @@
   $('slot-m-plamo-parallel').appendChild(ddPlamoParallel.el);
   // 本機 PLaMo 3（plans/imt-lite-plamo-all.md）：meta.plamoTasks 列出的用途（網頁、反白、輸入框、影片字幕）可以把 models.<用途> 設成 'plamo'；
   // 直播字幕的引擎另放在 live.engine（models.live 仍是 Claude 的模型）：「模型」分頁的直播下拉選 PLaMo＝live.engine 'plamo'，
-  // 選 Claude 模型＝models.live＋live.engine 'claude'（舊伺服器沒有 live.engine 就不列 PLaMo）。寫作、圖片沒有 PLaMo（寫作可以選 Google，見 modelOptions）。
+  // 選 Claude 模型＝models.live＋live.engine 'claude'（舊伺服器沒有 live.engine 就不列 PLaMo）；圖片同樣另放在 image.translator。寫作沒有 PLaMo（可以選 Google，見 modelOptions）。
   function plamoTaskList(meta) {
     return Array.isArray(meta && meta.plamoTasks) ? meta.plamoTasks : [];
   }
@@ -6952,12 +6957,16 @@
   // 下拉目前該顯示的值：直播看 live.engine（PLaMo、Google 翻譯都存在 live.engine；models.live 仍是 Claude 的模型）
   function modelValue(task, s) {
     if (task === 'live' && (lv(s).engine === 'plamo' || lv(s).engine === 'google')) return lv(s).engine;
+    if (task === 'image' && (img(s).translator === 'plamo' || img(s).translator === 'google')) return img(s).translator;
     return mdl(s)[task];
   }
   // 選了 v 要送的部分更新
   function modelPatch(task, v, s) {
     if (task === 'live' && typeof lv(s).engine === 'string') {
       return v === 'plamo' || v === 'google' ? { live: { engine: v } } : { models: { live: v }, live: { engine: 'claude' } };
+    }
+    if (task === 'image' && typeof img(s).translator === 'string') {
+      return v === 'plamo' || v === 'google' ? { image: { translator: v } } : { models: { image: v }, image: { translator: 'claude' } };
     }
     var p = { models: {} };
     p.models[task] = v;
@@ -6980,6 +6989,9 @@
     }
     // Google 翻譯：伺服器的 meta.googleTasks 列出的用途才有（舊伺服器沒有這個鍵 → 不列；直播的 'live' 在 0.16.7 起才列，值存在 live.engine）
     if (Array.isArray(meta && meta.googleTasks) && meta.googleTasks.indexOf(task) !== -1) opts.push({ value: 'google', label: t(tk('model.google')), short: t(tk('model.google.short')) });
+    if (task === 'image' && typeof img(state.settings).translator === 'string') {
+      opts = opts.concat(imgTranslatorOptions(mangaLocalInstalled(), found).filter(function (o) { return o.value !== 'claude'; }).reverse());
+    }
     return state.ai || /^(?:gpt|gemini|ai)-/.test(String(current)) ? aiOptions(task, current, opts) : opts;
   }
   // PLaMo 3（本機）能不能選：要的元件確定沒裝（llama-server 或全部模型）→ false；否則照 /api/status 的檔案檢查（plamoFound；不知道 → null，不擋）
@@ -6995,6 +7007,8 @@
       modelDropdowns[task].setOptions(modelOptions(task, cur, found, meta));
       if (state.settings) modelDropdowns[task].setValue(cur);
     });
+    renderMangaGate('m-img-gate', img(s).translator, mangaLocalInstalled());
+    $('m-img-experimental').hidden = !(mangaLocalInstalled() && (img(s).translator === 'google' || img(s).translator === 'plamo'));
     $('m-plamo-note').hidden = !plamoTaskList(meta).length;
     renderGoogleNote(s);
     renderPlamoSize();
@@ -7051,7 +7065,7 @@
   // 模型分頁的 Google 說明：任何一個功能選了 Google 就顯示，列出是哪些功能（照模型分頁的順序）；下一行列出選了的功能各自的限制
   function renderGoogleNote(s) {
     var limitKeys = { selection: tk('models.googleLimitSel'), subtitles: tk('models.googleLimitSub'), write: tk('models.googleLimitWrite') };
-    var chosen = ['webpage', 'selection', 'input', 'write', 'subtitles', 'live'].filter(function (task) { return modelValue(task, s) === 'google'; });
+    var chosen = ['webpage', 'selection', 'input', 'write', 'subtitles', 'image', 'live'].filter(function (task) { return modelValue(task, s) === 'google'; });
     var note = $('m-google-note');
     var limits = $('m-google-limits');
     note.hidden = !chosen.length;
@@ -7540,6 +7554,13 @@
     if (!installed || plamo === false) pl.disabled = true;
     return [google, pl, { value: 'claude', label: 'Claude' }];
   }
+  function renderMangaGate(id, v, installed) {
+    var claude = v === 'claude';
+    $(id).hidden = typeof v !== 'string' || installed;
+    $(id).classList.toggle('imt-row-warn', !claude);
+    $(id + '-tip').hidden = !claude;
+    $(id + '-missing').hidden = claude;
+  }
   // 顯示、值、提示與變灰（只改畫面、不送設定值）：元件沒裝時，選 Claude 是一行提示，選 Google／PLaMo 是醒目的「現在不能翻」；
   // 「先思考」只有 Claude 用得到，選別的就變灰。renderCompGates() 最後呼叫，所以蓋在整張卡的變灰之後
   function renderImageTranslator() {
@@ -7553,11 +7574,7 @@
     var plamo = plamoUsable();
     ddImgTranslator.setOptions(imgTranslatorOptions(installed, plamo));
     ddImgTranslator.setValue(v);
-    var gate = $('img-local-gate');
-    gate.hidden = installed;
-    gate.classList.toggle('imt-row-warn', !claude);
-    $('img-local-gate-tip').hidden = !claude;
-    $('img-local-gate-missing').hidden = claude;
+    renderMangaGate('img-local-gate', v, installed);
     $('img-plamo-gate').hidden = !(installed && plamo === false && v === 'plamo');
     setGated('row-img-thinking', gateMissing('img') !== '' || !claude);
   }
@@ -8944,7 +8961,7 @@
     var c = state.comp && state.comp.env && state.comp.env.claude;
     return !!c && c.found === false;
   }
-  // 模型分頁裡只能選 Claude 的用途：沒有「PLaMo 3（本機）」也沒有「Google 翻譯」可選（圖片永遠是；其他看伺服器的 meta——新伺服器的寫作可以選 Google）
+  // 模型分頁裡只能選 Claude 的用途：沒有「PLaMo 3（本機）」也沒有「Google 翻譯」可選（圖片一律算，選了 Google／PLaMo 由 renderClaudeMarks 排除；其他看伺服器的 meta——新伺服器的寫作可以選 Google）
   function claudeOnlyTask(task, s, meta) {
     if (plamoSelectable(task, s, meta)) return false;
     return !(Array.isArray(meta && meta.googleTasks) && meta.googleTasks.indexOf(task) !== -1);
@@ -10015,7 +10032,7 @@
     };
     var M = mdl(s);
     var L = lv(s);
-    var plamo = L.engine === 'plamo' || (!!s.chat && s.chat.engine === 'plamo') || plamoTaskList(state.meta).some(function (task) { return M[task] === 'plamo'; });
+    var plamo = L.engine === 'plamo' || (!!s.chat && s.chat.engine === 'plamo') || (img(s).enabled !== false && img(s).translator === 'plamo') || plamoTaskList(state.meta).some(function (task) { return M[task] === 'plamo'; });
     if (plamo) {
       var P = s.plamo && typeof s.plamo === 'object' ? s.plamo : {};
       var size = typeof P.size === 'string' ? P.size : '2b';

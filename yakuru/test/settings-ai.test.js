@@ -76,7 +76,7 @@ function page({ view = VIEW, models = CLAUDE_MODELS, old = false, lang = 'zh-TW'
     },
   };
   const names = Object.keys(env);
-  const fns = ['save', 'modelOptions', 'plamoSelectable', 'plamoTaskList', 'liveAvailable', 'lv'].map(pageFn).join('');
+  const fns = ['save', 'modelOptions', 'plamoSelectable', 'plamoTaskList', 'liveAvailable', 'lv', 'imageAvailable', 'img', 'mangaLocalInstalled', 'compAvailable', 'imgTranslatorOptions'].map(pageFn).join('');
   const vars = ['MODEL_LABELS', 'AI_MODEL_LABELS'].map(pageVar).join('');
   const out = new Function(...names, `${vars}${fns}${block()}\nreturn { refreshAi, renderAi, modelOptions, aiOptions, AI_TAGS, AI_COMPARE_URL };`)(...names.map((k) => env[k]));
   const sent = () => calls.filter((c) => Array.isArray(c) && c[1] !== '/api/settings' && c[0] === 'POST').map((c) => [c[1], c[2]]);
@@ -200,6 +200,9 @@ test('選 GPT／Gemini：選單只列那一家＋PLaMo、Google；寫作沒有 P
   assert.deepEqual(labels(g.menu('webpage')).slice(0, 3), ['GPT 5.6 Luna：慢，人名偶爾錯', 'GPT 6 Astra：慢，較準', 'PLaMo 3（本機）：快，俚語易錯']);
   assert.deepEqual(g.menu('write').map((o) => o.value), ['gpt-luna', 'gpt-astra', 'google']);
   assert.deepEqual(labels(g.menu('image')), ['Opus', 'Sonnet', 'Haiku']);
+  g.state.settings.image = { translator: 'claude' };
+  g.state.meta.mangaLocal = { installed: true };
+  assert.deepEqual(g.menu('image').map((o) => o.value), ['opus', 'sonnet', 'haiku', 'plamo', 'google'], '圖片：不列 GPT，可選 PLaMo、Google');
   assert.deepEqual([g.$('m-ai-image').hidden, g.$('m-ai-live').hidden, g.$('models-desc').hidden], [false, false, true]);
   const m = await opened({ view: { ...VIEW, provider: 'gemini', accepted: { gpt: false, gemini: true }, models: undefined }, models: allTo('gemini-helium') });
   assert.deepEqual(labels(m.menu('input')).slice(0, 3), ['Gemini Helium：慢，較準', 'Gemini Carbon：更慢，較準', 'Gemini Neon：最慢，較準'], '伺服器沒給清單也列得出來');
