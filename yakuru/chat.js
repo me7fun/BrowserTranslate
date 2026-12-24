@@ -2,6 +2,7 @@
 // YouTube 聊天室翻譯（plans/yakuru-youtube-chat.md）
 
 const { translateWebpage } = require('./webpage');
+const { withChatPhrases } = require('./chat-phrases');
 const { PLAMO_MODEL, GOOGLE_MODEL } = require('./config');
 const { HttpError } = require('./security');
 
@@ -15,7 +16,7 @@ function chatEngine(settings) {
 function translateChat(body, deps) {
   const settings = deps.store.get();
   if (settings?.chat?.enabled !== true) throw new HttpError(403, 'FEATURE_DISABLED', 'YouTube 聊天室翻譯已在設定裡關閉');
-  return translateWebpage(body, { ...deps, engine: chatEngine(settings), cache: NO_CACHE, history: NO_HISTORY, keepCaps: false });
+  return withChatPhrases(body, translateWebpage(body, { ...deps, engine: chatEngine(settings), cache: NO_CACHE, history: NO_HISTORY, keepCaps: false }));
 }
 
 module.exports = { chatEngine, translateChat };
