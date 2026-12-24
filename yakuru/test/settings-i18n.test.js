@@ -6009,7 +6009,7 @@ test('換成新的：被舊環境擋住的元件列和 Python 環境那一列都
     const open = compHarness({ state: { ...takeoverState(env), compConfirm: { id: c.id, action: 'takeover' } } });
     const box = open.buildCompRow(c).node;
     const text = box.textContent;
-    for (const s of ['comp.tkConfirm', 'comp.cfDownload|{"size":"1.5 GB"}', 'comp.cfInstalled|{"size":"4.3 GB"}', 'comp.tkCfLive', 'comp.tkCfKeep', 'comp.tkCfRestores|{"list":"comp.nameImagecomp.listSepcomp.nameAsr"}', 'comp.tkCfModel']) {
+    for (const s of ['comp.tkConfirm', 'comp.cfDownload|{"size":"1.5 GB"}', 'comp.cfInstalled|{"size":"4.3 GB"}', 'comp.tkCfLive', 'comp.tkCfKeep', 'comp.tkCfRestores|{"list":"comp.nameImagecomp.listSepcomp.nameAsrShort"}', 'comp.tkCfModel']) {
       assert.ok(text.includes(s), `${c.id} 確認框缺 ${s}`);
     }
     assert.equal(text.includes('comp.tkCfThen|{"name":"comp.nameMangaLocal"}'), c.id === 'manga-local');
@@ -6115,6 +6115,9 @@ test('換成新的：三語都有字、按鈕名稱和句子裡提到的一致�
     const d = I18N[lang];
     for (const k of ['comp.tkAgain', 'comp.desc']) assert.ok(d[k].includes(d['comp.takeover']), `${lang} ${k}`);
     assert.ok(d['comp.tkKept'].includes('{dir}'), lang);
+    assert.ok(d['comp.tkCfKeep'].includes('whisper-venv.old-'), `${lang} 確認框寫舊資料夾名的開頭`);
+    assert.doesNotMatch(d['comp.nameAsrShort'] || '模型', /模型|model|モデル/i, `${lang} 換環境不下載模型，確認框的名稱不提模型`);
+    assert.match(d['comp.nameAsr'], /模型|model|モデル/i, `${lang} 元件列的名稱照舊`);
     for (const k of ['comp.bkExternalEnv', 'comp.phPipDownload', 'comp.phVenv', 'comp.phPipInstall', 'err.COMPONENT_PIP_FAILED', 'err.COMPONENT_VENV_FAILED', 'err.COMPONENT_PIN_CONFLICT']) {
       assert.doesNotMatch(d[k], /套件|虛擬環境|packages?\b|virtual environment|パッケージ|仮想環境/i, `${lang} ${k}`);
     }

@@ -3006,6 +3006,7 @@
       "comp.namePython": "Python 環境",
       "comp.nameImage": "圖片翻譯的 Python 套件",
       "comp.nameAsr": "語音辨識（faster-whisper 與模型）",
+      "comp.nameAsrShort": "語音辨識",
       "comp.nameLlama": "本機翻譯程式（llama-server）",
       "comp.namePlamo2b": "本機翻譯模型 PLaMo 3（2B）",
       "comp.namePlamo8b": "本機翻譯模型 PLaMo 3（8B）",
@@ -3093,7 +3094,7 @@
       "comp.tkKept": "舊的保留在 {dir}，確定都正常後可以自己刪掉",
       "comp.tkConfirm": "要把舊的環境換成新的嗎？",
       "comp.tkCfLive": "下載和安裝時，語音字幕照常能用；最後換上時會停幾秒。",
-      "comp.tkCfKeep": "舊的會改名留著，不會刪掉。",
+      "comp.tkCfKeep": "舊的會改名留著，不會刪掉。資料夾名開頭是 whisper-venv.old-，換好後這一頁會寫完整名稱。",
       "comp.tkCfRestores": "會一起裝好：{list}",
       "comp.tkCfModel": "已經下載的 Whisper 模型會留著，不用重新下載。",
       "comp.tkCfThen": "換好後，再回來安裝「{name}」。",
@@ -4144,6 +4145,7 @@
       "comp.namePython": "Python environment",
       "comp.nameImage": "Python packages for image translation",
       "comp.nameAsr": "Speech recognition (faster-whisper and model)",
+      "comp.nameAsrShort": "Speech recognition",
       "comp.nameLlama": "Local translation server (llama-server)",
       "comp.namePlamo2b": "Local translation model PLaMo 3 (2B)",
       "comp.namePlamo8b": "Local translation model PLaMo 3 (8B)",
@@ -4231,7 +4233,7 @@
       "comp.tkKept": "The old one is kept at {dir}; you can delete it yourself once everything works",
       "comp.tkConfirm": "Replace the old environment with a new one?",
       "comp.tkCfLive": "Live captions keep working while it downloads and installs; they stop for a few seconds at the final switch.",
-      "comp.tkCfKeep": "The old one is renamed and kept, not deleted.",
+      "comp.tkCfKeep": "The old one is renamed and kept, not deleted. Its folder name starts with whisper-venv.old-; this page shows the full name afterwards.",
       "comp.tkCfRestores": "Also installed: {list}",
       "comp.tkCfModel": "Whisper models you already downloaded are kept; no need to download them again.",
       "comp.tkCfThen": "When it is done, come back and install \"{name}\".",
@@ -5282,6 +5284,7 @@
       "comp.namePython": "Python 環境",
       "comp.nameImage": "画像翻訳用の Python パッケージ",
       "comp.nameAsr": "音声認識（faster-whisper とモデル）",
+      "comp.nameAsrShort": "音声認識",
       "comp.nameLlama": "ローカル翻訳プログラム（llama-server）",
       "comp.namePlamo2b": "ローカル翻訳モデル PLaMo 3（2B）",
       "comp.namePlamo8b": "ローカル翻訳モデル PLaMo 3（8B）",
@@ -5369,7 +5372,7 @@
       "comp.tkKept": "古いものは {dir} に残してあります。問題なく動くことを確認したら、自分で削除してかまいません",
       "comp.tkConfirm": "古い環境を新しいものに入れ替えますか？",
       "comp.tkCfLive": "ダウンロードとインストールの間もライブ字幕は使えます。最後に入れ替えるときだけ数秒止まります。",
-      "comp.tkCfKeep": "古いものは名前を変えて残します。削除はしません。",
+      "comp.tkCfKeep": "古いものは名前を変えて残します。削除はしません。フォルダー名は whisper-venv.old- で始まり、入れ替え後はこのページで完全な名前を確認できます。",
       "comp.tkCfRestores": "一緒にインストールするもの：{list}",
       "comp.tkCfModel": "ダウンロード済みの Whisper モデルはそのまま使えます。ダウンロードし直す必要はありません。",
       "comp.tkCfThen": "終わったら、ここに戻って「{name}」をインストールしてください。",
@@ -9461,7 +9464,7 @@
     var lines = [t(tk('comp.cfDownload'), size(tko.info.downloadSize)), t(tk('comp.cfInstalled'), size(tko.info.installedSize))];
     if (tko.usable) lines.push(t(tk('comp.tkCfLive')));
     lines.push(t(tk('comp.tkCfKeep')));
-    if (restores.length) lines.push(t(tk('comp.tkCfRestores'), { list: restores.map(compName).join(t('comp.listSep')) }));
+    if (restores.length) lines.push(t(tk('comp.tkCfRestores'), { list: restores.map(function (id) { return id === 'asr' ? t(tk('comp.nameAsrShort')) : compName(id); }).join(t('comp.listSep')) }));
     if (restores.indexOf('asr') !== -1) lines.push(t(tk('comp.tkCfModel')));
     if (tko.only) lines.push(t(tk('comp.tkCfThen'), { name: compName(c.id) }));
     return lines;
