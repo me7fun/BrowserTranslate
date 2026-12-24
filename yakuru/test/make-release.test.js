@@ -152,15 +152,15 @@ test('白名單裡有階段 2、3a 的檔與 zip 根目錄的安裝腳本：comp
   const to = new Set(rel.REQUIRED_FILES.map((f) => f.to));
   for (const f of ['components-manifest.json', 'component-paths.js', 'components/requirements-asr.txt', 'components/requirements-image.txt', 'data-dir.js',
     'install.ps1', 'uninstall.ps1', 'install.cmd', 'uninstall.cmd', 'launch.vbs', 'register.ps1', 'uninstall-entry.ps1', 'LICENSE', 'README.md', 'THIRD-PARTY.md', 'server.js', 'settings.html',
-    'tray/ImtTray.cs', 'tray/imt-tray.ps1', 'tray/imt-tray.vbs', 'render/image_render.py', 'render/manga_detect.py', 'render/manga_render.py', 'live/whisper_worker.py']) {
+    'tray/ImtTray.cs', 'tray/imt-tray.ps1', 'tray/imt-tray.vbs', 'render/image_render.py', 'render/image_split.py', 'render/manga_detect.py', 'render/manga_render.py', 'live/whisper_worker.py']) {
     assert.ok(to.has(f), `白名單缺 ${f}`);
   }
   for (const d of rel.DOCS_3C) assert.equal(rel.REQUIRED_FILES.find((f) => f.to === d).from, d, `${d} 在 repo 根目錄`);
   for (const f of ['register.ps1', 'uninstall-entry.ps1']) assert.equal(rel.REQUIRED_FILES.find((x) => x.to === f).from, `yakuru/${f}`, `${f} 從 yakuru 資料夾來、放在 zip 根目錄`);
 });
 
-test('漫畫本機翻譯（plans/yakuru-manga-local.md）：白名單有常駐 worker 與 mangalocal 套件的 8 個檔（從 yakuru 資料夾來、同樣的相對路徑）；worker 匯入的、套件裡互相匯入的（含延後匯入）每個 mangalocal 模組都在白名單裡', () => {
-  const mods = ['__init__', 'detect', 'boxes', 'classify', 'ocr', 'erase', 'lama_net', 'draw'];
+test('漫畫本機翻譯（plans/yakuru-manga-local.md）：白名單有常駐 worker 與 mangalocal 套件的 9 個檔（從 yakuru 資料夾來、同樣的相對路徑）；worker 匯入的、套件裡互相匯入的（含延後匯入）每個 mangalocal 模組都在白名單裡', () => {
+  const mods = ['__init__', 'detect', 'boxes', 'classify', 'ocr', 'erase', 'lama_net', 'draw', 'ruby'];
   for (const f of ['render/manga_local_worker.py', ...mods.map((m) => `render/mangalocal/${m}.py`)]) {
     const w = rel.REQUIRED_FILES.find((x) => x.to === f);
     assert.ok(w, `白名單缺 ${f}`);

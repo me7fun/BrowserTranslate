@@ -84,6 +84,17 @@ FRAME_MAX = 0.25        # 粗框線（frame_and_mass）：框內底色區凸包�
 MASS_MIN = 0.2          # 實心的畫（人影）：半寬 > 成員框短邊的 0.2 倍。短邊至少一個字寬，字的筆畫不會這麼粗（不用字級比：大字連著框線時字級會量得過小）
 FOREIGN = 0.2           # 凸包以外還圍著別的東西（≥ 字的墨水的 0.2 倍，元件長邊 ≥ 0.3 字）：另一半是反白的字（標題徽章），
 FOREIGN_SIDE = 0.3      #   那一半沒擦到，照樣算漏掉
+RING_HOLE = 0.5         # 旁白框線（frame_ring）：圍起來的空間寬高都 ≥ 成員框的 0.5 倍（20px 的字配 8px 的框約 0.56）
+RING_PART = 0.55        #   裡面最大的一個元件長邊 ≤ 空間長邊的 0.55 倍：兩個字以上每個字最多佔一半；「国、図、園」的部件佔 0.73 以上、
+                        #   「回」佔 0.57 以上（6 種字型、字級 20／34／80；MS Gothic 20px 的「回」0.53 靠 RING_GLYPH 擋）
+RING_GLYPH = 1.3        #   裡面只有一個元件時，框的長邊要 > 短邊的 1.3 倍，不然當成「回」這類的字
+RING_LONG = 1.6         #   底色判成黑的、反過來試時（frame_ring 的 strict）：框內長邊 ≥ 短邊的 1.6 倍（20px 的兩個字約 1.7；「日、目」最長 1.5）
+RING_JOIN = 0.5         #   伸進空間裡、和框相連的墨 ≤ 裡面分開的墨的 0.5 倍（「団、図」的部件和外框相連時只剩一點是分開的）
+RING_ALL = 0.9          #   成員框裡框線以外的墨九成以上在裡面：字有一部分在框外時框內外都要擦，照舊
+RING_EVEN = 0.5         #   strict 或框線連到字框外時：四邊的框差不多寬：字框比框內多出來的寬、高差 ≤ 框內短邊的 0.5 倍
+                        #   （真的找字框量到的約 0.27；「円」只有下半圍起來，約 0.9）
+RING_CLEAN = 0.02       #   同上：RING_JOIN 收緊到 0.02：黑底上並排的白色粗字（「画面」），字和字的縫就是伸進去的黑
+RING_GAP = 0.25         #   斷口 ≤ 框短邊的 0.25 倍照樣算連成一圈
 PLATE_SPREAD = 8.0      # kind='free' 其實在封閉的單色小框裡（名牌、廣告欄）：框內底色標準差 < 8 就照對話框填色（見 closed_plate）
 PLATE_MISS = 0.05       #   而且成員框裡（最外 PLATE_EDGE 個字那圈除外）漏掉的墨水 ≤ 5%：小框裡只有字、沒有畫
 PLATE_EDGE = 0.25
@@ -115,6 +126,9 @@ INK2_TOPHAT = 0.35      # top-hat 核 max(5, 0.35f)
 INK2_TH_WEAK = 40       # top-hat ≥ 40 的像素連成元件
 INK2_TH_PEAK = 70       # 元件內 top-hat 最大值 ≥ max(70, 0.5×字筆畫 top-hat 第 90 百分位)
 INK2_TH_REL = 0.5
+INK2_FAINT_PEAK = 50    #   標音筆畫比正文細，峰值常只有正文的 0.33～0.5 倍（兩頁量到漏掉的 19 個元件 54～80）：這些元件旁邊
+INK2_FAINT_REL = 0.3    #     （0.5 字內）的底都是平的（INK2_BLOB_FLAT；82 頁裡平的 ≤ 18.4、壓在畫上的 ≥ 24）就只可能是字，門檻降到 max(50, 0.3×)。
+INK2_FAINT_NEAR = 0.5   #     只用在深色字：黑條上的白字放寬後遮罩會伸到條外的白紙
 INK2_HALO_REACH = 0.5   # 白邊最多從字往外 max(6, round(0.5f))
 INK2_HALO_FRAC = 0.5    # 離字 d px 那一圈「像白邊」的比例 < 0.5 的第一個 d＝白邊寬
 INK2_BLOB_IN = 0.6      # 白邊自己成一塊、筆畫太細太淡沒被抓到的字（見 halo_blobs）：六成在框內、長邊 ≤ 1.5 字、
@@ -217,10 +231,68 @@ def polarity(gray_box):
     return False, bg, t_dark
 
 
-def split_ink_box(line, box):
+def frame_ring(line, ink, box, grow=0, strict=False):
+    """旁白小框的框線：成員框裡連成一圈、把框裡其他的墨都圍起來的元件（雙線框兩圈都算）。要在分字之前認：框比 GLYPH_MAX 個字短時，
+    框線的長短粗細都像字，成員框又外擴過（PART_GROW），窄框不到 SPAN。「口、日、田」裡面沒有別的墨；「国、回」的部件大到佔滿裡面
+    （RING_PART）。框裡只有一個字時和「国」分不開，照字算。line、box 同 split_ink_box；grow：box 是成員框外擴幾 px 來的（比大小用沒外擴的）。
+    strict：底色判成黑的、反過來試時用，條件收緊（框線連到字框外的一律收緊）：黑底上的白色粗字（「番、円、画面」）反過來看也像白底黑框。
+    回 (框線, 框內＝最裡面那圈圍起來的凸包)，視窗座標 bool，沒有就全 False。"""
+    ring = np.zeros(line.shape, bool)
+    room = ring.copy()
+    x1, y1, x2, y2 = box
+    bw, bh = x2 - x1 - 2 * grow, y2 - y1 - 2 * grow
+    if min(bw, bh) <= 0:            # 貼頁邊的窄框：外擴的那邊被頁邊切掉，扣回去變成負的；這麼窄裝不下框線和字
+        return ring, room
+    n, lab, st, _ = cv2.connectedComponentsWithStats(line.astype(np.uint8), connectivity=8)
+    own = np.zeros(line.shape, bool)
+    own[max(0, y1 + grow):max(0, y2 - grow), max(0, x1 + grow):max(0, x2 - grow)] = True
+    ink = ink & own
+    area = np.bincount(lab[ink], minlength=n)
+    wide = [i for i in range(1, n) if st[i, 2] >= RING_HOLE * bw and st[i, 3] >= RING_HOLE * bh]
+    for i in sorted(wide, key=lambda k: int(st[k, 2]) * int(st[k, 3])):         # 由內往外：雙線框的外圈裡面是已認出的內圈
+        comp = lab == i
+        cx, cy, cw, ch = (int(v) for v in st[i, :4])
+        outer = cx < x1 or cy < y1 or cx + cw > x2 or cy + ch > y2
+        k = int(RING_GAP * min(cw, ch, bw, bh)) | 1        # 單數：閉合前後對齊
+        wall = cv2.morphologyEx(np.pad(comp, k).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((k, k), np.uint8))[k:-k, k:-k]
+        m, hl, hs, _ = cv2.connectedComponentsWithStats((wall == 0).astype(np.uint8), connectivity=4)
+        around = (st[:, 0] <= cx) & (st[:, 1] <= cy) & (st[:, 0] + st[:, 2] >= cx + cw) & (st[:, 1] + st[:, 3] >= cy + ch)
+        rest = int(area[1:][~around[1:]].sum())     # 框以外的墨；包在外面的（雙線框的外圈、框外的黑底）不算
+        for j in range(1, m):
+            hx, hy, hw, hh = (int(v) for v in hs[j, :4])
+            if hx < max(1, x1) or hy < max(1, y1) or hx + hw > min(x2, line.shape[1] - 1) or hy + hh > min(y2, line.shape[0] - 1) \
+                    or hw < RING_HOLE * bw or hh < RING_HOLE * bh:
+                continue
+            hull = np.zeros(line.shape, np.uint8)
+            cs, _ = cv2.findContours((hl == j).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            cv2.fillConvexPoly(hull, cv2.convexHull(np.concatenate(cs)), 1)
+            hull = hull > 0
+            if (ring & hull).any():
+                if not outer:
+                    ring |= comp
+                break
+            kids = np.unique(lab[hull & ink])
+            kids = kids[(kids > 0) & (kids != i)]
+            text = int(area[kids].sum())
+            if not text or text < RING_ALL * rest:
+                continue
+            if (strict and max(hw, hh) < RING_LONG * min(hw, hh)) or \
+                    ((outer or strict) and abs((bw - hw) - (bh - hh)) > RING_EVEN * min(hw, hh)):
+                continue
+            if int(st[kids, 2:4].max()) > RING_PART * max(hw, hh) or \
+                    (len(kids) == 1 and max(hw, hh) <= RING_GLYPH * min(hw, hh)) or \
+                    int((comp & ink & hull).sum()) > (RING_CLEAN if outer or strict else RING_JOIN) * text:
+                continue
+            ring |= comp
+            room = cv2.erode(hull.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0      # 離框線留 1px（反鋸齒）
+            break
+    return ring, room
+
+
+def split_ink_box(line, box, ring=None):
     """line：視窗裡的「線」（bool）；box：視窗座標的框。回 (glyph, art, f, edge)：字、畫面、估的字大小、被框切到的字候選。
     字＝元件整個在框內、不碰框邊、不是橫跨整個框、不是細線圍起來的、最長邊 ≤ GLYPH_MAX 字；
-    字大小＝最大的三分之一個元件最長邊的中位數。"""
+    字大小＝最大的三分之一個元件最長邊的中位數。ring（frame_ring 認出的框線）一律是畫面。"""
     x1, y1, x2, y2 = box
     n, lab, st, _ = cv2.connectedComponentsWithStats(line.astype(np.uint8), connectivity=8)
     if n <= 1:
@@ -233,7 +305,10 @@ def split_ink_box(line, box):
     dens = st[1:, 4] / np.maximum(1, w * h)
     ring_like = (w >= OUTLINE_FRAC * bw) & (h >= OUTLINE_FRAC * bh) & (dens < OUTLINE_DENS)
     side = np.maximum(w, h)
-    ok = inside & ~span & ~ring_like
+    text = ~span & ~ring_like
+    if ring is not None and ring.any():
+        text &= np.bincount(lab[ring], minlength=n)[1:] == 0
+    ok = inside & text
     sizes = np.sort(side[ok & (side >= 3)])[::-1]
     if len(sizes) == 0:
         f = float(side[ok].max()) if ok.any() else 0.0
@@ -243,7 +318,7 @@ def split_ink_box(line, box):
     edge = np.zeros(len(ok), bool)
     if f > 0:
         o = EDGE_OUT * f
-        edge = ~inside & ~span & ~ring_like & (side <= EDGE_MAX * f) & \
+        edge = ~inside & text & (side <= EDGE_MAX * f) & \
             (x >= x1 - o) & (y >= y1 - o) & (x + w <= x2 + o) & (y + h <= y2 + o) & \
             (x < x2) & (y < y2) & (x + w > x1) & (y + h > y1)
     keep = np.concatenate([[False], ok])
@@ -308,19 +383,20 @@ def rescue_outlined(line, ink, glyph, art, box, f):
     return glyph | rescued, art & ~rescued, rescued
 
 
-def frame_and_mass(ink, glyph, interior, region, fb, em):
+def frame_and_mass(ink, glyph, interior, region, fb, em, room):
     """region（成員框，bool）裡不是字的墨：回 (粗框線, 實心的畫, 框內＝底色區的凸包)，視窗座標 bool。
     旁白小框的字框常收緊到框線外緣，框線整圈落在成員框裡；細框線的墨比字少，5～6px 以上的就比字還多，會被當成
     「沒擦到的字」（FILL_MISS）、「量錯大小的字」（dots_hijacked）或「連到框線的筆畫」（joined_strokes）。
     - 框線：在框內底色區（interior 裡和字相連、最大的那區）的凸包外面，而且細（FRAME_MAX）。連到框線的字從框線伸進框裡，落在凸包裡面，
       不會被算進來。凹的框（雲朵形）凸包會蓋到框線，那部分照舊算墨。
     - 實心的畫：比字的筆畫粗得多（MASS_MIN）的地方，例如伸進字框的黑色人影。
-    凸包外面如果還圍著別的字（FOREIGN：一半白底黑字、一半黑底白字的標題），兩個都不算——那邊的字真的沒擦到。"""
+    凸包外面如果還圍著別的字（FOREIGN：一半白底黑字、一半黑底白字的標題），兩個都不算——那邊的字真的沒擦到。
+    room：frame_ring 已認出的框內，有就直接用（框線有斷口時底色區會漏到框外；雙線框兩圈中間的縫也不是別的字）。"""
     empty = np.zeros(ink.shape, bool)
     n, lab, st, _ = cv2.connectedComponentsWithStats(interior.astype(np.uint8), connectivity=4)
     if n <= 1:
         return empty, empty, empty
-    main = lab == 1 + int(np.argmax(st[1:, 4]))
+    main = room if room.any() else lab == 1 + int(np.argmax(st[1:, 4]))
     hull = np.zeros(ink.shape, np.uint8)
     cs, _ = cv2.findContours(main.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cv2.fillConvexPoly(hull, cv2.convexHull(np.concatenate(cs)), 1)
@@ -331,13 +407,13 @@ def frame_and_mass(ink, glyph, interior, region, fb, em):
     foreign = (x > 0) & (y > 0) & (x + ww < w) & (y + hh < h) & (np.maximum(ww, hh) >= FOREIGN_SIDE * em) & \
         (np.bincount(lab[region], minlength=n) >= 0.6 * a)
     foreign[0] = False
-    if a[foreign].sum() >= FOREIGN * max(1, int((glyph & ink).sum())):
+    if not room.any() and a[foreign].sum() >= FOREIGN * max(1, int((glyph & ink).sum())):
         return empty, empty, empty
     dt = cv2.distanceTransform(ink.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
     n, lab = cv2.connectedComponents((ink & region & out & ~fb).astype(np.uint8), connectivity=8)
     thick = np.zeros(n, np.float32)
     np.maximum.at(thick, lab.ravel(), dt.ravel())
-    thin = thick <= FRAME_MAX * em + 1.0
+    thin = thick <= (np.inf if room.any() else FRAME_MAX * em + 1.0)      # 框線連著框外的黑底、排線時會很粗：認出框內了就不看粗細
     thin[0] = False
     ys, xs = np.nonzero(region)
     lim = MASS_MIN * min(int(xs.max() - xs.min()) + 1, int(ys.max() - ys.min()) + 1)
@@ -434,14 +510,27 @@ def plan_fill(rgb, gray, box, free=False, others=(), own=(), grow=PART_GROW, kee
     ink = (g > t) if dark else (g < t)
     # 分元件用「線」＝離底色 BG_GAP 以上的像素（含反鋸齒、淡灰線；細框線被反鋸齒切成一段段墨水時整條仍是一個元件）
     line = ((g > bg + BG_GAP) if dark else (g < bg - BG_GAP)) | ink
-    glyph, art, f, edge_m = split_ink_box(line, lb)
+    ring, room = frame_ring(line, ink, lb, grow)
+    if dark and not ring.any():
+        # 粗框佔掉大半個字框時底色會判成黑的：框裡其實是淺底就照框裡的判
+        r2, m2 = frame_ring(g < 255 - BG_GAP, g < INK_T, lb, grow, True)
+        if r2.any():
+            d2, b2, t2 = polarity(g[m2].reshape(1, -1))
+            if not d2:
+                ring, room, dark, bg, t = r2, m2, d2, b2, t2
+                ink = g < t
+                line = (g < bg - BG_GAP) | ink
+    glyph, art, f, edge_m = split_ink_box(line, lb, ring)
     if glyph.any():
         glyph, art = accept_edge(line, glyph, art, edge_m)
-    glyph, art, rescued = rescue_outlined(line, ink, glyph, art, lb, f)
+    glyph, art, rescued = rescue_outlined(line, ink, glyph, art & ~ring, lb, f)
+    if ring.any():                  # 框外的網點、畫不是這塊的字
+        out = (glyph & ~_dil(room, 2)) | ring
+        glyph, art = glyph & ~out, art | out
     shape = g.shape
     empty = np.zeros(shape, bool)
     plan = {'win': win, 'dark': bool(dark), 'f': f, 'glyph': glyph, 'solid': False, 'spread': None, 'color': None,
-            'ringPx': np.zeros((0, 3), np.uint8), 'E': empty, 'inkpx': sub[glyph & ink & ~fb], 'status': 'noglyph', 'joined': False}
+            'ringPx': np.zeros((0, 3), np.uint8), 'E': empty, 'inkpx': sub[glyph & ink & ~fb], 'status': 'noglyph', 'joined': False, 'frame': None}
     if not glyph.any():
         return plan
     art_ink = art & ink
@@ -466,18 +555,22 @@ def plan_fill(rgb, gray, box, free=False, others=(), own=(), grow=PART_GROW, kee
     em = min(max(f, float(font)), box[2] - box[0], box[3] - box[1])
     grown_m = np.zeros(shape, bool)
     grown_m[lb[1]:lb[3], lb[0]:lb[2]] = True
-    frame, mass, inner = frame_and_mass(ink, glyph, interior, grown_m, fb, em)
+    frame, mass, inner = frame_and_mass(ink, glyph, interior, grown_m, fb, em, room)
+    if ring.any():
+        plan['frame'] = _dil(frame & ring, 1)
     own_ink = own_m & ink & ~fb
     text_ink = own_ink & ~frame & ~mass
-    # 不是字的墨多到會讓下面判錯＝粗框整圈落在字框裡（框線可能連著框外的黑底，一起算進 mass）：這時才把框內交給排版。
+    # 認出框線，或不是字的墨多到會讓下面判錯＝框線整圈落在字框裡（框線可能連著框外的黑底，一起算進 mass）：這時才把框內交給排版。
     # 細框線、框線離字遠的照舊；字的筆畫連到框線的（joined）也照舊：那是大對話框，框內要整個給排版
-    tight = (frame | mass).any() and (float((own_ink & ~E).sum()) >= FILL_MISS * int(own_ink.sum()) or dots_hijacked(line, lb, f))
+    tight = (frame | mass).any() and (ring.any() or float((own_ink & ~E).sum()) >= FILL_MISS * int(own_ink.sum()) or dots_hijacked(line, lb, f))
     miss = float((text_ink & ~E).sum()) / max(1, int(text_ink.sum()))
     # 小框的框線常落在成員框最外緣（框收緊到墨跡時把框線也算進去）：判小框時不看成員框最外 PLATE_EDGE 個字那一圈
     r_in = max(3, int(round(PLATE_EDGE * f)))
     core_ink = np.zeros(shape, bool)
     core_ink[box[1] - Y1 + r_in:max(0, box[3] - Y1 - r_in), box[0] - X1 + r_in:max(0, box[2] - X1 - r_in)] = True
     core_ink &= own_ink
+    if ring.any():
+        core_ink &= ~frame
     in_ink = core_ink if core_ink.any() else own_ink
     miss_in = float((in_ink & ~E).sum()) / max(1, int(in_ink.sum()))
     e = max(3, int(round(0.5 * f)))
@@ -741,7 +834,7 @@ def _small_complete(gray, dark_text, inbox, fb, kept, f):
     """小而完整的墨跡元件（標音、濁點、刪節號的每一點）。σ1.0 模糊灰階的 top-hat（黑字用 black-hat，核 max(5, 0.35f)）
     ≥ 40 連成元件、元件峰值 ≥ max(70, 0.5×字筆畫 top-hat p90)；不碰視窗邊、≥60% 在框（外擴 2）內、長邊 ≤ 1.0f、
     不是細長線、一半以上在別框的不收、和已選的字重疊到元件一半以上的不另收（不到一半的照收，見 INK2_SMALL_PARTIAL）。框外同類小元件每 (0.5f)² 超過 1 個且 ≥ 5 個（網點）時，
-    峰值門檻提到框外 p90＋20。"""
+    峰值門檻提到框外 p90＋20。平的底上淡而細的標音另外放寬（INK2_FAINT_PEAK）。"""
     h, w = gray.shape
     g = cv2.GaussianBlur(gray, (0, 0), 1.0)
     k = max(5, int(round(INK2_TOPHAT * f)) | 1)
@@ -769,6 +862,14 @@ def _small_complete(gray, dark_text, inbox, fb, kept, f):
     ok[0] = False
     outside = shape_ok & (inb == 0) & (inf == 0)
     outside[0] = False
+    lim = max(INK2_FAINT_PEAK, INK2_FAINT_REL * float(np.percentile(th[kept], 90))) if kept.any() and dark_text else pk_lim
+    if lim < pk_lim:
+        faint = (~touch) & (L <= INK2_SMALL_MAX * f) & ~line & (area >= 3) & (peak >= lim) & \
+            (inb >= 0.6 * area) & (inf <= 0.5 * area) & (ink < INK2_SMALL_PARTIAL * area)
+        faint[0] = False
+        rest = _dil((faint & ~ok)[lab], max(4, int(round(INK2_FAINT_NEAR * f)))) & ~_dil(kept | faint[lab], 3)
+        if rest.sum() >= RING_MIN and float(gray[rest].std()) < INK2_BLOB_FLAT:
+            ok |= faint
     ring_px = int((~inbox).sum())
     dens = float(outside.sum()) / max(1.0, ring_px / max(1.0, (0.5 * f) ** 2))
     if dens > 1.0 and outside.sum() >= 5:
@@ -1062,8 +1163,15 @@ def probe(rgb, block, others, keep=None):
         #    整個 core 的中位數會落在白邊上、判成淺字（cw-harebare-p00 #4 #6）；白邊在外圈，筆畫在裡面。
         #    白字黑邊反過來：中心是白字。（ink2 遮罩本身照試驗用 textDark，不受影響。）
         inkpx, votes = [], [0, 0]
-        for p in parts:
+        for p, pl in zip(parts, plans):
             M, win, info = ink2_mask(rgb, p, font, oth, parts, kp)
+            if pl['frame'] is not None:             # 認出的框線不擦、也不拿來算字色
+                (a0, b0, a1, b1), (c0, d0, c1, d1) = win, pl['win']
+                hold = np.zeros(M.shape, bool)
+                q = max(a0, c0), max(b0, d0), min(a1, c1), min(b1, d1)
+                hold[q[1] - b0:q[3] - b0, q[0] - a0:q[2] - a0] = pl['frame'][q[1] - d0:q[3] - d0, q[0] - c0:q[2] - c0]
+                M = M & ~hold
+                info['core'] = info['core'] & ~hold
             masks.append((win, M))
             if info['textDark'] is None:
                 continue

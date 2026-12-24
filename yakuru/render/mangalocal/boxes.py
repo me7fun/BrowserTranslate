@@ -22,6 +22,7 @@ block（全流程共用；這裡產生前 10 個欄位，src／conf／hitLimit �
     （閱讀順序照 render/manga_detect.py 的 reading_order 重寫，另加跨頁先右半頁）。
 """
 import math
+import unicodedata
 
 import cv2
 import numpy as np
@@ -53,6 +54,13 @@ NEST_INSIDE = 0.5         # 小框面積 ≥ 50% 在大框裡算套疊
 BUBBLE_GAP_CHARS = 1.5    # 規則 1：同一個 bubble 框裡、間距 < 1.5 個字的字框併一塊
 FREE_GAP_CHARS = 1.0      # 規則 4：框外飄字間距 < 1 個字
 FREE_FONT_DIFF = 0.30     # 規則 4：字級差 ≤ 30%
+FREE_UNIT_BLOB = 3.0      # 底不均的字框，算距離的「一個字」最多取墨跡塊大小的 3 倍：代打「量到的是整塊寬，不是一欄寬」。82 頁 851 個字框
+                          #   欄寬÷墨跡塊的中位數 0.96、p95 2.5；併錯的兩塊（字壓在漸層底上）是 6.6、8.1 倍
+DIVIDER_SOLID = 0.95      # 分隔線：兩框之間有一條橫貫的線，≥ 95% 的像素是同一個顏色……
+DIVIDER_NEAR = 40         #   ……（和這條線的中位數差 < 40）
+DIVIDER_DIFF = 60         #   ……而且它的兩側（還在兩框之間）都有平行的線，切 8 段後至少 7 段的平均灰階和它差 ≥ 60（全是空白、只有短線、字的白邊接到網點都不算）。
+DIVIDER_CHUNKS = 8        #   網點底上的白格線差約 75
+DIVIDER_SLOPE = 0.1       #   格線最多斜這麼多（每 10 px 偏 1 px）
 NEIGHBOR_GAP_CHARS = 0.5  # 規則 2：兩個 bubble 框相交或相距 < 0.5 個字 → neighbors
 BUBBLE_NMS_IOU = 0.5      # bubble 框自己先去重（同一個對話框兩個 query 都出框時）
 
@@ -62,6 +70,11 @@ RUN_MERGE_CHARS = 0.25    # 判方向時，投影的空隙 < 0.25 個字視為�
 RUN_NOISE_CHARS = 0.3     # 判方向時，短於 0.3 個字的投影段當雜點
 LINE_MAX_CHARS = 1.8      # 寬 ≤ 1.8 個字的投影段才像一欄（一行）；第一版、56 頁對參考答案方向定的
 LINE_SHARE = 0.6          # 像一欄（一行）的段佔總長 ≥ 60% 才可能是直排（橫排）；同上
+UNSPLIT_H = 1.4           # 投影切不出欄也切不出行時，墨跡寬 ≥ 高 × 1.4 當橫排。82 頁看圖：≥ 1.46 的都是橫排（描邊刊名、斜排手寫），
+                          #   真的直排最寬 1.26
+COLUMN_ROW_CHARS = 2.1    # 看起來像橫排、但每「行」放不下 2.1 個字，而且……
+COLUMN_ROWS = 3           #   ……≥ 3 行、墨跡高 ≥ 寬 × 1.5 → 其實是旁邊帶標音的單欄直排。82 頁中的 4 塊每行 1.7～2.0 個字，
+COLUMN_ASPECT = 1.5       #   同樣瘦高的真橫排（排行榜分數欄）4.2 個字
 PROFILE_MIN = 0.1         # 投影每欄（列）墨跡 ≥ 第 90 百分位 × 0.1 才算有字（56 頁看圖定的，第一版）
 SLANT_MIN = 0.15          # 一欄墨跡的斜率（每往下 1 px 橫移幾 px）≥ 這個值才推平（56 頁 1090 欄：|斜率| 中位 0.006、p90 0.05；
                           # ≥ 0.15 的 37 欄裡推平後真的窄到 0.8 以下的 8 欄）
@@ -74,10 +87,12 @@ SEG_RATIO = 0.8           # 字段長第 75 百分位 < 欄寬 × 0.8 …
 SEG_S_RATIO = 0.85        # … 而且墨跡塊大小 < 欄寬 × 0.85 → 欄寬被撐大，改取 max(字段長, 墨跡塊大小)
                           # （SLANT_*、SEG_*：56 頁字級有變的 29 塊逐塊看圖定的，第一版）
 
-# 讀完字後的字級上限（font_by_text）
+# 讀完字後的字級上下限（font_by_text）
 FONT_CROWD = 1.6          # 量到的字級 > √(框面積 ÷ 字數) 的 1.6 倍 → 量錯。96 頁＋別的圖 1109 塊：超過的 30 塊看圖，有字的都是量得過大；
                           # 量對的最高 1.52（大字「和」連旁邊的標音一起讀進來，字數變多）
 FONT_FILL = 0.8           # 改成 √(框面積 ÷ 字數) × 0.8：同一批塊裡，框外字量到的比值中位數 0.78（框內 0.66，行距較寬）
+FONT_SPARSE = 0.3         # 量到的字級 < √(框面積 ÷ 字數，標點也算) 的 0.3 倍 → 只量到筆畫之間的小塊。82 頁要翻的塊：低於的 9 塊沒有一塊
+                          #   量對；量對的最低 0.44（鬆的框、行距寬的台詞多在 0.5 以上）
 
 # 閱讀順序
 SPREAD_RATIO = 1.3        # 寬 > 高 × 1.3 視為跨頁，右半頁先讀（同 manga_detect.py）
@@ -429,15 +444,16 @@ def estimate_dir_font(rgb, box):
 
 
 def dir_font_info(rgb, box):
-    """估一個字框的方向與字級。回 {'dir': 'v'|'h', 'font': int, 'line': int, 'reliable': bool, 'how': str}。
+    """估一個字框的方向與字級。回 {'dir': 'v'|'h', 'font': int, 'line': int, 'unit': float, 'reliable': bool, 'how': str}。
     墨跡（同收緊：底色、色差、丟掉外框線等不是字的塊）投影成「欄」（橫向投影的段）與「行」（縱向投影的段）；
     段之間空隙 < 0.25 個字的併起來、短於 0.3 個字的段當雜點不算（字＝墨跡塊長邊的第 90 百分位）。
       - 寬 ≤ 1.8 個字的欄佔欄總寬 ≥ 60% 才可能是直排；行同理才可能是橫排（一欄／一行就是一個字寬）；
-      - 只有一種可能 → 就是它；兩種都可能（單字、單欄、單行、字距大）→ 比「墨跡高÷欄寬」與「墨跡寬÷行高」，大的那個（同值取直排）；
-      - 兩種都不像（振假名把幾欄連在一起、框裡夾到畫）→ 直排（日漫預設），除非墨跡寬 ≥ 高 × 2。
+      - 只有一種可能 → 就是它（只像橫排、但其實是帶標音的單欄直排的除外，見 COLUMN_*）；兩種都可能（單字、單欄、單行、字距大）→ 比「墨跡高÷欄寬」與「墨跡寬÷行高」，大的那個（同值取直排）；
+      - 兩種都不像（振假名把幾欄連在一起、框裡夾到畫）→ 直排（日漫預設），除非墨跡寬 ≥ 高 × UNSPLIT_H。
     line：直排取欄寬、橫排取行高的眾數（每欄墨跡 ≥ 第 90 百分位一成才算有字；窄於最寬那段一半的振假名、標點欄不算）＝第一版的字級，
       分塊與 neighbors 的距離門檻用它（那幾個門檻是用第一版的字級在 56 頁定的；改用 font 會改到分塊結果）。
     font：line 再經斜寫推平與字段交叉檢查（_font_size），貼字的起始字級與分類的字級門檻用它；兩者都至少 MIN_FONT。
+    unit：框外字算距離用的「一個字」（gap_unit）。
     how：font 用了哪一步（'line'｜'deslant'｜'seg'｜'fallback'），開發檢查用。
     底色不均（彩色頁的漸層、水彩底）時改用灰階 Otsu 二值化、少數的那一邊當墨跡（丟掉碰框邊的大塊），reliable=False；
     再不行（太小、沒有墨跡）就退回長寬比判方向、短邊當字級，reliable=False。"""
@@ -445,7 +461,7 @@ def dir_font_info(rgb, box):
     x0, y0, x1, y1 = int_box(box, W, H)
     w, h = x1 - x0, y1 - y0
     short = max(MIN_FONT, int(min(w, h)))
-    fb = {'dir': 'v' if h >= w else 'h', 'font': short, 'line': short, 'reliable': False, 'how': 'fallback'}
+    fb = {'dir': 'v' if h >= w else 'h', 'font': short, 'line': short, 'unit': float(short), 'reliable': False, 'how': 'fallback'}
     if w < 4 or h < 4:
         return fb
     sub = rgb[y0:y1, x0:x1]
@@ -482,14 +498,23 @@ def dir_font_info(rgb, box):
     if can_v and not can_h:
         dr = 'v'
     elif can_h and not can_v:
-        dr = 'h'
+        row = float(np.percentile([b - a for a, b in ry], 75))   # 「っ」「…」的行很矮，取大的才是一個字高
+        column = len(ry) >= COLUMN_ROWS and ink_h >= COLUMN_ASPECT * ink_w and ink_w <= COLUMN_ROW_CHARS * row
+        dr = 'v' if column else 'h'
     elif can_v and can_h:
         dr = 'v' if ink_h / colw >= ink_w / rowh else 'h'
     else:
-        dr = 'h' if ink_w >= 2 * ink_h else 'v'
+        dr = 'h' if ink_w >= UNSPLIT_H * ink_h else 'v'
     font, line, how = _font_size(ink if dr == 'v' else ink.T, s)
-    return {'dir': dr, 'font': max(MIN_FONT, int(round(font))), 'line': max(MIN_FONT, int(round(line))),
+    line = max(MIN_FONT, int(round(line)))
+    return {'dir': dr, 'font': max(MIN_FONT, int(round(font))), 'line': line, 'unit': gap_unit(line, s, reliable),
             'reliable': reliable, 'how': how}
+
+
+def gap_unit(line, s, reliable):
+    """框外字算距離用的「一個字」：欄寬 line；底不均時看不到欄距，欄寬可能是整塊的寬，以墨跡塊大小 s 的 FREE_UNIT_BLOB 倍為上限。
+    底乾淨的不設上限：粗黑大字的筆畫斷成小塊，s 只有幾 px，欄寬才是對的。"""
+    return float(line) if reliable else max(float(MIN_FONT), min(float(line), FREE_UNIT_BLOB * s))
 
 
 def _line_runs(m):
@@ -553,12 +578,24 @@ def _font_size(m, s):
     return width, line, how
 
 
-def font_by_text(font, parts, em):
-    """讀完字後修正量得過大的字級（只會改小）。em＝讀出的字排起來等於幾個全形字（classify.text_em）；parts＝成員字框。回 int。
+def _full_em(src):
+    """原文排起來佔幾個全形字的位置，標點也算（半形字 0.5）。"""
+    return sum(0.5 if unicodedata.east_asian_width(c) in ('Na', 'H') else 1.0 for c in src if not c.isspace())
+
+
+def font_by_text(font, parts, em, src=''):
+    """讀完字後修正量錯的字級。em＝讀出的字排起來等於幾個全形字（classify.text_em）；parts＝成員字框；src＝讀出的字，沒給就只往下修。回 int。
     量字級靠投影找欄與欄之間的空白；字壓在畫或網點上、或振假名填滿欄距時沒有空白，幾欄併成一段，字級變成整塊的寬
     （cw-sekai1-p04 四欄量成 171、兩欄量成 122）。圖上分不出欄，但讀完字就知道有幾個字：字數 × 字級² 不會比框大很多。
+    反過來，粗黑大字、壓在網點上的字只量到筆畫之間的小塊（「番」58×55 量成 6）：遠小於字數該有的大小才往上修，
+    標點也佔位置（用 _full_em），而且不超過成員框的短邊（單欄再大也只有框寬）。
     放在分類之後：分類的字級門檻是用沒修過的字級定的，擋不擋的結果不跟著變。"""
-    size = math.sqrt(sum(area(p) for p in parts) / em) if em > 0 else 0.0
+    total = sum(area(p) for p in parts)
+    full = _full_em(src)
+    if em > 0 and full > 0 and font < FONT_SPARSE * math.sqrt(total / full):
+        short = min(min(p[2] - p[0], p[3] - p[1]) for p in parts)
+        return max(int(font), int(round(min(FONT_FILL * math.sqrt(total / full), short))))
+    size = math.sqrt(total / em) if em > 0 else 0.0
     if size <= 0 or font <= FONT_CROWD * size:
         return int(font)
     return max(MIN_FONT, int(round(FONT_FILL * size)))
@@ -610,10 +647,56 @@ def _gsize(it):
 
 
 def _geo_mergeable(a, b):
-    """框外飄字（與沒對到 bubble 框的框內字）的併塊條件：方向相同、字級差 ≤ 30%、間距 < 1 個字。"""
+    """框外飄字（與沒對到 bubble 框的框內字）的併塊條件：方向相同、字級差 ≤ 30%、間距 < 1 個字；上下兩行橫排還要對齊。"""
     ga, gb = _gsize(a), _gsize(b)
     return (a['dir'] == b['dir'] and _font_close(ga, gb)
-            and gap(a['box'], b['box']) < FREE_GAP_CHARS * max(ga, gb))
+            and gap(a['box'], b['box']) < FREE_GAP_CHARS * max(a.get('unit', ga), b.get('unit', gb))
+            and (a['dir'] != 'h' or _rows_aligned(a['box'], b['box'], max(ga, gb))))
+
+
+def _rows_aligned(a, b, ch):
+    """上下兩行橫排像不像同一段：左緣或中線差不到 1 個字。左右並排的不管（回 True）。"""
+    if min(a[3], b[3]) > max(a[1], b[1]):
+        return True
+    return min(abs(a[0] - b[0]), abs(a[0] + a[2] - b[0] - b[2]) / 2) < ch
+
+
+def divided(rgb, a, b):
+    """兩個字框之間有沒有橫貫的分隔線（框線、格間、表格線）：空隙裡有一條幾乎整條同色，而且它的兩側都有
+    平行的線從頭到尾和它顏色差很多。線要橫貫兩框聯集的寬，畫裡的短線不算。"""
+    dx = max(b[0] - a[2], a[0] - b[2])
+    dy = max(b[1] - a[3], a[1] - b[3])
+    if max(dx, dy) <= 0:
+        return False
+    u = union_box([a, b])
+    if dy >= dx:
+        band = rgb[min(a[3], b[3]):max(a[1], b[1]), u[0]:u[2]]
+    else:
+        band = rgb[u[1]:u[3], min(a[2], b[2]):max(a[0], b[0])].transpose(1, 0, 2)
+    g = band.mean(axis=2)
+    n, w = g.shape
+    # 先排除不可能的（結果和整個掃過一樣）：平均與中位數都落在灰階範圍內，範圍不到 DIVIDER_DIFF 就不會有差那麼多的線
+    if n < 3 or g.size == 0 or g.max() - g.min() < DIVIDER_DIFF:
+        return False
+    x = np.arange(w)
+    cuts = np.linspace(0, w, DIVIDER_CHUNKS + 1).astype(np.int64)
+    reach = int(DIVIDER_SLOPE * w)
+    for off in range(-reach, reach + 1):
+        shift = np.round(off * x / max(1, w - 1)).astype(np.int64)
+        ys = np.arange(max(0, -off), min(n, n - off))
+        if len(ys) < 3:
+            continue
+        lines = g[ys[:, None] + shift[None, :], x[None, :]]
+        mid = np.median(lines, axis=1)
+        solid = (np.abs(lines - mid[:, None]) < DIVIDER_NEAR).mean(axis=1) >= DIVIDER_SOLID
+        if not solid.any():
+            continue
+        tone = np.stack([lines[:, p:q].mean(axis=1) for p, q in zip(cuts[:-1], cuts[1:])], axis=1)
+        for i in np.flatnonzero(solid):
+            far = (np.abs(tone - mid[i]) >= DIVIDER_DIFF).sum(axis=1) >= DIVIDER_CHUNKS - 1
+            if far[:i].any() and far[i + 1:].any():
+                return True
+    return False
 
 
 def find_bubble(box, bubbles):
@@ -623,12 +706,13 @@ def find_bubble(box, bubbles):
     return min(hit, key=lambda i: (area(bubbles[i]), i)) if hit else None
 
 
-def group_items(items, bubbles):
+def group_items(items, bubbles, rgb=None):
     """字框（已收緊、已去重、有 dir／font）→ 分組。items 每筆 {'box','cls','score','dir','font'[,'line']}；bubbles：整數框。
-    「幾個字」的距離與字級差都用 _gsize（第一版的欄寬），不用修正過的 font——門檻是用第一版定的，分塊結果不跟著字級估法變。
+    字級差與框內字的距離用 _gsize（第一版的欄寬），不用修正過的 font——門檻是用第一版定的，分塊結果不跟著字級估法變。
     規則（計畫第 2 節）：
       1. text_bubble 的字框中心在同一個 bubble 框裡、彼此間距 < 1.5 個字 → 併一塊（kind bubble，bubble＝那個框）。
-      4. text_free 之間：方向相同、字級差 ≤ 30%、間距 < 1 個字 → 併一塊（kind free）。
+      4. text_free 之間：方向相同、字級差 ≤ 30%、間距 < 1 個字（用 unit，見 gap_unit）、上下兩行橫排有對齊、
+         中間沒有分隔線（divided；沒給 rgb 就不看）→ 併一塊（kind free）。
       退路：text_bubble 但沒對到任何 bubble 框的，彼此照 4 的條件併（kind bubble，bubble None）。
       3. 框外旁白方框第一版不另外偵測，照框外字處理（模型給 text_free 的就照 4 併）。
     字框的 kind 照模型的類別（框內字／框外字分對率 96.9%，知識頁〈結果〉）。回 [{'idx': [...], 'kind', 'bubble': 索引|None}]。"""
@@ -646,7 +730,7 @@ def group_items(items, bubbles):
                 continue
             if a['cls'] == 'text_bubble' and owner[j] is not None:
                 continue
-            if _geo_mergeable(a, b):
+            if uf.find(i) != uf.find(j) and _geo_mergeable(a, b) and not (rgb is not None and divided(rgb, a['box'], b['box'])):
                 uf.union(i, j)
     groups = {}
     for i in range(n):
@@ -675,10 +759,10 @@ def dedupe_bubbles(bubbles, W, H):
     return [int_box(b['box'], W, H) for b in kept]
 
 
-def make_blocks(items, bubbles):
+def make_blocks(items, bubbles, rgb=None):
     """分組 → block（還沒有 id／neighbors）。另帶暫用的 '_line'（第一版字級，link_neighbors 用；build_blocks 最後拿掉）。"""
     blocks = []
-    for g in group_items(items, bubbles):
+    for g in group_items(items, bubbles, rgb):
         parts = sorted((items[i] for i in g['idx']), key=lambda p: (p['box'][1], -p['box'][2], p['box'][0]))
         dr, font = _block_dir_font(parts)
         _, line = _block_dir_font(parts, 'line')
@@ -765,9 +849,9 @@ def build_blocks(rgb, det, stats=None):
     st['items'] = len(items)
     for it in items:
         info = dir_font_info(rgb, it['box'])
-        it['dir'], it['font'], it['line'] = info['dir'], info['font'], info['line']
+        it.update((k, info[k]) for k in ('dir', 'font', 'line', 'unit'))
     bubbles = dedupe_bubbles(det.get('bubbles', []), W, H)
-    blocks = reading_order(make_blocks(items, bubbles), W, H)
+    blocks = reading_order(make_blocks(items, bubbles, rgb), W, H)
     for k, b in enumerate(blocks, 1):
         b['id'] = k
     link_neighbors(blocks)

@@ -88,14 +88,14 @@ sources:
 - **橫書、框外字、手寫四個模型都差，而且樣本少**（橫書 13 群、手寫 15 群、框外 55 群），這幾類的排名不可靠。
 - **三個模型的做法是在同一批頁上調的**：PaddleOCR-VL、RapidOCR、mit48px 的設定（提示詞、放大、留白、切欄、振假名規則）都是在新 46 頁的參考框上選的，數字偏樂觀（估約 0.3 個百分點）；manga-ocr 沒調。
 - **速度只在一台電腦量**，而且量時顯示卡另被佔用；別台電腦、沒有顯示卡的一般電腦沒量。PaddleOCR-VL 只用 CPU 一頁十幾到三十秒。
-- **授權要在發佈前查**：manga-ocr 的訓練資料 Manga109 原本只給學術用；模型檔本身是 Apache-2.0。
+- **授權**：manga-ocr 的訓練資料是 Manga109-s，允許把機器學習的結果用於商業，公開模型時要標明用了它；限學術的是另一個版本 Manga109，兩個名字不要混。模型卡寫 Apache-2.0。查到的事實與查法見 [manga-local-inpaint](manga-local-inpaint.md)〈模型授權分三層查〉。
 - **mit48px 的試驗腳本在 repo 外**：呼叫模型的程式和 GPL 原始碼幾乎逐行對應，不符合「repo 不含 GPL 程式碼」，連同 clone 與權重放在 repo 外。
 - **拆成兩三框的對話框先併再讀，對準度沒差**（差不到 0.1 個百分點）；併是為了翻譯與貼字。不用翻的字怎麼擋見 [manga-local-pipeline](manga-local-pipeline.md)。
 
 ## 什麼情況重新評估
 
 - 使用者改選（只用 manga-ocr 或只用 PaddleOCR-VL），或沒有顯示卡的使用者變成主要對象（PaddleOCR-VL 在 CPU 上太慢）。
-- Manga109 的授權查出來不能用於發佈 → manga-ocr 出局，改評估 PaddleOCR-VL 在 CPU 上的加速或別的模型。
+- manga-ocr 的授權（權重或訓練資料 Manga109-s）查出不能用於發佈 → manga-ocr 出局，改評估 PaddleOCR-VL 在 CPU 上的加速或別的模型。
 - PaddleOCR-VL 出新版、或有新的本機日文漫畫讀字模型：用同一批框、同一套量法比，振假名漏入與失控重複要另外數。
 - 樣本加大、框外字與橫書變成主要需求時，重比這幾類。
 

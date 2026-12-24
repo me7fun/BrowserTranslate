@@ -10,6 +10,7 @@ const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_MAX_BYTES = 3.5 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const MAX_SIDE = 4096;
+const MAX_HEIGHT = 13000;
 const MAX_PIXELS = 16000000;
 const MAX_ORIGIN_CHARS = 256;
 const USER_AGENT = 'Mozilla/5.0 (compatible; yakuru-image/1.0; local image translator)';
@@ -176,7 +177,7 @@ function parseImageHeader(buf) {
     size = webpSize(buf);
   }
   if (!mediaType || !size || !(size.width > 0) || !(size.height > 0)) throw new ImageError('IMAGE_UNSUPPORTED', 'header');
-  if (size.width > MAX_SIDE || size.height > MAX_SIDE || size.width * size.height > MAX_PIXELS) {
+  if (size.width > MAX_SIDE || size.height > MAX_HEIGHT || size.width * size.height > MAX_PIXELS) {
     throw new ImageError('IMAGE_TOO_LARGE', 'dims');
   }
   return { mediaType, width: size.width, height: size.height };
@@ -353,6 +354,7 @@ module.exports = {
   DEFAULT_MAX_BYTES,
   MAX_REDIRECTS,
   MAX_SIDE,
+  MAX_HEIGHT,
   MAX_PIXELS,
   USER_AGENT,
   ImageError,

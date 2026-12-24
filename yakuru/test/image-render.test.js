@@ -62,6 +62,17 @@ test('inspectRenderable：寬×高超過 12,000,000 或單邊超過 4096 → IMA
   assert.equal(ir.MAX_RENDER_SIDE, 4096);
 });
 
+test('inspectRenderable：long 才放寬到高 13000，而且寬要在 1456 以內、像素上限照舊', () => {
+  const inspect = (width, height, opts) => ir.inspectRenderable(SAMPLE, { mediaType: 'image/png', width, height }, opts);
+  const long = { long: true };
+  inspect(923, 13000, long);
+  inspect(1456, 8241, long);
+  inspect(3000, 4000, long);
+  for (const args of [[923, 13000], [923, 13001, long], [1457, 4097, long], [1456, 8242, long], [4097, 10, long]]) {
+    assert.throws(() => inspect(...args), { code: 'IMAGE_TOO_LARGE' }, JSON.stringify(args));
+  }
+});
+
 test('inspectRenderable：動圖（多影格 GIF、APNG、動態 WebP）與 EXIF 方向 ≠ 1 的 JPEG → IMAGE_UNSUPPORTED；單影格與方向 1 照常', () => {
   const gif = FIX('render-anim.gif');
   assert.throws(() => ir.inspectRenderable(gif, parseImageHeader(gif)), { code: 'IMAGE_UNSUPPORTED' });
@@ -806,6 +817,34 @@ function rendererPy(lines, input) {
   const out = execFileSync(VENV, ['-I', '-B', '-c', code], { input: JSON.stringify(input), windowsHide: true }).toString('utf8');
   return JSON.parse(out.trim().split('\n').pop());
 }
+test('真 renderer：尺寸上限和 inspectRenderable 的 long 相同（請求與實際圖檔兩處檢查）', { skip: !HAS_VENV && '本機沒有 venv' }, () => {
+  const sizes = [[923, 13000], [1456, 8241], [4000, 3000], [4096, 2929], [923, 13001], [1457, 4097], [1456, 8242], [4097, 10]];
+  const results = rendererPy([
+    'import io',
+    'def outcome(check):',
+    '    try:',
+    '        check()',
+    '        return "ok"',
+    '    except R.RenderError as e:',
+    '        return e.code',
+    'def png(w, h):',
+    '    buf = io.BytesIO()',
+    '    Image.new("L", (w, h), 255).save(buf, "PNG", compress_level=1)',
+    '    return buf.getvalue()',
+    'out = []',
+    'for w, h in a["sizes"]:',
+    '    req = {"width": w, "height": h, "blocks": [], "imageBase64": "x"}',
+    '    out.append([outcome(lambda: R.validate_request(req)), outcome(lambda: R.open_image(png(w, h), w, h))])',
+    'print(json.dumps(out))',
+  ], { sizes });
+  sizes.forEach(([width, height], i) => {
+    let expected = 'ok';
+    try { ir.inspectRenderable(SAMPLE, { mediaType: 'image/png', width, height }, { long: true }); } catch (e) { expected = e.code; }
+    assert.equal(expected, i < 4 ? 'ok' : 'IMAGE_TOO_LARGE');
+    assert.deepEqual(results[i], [expected, expected], `${width}x${height}`);
+  });
+});
+
 const snapBadge = (name, box) => rendererPy([
   "rgb = np.ascontiguousarray(np.array(Image.open(a['file']).convert('RGB')))",
   'H, W = rgb.shape[:2]',

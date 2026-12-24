@@ -1,218 +1,20 @@
 'use strict';
-// 漫畫本機路線（image-local.js，plans/yakuru-manga-local.md）與 image.js 的分流；worker 用注入的替身，行程層級另見 manga-local-host.test.js。
+// 圖片翻譯的本機那一套（image-local.js）與 image.js 的分流（plans/yakuru-image-one-pipeline.md）；worker 用注入的替身，行程層級另見 manga-local-host.test.js。
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const crypto = require('node:crypto');
 
-const { translateImage } = require('../image');
-const imageLocal = require('../image-local');
-const imageRender = require('../image-render');
-const { renderError } = imageRender;
-const { createCache, makeKey } = require('../cache');
-const { TaskQueue } = require('../queue');
-const { TranslationHistory } = require('../history');
+const { translateImage, imageStats } = require('../image');
+const { renderError } = require('../image-render');
 const { defaultConfig, deepMerge } = require('../config');
-const { glossaryFingerprint } = require('../plamo-translate');
-
+const { glossaryFingerprint, CALLER_LIMITS } = require('../plamo-translate');
 const {
-  LOCAL_VERSION, checkAnalyzeOutput, checkRenderOutput, localTextCacheKey, localRenderCacheKey,
-  historyFor, translateBlocks, resultBlocks, parseCachedText, localContext,
-} = imageLocal;
-
-const FIXDIR = path.join(__dirname, 'fixtures');
-const SAMPLE = fs.readFileSync(path.join(FIXDIR, 'image-sample.png'));
-const W = 1200;
-const H = 800;
-const WH = { width: W, height: H };
-const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
-const SAMPLE_B64 = SAMPLE.toString('base64');
-
-let root;
-const allLogs = [];
-test.before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yakuru-image-local-')); });
-test.after(() => fs.rmSync(root, { recursive: true, force: true }));
-
-async function rejectsCode(p, code) {
-  let err = null;
-  try { await p; } catch (e) { err = e; }
-  assert.ok(err, `應該丟出 ${code}`);
-  assert.equal(err.code, code, String(err && err.stack));
-  return err;
-}
-async function until(cond, label, timeoutMs = 5000) {
-  const end = Date.now() + timeoutMs;
-  while (!(await cond())) {
-    if (Date.now() > end) throw new Error(`等待逾時：${label}`);
-    await new Promise((r) => setTimeout(r, 5));
-  }
-}
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
-function blk(id, extra = {}) {
-  const x = 10 + (id - 1) * 40;
-  return {
-    id, box: [x, 10, x + 30, 60], parts: [[x, 10, x + 30, 60]], kind: 'bubble', bubble: [x - 2, 8, x + 32, 62], dir: 'v', font: 14,
-    score: 0.9, neighbors: [], src: `QZSRC${id}`, conf: 0.8, hitLimit: false, skip: null, ...extra,
-  };
-}
-const analyzeOk = (blocks = [blk(1), blk(2), blk(3)], extra = {}) => ({
-  ok: true, rid: 1, version: LOCAL_VERSION, why: 'bubble-text', reader: 'manga-ocr', device: 'cuda', blocks, ms: { detect: 5, ocr: 7, total: 15 }, ...extra,
-});
-
-function fakeHost({ available = true, analyze = () => analyzeOk(), render, missed = [], hold = null, reader = 'manga-ocr' } = {}) {
-  const calls = { analyze: [], render: [] };
-  const waiting = [];
-  let holding = hold;
-  const run = (cmd, payload, opts, fn) => new Promise((resolve, reject) => {
-    calls[cmd].push({ payload, opts });
-    if (opts && opts.signal) {
-      if (opts.signal.aborted) { reject(renderError('CANCELLED', 'aborted')); return; }
-      opts.signal.addEventListener('abort', () => reject(renderError('CANCELLED', 'aborted')), { once: true });
-    }
-    if (opts && typeof opts.blocked === 'function' && opts.blocked()) { reject(renderError('COMPONENT_MAINTENANCE', 'maintenance')); return; }
-    const go = () => { try { const v = fn(payload); if (v instanceof Error) reject(v); else resolve(v); } catch (e) { reject(e); } };
-    if (holding === cmd) waiting.push(go); else setImmediate(go);
-  });
-  const defaultRender = (p) => ({
-    ok: true, rid: 2, mediaType: 'image/png', base64: SAMPLE_B64, width: W, height: H,
-    stats: { items: p.items.length, drawn: p.items.length - missed.length, filled: 1, msTotal: 3, bogus: 'x' },
-    drawnIds: p.items.map((it) => it.id).filter((id) => !missed.includes(id)),
-  });
-  const h = {
-    available: () => (typeof available === 'function' ? available() : available),
-    readerWanted: () => reader,
-    analyze: (payload, opts) => run('analyze', payload, opts, analyze),
-    render: (payload, opts) => run('render', payload, opts, render || defaultRender),
-    inUse: () => false,
-  };
-  return { h, calls, open: () => { holding = null; for (const f of waiting.splice(0)) f(); } };
-}
-
-function fakeGoogle({ fail = new Set(), same = new Set(), error } = {}) {
-  const calls = [];
-  return {
-    calls,
-    translateBatch: async (texts, opts) => {
-      calls.push({ texts, opts });
-      if (error) throw error;
-      return texts.map((t) => {
-        const plain = t.replace(/<[^>]+>/g, '');
-        if (fail.has(plain)) return null;
-        if (same.has(plain)) return t;
-        return `QZDST:${t}`;
-      });
-    },
-  };
-}
-
-function fakePlamo({ errors = {} } = {}) {
-  const calls = { begin: [], translate: [], end: 0, cancel: 0 };
-  return {
-    calls,
-    begin: (opts) => {
-      calls.begin.push(opts);
-      return {
-        translate: async (src, o) => {
-          calls.translate.push({ src, ...o });
-          if (errors[src]) throw errors[src];
-          return { dst: `QZPL:${src}`, ms: 1, retried: false };
-        },
-        end: () => { calls.end += 1; },
-        cancel: () => { calls.cancel += 1; },
-      };
-    },
-  };
-}
-
-function fakeClaude() {
-  const calls = [];
-  return {
-    calls,
-    fn: async (opts) => {
-      calls.push(opts);
-      const m = /regions=(\d+)/.exec(opts.prompt);
-      const data = m ? { items: Array.from({ length: Number(m[1]) }, (_, i) => [i + 1, `原${i + 1}`, `譯${i + 1}`, 'say']), unboxed: 0 }
-        : { blocks: [{ box: [10, 10, 200, 60], dir: 'h', src: 'ONE', dst: '一' }] };
-      opts.validate(data);
-      return { data, retried: false, rawEnvelope: {}, durationMs: 1 };
-    },
-  };
-}
-function fakeDetector(result = 'not-manga') {
-  const calls = [];
-  return {
-    calls,
-    d: {
-      available: () => true,
-      detect: async (opts) => { calls.push(opts); return result === 'not-manga' ? { manga: false, why: 'color', ms: 1 } : result; },
-    },
-  };
-}
-const fakeRenderer = () => {
-  const calls = [];
-  return { calls, r: { available: () => true, render: async (o) => { calls.push(o); return { mediaType: 'image/png', base64: SAMPLE_B64, stats: {} }; } } };
-};
-
-const freeBlk = (id, extra = {}) => blk(id, { kind: 'free', bubble: null, ...extra });
-function noClaude() {
-  const calls = [];
-  const trap = (name) => async () => { calls.push(name); throw new Error(`本機模式不該呼叫 ${name}`); };
-  return {
-    calls,
-    over: {
-      ensureIsolation: trap('ensureIsolation'), runClaude: trap('runClaude'),
-      manga: { detector: { available: () => true, detect: trap('detect') }, renderer: { available: () => true, render: trap('manga-render') } },
-      renderer: { available: () => { calls.push('available'); return true; }, render: trap('render') },
-    },
-  };
-}
-const oldRouteKey = () => makeKey({ task: 'image-route', model: 'local', promptVersion: LOCAL_VERSION, input: { imageHash: sha256(SAMPLE) } });
-
-let seq = 0;
-function makeDeps({
-  settings = {}, host = fakeHost(), google = fakeGoogle(), plamo = fakePlamo(), claude = fakeClaude(), detector = fakeDetector(),
-  maintenance, ensureIsolation, cache, signal,
-} = {}) {
-  seq += 1;
-  const cfg = deepMerge(defaultConfig(), deepMerge({ token: 'x'.repeat(64), image: { mangaEngine: 'local' } }, settings));
-  const logs = [];
-  allLogs.push(logs);
-  const log = { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) };
-  const ctl = new AbortController();
-  const renderer = fakeRenderer();
-  const isolation = { calls: 0 };
-  const deps = {
-    store: { get: () => cfg },
-    cache: cache || createCache(path.join(root, `cache-${seq}`)),
-    queue: new TaskQueue({ maxConcurrency: 2 }),
-    history: new TranslationHistory(20),
-    log,
-    ensureIsolation: ensureIsolation || (async () => { isolation.calls += 1; }),
-    claudeOptions: { signal: signal || ctl.signal },
-    fetchImage: async () => { throw new Error('不該下載'); },
-    runClaude: claude.fn,
-    renderer: renderer.r,
-    manga: { detector: detector.d, renderer: { available: () => true, render: async () => { throw new Error('不該畫'); } } },
-    mangaLocal: host.h,
-    google,
-    plamo,
-  };
-  if (maintenance) deps.maintenance = maintenance;
-  return { deps, cfg, logs, host, google, plamo, claude, detector, renderer, ctl, isolation };
-}
-
-const req = (extra = {}) => ({ imageBase64: SAMPLE_B64, mediaType: 'image/png', targetLang: 'zh-TW', pageOrigin: 'https://page.example/QZPAGE', maxBlocks: 200, ...extra });
-const run = (r, deps) => translateImage(r, deps).promise;
-const keyArgs = (extra = {}) => ({ imageHash: sha256(SAMPLE), targetLang: 'zh-TW', translator: 'google', reader: 'manga-ocr', ...extra });
-const has = async (cache, key) => Boolean(await cache.get(key));
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
+  LOCAL_VERSION, checkAnalyzeOutput, checkRenderOutput, localTextCacheKey, localRenderCacheKey, historyFor, translateBlocks, resultBlocks,
+  parseCachedText, localContext,
+} = require('../image-local');
+const {
+  W, H, WH, SAMPLE_B64, allLogs, rejectsCode, until, blk, analyzeOk, fakeHost, fakeGoogle, fakePlamo, freeBlk, noClaude, oldRouteKey,
+  makeDeps, req, run, keyArgs, has,
+} = require('../test-fixtures/image-local-kit');
 
 test('checkAnalyzeOutput：合法輸出照收（neighbors 去重）；沒有塊也合法；why 不合當 null；ms 不合的欄位當 0', () => {
   const a = checkAnalyzeOutput(analyzeOk([blk(1, { neighbors: [2, 2] }), blk(2, { neighbors: [1] })], { ms: { detect: -1, ocr: 3 } }), WH);
@@ -312,7 +114,7 @@ test('translateBlocks：有塊沒翻成而且沒有一塊可畫 → 整件失敗
     QZSRC2: Object.assign(new Error('x'), { code: 'PLAMO_TRUNCATED' }),
   } });
   await rejectsCode(translateBlocks([blk(1), blk(2)], { translator: 'plamo', plamo: p, targetLang: 'zh-TW', timeoutMs: 5000, settings }), 'PLAMO_TRUNCATED');
-  assert.equal(p.calls.translate.length, 2, '每塊都試過');
+  assert.deepEqual(p.calls.translate.map((c) => c.src), ['QZSRC1\nQZSRC2', 'QZSRC1', 'QZSRC2'], '整頁一次失敗後每塊都試過');
   assert.equal(p.calls.end, 1);
   const pt = fakePlamo({ errors: { QZSRC1: Object.assign(new Error('x'), { code: 'PLAMO_TIMEOUT' }) } });
   await rejectsCode(translateBlocks([blk(1)], { translator: 'plamo', plamo: pt, targetLang: 'zh-TW', timeoutMs: 5000, settings }), 'TIMEOUT');
@@ -334,7 +136,7 @@ test('translateBlocks（Google）：只翻 skip 為 null 且有字的塊、一�
   assert.equal(g2.calls.length, 0);
 });
 
-test('translateBlocks（PLaMo）：caller image、urgent、帶設定與詞彙表；逐塊帶前文（相連的優先）；非致命錯誤那塊算沒翻；致命錯誤整件失敗（PLAMO_TIMEOUT → TIMEOUT）；一律 end()', async () => {
+test('translateBlocks（PLaMo）：caller image、urgent、帶設定與詞彙表；整組失敗退回逐塊、帶前文（相連的優先）；非致命錯誤那塊算沒翻；致命錯誤整件失敗（PLAMO_TIMEOUT → TIMEOUT）；一律 end()', async () => {
   const p = fakePlamo({ errors: { QZSRC2: Object.assign(new Error('x'), { code: 'PLAMO_INVALID' }) } });
   const settings = deepMerge(defaultConfig(), { live: { plamoGlossary: [{ source: 'A', target: 'B' }] } });
   const blocks = [blk(1), blk(2), blk(3, { neighbors: [1] }), blk(4)];
@@ -344,9 +146,10 @@ test('translateBlocks（PLaMo）：caller image、urgent、帶設定與詞彙表
   assert.equal(p.calls.begin[0].urgent, true);
   assert.equal(p.calls.begin[0].settings, settings);
   assert.deepEqual(p.calls.begin[0].glossary, [{ source: 'A', target: 'B' }]);
-  assert.deepEqual(p.calls.translate.map((c) => c.history.map((h) => h.src)), [[], ['QZSRC1'], ['QZSRC1'], ['QZSRC1', 'QZSRC3']]);
-  assert.equal(p.calls.translate[3].targetLang, 'zh-TW');
+  assert.deepEqual(p.calls.translate.map((c) => c.history.map((h) => h.src)), [[], [], ['QZSRC1'], ['QZSRC1'], ['QZSRC1', 'QZSRC3']]);
+  assert.equal(p.calls.translate[4].targetLang, 'zh-TW');
   assert.equal(out.failed, 1);
+  assert.equal(out.joinFallback, 1);
   assert.deepEqual(out.items.map((i) => i.id), [1, 3, 4]);
   assert.equal(p.calls.end, 1);
   const f = fakePlamo({ errors: { QZSRC1: Object.assign(new Error('x'), { code: 'PLAMO_NOT_READY' }) } });
@@ -358,6 +161,120 @@ test('translateBlocks（PLaMo）：caller image、urgent、帶設定與詞彙表
   const tt = fakePlamo({ errors: { QZSRC1: Object.assign(new Error('x'), { code: 'TIMEOUT' }) } });
   await rejectsCode(translateBlocks([blk(1)], { translator: 'plamo', plamo: tt, targetLang: 'zh-TW', timeoutMs: 5000, settings }), 'TIMEOUT');
   await rejectsCode(translateBlocks([blk(1)], { translator: 'plamo', plamo: null, targetLang: 'zh-TW', timeoutMs: 5000, settings }), 'PLAMO_MISSING');
+});
+
+const plamoOpts = (p, extra = {}) => ({ translator: 'plamo', plamo: p, targetLang: 'zh-TW', timeoutMs: 5000, settings: deepMerge(defaultConfig(), {}), ...extra });
+const srcsOf = (p) => p.calls.translate.map((c) => c.src);
+
+test('translateBlocks（PLaMo 整頁一次翻）：照編號一行一塊、塊內換行變空白、不翻的不送；拆回各塊；譯文等於原文（只差換行）算 same；只有一塊時逐塊', async () => {
+  const p = fakePlamo({ reply: (lines) => lines.map((l) => (l.startsWith('QZSRC4') ? l : `QZPL:${l}`)).join('\r\n') });
+  const blocks = [blk(3), blk(1, { src: ' QZSRC1a \r\n\n QZSRC1b\u2028QZSRC1c ' }), blk(2, { skip: 'sfx' }), blk(4, { src: 'QZSRC4a\nQZSRC4b' })];
+  const out = await translateBlocks(blocks, plamoOpts(p));
+  assert.deepEqual(srcsOf(p), ['QZSRC1a QZSRC1b QZSRC1c\nQZSRC3\nQZSRC4a QZSRC4b']);
+  assert.deepEqual(p.calls.translate[0].history, []);
+  assert.deepEqual(out, { items: [{ id: 1, dst: 'QZPL:QZSRC1a QZSRC1b QZSRC1c' }, { id: 3, dst: 'QZPL:QZSRC3' }], todo: 3, failed: 0, same: 1, joinFallback: 0 });
+  const one = fakePlamo();
+  await translateBlocks([blk(1, { src: 'QZSRC1a\nQZSRC1b' })], plamoOpts(one));
+  assert.deepEqual(srcsOf(one), ['QZSRC1a\nQZSRC1b'], '原文原樣送');
+});
+
+test('translateBlocks（PLaMo 整頁一次翻）：行數不對、有空行 → 這組退回逐塊，前文用已翻好的塊', async () => {
+  for (const [name, bad] of [['少一行', 'QZPL:a\nQZPL:b'], ['多一行', 'QZPL:a\nQZPL:b\nQZPL:c\nQZPL:d'], ['空行', 'QZPL:a\n \nQZPL:c']]) {
+    const p = fakePlamo({ reply: (lines) => (lines.length > 1 ? bad : undefined) });
+    const out = await translateBlocks([blk(1), blk(2), blk(3)], plamoOpts(p));
+    assert.deepEqual(srcsOf(p), ['QZSRC1\nQZSRC2\nQZSRC3', 'QZSRC1', 'QZSRC2', 'QZSRC3'], name);
+    assert.deepEqual(p.calls.translate[3].history.map((h) => h.src), ['QZSRC1', 'QZSRC2'], name);
+    assert.deepEqual(out.items.map((i) => i.dst), ['QZPL:QZSRC1', 'QZPL:QZSRC2', 'QZPL:QZSRC3'], name);
+    assert.equal(out.joinFallback, 1, name);
+  }
+});
+
+test('translateBlocks（PLaMo 整頁一次翻）：某一行沒過譯文檢查（照抄日文、亂碼）→ 只補翻那塊一次，前文是它前面的塊；補翻又失敗才算 failed；詞彙表也算進檢查', async () => {
+  const ja = 'これはテストのことばです';
+  const blocks = [blk(1), blk(2, { src: ja }), blk(3)];
+  const mk = (extra) => fakePlamo({ reply: (lines) => (lines.length > 1 ? `QZPL:1\n${ja}\nQZPL:3` : undefined), ...extra });
+  const p = mk();
+  const out = await translateBlocks(blocks, plamoOpts(p));
+  assert.deepEqual(srcsOf(p).slice(1), [ja]);
+  assert.deepEqual(p.calls.translate[1].history, [{ src: 'QZSRC1', dst: 'QZPL:1' }]);
+  assert.deepEqual(out, { items: [{ id: 1, dst: 'QZPL:1' }, { id: 2, dst: `QZPL:${ja}` }, { id: 3, dst: 'QZPL:3' }], todo: 3, failed: 0, same: 0, joinFallback: 0 });
+  const named = mk();
+  const settings = deepMerge(defaultConfig(), { live: { plamoGlossary: [{ source: ja, target: ja }] } });
+  const kept = await translateBlocks(blocks, plamoOpts(named, { settings }));
+  assert.equal(named.calls.translate.length, 1, '詞彙表指定照寫的不補翻');
+  assert.equal(kept.same, 1);
+  let n = 0;
+  const f = fakePlamo({ reply: (lines) => {
+    n += 1;
+    if (lines.length > 1) return `QZPL:1\n\uFFFD\nQZPL:3`;
+    throw Object.assign(new Error('x'), { code: 'PLAMO_INVALID' });
+  } });
+  const bad = await translateBlocks([blk(1), blk(2), blk(3)], plamoOpts(f));
+  assert.equal(n, 2);
+  assert.deepEqual([bad.items.map((i) => i.id), bad.failed, bad.joinFallback], [[1, 3], 1, 0]);
+});
+
+test('translateBlocks（PLaMo 整頁一次翻）：以整行分組、每組最多 280 字（比 PLaMo 一次送出的上限小），後一組帶前一組當前文；單塊超過上限的照逐塊；某組退回不影響別組', async () => {
+  const max = 280;
+  assert.ok(max <= CALLER_LIMITS.webpage.maxChunkChars);
+  const long = (id, len) => blk(id, { src: `QZSRC${id}`.padEnd(len, 'x') });
+  const fit = [long(1, max / 2), long(2, max / 2 - 1), long(3, 100), long(4, 100)];
+  const p = fakePlamo();
+  const out = await translateBlocks(fit, plamoOpts(p));
+  assert.deepEqual(srcsOf(p), [`${fit[0].src}\n${fit[1].src}`, `${fit[2].src}\n${fit[3].src}`]);
+  assert.equal(p.calls.translate[0].src.length, max);
+  assert.deepEqual(p.calls.translate[1].history, [{ src: `${fit[0].src}\n${fit[1].src}`, dst: `QZPL:${fit[0].src}\nQZPL:${fit[1].src}` }]);
+  assert.equal(out.items.length, 4);
+
+  const over = [long(1, max / 2), long(2, max / 2), long(3, max + 1), long(4, 50), long(5, 50)];
+  const q = fakePlamo({ reply: (lines) => (lines.length > 1 ? 'QZPL:x' : undefined) });
+  const got = await translateBlocks(over, plamoOpts(q));
+  assert.deepEqual(srcsOf(q), [over[0].src, over[1].src, over[2].src, `${over[3].src}\n${over[4].src}`, over[3].src, over[4].src]);
+  assert.deepEqual(q.calls.translate[2].history.map((h) => h.src), [over[0].src, over[1].src]);
+  assert.deepEqual([got.items.length, got.failed, got.joinFallback], [5, 0, 1]);
+});
+
+test('translateBlocks（PLaMo 整頁一次翻）：281～400 字的一頁分成兩組，每一行都是完整的一塊；單塊 281～400 字自己送、不切', async () => {
+  for (const total of [281, 340, 400]) {
+    const lens = [90, 90, 90, total - 273];
+    const blocks = lens.map((len, i) => blk(i + 1, { src: `QZSRC${i + 1}`.padEnd(len, 'x') }));
+    assert.equal(blocks.map((b) => b.src).join('\n').length, total);
+    const p = fakePlamo();
+    const out = await translateBlocks(blocks, plamoOpts(p));
+    assert.equal(srcsOf(p).length, 2, String(total));
+    assert.deepEqual(srcsOf(p).flatMap((s) => s.split('\n')), blocks.map((b) => b.src));
+    assert.deepEqual([out.items.length, out.failed, out.joinFallback], [4, 0, 0]);
+  }
+  const big = [blk(1, { src: 'QZSRC1'.padEnd(300, 'x') }), blk(2), blk(3)];
+  const q = fakePlamo();
+  const got = await translateBlocks(big, plamoOpts(q));
+  assert.deepEqual(srcsOf(q), [big[0].src, 'QZSRC2\nQZSRC3']);
+  assert.deepEqual([got.items.length, got.joinFallback], [3, 0]);
+});
+
+test('translateBlocks（PLaMo 整頁一次翻）：有一組超過單次時限 → 之後的組不再整組送、直接逐塊；行數不對的退回不影響後面的組', async () => {
+  const blocks = [140, 139, 100, 100, 140, 139].map((len, i) => blk(i + 1, { src: `QZSRC${i + 1}`.padEnd(len, 'x') }));
+  const srcs = blocks.map((b) => b.src);
+  const pair = (i) => `${srcs[i]}\n${srcs[i + 1]}`;
+  const items = blocks.map((b) => ({ id: b.id, dst: `QZPL:${b.src}` }));
+  const firstFails = (fail) => fakePlamo({ reply: (lines) => (lines.length > 1 && lines[0] === srcs[0] ? fail() : undefined) });
+
+  const p = firstFails(() => { throw Object.assign(new Error('x'), { code: 'PLAMO_TIMEOUT' }); });
+  const out = await translateBlocks(blocks, plamoOpts(p));
+  assert.deepEqual(srcsOf(p), [pair(0), ...srcs]);
+  assert.deepEqual(out, { items, todo: 6, failed: 0, same: 0, joinFallback: 1 });
+
+  const q = firstFails(() => 'QZPL:x');
+  const got = await translateBlocks(blocks, plamoOpts(q));
+  assert.deepEqual(srcsOf(q), [pair(0), srcs[0], srcs[1], pair(2), pair(4)]);
+  assert.deepEqual(got, { items, todo: 6, failed: 0, same: 0, joinFallback: 1 });
+});
+
+test('translateBlocks（PLaMo 整頁一次翻）：送出後取消 → 不退回逐塊、整件失敗、收掉', async () => {
+  const ctl = new AbortController();
+  const p = fakePlamo({ reply: () => { ctl.abort(); throw Object.assign(new Error('x'), { code: 'PLAMO_HTTP_ERROR' }); } });
+  await assert.rejects(translateBlocks([blk(1), blk(2)], plamoOpts(p, { signal: ctl.signal })));
+  assert.deepEqual([p.calls.translate.length, p.calls.cancel, p.calls.end], [1, 1, 1]);
 });
 
 test('resultBlocks：只放畫上去的塊（{box, dir, src, dst}），照 id；合計字數超過上限的之後不放、算 over', () => {
@@ -381,21 +298,37 @@ test('parseCachedText：合法照收；寬高不同、route 不是 local、items
   }
 });
 
-test('localContext：image.manga 開著且 mangaEngine＝local 才有；翻譯器不認得當 google；讀字器照 host；PLaMo 指紋只在 PLaMo', () => {
-  const cfg = (image) => deepMerge(defaultConfig(), { image });
+test('localContext：翻譯引擎照 image.translator，不認得當 Claude；讀字器照 host；PLaMo 指紋只在 PLaMo；紀錄用的模型只有 Claude 是模型名', () => {
+  const cfg = (translator) => deepMerge(defaultConfig(), { image: { translator } });
   const h = fakeHost({ reader: 'paddle' }).h;
-  assert.equal(localContext(cfg({}), { mangaLocal: h }), null, '預設 claude');
-  assert.equal(localContext(cfg({ mangaEngine: 'local', manga: false }), { mangaLocal: h }), null);
-  const c = localContext(cfg({ mangaEngine: 'local' }), { mangaLocal: h });
-  assert.equal(c.translator, 'google');
-  assert.equal(c.reader, 'paddle');
-  assert.equal(c.plamoFp, undefined);
-  const s = cfg({ mangaEngine: 'local', mangaTranslator: 'plamo' });
+  const g = localContext(cfg('google'), { mangaLocal: h });
+  assert.deepEqual([g.translator, g.reader, g.model, g.plamoFp], ['google', 'paddle', 'local', undefined]);
+  const s = cfg('plamo');
   const p = localContext(s, { mangaLocal: h });
-  assert.equal(p.translator, 'plamo');
-  assert.equal(p.plamoFp, glossaryFingerprint(s));
-  assert.equal(localContext(cfg({ mangaEngine: 'local', mangaTranslator: 'bing' }), {}).translator, 'google');
-  assert.equal(localContext(cfg({ mangaEngine: 'local' }), {}).reader, 'manga-ocr', '沒有 host');
+  assert.deepEqual([p.translator, p.model, p.plamoFp], ['plamo', 'local', glossaryFingerprint(s)]);
+  for (const v of ['claude', 'bing', undefined]) {
+    const c = localContext(cfg(v), {});
+    assert.deepEqual([c.translator, c.model, c.reader], ['claude', 'opus', 'manga-ocr'], String(v));
+  }
+});
+
+test('暫時改用 Google（deps.engine）：蓋過設定的 Claude、不自檢、不呼叫 Claude；和選 Google 共用同一份快取；同一張圖同時有 Claude 與 Google 兩件時各做各的', async () => {
+  const cfg = deepMerge(defaultConfig(), { image: { translator: 'claude' } });
+  const c = localContext(cfg, { engine: 'google' });
+  assert.deepEqual([c.translator, c.temporary, c.model], ['google', true, 'local']);
+  assert.equal(localContext(cfg, {}).temporary, false);
+  const t = makeDeps({ settings: { image: { translator: 'claude' } } });
+  const byGoogle = { ...t.deps, engine: 'google' };
+  const v = await run(req(), byGoogle);
+  assert.deepEqual(v.result.blocks.map((b) => b.dst), ['QZDST:QZSRC1', 'QZDST:QZSRC2', 'QZDST:QZSRC3']);
+  assert.deepEqual([t.isolation.calls, t.claude.calls.length, t.claudeText.calls.length], [0, 0, 0]);
+  assert.ok(await has(t.deps.cache, localRenderCacheKey(keyArgs())));
+  const both = makeDeps({ settings: { image: { translator: 'claude' } } });
+  const viaClaude = translateImage(req(), both.deps);
+  const viaGoogle = translateImage(req(), { ...both.deps, engine: 'google' });
+  assert.equal(imageStats(both.deps.queue).jobs, 2);
+  await viaClaude.promise;
+  assert.equal((await viaGoogle.promise).result.blocks[0].dst, 'QZDST:QZSRC1');
 });
 
 // ---------------------------------------------------------------------------
@@ -417,7 +350,7 @@ test('本機路線走通：analyze → Google 翻譯 → render；回應只放�
   assert.equal(rp.blocks.length, 3);
   assert.deepEqual(rp.items, [{ id: 1, dst: 'QZDST:QZSRC1' }, { id: 2, dst: 'QZDST:QZSRC2' }, { id: 3, dst: 'QZDST:QZSRC3' }]);
   assert.equal(t.claude.calls.length, 0);
-  assert.equal(t.detector.calls.length, 0);
+  assert.equal(t.claudeText.calls.length, 0);
   assert.equal(t.isolation.calls, 0, '本機路線不做 Claude 自檢');
   assert.ok(await has(t.deps.cache, localTextCacheKey(keyArgs())));
   assert.ok(await has(t.deps.cache, localRenderCacheKey(keyArgs())));
@@ -435,7 +368,7 @@ test('本機路線走通：analyze → Google 翻譯 → render；回應只放�
   assert.equal(t.google.calls.length, 1);
 });
 
-test('本機模式完全不碰 Claude：有對話框、只有框外字、完全沒字、元件沒裝、維護中、worker 失敗、輸出不合、翻譯失敗——runClaude、自檢、Claude 版偵測與畫圖一次都不叫', async () => {
+test('選 Google／PLaMo 完全不碰 Claude：有對話框、只有框外字、完全沒字、元件沒裝、維護中、worker 失敗、輸出不合、翻譯失敗——runClaude、自檢、Claude 版偵測與畫圖一次都不叫', async () => {
   const google = (code) => fakeGoogle({ error: Object.assign(new Error('x'), { code }) });
   const free = () => analyzeOk([freeBlk(1), freeBlk(2)], { why: 'no-bubble' });
   const none = () => analyzeOk([], { why: 'no-bubble' });
@@ -443,14 +376,14 @@ test('本機模式完全不碰 Claude：有對話框、只有框外字、完全�
     ['有對話框', {}, 3],
     ['只有框外字', { host: fakeHost({ analyze: free }) }, 2],
     ['完全沒字', { host: fakeHost({ analyze: none }) }, 0],
-    ['元件沒裝', { host: fakeHost({ available: false }) }, 'IMAGE_RENDER_UNAVAILABLE'],
+    ['元件沒裝', { host: fakeHost({ available: false }) }, 'MANGA_LOCAL_NOT_INSTALLED'],
     ['維護中', { maintenance: () => true }, 'COMPONENT_MAINTENANCE'],
     ['worker 失敗', { host: fakeHost({ analyze: () => renderError('IMAGE_RENDER_FAILED', 'crashed') }) }, 'IMAGE_RENDER_FAILED'],
     ['worker 載不起模型', { host: fakeHost({ analyze: () => renderError('IMAGE_RENDER_UNAVAILABLE', 'load:detector') }) }, 'IMAGE_RENDER_UNAVAILABLE'],
     ['舊協定的輸出（manga:false）', { host: fakeHost({ analyze: () => ({ ok: true, version: LOCAL_VERSION, manga: false, why: 'no-bubble' }) }) }, 'IMAGE_RENDER_FAILED'],
     ['畫圖失敗', { host: fakeHost({ analyze: free, render: () => renderError('IMAGE_RENDER_FAILED', 'renderer') }) }, 'IMAGE_RENDER_FAILED'],
     ['Google 限流', { host: fakeHost({ analyze: free }), google: google('GOOGLE_RATE_LIMITED') }, 'GOOGLE_RATE_LIMITED'],
-    ['PLaMo 沒裝', { settings: { image: { mangaTranslator: 'plamo' } }, plamo: fakePlamo({ errors: { QZSRC1: Object.assign(new Error('x'), { code: 'PLAMO_MISSING' }) } }) }, 'PLAMO_MISSING'],
+    ['PLaMo 沒裝', { settings: { image: { translator: 'plamo' } }, plamo: fakePlamo({ errors: { QZSRC1: Object.assign(new Error('x'), { code: 'PLAMO_MISSING' }) } }) }, 'PLAMO_MISSING'],
   ];
   for (const oldRoute of [false, true]) {
     for (const [name, opts, want] of cases) {
@@ -470,7 +403,7 @@ test('本機模式完全不碰 Claude：有對話框、只有框外字、完全�
         await rejectsCode(run(req(), t.deps), want);
       }
       assert.deepEqual(c.calls, [], label);
-      assert.equal(t.claude.calls.length + t.detector.calls.length, 0, label);
+      assert.equal(t.claude.calls.length + t.claudeText.calls.length, 0, label);
       const rows = t.deps.history.list();
       assert.deepEqual(rows.map((r) => [r.model, r.ok]), [['local', typeof want === 'number']], label);
     }
@@ -509,16 +442,17 @@ test('完全沒字的圖：不翻譯、不叫 render；回 blocks=[]、rendered=
   assert.ok(t.logs.some((l) => /漫畫本機找字 .* result=ok why=no-bubble blocks=0 /.test(l)), t.logs.join('\n'));
 });
 
-test('失敗不退回 Claude：元件沒裝 → IMAGE_RENDER_UNAVAILABLE；worker 錯誤原樣；輸出不合 → IMAGE_RENDER_FAILED；紀錄一筆失敗；不寫快取', async () => {
-  const u = makeDeps({ host: fakeHost({ available: false }) });
-  const e = await rejectsCode(run(req(), u.deps), 'IMAGE_RENDER_UNAVAILABLE');
-  assert.equal(e.detail, 'not-installed');
-  assert.equal(u.claude.calls.length + u.detector.calls.length, 0);
-  assert.equal(u.deps.history.list().length, 1);
-  assert.equal(u.deps.history.list()[0].ok, false);
+test('失敗不退回 Claude：元件沒裝 → MANGA_LOCAL_NOT_INSTALLED；worker 錯誤原樣；輸出不合 → IMAGE_RENDER_FAILED；紀錄一筆失敗；不寫快取', async () => {
+  for (const translator of ['google', 'plamo']) {
+    const u = makeDeps({ host: fakeHost({ available: false }), settings: { image: { translator } } });
+    const e = await rejectsCode(run(req(), u.deps), 'MANGA_LOCAL_NOT_INSTALLED');
+    assert.deepEqual([e.status, e.message, e.detail], [503, '缺「漫畫本機翻譯」元件，請到設定頁安裝，或把圖片翻譯改成 Claude', 'not-installed'], translator);
+    assert.equal(u.claude.calls.length + u.claudeText.calls.length, 0, translator);
+    assert.deepEqual(u.deps.history.list().map((r) => [r.ok, r.error.code]), [[false, 'MANGA_LOCAL_NOT_INSTALLED']], translator);
+  }
   const nohost = makeDeps();
   nohost.deps.mangaLocal = undefined;
-  await rejectsCode(run(req(), nohost.deps), 'IMAGE_RENDER_UNAVAILABLE');
+  await rejectsCode(run(req(), nohost.deps), 'MANGA_LOCAL_NOT_INSTALLED');
   for (const [analyze, code] of [
     [() => renderError('IMAGE_RENDER_FAILED', 'timeout'), 'IMAGE_RENDER_FAILED'],
     [() => renderError('IMAGE_TOO_LARGE', 'pixels'), 'IMAGE_TOO_LARGE'],
@@ -526,7 +460,7 @@ test('失敗不退回 Claude：元件沒裝 → IMAGE_RENDER_UNAVAILABLE；worke
   ]) {
     const t = makeDeps({ host: fakeHost({ analyze }) });
     await rejectsCode(run(req(), t.deps), code);
-    assert.equal(t.claude.calls.length + t.detector.calls.length, 0);
+    assert.equal(t.claude.calls.length + t.claudeText.calls.length, 0);
     assert.equal(t.deps.history.list().length, 1);
     assert.equal(await has(t.deps.cache, localTextCacheKey(keyArgs())), false);
   }
@@ -562,7 +496,7 @@ test('翻譯：有塊沒翻 → 回應標 partial、兩把快取都不寫；Goog
   assert.equal(await has(ns.deps.cache, localTextCacheKey(keyArgs())), false);
   assert.equal(await has(ns.deps.cache, localRenderCacheKey(keyArgs())), false);
   const errs = Object.fromEntries([1, 2, 3].map((i) => [`QZSRC${i}`, Object.assign(new Error('x'), { code: 'PLAMO_INVALID' })]));
-  const pn = makeDeps({ settings: { image: { mangaTranslator: 'plamo' } }, plamo: fakePlamo({ errors: errs }) });
+  const pn = makeDeps({ settings: { image: { translator: 'plamo' } }, plamo: fakePlamo({ errors: errs }) });
   await rejectsCode(run(req(), pn.deps), 'PLAMO_INVALID');
   assert.equal(pn.host.calls.render.length, 0);
   assert.deepEqual(pn.deps.history.list().map((r) => [r.model, r.ok]), [['local', false]]);
@@ -608,13 +542,18 @@ test('退 CPU（degraded）或實際讀字器和要求的不同 → 這次照回
   assert.equal(await has(rd.deps.cache, localRenderCacheKey(keyArgs())), false);
 });
 
-test('PLaMo：翻譯器選 plamo → 用 PLaMo 逐塊翻、鍵帶指紋；致命錯誤 → 那個代碼（PLAMO_*），不退回 Claude', async () => {
-  const t = makeDeps({ settings: { image: { mangaTranslator: 'plamo' } } });
+test('PLaMo：翻譯器選 plamo → 用 PLaMo 整頁一次翻、鍵帶指紋、log 有退回次數（Google 沒有）；致命錯誤 → 那個代碼（PLAMO_*），不退回 Claude', async () => {
+  const t = makeDeps({ settings: { image: { translator: 'plamo' } } });
   const v = await run(req(), t.deps);
   assert.deepEqual(v.result.blocks.map((b) => b.dst), ['QZPL:QZSRC1', 'QZPL:QZSRC2', 'QZPL:QZSRC3']);
   assert.equal(t.google.calls.length, 0);
+  assert.equal(t.plamo.calls.translate.length, 1);
+  assert.ok(t.logs.some((l) => /漫畫本機翻譯 .* failed=0 joinFallback=0$/.test(l)));
+  const g = makeDeps();
+  await run(req(), g.deps);
+  assert.ok(!g.logs.some((l) => l.includes('joinFallback')));
   assert.ok(await has(t.deps.cache, localRenderCacheKey(keyArgs({ translator: 'plamo', plamo: glossaryFingerprint(t.cfg) }))));
-  const f = makeDeps({ settings: { image: { mangaTranslator: 'plamo' } }, plamo: fakePlamo({ errors: { QZSRC1: Object.assign(new Error('x'), { code: 'PLAMO_MISSING' }) } }) });
+  const f = makeDeps({ settings: { image: { translator: 'plamo' } }, plamo: fakePlamo({ errors: { QZSRC1: Object.assign(new Error('x'), { code: 'PLAMO_MISSING' }) } }) });
   const e = await rejectsCode(run(req(), f.deps), 'PLAMO_MISSING');
   assert.equal(e.status, 503);
   assert.equal(f.claude.calls.length, 0);
@@ -658,23 +597,12 @@ test('維護鎖 → COMPONENT_MAINTENANCE（不叫 worker、不退回 Claude）�
   await r;
 });
 
-test('mangaEngine＝claude（預設）或 image.manga 關著 → 完全不碰本機 host', async () => {
-  const host = fakeHost();
-  const t = makeDeps({ host, settings: { image: { mangaEngine: 'claude' } } });
-  await run(req(), t.deps);
-  assert.equal(host.calls.analyze.length, 0);
-  assert.equal(t.detector.calls.length, 1);
-  const off = makeDeps({ host, settings: { image: { manga: false } } });
-  await run(req(), off.deps);
-  assert.equal(host.calls.analyze.length, 0);
-});
-
 test('同工作的鍵含翻譯器：設定從 Google 改成 PLaMo 之後，同一張圖的請求不接上 Google 那份進行中的工作', async () => {
   const host = fakeHost({ hold: 'analyze' });
   const t = makeDeps({ host });
   const a = translateImage(req(), t.deps);
   await until(() => host.calls.analyze.length === 1, 'analyze 送出');
-  t.cfg.image.mangaTranslator = 'plamo';
+  t.cfg.image.translator = 'plamo';
   const b = translateImage(req(), t.deps);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(host.calls.analyze.length, 1, '名額（state.render）一次一件：第二份等第一份放掉才 analyze');
@@ -687,6 +615,6 @@ test('同工作的鍵含翻譯器：設定從 Google 改成 PLaMo 之後，同�
 
 test('log 不外漏：所有測試的 log 都不含原文、譯文與頁面路徑', () => {
   for (const logs of allLogs) {
-    for (const l of logs) assert.ok(!/QZSRC|QZDST|QZPL|QZPAGE|快取譯/.test(l), l);
+    for (const l of logs) assert.ok(!/QZSRC|QZDST|QZPL|QZPAGE|快取譯|譯\d/.test(l), l);
   }
 });

@@ -64,20 +64,162 @@ test('共同：輸入陣列不被改、同輸入兩次結果相同、畫上的�
   }
 });
 
-test('規則 1：字少放大填滿原文範圍——字級 > 原字、≤ 1.5 倍，畫出來的像素不出原文範圍（box 四周 0.15 字）', { skip: SKIP, timeout: 300000 }, async (t) => {
+test('規則 1：字少放大填滿原文範圍——字級 > 原字、≤ 1.2 倍，畫出來的像素不出原文範圍（box 四周 0.15 字）', { skip: SKIP, timeout: 300000 }, async (t) => {
   const o = await load(t);
   if (!o) return;
   const c = o.by.enlarge;
   const q = drawn(c);
   assert.ok(q.size > q.orig, `放大：${q.size} > ${q.orig}`);
-  assert.ok(q.size <= Math.floor(1.5 * q.orig), `最多 1.5 倍：${q.size}／${q.orig}`);
+  assert.ok(q.size <= Math.floor(1.2 * q.orig), `最多 1.2 倍：${q.size}／${q.orig}`);
   assert.equal(q.level, 1);
   assert.equal(c.outsideL1, 0, '不出原文範圍');
   assert.equal(c.stats.enlarged, 1);
   assert.equal(c.stats.shrunk, 0);
 });
 
-test('規則 1／3：字多縮小，原字六成內排得下就停在第一級（原文範圍）', { skip: SKIP, timeout: 300000 }, async (t) => {
+test('規則 1／3：對話框裡還有空白 → 字級維持原字大小、改用第二級，不先縮；字塊仍以原文位置為中心、不出框', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  const c = o.by.keepSize;
+  const q = drawn(c);
+  assert.equal(q.size, q.orig, `字級維持：${q.size}／${q.orig}`);
+  assert.equal(q.level, 2);
+  assert.equal(c.outsideBubble, 0);
+  const mid = [(q.rect[0] + q.rect[2]) / 2, (q.rect[1] + q.rect[3]) / 2];
+  assert.ok(Math.abs(mid[0] - 320) <= 2 && Math.abs(mid[1] - 320) <= 2, `字塊中心在原文中心：${mid}`);
+});
+
+test('規則 1：原文只有一個字的對話框，譯文「一個」用框內空白維持字級時仍排成一欄，不切成「個｜一」兩欄', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  const q = drawn(o.by.keepWord);
+  assert.equal(q.size, q.orig);
+  assert.deepEqual(q.lines, ['一個']);
+});
+
+test('規則 1：size_flow 的順序——有框內空白時先用空白再縮；段的邊界修正後沒有比較大就留在第一級；沒有對話框的照舊', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  assert.deepEqual(o.flow, {
+    keep: [40, 2], old: [30, 1], less: [34, 2], same: [30, 1], segBack: [30, 1], segRoom: [40, 2], floor: [20, 2], none: null,
+    homeBack: [30, 1], homeLess: [35, 2], homeFloor: [30, 2],
+  });
+});
+
+// 放大過的短句縮回去的下限：plans/yakuru-manga-lettering.md 步驟 1
+test('規則 1：放大過的短句，為了只在標點換欄往下縮不低於原字 1.1 倍；找不到就留原排法，1.1 倍排得下的照舊縮', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  const a = drawn(o.by.keepEnlarged);
+  assert.ok(a.size >= Math.floor(1.1 * a.orig) && a.size <= Math.floor(1.2 * a.orig), `${a.size}／${a.orig}`);
+  assert.equal(a.level, 1);
+  assert.equal(o.by.keepEnlarged.outsideL1, 0, '不出原文範圍');
+  const b = drawn(o.by.keepEnlargedFits);
+  assert.deepEqual(b.lines, ['不行︐', '我們快回家'], '下限以內找得到的照舊只在標點換欄');
+  assert.ok(b.size >= Math.floor(1.1 * b.orig), `${b.size}／${b.orig}`);
+});
+
+test('規則 1：縮回去的下限只管對話框裡的字（沒有對話框的框也算）；框外字、縮完只有一欄（一行）而且比原字大的，照舊往回縮', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  const noBub = drawn(o.by.keepEnlargedNoBub);
+  assert.equal(noBub.lines.length, 2);
+  assert.ok(noBub.size >= Math.floor(1.1 * noBub.orig), `沒有對話框的框：${noBub.size}／${noBub.orig}`);
+  const free = drawn(o.by.keepEnlargedFree);
+  assert.deepEqual(free.lines, ['不行︐', '我們快回家'], '框外字只在標點換欄');
+  const one = drawn(o.by.keepEnlargedOne);
+  assert.deepEqual(one.lines, ['我們快回家'], '單欄不拆成兩欄');
+  const oneH = drawn(o.by.keepEnlargedOneH);
+  assert.deepEqual(oneH.lines, ['我們回家'], '橫書單行不拆成兩行');
+  for (const q of [free, one, oneH]) {
+    assert.ok(q.size > q.orig && q.size < Math.floor(1.1 * q.orig), `縮到下限以下、仍比原字大：${q.size}／${q.orig}`);
+  }
+});
+
+test('規則 1：縮回去的下限只管放大到 1.1 倍以上的——放不大的、縮小的、第二級都照舊；字級小時不低於原字、不超過上限', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  assert.deepEqual(o.flowKeep, {
+    back: [48, 1], below: [48, 1], edge: [44, 1], above: [45, 1], at: [44, 1],
+    little: [41, 1], littleBelow: [37, 1], gate: [15, 1], floorDown: [19, 1], floorDownBack: [21, 1],
+    shrink: [26, 1], same: [35, 1], level2: [26, 2],
+    noRoom: [48, 1], free: [41, 1], freeSame: [40, 1], one: [41, 1], oneSame: [47, 1], three: [48, 1],
+  });
+  for (const [S, size] of o.flowSmall) {
+    const top = Math.floor(1.2 * S + 1e-9);
+    const keep = Math.floor(1.1 * S + 1e-9);
+    assert.equal(size, keep > S ? top : S, `原字 ${S}`);
+  }
+});
+
+test('規則 1：框內空白只在原文旁邊時不搬過去——字塊仍疊在原文的位置，寧可縮一點', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  const q = drawn(o.by.beside);
+  const [x1, x2] = [300, 340];
+  const over = Math.min(q.rect[2], x2) - Math.max(q.rect[0], x1);
+  assert.ok(over >= (q.rect[2] - q.rect[0]) / 2, `字塊 ${q.rect} 要疊在原文 x ${x1}～${x2} 上`);
+  assert.ok(q.size < q.orig && q.size >= 0.6 * q.orig, `${q.size}／${q.orig}`);
+});
+
+test('規則 1：直排一欄原文譯成橫書——比原文欄寬、置中在原文上算在原位（用框內空白、不縮字）；整塊擺到欄旁邊的仍不算', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  const q = drawn(o.by.koColumn);
+  assert.deepEqual([q.mode, q.level, q.size], ['h', 2, q.orig], `${q.rect} ${JSON.stringify(q.lines)}`);
+  const cx = (q.rect[0] + q.rect[2]) / 2;
+  assert.ok(cx >= 304 && cx <= 336 && q.rect[2] - q.rect[0] > 64, `比兩倍欄寬還寬、中心在原文欄上：${q.rect}`);
+  const b = drawn(o.by.koBeside);
+  const bx = (b.rect[0] + b.rect[2]) / 2;
+  assert.ok(b.level === 1 && bx >= 304 && bx <= 336, `不搬到欄旁邊：第 ${b.level} 級 ${b.rect}`);
+});
+
+test('規則 1：框內空白被畫切開、原字級只排得成高低不齊的短欄時，字小一點換成齊的排法', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  const c = o.by.stagger;
+  const q = drawn(c);
+  assert.ok(c.tops.length >= 2 && Math.max(...c.tops) - Math.min(...c.tops) < q.size, `各欄起點 ${c.tops}、字級 ${q.size}`);
+  assert.ok(q.size >= 0.6 * q.orig, `${q.size}／${q.orig}`);
+});
+
+test('規則 3：框內沒有空白的小對話框照舊在原文範圍裡縮', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  const q = drawn(o.by.tightL1);
+  assert.equal(q.level, 1);
+  assert.ok(q.size < q.orig);
+  assert.equal(o.by.tightL1.outsideBubble, 0);
+});
+
+test('規則 3：字框幾乎和對話框一樣大時，框線與框外的四角不當成字的筆畫補進範圍——譯文不壓框線', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  drawn(o.by.snugBox);
+  assert.equal(o.by.snugBox.outsideBubble, 0);
+});
+
+test('規則 3：相連的兩個對話框，兩塊譯文都用框內空白——各留在自己那半邊、不互疊', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  for (const c of [o.by.joined, o.by.joinedH]) {
+    assert.equal(c.stats.drawn, 2);
+    const [r, l] = [1, 2].map((id) => c.info.find((q) => q.id === id));
+    assert.deepEqual([r.level, l.level], [2, 2]);
+    assert.ok(l.rect[2] <= 290 && r.rect[0] >= 290, `${c.name} 中線 290：左 ${l.rect}、右 ${r.rect}`);
+  }
+});
+
+test('規則 4：帶符號的拉丁字母（Tōkyō、Café）算同一個英文字，不拆成兩格；全形照一般字', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  assert.deepEqual(o.latin[0].filter((c) => /[a-z]/i.test(c[1])), [['rot', 'Tōkyō']]);
+  assert.deepEqual(o.latin[1], [['ch', 'É']]);
+  assert.deepEqual(o.latin[2], [['ch', '去'], ['rot', 'Café '], ['rot', 'Noël'], ['ch', '吧']]);
+  assert.deepEqual(o.latin[3], [['ch', 'Ｏ'], ['ch', 'Ｋ'], ['ch', '吧']]);
+});
+
+test('規則 1／3：沒有對話框的框時字多縮小，原字六成內排得下就停在第一級（原文範圍）', { skip: SKIP, timeout: 300000 }, async (t) => {
   const o = await load(t);
   if (!o) return;
   const c = o.by.shrinkL1;

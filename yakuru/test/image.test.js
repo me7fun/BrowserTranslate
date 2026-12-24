@@ -101,7 +101,7 @@ function fakeRenderer({ hold = false, error, unavailable = false, stats = {} } =
 let seq = 0;
 function makeDeps({ settings = {}, fetcher = fakeFetcher(), claude = fakeClaude(), renderer = fakeRenderer(), concurrency = 2, ensureIsolation, signal } = {}) {
   seq += 1;
-  const cfg = deepMerge(deepMerge(defaultConfig(), { image: { manga: false } }), { token: 'x'.repeat(64), ...settings });
+  const cfg = deepMerge(defaultConfig(), { token: 'x'.repeat(64), ...settings });
   const logs = [];
   allLogs.push(logs);
   const log = { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) };

@@ -95,10 +95,10 @@ test('真的命令列（defaultWorkerCommand）：python -I -B worker 與四個�
   assert.equal(path.basename(WORKER_SCRIPT), 'manga_local_worker.py');
 });
 
-test('元件不齊 → available() false；analyze 丟 IMAGE_RENDER_UNAVAILABLE（not-installed），不啟動；readerWanted 看 PaddleOCR-VL 齊不齊', async () => {
+test('元件不齊 → available() false；analyze 丟 MANGA_LOCAL_NOT_INSTALLED（not-installed），不啟動；readerWanted 看 PaddleOCR-VL 齊不齊', async () => {
   const t = makeHost({ complete: false });
   assert.equal(t.host.available(), false);
-  await rejectsCode(t.host.analyze(IMG), 'IMAGE_RENDER_UNAVAILABLE', 'not-installed');
+  await rejectsCode(t.host.analyze(IMG), 'MANGA_LOCAL_NOT_INSTALLED', 'not-installed');
   assert.equal(t.spawns.length, 0);
   assert.equal(t.host.readerWanted(), 'manga-ocr');
   const v = makeHost({ vlComplete: true });

@@ -45,6 +45,8 @@ except Exception:  # 直譯器裡缺套件：當成「不能產生譯圖」
 MAX_INPUT_BYTES = 24 * 1024 * 1024
 MAX_PIXELS = 12000000
 MAX_SIDE = 4096
+MAX_LONG_WIDTH = 1456
+MAX_LONG_HEIGHT = 13000
 MAX_BLOCKS = 200        # 同 image.js 的 MAX_BLOCKS（密集圖約 150 塊；伺服器先截斷，不會送超過的）
 MAX_KEEP = 400          # 純保護框（同文塊、截斷塊）上限，同 image.js 的 MAX_KEEP
 MAX_DST_CHARS = 2000
@@ -2379,13 +2381,18 @@ def draw_block(out, out_a, p, W, H):
 # 輸入輸出
 # ---------------------------------------------------------------------------
 
+def too_large(w, h):
+    max_height = MAX_LONG_HEIGHT if w <= MAX_LONG_WIDTH else MAX_SIDE
+    return w > MAX_SIDE or h > max_height or w * h > MAX_PIXELS
+
+
 def validate_request(req):
     if not isinstance(req, dict):
         raise RenderError('RENDER_FAILED', 'request')
     W, H = req.get('width'), req.get('height')
     if not (isinstance(W, int) and isinstance(H, int) and W > 0 and H > 0):
         raise RenderError('RENDER_FAILED', 'dims')
-    if W > MAX_SIDE or H > MAX_SIDE or W * H > MAX_PIXELS:
+    if too_large(W, H):
         raise RenderError('IMAGE_TOO_LARGE', 'dims')
     blocks = req.get('blocks')
     if not isinstance(blocks, list) or len(blocks) > MAX_BLOCKS:
@@ -2440,7 +2447,7 @@ def open_image(raw, W, H):
     if im.format not in SUPPORTED_FORMATS:
         raise RenderError('IMAGE_UNSUPPORTED', 'format')
     w, h = im.size
-    if w > MAX_SIDE or h > MAX_SIDE or w * h > MAX_PIXELS:
+    if too_large(w, h):
         raise RenderError('IMAGE_TOO_LARGE', 'dims')
     if (w, h) != (W, H):
         raise RenderError('RENDER_FAILED', 'size-mismatch')

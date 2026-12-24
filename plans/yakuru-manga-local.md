@@ -136,7 +136,7 @@ Python 模組放 `yakuru/render/mangalocal/`（套件；worker 用檔案路徑�
 - 新 `yakuru/manga-local-host.js`：worker 生命週期與指令排隊（仿 `plamo-host.js`／`live-whisper.js` 的寫法與測試替身注入）。
 - 新 `yakuru/image-local.js`：版本常數（`LOCAL_VERSION='manga-local-v3'`、`LOCAL_RENDER_VERSION='manga-local-render-v2'`；改找字／讀字／分塊／分類加前者，只改擦字貼字加後者）、`analyze`／`render` 輸出驗證（白名單、框在圖內、id 連號、字數上限）、翻譯、快取鍵、組回應。
 - `image.js`：`translateImage` 取設定快照多讀 `image.mangaEngine`、`image.mangaTranslator`；`runImageJob` 在選了本機時只走本機路線、不往下走；`jobKey` 與快取鍵含引擎。快取：文字 `{task:'image', model:'local', promptVersion:LOCAL_VERSION, input:{imageHash, targetLang, translator, reader, plamo?}}`（`reader`＝Node 要求的那個；worker 實際退到別的讀字器或裝置出狀況時這次不寫快取；translator 是 plamo 時加 `glossaryFingerprint(設定快照)`）、譯圖再加 `renderVersion`；本機路線沒有路線快取。
-- **失敗時**：本機元件沒裝 → 設定頁把「本機」選項擋住（見下），真的送到時回 `IMAGE_RENDER_UNAVAILABLE`；worker 啟動失敗、逾時、輸出不合 → 回既有的 `IMAGE_RENDER_FAILED`／`IMAGE_RENDER_UNAVAILABLE`（**不退回 Claude**：使用者選本機可能就是沒登入或不想用額度）；沒字可翻不算失敗；取消、關機、維護照舊。本機路線不寫 `state.mangaFailed`。
+- **失敗時**：本機元件沒裝 → 設定頁把「本機」選項擋住（見下），真的送到時回 `MANGA_LOCAL_NOT_INSTALLED`（503，訊息寫缺哪個元件、或改用 Claude）；worker 啟動失敗、逾時、輸出不合 → 回既有的 `IMAGE_RENDER_FAILED`／`IMAGE_RENDER_UNAVAILABLE`（**不退回 Claude**：使用者選本機可能就是沒登入或不想用額度）；沒字可翻不算失敗；取消、關機、維護照舊。本機路線不寫 `state.mangaFailed`。
 - `config.js`：`image.mangaEngine`（`'claude'|'local'`，預設 `claude`）、`image.mangaTranslator`（`'google'|'plamo'`，預設 `google`）；`validateSettings`、保守退回表。
 - `settings.html`（圖片翻譯頁）：在「漫畫頁」開關下面加「漫畫翻譯用」（Claude／本機）與「本機模式的翻譯」（Google／PLaMo）；本機元件沒裝時選項旁顯示「要先安裝本機元件」並連到環境頁；三語字典、`GATE_NEEDS`、`COMP_NAMES` 等同步。只有 `image.manga` 開著時這兩個選項才有作用（關著＝灰掉）。給使用者看的字用白話。
 - `server.js`：`imageDeps` 帶入 host 與 google／plamo；元件維護鉤子把 worker 算進 `venv` 的使用者；`/api/settings` 的 `meta` 加 `mangaLocal:{installed}`（只看安裝紀錄與檔案，不跑 Python；`security-and-api.test.js` 對 meta 做完整比對，要同步改）。

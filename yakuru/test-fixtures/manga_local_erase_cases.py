@@ -437,7 +437,7 @@ def case_thick_frame(bw, kind='bubble', dx=0, em=26, panel=False):
     字要擦掉（不能標 missed），框線不能跟著擦掉、也不能把底判成不是單色。"""
     H, W = 560, 260
     img = np.full((H, W, 3), 255, np.uint8)
-    n = 8                                           # 框要比 GLYPH_MAX 個字長：短的框會先被當成字（和框線粗細無關的舊行為）
+    n = 8                                           # 比 GLYPH_MAX 個字長的框；短的見 case_short_frame
     x0, y0 = 90, 90
     x1, y1 = x0 + em + 2 * (bw + 7), y0 + n * (em + 6) + 2 * (bw + 7)
     cv2.rectangle(img, (x0, y0), (x1, y1), (0, 0, 0), -1)
@@ -461,6 +461,148 @@ def case_thick_frame(bw, kind='bubble', dx=0, em=26, panel=False):
     return {'inner': bool(p.get('inner')), 'innerOnFrame': int((inner & E._dil(frame, 1)).sum()), 'innerText': round(float((inner & diff).sum()) / int(diff.sum()), 4),
             'missed': p['missed'], 'solid': p['solid'], 'joined': p['joined'], 'frameTouched': int((M & frame).sum()),
             'textLeft': int(((out.min(axis=2) < 128) & diff).sum())}
+
+
+def case_short_frame(n, bw, em=24, cols=1, kind='bubble', style='', horiz=False, glyph='tian', on=255, tone=False):
+    """n 個字的旁白小框（一欄 n 字、cols 欄；horiz＝橫排），字框連框線一起框進來：框長不到 GLYPH_MAX 個字時框線也不能當成字。
+    style：round 圓角、double 雙線、gap 一邊有斷口。glyph：kou＝每個字都是「口」（字要擦、框線不擦）。on：框外的底（0＝框疊在黑底上）。tone：框內是有紋理的灰底（不是單色）。"""
+    H, W = 420, 420
+    img = np.full((H, W, 3), on, np.uint8)
+    nx, ny = (n, cols) if horiz else (cols, n)
+    x0, y0 = 80, 80
+    x1, y1 = x0 + nx * (em + 4) + 2 * (bw + 5), y0 + ny * (em + 4) + 2 * (bw + 5)
+    if on == 255 and kind == 'free':                # 框外是畫：框外字靠框內的底判成小框
+        img[:] = tone_page(H, W, 9, 3)
+    r = 12 if style == 'round' else 0
+
+    def box_fill(d, c):
+        a = (x0 + d, y0 + d, x1 - d, y1 - d)
+        q = max(0, r - d)
+        cv2.rectangle(img, (a[0] + q, a[1]), (a[2] - q, a[3]), c, -1)
+        cv2.rectangle(img, (a[0], a[1] + q), (a[2], a[3] - q), c, -1)
+        for cx, cy in ((a[0] + q, a[1] + q), (a[2] - q, a[1] + q), (a[0] + q, a[3] - q), (a[2] - q, a[3] - q)):
+            cv2.circle(img, (cx, cy), q, c, -1)
+    if on == 0:
+        box_fill(-3, (255, 255, 255))
+    box_fill(0, (0, 0, 0))
+    box_fill(bw, (255, 255, 255))
+    pad = bw + 5
+    if style == 'double':                           # 外粗內細
+        cv2.rectangle(img, (x0 + bw + 3, y0 + bw + 3), (x1 - bw - 3, y1 - bw - 3), (0, 0, 0), 1)
+        pad = bw + 7
+    if style == 'gap':
+        img[y0 + 30:y0 + 36, x1 - bw + 1:x1 + 1] = 255
+    if tone:
+        t = np.clip(200 + np.random.RandomState(2).normal(0, 10, (H, W, 1)), 175, 225).astype(np.uint8).repeat(3, axis=2)
+        img[y0 + bw:y1 - bw + 1, x0 + bw:x1 - bw + 1] = t[y0 + bw:y1 - bw + 1, x0 + bw:x1 - bw + 1]
+    frame = np.zeros((H, W), bool)
+    frame[y0:y1 + 1, x0:x1 + 1] = img[y0:y1 + 1, x0:x1 + 1].max(axis=2) == 0
+    base = img.copy()
+    for i in range(nx):
+        for j in range(ny):
+            a, b, s = x0 + pad + 2 + i * (em + 4), y0 + pad + 2 + j * (em + 4), em - (6 if style == 'double' else 2)
+            cv2.rectangle(img, (a, b), (a + s, b + s), (0, 0, 0), 2)
+            if glyph == 'tian':
+                cv2.line(img, (a, b + s // 2), (a + s, b + s // 2), (0, 0, 0), 1)
+                cv2.line(img, (a + s // 2, b), (a + s // 2, b + s), (0, 0, 0), 1)
+    diff = np.any(img != base, axis=2)
+    box = [x0 - 2, y0 - 2, x1 + 3, y1 + 3]
+    p, M, out = _run(img, box, em, list(box) if kind == 'bubble' else None, kind)
+    inner = np.zeros(frame.shape, bool)
+    if p.get('inner'):
+        a0, b0, a1, b1 = p['inner']['win']
+        inner[b0:b1, a0:a1] = p['inner']['mask']
+    return {'inner': bool(p.get('inner')), 'innerOnFrame': int((inner & E._dil(frame, 1)).sum()), 'innerText': round(float((inner & diff).sum()) / int(diff.sum()), 4),
+            'missed': p['missed'], 'solid': p['solid'], 'light': p['light'], 'textLeft': int(((np.abs(out.astype(int) - base).max(axis=2) > 40) & diff).sum()),
+            'frameChanged': int((np.any(out != img, axis=2) & frame).sum()), 'frameTouched': int((M & frame).sum()), 'textCovered': round(float((M & diff).sum()) / int(diff.sum()), 4)}
+
+
+def case_ring_glyph(name, s, th):
+    """本身就是方框的字，單獨一塊或排成一行：要照字擦，不能當成框線留下來。kou 口、hui 回、guo 國字框裡裝一個大部件、
+    tuan 部件和外框相連只剩一點分開、line 一行「田口田」。s＝字的大小、th＝筆畫粗細。"""
+    img = np.full((3 * s + 120, s + 120, 3), 255, np.uint8)
+
+    def sq(x, y, d, t=th):
+        cv2.rectangle(img, (x, y), (x + d, y + d), (0, 0, 0), t)
+    if name == 'line':
+        for k in range(3):
+            y = 60 + k * (s + 5)
+            sq(60, y, s)
+            if k != 1:
+                cv2.line(img, (60, y + s // 2), (60 + s, y + s // 2), (0, 0, 0), th)
+                cv2.line(img, (60 + s // 2, y), (60 + s // 2, y + s), (0, 0, 0), th)
+    else:
+        sq(60, 60, s)
+        a, m = 60, 60 + s // 2
+        if name == 'hui':
+            sq(a + int(s * .22), a + int(s * .22), int(s * .56))
+        elif name == 'guo':
+            g = int(s * .18)
+            for y in (a + g, m, a + s - g):
+                cv2.line(img, (a + g, y), (a + s - g, y), (0, 0, 0), th)
+            cv2.line(img, (m, a + g), (m, a + s - g), (0, 0, 0), th)
+        elif name == 'tuan':
+            cv2.line(img, (a, a + s // 3), (a + s - s // 5, a + s // 3), (0, 0, 0), th)
+            cv2.line(img, (a + 2 * s // 3, a + s // 6), (a + 2 * s // 3, a + s - s // 5), (0, 0, 0), th)
+            cv2.circle(img, (a + s // 3, a + 2 * s // 3), max(2, th // 2 + 1), (0, 0, 0), -1)
+    diff = img.max(axis=2) == 0
+    p, M, out = _run(img, ink_box(diff), s, None)
+    return {'missed': p['missed'], 'inner': bool(p.get('inner')), 'solid': p['solid'], 'textLeft': int(((out.min(axis=2) < 128) & diff).sum())}
+
+
+def case_faint_ruby(art):
+    """框外字交給擦字模型時，旁邊細而淡的標音也要進遮罩：峰值不到正文的一半。
+    art＝同樣的小筆畫旁邊是深淺不一的畫：分不出是字還是畫，照舊不擦。"""
+    base = np.full((300, 260, 3), 250, np.uint8)
+    cv2.rectangle(base, (60, 256), (200, 262), (0, 0, 0), -1)      # 框外一圈有墨：不走填色
+    if art:
+        cv2.rectangle(base, (134, 40), (150, 250), (205, 205, 205), -1)
+        cv2.rectangle(base, (134, 40), (141, 250), (150, 150, 150), -1)
+    img = base.copy()
+    ruby = np.zeros(img.shape[:2], bool)
+    for k in range(6):
+        y = 50 + 32 * k
+        cv2.rectangle(img, (90, y), (114, y + 24), (0, 0, 0), 3)
+        cv2.line(img, (90, y + 12), (114, y + 12), (0, 0, 0), 3)
+        for dy in (4, 14):
+            ruby[y + dy:y + dy + 1, 122:127] = True
+            ruby[y + dy:y + dy + 6, 124:125] = True
+    img[ruby] = 95
+    p = E.probe(img, block(1, [84, 44, 156, 246], 'free', 26), [])
+    M = mask_full(img.shape, p)
+    return {'solid': p['solid'], 'rubyCovered': round(float((M & ruby).sum()) / int(ruby.sum()), 4)}
+
+
+def case_edge_sliver(side):
+    """成員框貼著頁邊、窄到不足兩倍的外擴（找字模型在頁邊切出的殘條）：不能丟例外讓整頁失敗，也不能認成框線。"""
+    H, W = 500, 400
+    img = np.full((H, W, 3), 255, np.uint8)
+    for p in range(120, 300, 30):
+        cv2.rectangle(img, (0, p), (2, p + 20), (0, 0, 0), -1)
+    cv2.line(img, (12, 100), (12, 420), (0, 0, 0), 3)       # 旁邊的格線：和殘條一起落進外擴後的框
+    box = [0, 118, 4, 294]
+    if side != 'left':                                      # 其餘三邊：轉方向
+        k = {'top': 3, 'right': 2, 'bottom': 1}[side]
+        m = np.zeros(img.shape[:2], bool)
+        m[box[1]:box[3], box[0]:box[2]] = True
+        img, m = np.ascontiguousarray(np.rot90(img, k)), np.rot90(m, k)
+        box = ink_box(m, 0)
+    p, _, _ = _run(img, box, 4, None)
+    return {'inner': bool(p.get('inner'))}
+
+
+def case_white_glyph(boxed):
+    """黑底上一個白色粗字（像「番」下半的「田」：白筆畫圍著幾塊黑）：反過來看像白底黑框，不能當成框線留著。
+    boxed＝黑底是白紙上的小黑框（黑底整塊在字框附近）。"""
+    img = np.full((220, 220, 3), 255 if boxed else 0, np.uint8)
+    cv2.rectangle(img, (72, 72), (148, 148), (0, 0, 0), -1)
+    base = img.copy()
+    cv2.rectangle(img, (82, 82), (138, 138), (255, 255, 255), -1)
+    for x, y in ((92, 92), (114, 92), (92, 114), (114, 114)):
+        cv2.rectangle(img, (x, y), (x + 14, y + 14), (0, 0, 0), -1)
+    diff = np.any(img != base, axis=2)
+    p, M, out = _run(img, ink_box(diff), 56, None)
+    return {'missed': p['missed'], 'inner': bool(p.get('inner')), 'light': p['light'], 'textCovered': round(float((M & diff).sum()) / int(diff.sum()), 4)}
 
 
 def case_big_sigma():
@@ -708,6 +850,18 @@ def main():
                      ('frame3', lambda: case_thick_frame(3)), ('frame5', lambda: case_thick_frame(5)), ('frame6', lambda: case_thick_frame(6)),
                      ('frame6in', lambda: case_thick_frame(6, dx=3)), ('frame8', lambda: case_thick_frame(8)), ('frame5big', lambda: case_thick_frame(5, em=40)),
                      ('framePanel', lambda: case_thick_frame(5, em=20, panel=True)), ('frame5free', lambda: case_thick_frame(5, 'free', em=16)), ('frame6free', lambda: case_thick_frame(6, 'free', em=20)),
+                     *((f'short{n}x{c}{o}-{bw}', lambda n=n, c=c, o=o, bw=bw: case_short_frame(n, bw, cols=c, horiz=o == 'h'))
+                       for n, c, o in ((2, 1, 'v'), (3, 1, 'v'), (6, 1, 'v'), (5, 3, 'v'), (4, 1, 'h'), (6, 2, 'h')) for bw in (2, 4, 8)),
+                     ('shortSmall', lambda: case_short_frame(3, 8, em=20)), ('shortRound', lambda: case_short_frame(4, 3, style='round')),
+                     ('shortDouble', lambda: case_short_frame(4, 4, style='double')), ('shortGap', lambda: case_short_frame(4, 4, style='gap')),
+                     ('shortKou', lambda: case_short_frame(3, 5, glyph='kou')), ('shortPanel', lambda: case_short_frame(4, 5, on=0)),
+                     ('shortFree', lambda: case_short_frame(4, 5, kind='free')), ('shortFreeThick', lambda: case_short_frame(3, 8, em=20, kind='free')),
+                     ('shortTone', lambda: case_short_frame(4, 4, tone=True)),
+                     ('faintRuby', lambda: case_faint_ruby(False)), ('faintRubyArt', lambda: case_faint_ruby(True)),
+                     ('whiteGlyph', lambda: case_white_glyph(False)), ('whiteGlyphBox', lambda: case_white_glyph(True)),
+                     *((f'ring-{k}-{z}', lambda k=k, z=z, t=t: case_ring_glyph(k, z, t))
+                       for k in ('kou', 'hui', 'guo', 'tuan', 'line') for z, t in ((30, 3), (110, 12))),
+                     *((f'sliver-{s}', lambda s=s: case_edge_sliver(s)) for s in ('left', 'top', 'right', 'bottom')),
                      ('featherPaste', case_feather_paste), ('crops', case_crops), ('padReflect', case_pad_reflect)):
         try:
             cases[name] = fn()

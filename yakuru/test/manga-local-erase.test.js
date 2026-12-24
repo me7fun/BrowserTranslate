@@ -193,6 +193,45 @@ test('粗黑框的旁白（字框收緊到框線外緣、或切在框線裡）�
   }
 });
 
+test('短的旁白小框（2～6 字、1～3 欄、直橫、圓角、雙線、斷口）：框線不擦、字擦乾淨、框內的範圍交給排版', { skip: SKIP }, async () => {
+  const o = await cases();
+  const keys = Object.keys(o.cases).filter((k) => k.startsWith('short'));
+  assert.ok(keys.length >= 27);
+  for (const k of keys) {
+    const c = get(o, k);
+    assert.equal(c.missed, false, `${k}：字擦得掉，不能標成擦不到`);
+    assert.equal(c.frameTouched, 0, `${k}：框線被擦 ${c.frameTouched} px`);
+    assert.equal(c.textCovered, 1, `${k}：字沒擦乾淨`);
+    assert.equal(c.light, false, `${k}：黑字`);
+    assert.equal(c.frameChanged, 0, `${k}：框線的像素變了`);
+    if (k !== 'shortTone') assert.equal(c.textLeft, 0, `${k}：擦完和底不一樣（底色填錯或有殘字）`);
+    if (k === 'shortTone') { assert.equal(c.solid, false); continue; }
+    assert.equal(c.solid, true, `${k}：框內是單色`);
+    assert.equal(c.inner, true, `${k}：框內的範圍要交給排版`);
+    assert.equal(c.innerOnFrame, 0, `${k}：框內不含框線`);
+    assert.equal(c.innerText, 1);
+  }
+});
+
+test('貼著頁邊、比外擴還窄的字框：不丟例外（不然整頁失敗），也不認成框線', { skip: SKIP }, async () => {
+  const o = await cases();
+  for (const s of ['left', 'top', 'right', 'bottom']) assert.deepEqual(get(o, `sliver-${s}`), { inner: false }, s);
+});
+
+test('平的底上淡而細的標音（峰值不到正文一半）也進 ink2 遮罩；旁邊是畫的時候照舊不收', { skip: SKIP }, async () => {
+  const o = await cases();
+  assert.deepEqual(get(o, 'faintRuby'), { solid: false, rubyCovered: 1 });
+  assert.deepEqual(get(o, 'faintRubyArt'), { solid: false, rubyCovered: 0 });
+});
+
+test('本身就是方框的字（口、回、國字框、部件和外框相連的、一行「田口田」）照字擦，不當成框線留著', { skip: SKIP }, async () => {
+  const o = await cases();
+  const keys = Object.keys(o.cases).filter((k) => k.startsWith('ring-'));
+  assert.equal(keys.length, 10);
+  for (const k of keys) assert.deepEqual(get(o, k), { missed: false, inner: false, solid: true, textLeft: 0 }, k);
+  for (const k of ['whiteGlyph', 'whiteGlyphBox']) assert.deepEqual(get(o, k), { missed: false, inner: false, light: true, textCovered: 1 }, k);
+});
+
 test('大字級、大視窗：模糊先縮小再做（不把上百的 σ 直接套在整個視窗，記憶體才不會爆）；縮小的誤差 < 1 灰階', { skip: SKIP }, async () => {
   const c = get(await cases(), 'bigSigma');
   assert.equal(c.solid, false, '案例要走到 ink2');

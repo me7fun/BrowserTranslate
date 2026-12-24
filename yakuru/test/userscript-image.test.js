@@ -107,12 +107,17 @@ test('imageOutcome：傳輸層錯誤 → 提示鍵；FEATURE_DISABLED（403）�
     [http(503, 'ISOLATION_CHECK_FAILED'), 'isolationFailed'], [http(503, 'SHUTTING_DOWN'), 'serverDown'], [http(504, 'TIMEOUT'), 'selTimeout'],
     [http(504, ''), 'selTimeout'], [http(502, 'CLAUDE_EXIT_ERROR'), 'selFailed'], [http(410, 'TICKET_UNKNOWN'), 'selFailed'], [http(400, 'INVALID_REQUEST'), 'selFailed'],
     [http(503, 'IMAGE_RENDER_UNAVAILABLE'), 'imgRenderOff'], [http(502, 'IMAGE_RENDER_FAILED'), 'imgRenderFail'],
+    [http(503, 'MANGA_LOCAL_NOT_INSTALLED'), 'imgMangaMissing'],
   ];
   for (const [err, key] of cases) assert.equal(us.imageOutcome(err), key, JSON.stringify(err));
   for (const key of new Set(cases.map((c) => c[1]).filter(Boolean))) for (const lang of ['zh-TW', 'en', 'ja']) assert.ok(us.MESSAGES[lang][key], `${lang} ${key}`);
   for (const lang of ['zh-TW', 'en', 'ja']) for (const k of ['imgTranslate', 'imgOriginal', 'imgNoText', 'imgWorking', 'imgBlocked']) assert.ok(us.MESSAGES[lang][k], `${lang} ${k}`);
   assert.equal(us.MESSAGES['zh-TW'].imgBlocked, '這個網站不允許顯示譯圖');
   assert.equal(us.MESSAGES['zh-TW'].imgWorking, '翻譯中…');
+  assert.equal(us.MESSAGES['zh-TW'].imgMangaMissing, '缺「漫畫本機翻譯」元件，請到設定頁安裝，或把圖片翻譯改成 Claude');
+  for (const [lang, name] of [['zh-TW', '漫畫本機翻譯'], ['en', 'Local manga translation'], ['ja', '漫画のローカル翻訳']]) {
+    assert.ok(us.MESSAGES[lang].imgMangaMissing.includes(name) && us.MESSAGES[lang].imgMangaMissing.includes('Claude'), lang);
+  }
   assert.equal(us.MESSAGES['zh-TW'].imgFetch, '抓不到這張圖');
   assert.equal(us.MESSAGES['zh-TW'].imgTooLarge, '圖片太大，無法翻譯');
   assert.equal(us.MESSAGES['zh-TW'].imgNoText, '這張圖沒有需要翻譯的文字');
@@ -818,6 +823,45 @@ test('按鈕事件不外漏：pointerdown／mousedown／click 都 preventDefault
   assert.equal(live(env, '/api/settings').length, 1, '真的點擊才讀設定');
 });
 
+test('狀態提示夾在視窗內（四邊留 8px）：小圖靠左右上下、尺寸改變後重算、視窗比提示窄放中間、量不到與不靠邊照舊', async () => {
+  const at = async (rect) => {
+    const env = makeEnv({ gmStore: paired() });
+    const img = addImg(env, { rect });
+    hover(env, img, { clientX: rect.left + 5, clientY: Math.max(rect.top, 0) + 5 });
+    await trigger(env);
+    frame(env);
+    return env;
+  };
+  const pos = (env) => [status(env).style.props.left, status(env).style.props.top];
+  const size = (env, w, h) => { status(env).rect = rectAt(0, 0, w, h); frame(env); };
+  for (const [label, rect, before, after] of [
+    ['左', rectAt(0, 300, 110, 110), ['55px', '355px'], ['138px', '355px']],
+    ['右', rectAt(1090, 300, 110, 110), ['1145px', '355px'], ['1062px', '355px']],
+    ['上', rectAt(500, -80, 110, 110), ['555px', '15px'], ['555px', '33px']],
+    ['下', rectAt(500, 770, 110, 110), ['555px', '785px'], ['555px', '767px']],
+    ['不靠邊', rectAt(500, 300, 110, 110), ['555px', '355px'], ['555px', '355px']],
+  ]) {
+    const env = await at(rect);
+    assert.deepEqual(pos(env), before, `${label}：量到 0 時照舊`);
+    size(env, 260, 50);
+    assert.deepEqual(pos(env), after, label);
+  }
+  const env = await at(rectAt(0, 300, 110, 110));
+  size(env, 260, 50);
+  size(env, 100, 50);
+  assert.deepEqual(pos(env), ['58px', '355px'], '寬度變了要重算');
+  env.win.innerWidth = 200;
+  size(env, 260, 50);
+  assert.deepEqual(pos(env), ['100px', '355px'], '視窗比提示窄：放視窗中間');
+  env.win.innerWidth = 1200;
+  env.dom.html.clientWidth = 1183;
+  status(env).rect = rectAt(0, 0, 260, 50);
+  const img = env.dom.body.children.find((c) => c.tagName === 'IMG');
+  img.rect = rectAt(1073, 300, 110, 110);
+  frame(env);
+  assert.deepEqual(pos(env), ['1045px', '355px'], '扣掉捲軸寬');
+});
+
 test('點「譯」（X）：圖中央出「翻譯中…」狀態框；先讀設定、再交件（X 換 large、目標語言、來源、urgent）；取件拿到譯圖 → 先驗證 blob 網址 → 換掉背景兄弟的 background-image（透明 <img> 不動）；按鈕變「原」', async () => {
   const env = makeEnv({ gmStore: paired() });
   const { img, bg, a } = addX(env);
@@ -831,7 +875,7 @@ test('點「譯」（X）：圖中央出「翻譯中…」狀態框；先讀設�
   assert.equal(st.textContent, 'Translating…');
   assert.ok(st.classList.contains('ld'), '轉圈');
   assert.deepEqual([st.style.props.left, st.style.props.top], ['250px', '250px'], '背景兄弟（100,100 起 300×300）的中央');
-  assert.deepEqual(sub.body, { url: 'https://pbs.twimg.com/media/GabcDEF?format=jpg&name=large', targetLang: 'zh-TW', pageOrigin: 'https://example.com', maxBlocks: 200, urgent: true });
+  assert.deepEqual(sub.body, { url: 'https://pbs.twimg.com/media/GabcDEF?format=jpg&name=large', targetLang: 'zh-TW', pageOrigin: 'https://example.com', maxBlocks: 200, fallbackNotice: true, urgent: true });
   assert.equal(sub.opts.headers['X-Token'], SECRET);
   assert.equal(sub.opts.anonymous, true);
   assert.deepEqual(JSON.parse(env.gmStore.settingsCache).image, { enabled: true, minSize: 100, follow: true });
@@ -1155,7 +1199,7 @@ test('錯誤訊息（圖中央的狀態框，1.5 秒起、長訊息照字數延�
     env.clock.runTimers(4000);
   }
   for (const [code, httpStatus, text] of [['FEATURE_DISABLED', 403, 'Image translation is turned off in settings'],
-    ['IMAGE_RENDER_FAILED', 502, "Couldn't make the translated image"], ['IMAGE_RENDER_UNAVAILABLE', 503, "Can't make translated images: the server's computer needs the Python environment (%LOCALAPPDATA%\\Yakuru\\whisper-venv, with opencv and pillow)"]]) {
+    ['IMAGE_RENDER_FAILED', 502, "Couldn't make the translated image"], ['MANGA_LOCAL_NOT_INSTALLED', 503, 'The "Local manga translation" component isn\'t installed. Install it on the settings page, or switch image translation to Claude.'], ['IMAGE_RENDER_UNAVAILABLE', 503, "Can't make translated images: the server's computer needs the Python environment (%LOCALAPPDATA%\\Yakuru\\whisper-venv, with opencv and pillow)"]]) {
     hover(env, img);
     reply(await trigger(env), httpStatus, { error: { code, message: 'x' } });
     await settle(env);
@@ -1462,6 +1506,64 @@ test('0.14.4 部分結果（partial）：照常換上譯圖，圖中央提示「
   hover(env2, addImg(env2));
   await done(env2, await trigger(env2));
   assert.equal(status(env2), null);
+});
+
+test('暫時改用 Google（plans/yakuru-image-one-pipeline.md 第 1 節）：換上譯圖後在那張圖上提示幾秒；有字沒翻、沒有字可翻時兩句都看得到；取件、直接回應、快取命中、canvas 疊層都一樣；沒有 fallback 就不提示', async () => {
+  const M = us.MESSAGES['zh-TW'];
+  const zh = SETTINGS({ general: { uiLang: 'zh-TW' } });
+  const go = async (json, { ticket = false, cached = false, env = makeEnv({ gmStore: paired({ uiLang: 'zh-TW' }) }) } = {}) => {
+    const img = addImg(env);
+    hover(env, img);
+    const sub = await trigger(env, zh);
+    if (ticket) {
+      reply(sub, 202, { status: 'pending', ticket: TICKET, pollWaitMs: 1000 });
+      await settle(env);
+      reply(last(env, POLL), 200, { results: [{ ticket: TICKET, status: 'done', cached, ...json }] });
+    } else reply(sub, 200, { status: 'done', ...json }, cached ? 'X-Cache: HIT' : 'X-Cache: MISS');
+    await settle(env);
+    frame(env);
+    return { env, img };
+  };
+  for (const opts of [{}, { ticket: true }, { cached: true }]) {
+    const { env, img } = await go({ result: RESULT, fallback: 'google' }, opts);
+    assert.match(img.getAttribute('src'), /^blob:/);
+    assert.equal(status(env).textContent, M.fallbackGoogle, JSON.stringify(opts));
+    assert.equal(env.by('img-result')[0].fallback, 'google');
+    env.clock.runTimers(7000);
+    assert.equal(status(env), null);
+    assert.match(img.getAttribute('src'), /^blob:/);
+  }
+  const part = await go({ result: { ...RESULT, partial: true }, fallback: 'google' });
+  assert.equal(status(part.env).textContent, `${M.imgPartial}\n${M.fallbackGoogle}`);
+  const none = await go({ result: { ...RESULT, blocks: [], rendered: null }, fallback: 'google' });
+  assert.equal(status(none.env).textContent, `${M.imgNoText}\n${M.fallbackGoogle}`);
+  none.env.clock.runTimers(7000);
+  assert.equal(status(none.env), null);
+  const canvas = await go({ result: RESULT, fallback: 'google' }, { env: cspEnv({ gmStore: paired({ uiLang: 'zh-TW' }) }) });
+  assert.ok(ovOf(canvas.env));
+  assert.equal(status(canvas.env).textContent, M.fallbackGoogle);
+  const plain = await go({ result: RESULT });
+  assert.equal(status(plain.env), null);
+  assert.equal('fallback' in plain.env.by('img-result')[0], false);
+});
+
+test('圖片翻譯回沒登入／找不到 Claude Code：圖中央顯示圖片專用的那句（登入，或安裝元件就會改用 Google），三語；幾秒後收掉、原圖不動', async () => {
+  const NAMES = { 'zh-TW': '「漫畫本機翻譯」', en: '"Local manga translation"', ja: '「漫画のローカル翻訳」' };
+  for (const lang of Object.keys(NAMES)) for (const [code, key] of [['CLAUDE_NOT_LOGGED_IN', 'imgClaudeLogin'], ['CLAUDE_NOT_FOUND', 'imgClaudeMissing']]) {
+    const env = makeEnv({ gmStore: paired({ uiLang: lang }) });
+    const img = addImg(env);
+    const src = img.getAttribute('src');
+    hover(env, img);
+    const sub = await trigger(env, SETTINGS({ general: { uiLang: lang } }));
+    reply(sub, 503, { error: { code, message: 'x' } });
+    await settle(env);
+    const text = status(env).textContent;
+    assert.equal(text, us.MESSAGES[lang][key], `${lang} ${code}`);
+    for (const w of ['Claude Code', 'Google', NAMES[lang]]) assert.ok(text.includes(w), `${lang} ${code} ${w}`);
+    env.clock.runTimers(7000);
+    assert.equal(status(env), null);
+    assert.equal(img.getAttribute('src'), src);
+  }
 });
 
 // 換圖被擋時的 canvas 疊層（plans/yakuru-image-canvas-fallback.md）
@@ -2285,7 +2387,7 @@ test('翻譯畫面這一頁：Alt+P 挑到 canvas、blob 圖、背景圖各送�
   const bodies = await doneAll(env);
   assert.equal(bodies.length, 3);
   for (const b of bodies) {
-    assert.deepEqual(Object.keys(b).sort(), ['imageBase64', 'maxBlocks', 'mediaType', 'pageOrigin', 'targetLang', 'urgent']);
+    assert.deepEqual(Object.keys(b).sort(), ['fallbackNotice', 'imageBase64', 'maxBlocks', 'mediaType', 'pageOrigin', 'targetLang', 'urgent']);
     assert.equal(b.mediaType, 'image/jpeg');
     assert.equal(b.url, undefined);
   }
@@ -3495,7 +3597,7 @@ tabTest('分頁畫面：GigaViewer 兩頁 → Alt+P 的事件處理函式裡同�
   const bodies = await tabDoneAll(env);
   assert.equal(bodies.length, 2);
   for (const b of bodies) {
-    assert.deepEqual(Object.keys(b).sort(), ['imageBase64', 'maxBlocks', 'mediaType', 'pageOrigin', 'targetLang', 'urgent']);
+    assert.deepEqual(Object.keys(b).sort(), ['fallbackNotice', 'imageBase64', 'maxBlocks', 'mediaType', 'pageOrigin', 'targetLang', 'urgent']);
     assert.equal(b.mediaType, 'image/jpeg');
   }
   assert.deepEqual(bodies.map((b) => jpegOf(b.imageBase64)).sort(), ['JPEG:tab:p52:0.92', 'JPEG:tab:p600:0.92'], '沒有 +self／+mark');

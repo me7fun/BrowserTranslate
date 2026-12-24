@@ -96,6 +96,9 @@ check('dirfont_loose_slant', (r) => {
   assert.ok(r.font >= 16 && r.font <= 25, JSON.stringify(r)); assert.equal(r.how, 'deslant');
 });
 
+check('dirfont_ruby_column', (r) => { assert.equal(r.ruby, 'v'); assert.equal(r.rows, 'h'); });
+check('dirfont_unsplit', (r) => { assert.equal(r.wide, 'h'); assert.equal(r.square, 'v'); });
+
 check('blocks_same_bubble', (r) => {
   assert.equal(r.n, 1); assert.equal(r.kind, 'bubble'); assert.deepEqual(r.bubble, [150, 80, 350, 400]);
   assert.equal(r.parts, 2); assert.equal(r.dir, 'v'); assert.ok(Math.abs(r.font - 20) <= 2); assert.equal(r.score, 0.9); assert.equal(r.id, 1);
@@ -110,6 +113,14 @@ check('blocks_free_merge', (r) => {
   assert.equal(r.n, 2); assert.deepEqual(r.parts, [1, 2]); assert.deepEqual(r.kinds, ['free', 'free']);
   assert.ok(Math.abs(r.fonts[0] - 20) <= 2 && Math.abs(r.fonts[1] - 40) <= 3, JSON.stringify(r.fonts));
 });
+check('blocks_free_divider', (r) => {
+  for (const k of ['blank', 'stub', 'halftone', 'sideBlank']) assert.deepEqual(r[k], [2], `${k} 要併`);
+  for (const k of ['line', 'slanted', 'gutter', 'tableLine', 'sideLine']) assert.deepEqual(r[k], [1, 1], `${k} 不併`);
+});
+check('blocks_free_rows', (r) => {
+  assert.deepEqual([r.left, r.center, r.offset], [[2], [2], [1, 1]]);
+});
+check('blocks_free_inflated', (r) => { assert.deepEqual([r.uneven, r.near, r.clean], [2, 1, 1]); });
 check('blocks_narration', (r) => { assert.equal(r.n, 1); assert.equal(r.kind, 'free'); assert.equal(r.bubble, null); assert.equal(r.parts, 2); });
 check('blocks_no_bubble', (r) => { assert.equal(r.n, 1); assert.equal(r.kind, 'bubble'); assert.equal(r.bubble, null); assert.equal(r.parts, 2); });
 check('blocks_tile_and_dedupe', (r) => {
@@ -136,11 +147,16 @@ check('cls_pageno_pos', (r) => { assert.equal(r.skip, 'pageno'); });
 check('cls_pageno_neg', (r) => { assert.equal(r.center, null); assert.equal(r.bubble, null); });
 check('cls_margin_pos', (r) => { assert.equal(r.skip, 'margin'); });
 check('cls_margin_neg', (r) => { assert.equal(r.center, null); assert.equal(r.big, null); });
+check('cls_garbage', (r) => {
+  for (const [k, v] of Object.entries(r.pos)) assert.equal(v, 'runaway', k);
+  for (const [k, v] of Object.entries(r.neg)) assert.equal(v, null, k);
+});
 check('cls_sfx_pos', (r) => {
   for (const k of ['repeat', 'big', 'kata', 'kataBig', 'kataHalf', 'kataPunct', 'tsuHira', 'unit1', 'unit2', 'unit3', 'unitLong']) {
     assert.equal(r[k], 'sfx', k);
   }
-  for (const k of ['acceptAlice', 'acceptDame']) assert.equal(r[k], 'sfx', k);
+  assert.equal(r.acceptAlice, 'sfx');
+  assert.equal(r.talkDame, null);
 });
 check('cls_sfx_unsure_pos', (r) => { for (const k of ['kohon', 'ka', 'kaLatin', 'digits', 'edge']) assert.equal(r[k], 'sfx', k); });
 check('cls_sfx_unsure_neg', (r) => {
@@ -171,6 +187,10 @@ check('font_by_text', (r) => {
   assert.ok(r.twoParts >= 24 && r.twoParts <= 36, `併欄 154 → ${r.twoParts}`);
   assert.ok(r.wide >= 30 && r.wide <= 40, `兩行橫排 158 → ${r.wide}`);
   assert.deepEqual([r.normal, r.rubyBig, r.one, r.noText], [24, 52, 58, 40], '量得合理的不動');
+  assert.ok(r.tiny >= 40 && r.tiny <= 55, `單字 6 → ${r.tiny}`);
+  assert.ok(r.tinyLatin >= 14 && r.tinyLatin <= 22, `英文 6 → ${r.tinyLatin}`);
+  assert.equal(r.narrow, 15);
+  assert.deepEqual([r.dots, r.loose, r.tinyNoSrc], [24, 20, 6], '框鬆、標點多、沒給原文的不動');
 });
 check('cls_notext_order', (r) => { assert.equal(r.noise, 'empty'); assert.equal(r.sfx, 'sfx'); });
 check('cls_sfx_neg', (r) => {

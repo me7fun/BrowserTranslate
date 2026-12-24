@@ -8,16 +8,17 @@ const { ALLOWED_MODELS, PLAMO_MODEL, GOOGLE_MODEL, providerOfModel } = require('
 const STATES = Object.freeze(['ok', 'missing', 'not-logged-in', 'unusable']);
 const UNAVAILABLE = new Set(['missing', 'not-logged-in']);
 const PLAMO_FALLBACK_TASKS = Object.freeze(['selection', 'input', 'subtitles', 'live']);
-const FALLBACK_TASKS = Object.freeze(['webpage', ...PLAMO_FALLBACK_TASKS]);
+const FALLBACK_TASKS = Object.freeze(['webpage', ...PLAMO_FALLBACK_TASKS, 'image']);
 const RETRY_AFTER_MS = 60000;
 const PROBE_TIMEOUT_MS = 30000;
 
 const isClaude = (v) => v === 'claude' || ALLOWED_MODELS.includes(v);
 
-function effectiveEngine(task, configured, state, plamoReady) {
+function effectiveEngine(task, configured, state, localReady) {
   if (!(isClaude(configured) || providerOfModel(configured)) || !UNAVAILABLE.has(state)) return configured;
   if (task === 'webpage') return GOOGLE_MODEL;
-  if (PLAMO_FALLBACK_TASKS.includes(task) && plamoReady === true) return PLAMO_MODEL;
+  if (task === 'image') return isClaude(configured) && localReady === true ? GOOGLE_MODEL : configured;
+  if (PLAMO_FALLBACK_TASKS.includes(task) && localReady === true) return PLAMO_MODEL;
   return configured;
 }
 

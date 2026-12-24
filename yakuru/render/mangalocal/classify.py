@@ -2,17 +2,18 @@
 """漫畫本機翻譯 worker：哪些塊不翻（只用標準庫）。
 
 職責：讀完字之後，就地替每塊寫 block['skip']：None＝要翻；其餘是不翻的原因（不擦不寫、原樣留著）。
-介面：classify(blocks, W, H, reader=None) -> None。吃 block 的 'src'（沒有當空字串）、'hitLimit'、'kind'、'font'、'box'、
+介面：classify(blocks, W, H, reader=None) -> None。吃 block 的 'src'（沒有當空字串）、'hitLimit'、'kind'、'bubble'、'font'、'box'、
       'conf'（沒有就不套擬聲 ⓓ 與「沒有字」㋐㋒）、'score'（找字分數；沒有就不套「沒有字」㋐㋑）、'parts'（算面積；沒有用 box）。
       reader＝實際用的讀字器（'paddle'｜'manga-ocr'）；沒給就不套「沒有字」㋐（那條的信心門檻分讀字器）。
 規則（計畫 plans/yakuru-manga-local.md 第 2 節「分類」；**第一版、P3-6 看 40 頁實際效果再調**，門檻都在下面的常數）：
   依序判，先中先算：
   - empty  ：讀出空字串、或去掉標點空白後沒有字（只有「……」「！？」這類符號的塊也算）；
              或有字、但假名、漢字、英文字母、數字一個都沒有（把花紋、頁緣細條讀成藏文之類）。
-  - runaway：生成到上限（hitLimit），或同一小段重複太多次（見 RUN_*；整段都是同一個字的，只在連續 ≥8 次而且整串 ≥20 字時算）。
+  - runaway：生成到上限（hitLimit），或同一小段重複太多次（見 RUN_*；整段都是同一個字的，只在連續 ≥8 次而且整串 ≥20 字時算）；
+             或讀字器在沒有字的地方自己編的：整串就是英文打字範例句（is_pangram），或框外、信心很低的一長串拉丁字母（is_gibberish）。
   - pageno ：框外、只有數字（≤4 位）、整塊在頁面外緣 8% 內。
   - margin ：框外、字級 < 頁面字級中位數 × 0.6、整塊在頁面外緣 5% 內。
-  - sfx    ：框外，下面任一條（使用者拍板：擬聲詞不翻）：
+  - sfx    ：框外，或標成框內字卻沒對到對話框（bubble 是 None：多半是炸開的小框裡的擬聲），下面任一條（使用者拍板：擬聲詞不翻）：
              ⓐ 全是假名（含長音、促音、濁點、驚嘆問號）、字數 ≤8，而且（字級 ≥ 頁面對話字級中位數 × 1.5，或同一個假名連續 ≥3 個）；
              ⓑ 短的（手寫小擬聲「スタ」「スッ」字級不大，ⓐ 擋不到）：全是片假名、去掉符號後 ≤3 個字、而且字級和對話差很多
                 （≥ 1.2 倍或 ≤ 0.91 倍）；或促音結尾：全是片假名 ≤4 個字（ガシャッ），有平假名的只算 ≤2 個字（はっ、すっ）；
@@ -20,8 +21,10 @@
                 （スタスタ、そわそわ、ドキドキ）；常見應答詞與疊字副詞（はいはい、そろそろ…，見 SFX_REPLIES）放行。
              ⓓ 大字而且讀不準（手寫擬聲「コホン」被讀成「山はい」、「カッ」讀成「中心」，看字面擋不到）：字級 ≥ 對話字級中位數 × 1.5、
                 去掉符號後 ≤4 個字、信心 < 0.6、沒有刪節號，全中才算。各門檻替哪個狀態代打、怎麼量的見 SFX_UNSURE_*。
+             ⓔ 整串就是固定詞表裡的擬聲（SFX_WORDS、SFX_WORDS_FREE）。真的在對話框裡的字只套這條，而且只用 SFX_WORDS。
+             整串就是常見台詞的（TALK_WORDS：だから、なんで…）ⓐⓑⓒⓔ 都不擋；ⓓ 讀不準的照擋，放行了會翻成怪字。
              ⓑⓒ 是 Fix3 依複核收窄的版本（舊版誤擋框外的「パパ」「コーヒー」「テスト」「はいはい」…）；
-             和對話字級差很多的 3 字以內片假名（例如大字的「アリス」）第一版仍會擋。
+             和對話字級差很多的 3 字以內片假名（例如大字的「アリス」）仍會擋。
   - empty（框外、上面都沒中）：有讀出字，但那裡其實沒有字——找字把樹幹、花蕊、書背筆畫、效果線當成字，讀字器硬讀出句子。
              下面任一條（見 is_no_text）：
              ㋐ 找字分數 < 0.4，而且讀字器也沒把握（信心門檻分讀字器：paddle 0.4、manga-ocr 0.6）、沒有刪節號；
@@ -29,10 +32,12 @@
                 （0.70～0.93），㋐ 擋不到；
              ㋒ 字級 < 頁面對話字級中位數 × 0.6、框的短邊也小，而且信心 < 0.6、沒有刪節號：畫面裡的裝飾小字（書背、雜誌封面），本來就讀不出。
              放在最後判、不重算字級中位數：頁碼、小註、擬聲的結果不因此改變。
-  框內字（kind 'bubble'）只會被空字串、只有符號、runaway 擋。信心分數不單獨拿來擋（兩個讀字器尺度不同，試驗裡擋不乾淨還會誤擋），
-  只和別的條件一起用（ⓓ 字級、字數；㋐ 找字分數；㋒ 字級）。
+  對話框裡的字只會被空字串、只有符號、runaway、擬聲 ⓔ 擋。沒對到對話框的也可能只是漏找了框，所以頁碼、小註、「沒有字」不套。
+  信心分數不單獨拿來擋（兩個讀字器尺度不同，試驗裡擋不乾淨還會誤擋），
+  只和別的條件一起用（ⓓ 字級、字數；㋐ 找字分數；㋒ 字級；亂碼 只看長串拉丁字母）。
   招牌、書名、手機畫面第一版不另判（讀得出就翻）。
-  「頁面字級中位數」＝這頁沒被 empty／runaway 擋的塊的 font 中位數；「頁面對話字級中位數」＝其中 kind 'bubble' 的塊（沒有就用全部）。
+  「頁面字級中位數」＝這頁沒被 empty／runaway 擋的塊的 font 中位數；「頁面對話字級中位數」＝其中有對到對話框的塊
+  （沒有就用全部；沒對到的常是擬聲，算進去會把中位數帶偏）。
 """
 import re
 import statistics
@@ -70,6 +75,23 @@ SFX_UNSURE_CONF = 0.6     # 信心 < 0.6（0＝這條關掉）：代打「讀字
 SFX_UNSURE_MAX = 4        # 去掉符號後 ≤ 4 個字：代打「一個擬聲詞的長度」。上限 3 會漏掉擬聲，放到 8 會誤擋讀不準的標題與台詞
                           # 有刪節號的不算：代打「信心低是因為點的數量不確定，不是字讀錯」——manga-ocr 讀「くそ……」這類短句，
                           #   字讀對了信心也只有 0.33～0.53
+# 擬聲 ⓔ：去掉符號、連續長音收成一個後「完全相同」才算，不看字級與信心。對話框裡也擋，所以只收絕不會是台詞的片假名寫法；
+#   可能是人說的（ハッ、ダメッ、ハハハ、ギクッ、ペコリ）或另有意思的（ガチャ、クスリ）不收。ニャリ 是讀字器對小寫 ヤ 的寫法
+SFX_WORDS = frozenset((
+    'ハーッ', 'ヒュッ', 'ビュッ', 'シュッ', 'ニヤリ', 'ニャリ', 'ニヤッ', 'クスッ', 'チラッ', 'ビクッ', 'ピクッ', 'ゴクッ', 'ゴクリ',
+    'ゴホッ', 'ゲホッ', 'コホン', 'バキッ', 'ボキッ', 'メキッ', 'ミシッ', 'ギシッ', 'ガシャッ', 'ガシャン', 'ガチャッ', 'ガチャン',
+    'カチッ', 'カチャッ', 'ガタッ', 'ガタン', 'ガサッ', 'バサッ', 'ドサッ', 'ドスン', 'ドカッ', 'ボテッ', 'バタッ', 'バタン', 'パタッ', 'パタン',
+    'バシッ', 'ビシッ', 'パシッ', 'ゴツン', 'ガツン', 'コツン', 'ポタッ', 'ブワッ', 'チリン'))
+# 只在框外擋：平假名寫法，或嘴裡發出、放在對話框裡就可能是台詞的
+SFX_WORDS_FREE = SFX_WORDS | frozenset(('はわわ', 'あわわ', 'ぐるん', 'にやり', 'ちりん'))
+# 框外的大字、短字裡整串就是這些的是台詞（平假名寫；片假名寫法轉成平假名再比，結尾的長音不計）。
+#   只收不會拿來當擬聲的；「えっ」「あっ」「はっ」照使用者定案仍算擬聲
+TALK_WORDS = frozenset((
+    'だから', 'だけど', 'だって', 'でも', 'それで', 'それに', 'そして', 'しかし', 'つまり', 'まさか', 'もちろん',
+    'なに', 'なんで', 'なんだ', 'なんだと', 'なぜ', 'どうして', 'どうした', 'やだ', 'いや', 'いやだ', 'うそ', 'ほんと', 'ほんとに',
+    'だめ', 'ばか', 'すごい', 'こわい', 'やめて', 'やめろ', 'まって', 'たすけて', 'やった', 'はい', 'いいえ',
+    'そうか', 'そうだ', 'そうです', 'そうでしょうか', 'ちがう', 'わかった', 'ごめん', 'すみません', 'おねがい', 'ありがとう', 'おはよう',
+    'やだっ', 'いやっ', 'うそっ', 'だめっ', 'ばかっ', 'やめてっ', 'まってっ', 'まさかっ'))
 # 「沒有字」（框外；is_no_text）。毛病是在另外 30 頁新頁看到的，門檻值用 56 頁定（NOTEXT_TINY_SIDE 是看新頁誤擋才加的），再用 35 張別的圖驗。
 NOTEXT_SCORE = 0.4        # 找字分數 < 0.4：代打「整頁看的時候沒認出是字，切塊放大才勉強有」。就是 detect.PAGE_THR，不是另外調的
 NOTEXT_CONF = {'paddle': 0.4, 'manga-ocr': 0.6}   # ㋐ 信心門檻，分讀字器（沒列的讀字器不套）。56 頁裡找字分數 < 0.4 的框外塊：
@@ -87,6 +109,12 @@ RUN_REPEAT = 8            # 原為 4：56 頁兩個讀字器裡，真的失控�
                           # 都是台詞（「ゲロゲロゲロゲロゲロ！！」照原文；「イヤだ」原文 3 次、PaddleOCR-VL 讀成 5 次）
 RUN_SINGLE = 8            # 失控：同一個字連續 ≥ 8 次……
 RUN_SINGLE_MIN_LEN = 20   #   ……只在整串 ≥ 20 字時才用（「ハハハハハハハハ」是正常台詞；到上限的已由 hitLimit 擋）
+# 失控：讀字器對空白、花紋、效果線會吐出英文打字範例句，信心可到 0.9、找字分數也不一定低，只能認字面
+PANGRAM = 'thequickbrownfoxjumpsoverthelazydog'
+GIBBER_CONF = {'paddle': 0.35}   # 失控：框外、幾乎全是拉丁字母的長串，信心低於這個值就是花紋被硬讀成字。分讀字器，沒列的不套（manga-ocr 真英文也低到 0.34）。
+                          #   60 頁裡 paddle 的亂碼 0.285、0.287，真英文最低 0.450（手機畫面小字）、其次 0.833；亂碼樣本只有一頁兩塊
+GIBBER_MIN = 12           #   ……而且至少 12 個拉丁字母：短的招牌、縮寫讀不準時仍可能是真字
+GIBBER_SHARE = 0.9        #   ……而且佔全部字的 90% 以上
 
 SKIPS = ('empty', 'runaway', 'pageno', 'margin', 'sfx')
 
@@ -127,6 +155,21 @@ def is_runaway(src, hit_limit=False):
         return True
     s = norm(src)
     return bool(_RE_UNIT.search(s) or (len(s) >= RUN_SINGLE_MIN_LEN and _RE_SINGLE.search(s)))
+
+
+def is_pangram(src):
+    """去掉標點、空白、不分大小寫後，整串就是英文打字範例句（可重複、最後一次可截尾；至少完整一次）。"""
+    s = letters(norm(src)).lower()
+    return len(s) >= len(PANGRAM) and s == (PANGRAM * (len(s) // len(PANGRAM) + 1))[:len(s)]
+
+
+def is_gibberish(src, conf, reader):
+    """花紋被讀成一長串沒意義的拉丁字母：見 GIBBER_*。只給框外的塊用。"""
+    if conf is None or conf >= GIBBER_CONF.get(reader, 0):
+        return False
+    s = letters(norm(src))
+    n = sum(c.isascii() and c.isalpha() for c in s)
+    return n >= GIBBER_MIN and n >= GIBBER_SHARE * len(s)
 
 
 def is_digits(src):
@@ -222,6 +265,14 @@ def _hira(s):
     return ''.join(chr(ord(c) - 0x60) if 0x30A1 <= ord(c) <= 0x30F6 else c for c in s)
 
 
+def bare_word(src):
+    """整串都是假名時，去掉符號、連續長音收成一個；不是就回空字串。和詞表比對用。"""
+    s = norm(src)
+    if not all(is_kana(c) or c in _SFX_PUNCT for c in s):
+        return ''
+    return re.sub('ー+', 'ー', _kana_letters(s))
+
+
 def unsure_big(src, font, talk_font, conf):
     """擬聲 ⓓ：大字、短、讀字器自己也沒把握——多半是手寫擬聲被讀成別的字，翻出來也是錯的。
     有刪節號的不算：manga-ocr 讀「くそ……」這類字讀對了信心也低（點的數量不確定），56 頁裡短字讀對而 < 0.6 的都是這種。"""
@@ -234,6 +285,11 @@ def unsure_big(src, font, talk_font, conf):
 def is_sfx(src, font, talk_font, conf=None):
     s = norm(src)
     if unsure_big(s, font, talk_font, conf):
+        return True
+    w = bare_word(s)
+    if _hira(w).rstrip('ー') in TALK_WORDS:
+        return False
+    if w in SFX_WORDS_FREE:
         return True
     if unit_repeat(s) or katakana_short(s, font, talk_font):
         return True
@@ -270,18 +326,21 @@ def classify(blocks, W, H, reader=None):
         src = b.get('src') or ''
         if is_empty(src):
             b['skip'] = 'empty'
-        elif is_runaway(src, bool(b.get('hitLimit'))):
+        elif (is_runaway(src, bool(b.get('hitLimit'))) or is_pangram(src)
+              or (b.get('kind') == 'free' and is_gibberish(src, b.get('conf'), reader))):
             b['skip'] = 'runaway'
         else:
             b['skip'] = None
     live = [b for b in blocks if b['skip'] is None]
     page_font = statistics.median([b['font'] for b in live]) if live else None
-    talk = [b['font'] for b in live if b.get('kind') == 'bubble']
+    talk = [b['font'] for b in live if b.get('kind') == 'bubble' and b.get('bubble')]
     talk_font = statistics.median(talk) if talk else page_font
     for b in live:
-        if b.get('kind') != 'free':
-            continue
         src = b.get('src') or ''
+        if b.get('kind') != 'free':
+            if bare_word(src) in SFX_WORDS if b.get('bubble') else is_sfx(src, b['font'], talk_font, b.get('conf')):
+                b['skip'] = 'sfx'
+            continue
         if is_digits(src) and in_edge(b['box'], W, H, PAGENO_EDGE):
             b['skip'] = 'pageno'
         elif page_font is not None and b['font'] < MARGIN_FONT * page_font and in_edge(b['box'], W, H, MARGIN_EDGE):

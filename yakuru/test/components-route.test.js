@@ -305,7 +305,7 @@ async function startLocalServer(t, { mode = '', hangMs, childEnv = {}, extra = {
   const mlLog = path.join(require('node:os').tmpdir(), `yakuru-ml-route-${crypto.randomBytes(6).toString('hex')}.jsonl`);
   t.after(() => fs.rmSync(mlLog, { force: true }));
   const s = await startServer(t, {
-    settings: { image: { enabled: true, manga: true, mangaEngine: 'local', mangaTranslator: 'google' } },
+    settings: { image: { enabled: true, translator: 'google' } },
     childEnv: { FAKE_ML_LOG: mlLog, FAKE_ML_MODE: mode, ...(hangMs ? { FAKE_ML_HANG_MS: String(hangMs) } : {}), ...childEnv },
     mangaLocal: {
       resolve: () => ({ complete: true, vlComplete: false, python: process.execPath, detectorDir: 'D', ocrDir: 'O', lamaCkpt: 'C', vlDir: null }),
@@ -342,7 +342,7 @@ test('漫畫本機 mangaLocalOptionsFromEnv：只有 IMT_TEST_MODE=1 而且給�
   assert.deepEqual(mangaLocalOptionsFromEnv(null), {});
 });
 
-test('漫畫本機 HTTP 交件：mangaEngine=local → 假 worker analyze → Google 翻譯 → render；回應形狀同其他路線；GET /api/settings 的 meta.mangaLocal 照 host', async (t) => {
+test('漫畫本機 HTTP 交件：translator=google → 假 worker analyze → Google 翻譯 → render；回應形狀同其他路線；GET /api/settings 的 meta.mangaLocal 照 host', async (t) => {
   const s = await startLocalServer(t);
   const res = await s.imageResult('page1');
   assert.equal(res.status, 'done', JSON.stringify(res));
