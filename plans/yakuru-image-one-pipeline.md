@@ -10,7 +10,7 @@
 |---|---|
 | `manga-local-pipeline.md`〈限制〉〈下次從哪接〉 | 沿用：同一批 40 頁、同一份判準、獨立代理判讀。主因是翻譯沒有前後文，所以先補翻譯。避開：選 Google／PLaMo 時任何錯誤都不改用 Claude。 |
 | `image-translation-claude-not-local-ocr.md`〈為什麼不用本機 OCR〉 | 沿用門檻：9 張至少 6 張合格、0 張不合格，才把一般圖片併進來。 |
-| `manga-two-stage.md`〈為什麼不繼續一段式〉 | 一段式翻漫畫框會偏；沒裝元件時漫畫只能走一段式，要在設定頁講明。它的「Claude 讀圖」路線由這份計畫取代。 |
+| `manga-two-stage.md`〈為什麼不繼續一段式〉 | 一段式翻漫畫框會偏，不能拿來當沒裝元件時的漫畫流程；所以它的內建偵測與畫法留著給「選 Claude、沒裝元件」用，裝了元件就由這份計畫的本機那一套取代。 |
 | `manga-local-inpaint.md` | 無關（擦字是 P3-8b）。 |
 | `plans/yakuru-manga-local.md` 第 3、5 節 | 沿用翻譯、快取、錯誤的規則；設定鍵由這份取代。 |
 
@@ -18,7 +18,7 @@
 
 1. 拆字 → 翻譯 → 貼回只有一套（本機模組），翻譯可選 Google、PLaMo、Claude。
 2. Claude 只收整頁文字、一次翻，不送圖。
-3. 設定只剩一個「翻譯引擎」；漫畫的「Claude 讀圖」路線拿掉。
+3. 設定只剩一個「翻譯引擎」；漫畫的「Claude 讀圖」路線只留給沒裝元件的人，不是設定選項。
 4. PLaMo 看更多前後文：比過真的變好才採用。
 5. 一般圖片：過門檻才併進來。
 
@@ -39,7 +39,7 @@
 | 設定 | 本機元件裝了 | 沒裝 |
 |---|---|---|
 | `google`／`plamo` | 所有圖片走本機那一套，完全不呼叫 Claude、不探測登入 | 照實回「要先安裝元件」；設定頁擋住不給選 |
-| `claude` | 漫畫頁：本機拆字 → 文字交給 Claude → 本機貼回。一般圖片：照現在的預設（Claude 讀圖一段式） | 所有圖片照一段式，不會不能用；設定頁提示裝了元件漫畫才會準 |
+| `claude` | 漫畫頁：本機拆字 → 文字交給 Claude → 本機貼回。一般圖片：照現在的預設（Claude 讀圖一段式） | 黑白漫畫頁走內建漫畫流程（找對話框 → Claude 讀標了編號的圖 → 照框貼字，`image-manga-job.js`）；其他圖片照一段式 |
 
 - 一般圖片過門檻的話，`claude` 那格的「一般圖片」也改走本機那一套，不再分。
 - `claude` 時怎麼分漫畫：看本機找字的結果，直排的塊數 ≥ 全部塊數的一半，且至少一塊直排（全部塊數含判定不翻的）。量過：86 頁漫畫漏 6 頁（走一段式），16 張一般圖片錯 0 張。不用「有沒有對話框」：表格、按鈕會被當成對話框，16 張一般圖片錯 8 張。
@@ -87,7 +87,7 @@
 |---|---|
 | `manga` 開、`mangaEngine:'local'` | `translator` ＝舊的 `mangaTranslator`（沒有就 `google`） |
 | `manga` 開、`mangaEngine:'claude'` 或沒有 | `translator:'claude'` |
-| `manga` 關 | `translator:'claude'`（沒裝元件時行為完全相同；裝了之後漫畫改用本機拆字） |
+| `manga` 關 | `translator:'claude'`（漫畫照樣走漫畫流程：沒裝元件用內建的，裝了用本機拆字） |
 | 已經有合法的 `translator` | 不動 |
 
 舊的三個鍵搬完就拿掉。退回舊版時，舊版讀不到鍵會用它的預設（Claude），不會壞。`models.image` 留著，仍是「用 Claude 時哪個模型」。
@@ -95,12 +95,12 @@
 ### 5. 快取
 
 - Google 的本機快取鍵不變，翻過的不用重翻；PLaMo 改成整頁一次翻，鍵多一欄翻法版本，舊的不再命中、會重翻一次；Claude 是新鍵（含模型、思考、提示版本）。
-- 舊的漫畫快取（`image-manga-v2`）不再讀，不主動刪；那些頁下次按會重翻一次。
+- 內建漫畫流程的快取（`image-manga-v2`）只有選 Claude、沒裝元件時讀寫；它先查自己的快取，漫畫頁以前被當成一般圖片畫的那份不會再拿出來。
 - 一段式快取鍵不變。
 
 ### 6. 拿掉的東西（拿掉前先確認沒有別人用）
 
-- 拿掉：`image.js` 的漫畫路線、`image-manga.js`、`prompts/image-manga-v1.md`、`image-manga-v2.md`、設定頁三列。
+- 拿掉：`prompts/image-manga-v1.md`、設定頁三列。漫畫路線從 `image.js` 搬到 `image-manga-job.js`，只給沒裝元件的人用。
 - 換掉內容：`test/image-manga.test.js` 檔名留著（收工驗證的設定指名它），改測選 Claude 時走哪條路；替身與 `image-local.test.js` 共用 `test-fixtures/image-local-kit.js`。
 - **留著**：`render/manga_render.py`（本機貼字與解碼編碼在用）、`render/manga_detect.py`（`manga_render.py` 載入它、`tools/manga-compare` 也用）與它們的測試。
 
@@ -121,7 +121,7 @@
 ## 測試方式
 
 - 選 Google／PLaMo：任何情況 Claude 與隔離自檢都是 0 次（含元件沒裝、worker 失敗）。
-- 選 Claude：漫畫頁只呼叫文字版、內容裡沒有圖；一般圖片走一段式；元件沒裝走一段式；本機失敗走一段式。
+- 選 Claude：漫畫頁只呼叫文字版、內容裡沒有圖；一般圖片走一段式；元件沒裝時漫畫走內建漫畫流程、一般圖片走一段式；本機失敗走一段式。
 - 解碼：缺編號、重複、不認得、空譯文、照抄原文。
 - 搬移：上表每一列，加上存檔後舊鍵消失、壞值退回。
 

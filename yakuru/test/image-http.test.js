@@ -15,6 +15,10 @@ const { defaultConfig, deepMerge, ISOLATION_FLAGS } = { ...require('../config'),
 const { ImageError } = require('../image-fetch');
 const { imageStats } = require('../image');
 const imageRender = require('../image-render');
+const { setMangaForTests } = require('../image-manga');
+const { notManga } = require('../test-fixtures/not-manga');
+
+setMangaForTests(notManga());
 
 // 譯圖產生器替身（這個測試檔的行程內換掉預設 renderer；不啟動 Python）
 const RENDERED_B64 = Buffer.from('QZRENDERED-http').toString('base64');

@@ -1,5 +1,5 @@
 'use strict';
-// 圖片翻譯選 Claude 時走哪條路（image-local.js 的 runLocalRoute 與 image.js，plans/yakuru-image-one-pipeline.md 第 1 節）：漫畫頁＝本機拆字＋只把文字交給 Claude＋本機貼回；其他走一段式
+// 圖片翻譯選 Claude 時走哪條路（image-local.js 的 runLocalRoute 與 image.js，plans/yakuru-image-one-pipeline.md 第 1 節）：漫畫頁＝本機拆字＋只把文字交給 Claude＋本機貼回；沒裝元件時漫畫走內建漫畫流程；其他走一段式
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -179,9 +179,8 @@ test('選 Claude：同內容的一段式正在做時，後來的請求接上去�
   assert.deepEqual(countCalls(t), { text: 0, image: 1, analyze: 1, render: 0 });
 });
 
-test('選 Claude：元件沒裝、找字失敗、輸出不合、貼字失敗 → 走一段式，只記一筆成功', async () => {
+test('選 Claude：找字失敗、輸出不合、貼字失敗 → 走一段式，只記一筆成功', async () => {
   const cases = [
-    ['元件沒裝', { available: false }, { text: 0, image: 1, analyze: 0, render: 0 }],
     ['找字失敗', { analyze: fail('IMAGE_RENDER_FAILED', 'crashed') }, { text: 0, image: 1, analyze: 1, render: 0 }],
     ['找字：圖太大', { analyze: fail('IMAGE_TOO_LARGE', 'pixels') }, { text: 0, image: 1, analyze: 1, render: 0 }],
     ['輸出不合', { analyze: () => ({ ...analyzeOk(), version: 'old' }) }, { text: 0, image: 1, analyze: 1, render: 0 }],
@@ -195,10 +194,69 @@ test('選 Claude：元件沒裝、找字失敗、輸出不合、貼字失敗 →
     assert.deepEqual(t.deps.history.list().map((r) => [r.route, r.ok]), [[undefined, true]], name);
     assert.equal(await has(t.deps.cache, comicRouteKey(sha256(SAMPLE))), false, name);
     assert.ok(t.logs.some((l) => /圖片翻譯路線 .*route=one-stage .*reason=/.test(l)), name);
+    assert.equal(t.builtin.calls.length, 0, `${name}：有裝元件就不走內建漫畫流程`);
   }
-  const none = claudeDeps();
-  none.deps.mangaLocal = undefined;
-  assert.deepEqual((await run(req(), none.deps)).result.blocks.map((b) => b.dst), ['一']);
+});
+
+const builtinManga = () => {
+  const calls = { detect: [], render: [] };
+  return {
+    calls,
+    detector: { available: () => true, detect: async (o) => {
+      calls.detect.push(o);
+      return { manga: true, why: 'manga', regions: [{ id: 1, box: [10, 10, 60, 90], dir: 'v', kind: 'bubble' }], marked: { mediaType: 'image/png', base64: SAMPLE_B64 }, ms: 1 };
+    } },
+    renderer: { available: () => true, render: async (o) => {
+      calls.render.push(o);
+      return { mediaType: 'image/png', base64: SAMPLE_B64, stats: { items: 1, regions: 1, drawn: 1, missed: 0, unmatched: 0 } };
+    } },
+  };
+};
+const readMarked = (prompts) => async (opts) => {
+  prompts.push(opts.prompt);
+  const data = { items: [[1, 'QZSRC', '框裡的字', 'say']], unboxed: 0 };
+  opts.validate(data);
+  return { data, retried: false, rawEnvelope: {}, durationMs: 1 };
+};
+
+test('選 Claude、沒裝元件：漫畫頁走內建漫畫流程（找框 → Claude 讀標號圖 → 照框貼字），不當成一般圖片；以前當成一般圖片畫的快取也不拿', async () => {
+  for (const host of [fakeHost({ available: false }), { h: undefined, calls: { analyze: [], render: [] } }]) {
+    const builtin = builtinManga();
+    const t = claudeDeps({ host, builtin });
+    const prompts = [];
+    t.deps.runClaude = readMarked(prompts);
+    await t.deps.cache.set(oneStageKey(), { task: 'image', model: 'opus', promptVersion: 'x', data: {
+      width: W, height: H, blocks: [{ box: [1, 1, 50, 50], dir: 'h', src: 'A', dst: 'QZBROKEN' }], keep: [], rendered: { mediaType: 'image/png', base64: SAMPLE_B64 },
+    } });
+    const v = await run(req(), t.deps);
+    assert.deepEqual([v.cached, v.result.blocks], [false, [{ box: [10, 10, 60, 90], dir: 'v', src: 'QZSRC', dst: '框裡的字' }]]);
+    assert.deepEqual([builtin.calls.detect.length, builtin.calls.render.length, prompts.length, t.renderer.calls.length], [1, 1, 1, 0]);
+    assert.match(prompts[0], /regions=1/);
+    assert.ok(t.logs.some((l) => /圖片翻譯路線 .*route=builtin .*reason=not-installed/.test(l)), t.logs.join('\n'));
+  }
+});
+
+test('選 Claude、沒裝元件：一般圖片找一次框就改走一段式，只叫一次 Claude；下次不再找框', async () => {
+  const t = claudeDeps({ host: fakeHost({ available: false }) });
+  assert.deepEqual((await run(req(), t.deps)).result.blocks.map((b) => b.dst), ['一']);
+  assert.equal((await run(req(), t.deps)).cached, true);
+  assert.equal(t.builtin.calls.length, 1);
+  assert.deepEqual(countCalls(t), { text: 0, image: 1, analyze: 0, render: 0 });
+});
+
+test('有裝元件（漫畫、一般圖片、維護中）、選 Google 或 PLaMo（有沒有裝都一樣）→ 都不碰內建漫畫流程', async () => {
+  const cases = [
+    claudeDeps({ builtin: builtinManga() }),
+    claudeDeps({ builtin: builtinManga(), host: fakeHost({ analyze: plainPage }) }),
+    claudeDeps({ builtin: builtinManga(), maintenance: () => true }),
+    ...['google', 'plamo'].flatMap((translator) => [true, false].map((available) => makeDeps({
+      builtin: builtinManga(), host: fakeHost({ available }), settings: { image: { translator } },
+    }))),
+  ];
+  for (const [i, t] of cases.entries()) {
+    await run(req(), t.deps).catch(() => {});
+    assert.deepEqual([t.builtin.calls.detect.length, t.builtin.calls.render.length], [0, 0], `第 ${i + 1} 種`);
+  }
 });
 
 test('選 Claude：查的時候元件還在、找字時才發現沒裝（MANGA_LOCAL_NOT_INSTALLED）→ 照舊走一段式', async () => {
