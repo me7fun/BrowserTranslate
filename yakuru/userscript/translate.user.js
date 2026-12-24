@@ -7739,12 +7739,17 @@ function startBrowser(loaderHost) {
     if (wrt) wrt.setSitePlayerOpen(open);
     if (img) img.setSitePlayerOpen(open);
   };
+  let siteControls = false;
+  const onSiteControls = (shown) => {
+    siteControls = shown;
+    if (web) web.setSiteControls(shown);
+  };
   const href = location.href;
   const settingsPage = isSettingsPage(href);
   try {
     if (settingsPage) startSettingsPage(diag);
     else if (isPrimeVideoPage(href)) {
-      pv = startPrimeVideo(diag, host, onSitePlayerOpen);
+      pv = startPrimeVideo(diag, host, onSitePlayerOpen, onSiteControls);
       started = pv.started === true;
     }
   } catch (e) {
@@ -7761,6 +7766,7 @@ function startBrowser(loaderHost) {
     try {
       web = startWebpage(diag, host, live);
       if (sitePlayerOpen) web.setSitePlayerOpen(true);
+      if (siteControls) web.setSiteControls(true);
       web.bindImage(() => img);
     } catch (e) {
       web = null;
@@ -8677,7 +8683,7 @@ function createSubDrag(o) {
   };
 }
 
-function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
+function startPrimeVideo(diag, loaderHost, onPlayerOpenChange, onControlsChange) {
   const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
   const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
@@ -8707,6 +8713,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
   let player = null;
   let playerOpen = false;
   let reportedOpen = false;
+  let reportedControls = false;
   let video = null;
   let lastVideo = null;
   let host = null;
@@ -9704,6 +9711,17 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     try { onPlayerOpenChange(open); } catch (_) { }
   }
 
+  function controlsShown() {
+    return !!player && !!player.querySelector(SEL_CONTROLS_TITLE);
+  }
+
+  function reportControls() {
+    const shown = playerOpen && controlsShown();
+    if (shown === reportedControls || typeof onControlsChange !== 'function') return;
+    reportedControls = shown;
+    try { onControlsChange(shown); } catch (_) { }
+  }
+
   function scheduleFrameCheck() {
     if (frameCheckId !== null) return;
     frameCheckId = requestAnimationFrame(guard(() => {
@@ -9927,7 +9945,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
     const vb = video.getBoundingClientRect();
     const cBox = { left: cb.left + (container.clientLeft || 0), top: cb.top + (container.clientTop || 0) };
     const r = layerRect(vb, cBox, video.videoWidth, video.videoHeight);
-    const controls = !!player.querySelector(SEL_CONTROLS_TITLE);
+    const controls = controlsShown();
     let handleTopY = null;
     if (controls) {
       const hd = player.querySelector(SEL_HANDLE);
@@ -10466,6 +10484,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange) {
 
   function refresh() {
     if (life.isDead()) return;
+    reportControls();
     ensureHost();
     updateLayout();
     updateAd();
@@ -16210,6 +16229,8 @@ function startWebpage(diag, loaderHost, live) {
   let suppressClick = false;
   let autoRetried = false;
   let sitePlayerOpen = false;
+  let siteControls = false;
+  let ballHover = false;
   let ballRoot = null;
   let panelEl = null;
   let pnl = null;
@@ -20123,6 +20144,13 @@ function startWebpage(diag, loaderHost, live) {
     ball.addEventListener('pointerdown', g(onBallDown, 'web-ball-down'));
     if (fb.side === 'left') ball.classList.add('left');
     ballFit = ballFitOf(fb);
+    h.addEventListener('pointerenter', g((e) => { if (trusted(e)) ballHover = true; }, 'web-ball-enter'));
+    h.addEventListener('pointerleave', g((e) => {
+      if (!trusted(e)) return;
+      ballHover = false;
+      applyFullscreen();
+    }, 'web-ball-leave'));
+    ballHover = false;
     ballHost = h;
     ballRoot = root;
     ballEl = ball;
@@ -20182,6 +20210,8 @@ function startWebpage(diag, loaderHost, live) {
     if (ballHost.isConnected || !doc.documentElement) return;
     if (ballReadds >= BALL_READD_MAX) return;
     ballReadds++;
+    ballHover = false;
+    applyFullscreen();
     doc.documentElement.appendChild(ballHost);
     diag('web-ball', { action: 'readd', count: ballReadds });
   }
@@ -20201,13 +20231,22 @@ function startWebpage(diag, loaderHost, live) {
 
   function applyFullscreen() {
     if (!ballHost) return;
-    const hide = !!doc.fullscreenElement || sitePlayerOpen;
+    const held = siteControls || !!panelEl || ballHover || !!drag;
+    const hide = !!doc.fullscreenElement || (sitePlayerOpen && !held);
     setImportant(ballHost, { display: hide ? 'none' : 'block' });
-    if (hide) closePanel(doc.fullscreenElement ? 'fullscreen' : 'player');
+    if (!hide) return;
+    ballHover = false;
+    closePanel('fullscreen');
   }
 
   function setSitePlayerOpen(open) {
     sitePlayerOpen = open === true;
+    if (!sitePlayerOpen) siteControls = false;
+    applyFullscreen();
+  }
+
+  function setSiteControls(shown) {
+    siteControls = shown === true;
     applyFullscreen();
   }
 
@@ -20340,6 +20379,7 @@ function startWebpage(diag, loaderHost, live) {
     p.addEventListener('mousedown', keep);
     ballRoot.appendChild(p);
     panelEl = p;
+    applyFullscreen();
     pnl = { sel, msel, mnote, mkey: null, mode, scope, resume, main, sw, note, msg, go: tx('menuTranslatePage') + (lang === 'en' ? ' (Alt+A)' : '（Alt+A）') };
     listen(panelListeners, win, 'pointerdown', onPanelOutside, true);
     const read = (!liveView || webModels !== null) && !!pairedOrigin() && readCredential() !== '';
@@ -20356,6 +20396,7 @@ function startWebpage(diag, loaderHost, live) {
     panelEl = null;
     pnl = null;
     diag('web-panel', { action: 'close', why });
+    applyFullscreen();
   }
 
   function onPanelOutside(e) {
@@ -20507,6 +20548,7 @@ function startWebpage(diag, loaderHost, live) {
     unlistenAll(dragListeners);
     const d = drag;
     drag = null;
+    applyFullscreen();
     if (!d || !d.moved) return;
     suppressClick = true;
     const pct = ballPercentOf(currentTopPx(), viewH(), BALL_SIZE_PX, BALL_EDGE_MARGIN_PX);
@@ -21040,13 +21082,92 @@ function startWebpage(diag, loaderHost, live) {
     return r && String(node.nodeValue || '') === r.written ? r.orig : null;
   }
 
+  function sourceTops(P, orders) {
+    if (!orders.has(P.el)) orders.set(P.el, new Map(Array.from(movedKids(P.el) || kidsOf(P.el)).map((k, i) => [k, i])));
+    const at = orders.get(P.el);
+    if (P.frag) return P.nodes.filter((k) => at.has(k)).sort((a, b) => at.get(a) - at.get(b));
+    const kids = [...at.keys()];
+    const end = P.prefix ? kids.findIndex((k) => k.nodeType === 1 && isBlockish(k)) : -1;
+    return end === -1 ? kids : kids.slice(0, end);
+  }
+
+  function outOfOrder(P) {
+    const worded = (k) => (k.nodeType === 1 || k.nodeType === 3) && !madeText.has(k) && textsIn(k).some((t) => /\S/.test(srcOf(t)));
+    return P.boxes.some((el) => {
+      const rec = ordered.get(el);
+      const part = rec ? rec.parts.get(P) : null;
+      return !!part && !sameList(part.nodes.filter(worded), rec.orig.slice(part.from, part.to).filter(worded));
+    });
+  }
+
+  function orderedParaOf(node, tops) {
+    for (let k = node, up = upOf(node); up; k = up, up = upOf(up)) {
+      const rec = ordered.get(up);
+      if (!rec) continue;
+      if (!tops.has(up)) tops.set(up, new Map([...rec.parts].flatMap(([P, part]) => part.nodes.map((n) => [n, P]))));
+      const P = tops.get(up).get(k);
+      if (P) return P;
+    }
+    return null;
+  }
+
+  function parasToWhole(list) {
+    const need = new Set();
+    const once = new Set();
+    const loose = new Map();
+    const tops = new Map();
+    for (const { node, from, to } of list) {
+      const v = String(node.nodeValue || '');
+      if (!/\S/.test(v)) continue;
+      const own = sourceText(node) !== null;
+      const held = orderedParaOf(node, tops);
+      const P = own ? owned.get(node).P : held;
+      if (!P || need.has(P)) continue;
+      if (own ? from !== 0 || to !== v.length : madeText.has(node)) { need.add(P); continue; }
+      if (!held) continue;
+      if (!loose.has(held)) loose.set(held, outOfOrder(held));
+      if (!loose.get(held)) continue;
+      if (once.has(held)) need.add(held);
+      else once.add(held);
+    }
+    return need;
+  }
+
+  function sourceParas(list) {
+    const need = parasToWhole(list);
+    if (!need.size) return null;
+    const orders = new Map();
+    const spot = new Map();
+    const done = new Set();
+    for (const P of need) {
+      if (done.has(P)) continue;
+      const group = P.piece ? pieceGroups.get(P.el) : null;
+      const ps = group && group.ps.has(P) ? [...group.ps] : [P];
+      const rec = ordered.get(P.el);
+      const para = { parts: ps.map((Q) => sourceTops(Q, orders)) };
+      ps.forEach((Q, i) => {
+        done.add(Q);
+        const part = rec ? rec.parts.get(Q) : null;
+        for (const n of part ? para.parts[i].concat(part.made) : para.parts[i]) spot.set(n, { para, i });
+      });
+    }
+    return list.map(({ node }) => {
+      let hit = null;
+      for (let n = node; n; n = upOf(n)) hit = spot.get(n) || hit;
+      return hit;
+    });
+  }
+
   return {
     toggle: g(toggle, 'web-toggle'),
     isDead: () => dead,
     state: () => state,
     setSitePlayerOpen: g(setSitePlayerOpen, 'web-site-player'),
+    setSiteControls: g(setSiteControls, 'web-site-controls'),
     setFrameLarge: g(setFrameLarge, 'web-frame-large'),
     sourceText: (node) => (dead ? null : sourceText(node)),
+    sourceParas: (list) => (dead ? null : sourceParas(list)),
+    sourceKids: (el) => (dead ? null : movedKids(el) || kidsOf(el)),
     hasOwned: () => !dead && owned.size > 0,
     bindImage: (getImage) => { imageOf = typeof getImage === 'function' ? getImage : null; },
     tip: g((key) => showBubble(key), 'web-tip'),
@@ -21279,7 +21400,7 @@ function startSelection(diag, loaderHost, web) {
     let raw = '';
     try { raw = String(s.toString()); } catch (_) { raw = ''; }
     const src = sourceOfRange(range);
-    if (src) return { range, raw: src.text, orig: true, partial: src.partial };
+    if (src) return { range, raw: src.text, orig: true, partial: src.partial, whole: src.whole, picked: raw };
     return { range, raw };
   }
 
@@ -21292,6 +21413,8 @@ function startSelection(diag, loaderHost, web) {
     try { if (!web || typeof web.hasOwned !== 'function' || !web.hasOwned()) return null; } catch (_) { return null; }
     const list = textNodesOfRange(range);
     if (!list) return null;
+    const spots = parasOf(list);
+    if (spots) return wholeSource(list, spots, false);
     const parts = [];
     const partial = new Set();
     let used = false;
@@ -21308,6 +21431,49 @@ function startSelection(diag, loaderHost, web) {
       parts.push(orig !== null ? orig : v.slice(from, to));
     }
     return used ? { text: parts.join(''), partial } : null;
+  }
+
+  function parasOf(list) {
+    try { return typeof web.sourceParas === 'function' ? web.sourceParas(list) : null; } catch (_) { return null; }
+  }
+
+  function pickedTops(list, spots) {
+    const ends = new Map();
+    list.forEach(({ node }, k) => {
+      const hit = spots[k];
+      if (!hit || !/\S/.test(String(node.nodeValue || ''))) return;
+      const e = ends.get(hit.para);
+      ends.set(hit.para, e ? [Math.min(e[0], hit.i), Math.max(e[1], hit.i)] : [hit.i, hit.i]);
+    });
+    return new Map([...ends].map(([p, [lo, hi]]) => [p, p.parts.slice(lo, hi + 1).flat()]));
+  }
+
+  function wholeSource(list, spots, cut) {
+    const picked = cut ? pickedTops(list, spots) : null;
+    const parts = [];
+    const seen = new Set();
+    let at = null;
+    let prevBlock = null;
+    for (const [k, { node, from, to }] of list.entries()) {
+      const p = spots[k] ? spots[k].para : null;
+      if (p && seen.has(p)) continue;
+      const blk = blockOf(node);
+      if (parts.length && blk !== prevBlock) parts.push('\n');
+      prevBlock = blk;
+      if (p) {
+        seen.add(p);
+        const got = textFrom(cut ? picked.get(p) || [] : p.parts.flat(), null, null, null, true);
+        if (!parts.length && got.first) at = { node: got.first, offset: 0 };
+        parts.push(got.text.replace(/\s+/g, ' '));
+        continue;
+      }
+      const v = String(node.nodeValue || '');
+      const orig = from === 0 && to === v.length ? webSource(node) : null;
+      parts.push(orig !== null ? orig : v.slice(from, to));
+    }
+    const text = parts.join('');
+    if (!cut && [...seen].some((p) => p.parts.length > 1) && normalizeSelectionText(text).length > SELECTION_MAX_CHARS) return wholeSource(list, spots, true);
+    return { text, partial: null, whole: { at } };
   }
 
   function blockOf(node) {
@@ -21527,7 +21693,13 @@ function startSelection(diag, loaderHost, web) {
     return [];
   }
 
-  function paraTextOf(node, at, partial) {
+  function setApart(n) {
+    const cs = computed(n);
+    const up = computed(n.parentNode && n.parentNode.nodeType === 1 ? n.parentNode : null);
+    return (!!cs && !/^(inline|contents|none|ruby|run-in)/.test(String(cs.display || 'inline'))) || (!!up && /flex|grid/.test(String(up.display || '')));
+  }
+
+  function paraTextOf(node, at, partial, whole) {
     const want = at && at.node && Number.isInteger(at.offset) && at.offset >= 0 ? at : null;
     const start = elementOf(node);
     let root = start;
@@ -21536,22 +21708,30 @@ function startSelection(diag, loaderHost, web) {
       if (WEB_BLOCK_TAGS.has(tagOf(n))) { root = n; break; }
     }
     if (!root) return { text: '', offset: want ? -1 : undefined };
+    return textFrom([root], root, want, partial, whole);
+  }
+
+  function textFrom(tops, root, want, partial, whole) {
     const MARK = noProto();
+    const GAP = noProto();
+    let first = null;
     const parts = [];
     let total = 0;
     let offset = -1;
     let visEl = null;
     let visOff = false;
-    const stack = [root];
+    const stack = tops.slice().reverse();
     while (stack.length && total < SEL_PARA_SCAN_MAX) {
       const n = stack.pop();
       if (n === MARK) { if (offset === -1) offset = total; continue; }
+      if (n === GAP) { parts.push(' '); total += 1; continue; }
       if (n.nodeType === 3) {
         if (n.parentNode !== visEl) { visEl = n.parentNode; visOff = visHidden(visEl); }
         if (visOff) continue;
         const o = partial && partial.has(n) ? null : webSource(n);
         const s = o !== null ? o : String(n.nodeValue || '');
         if (want && n === want.node && offset === -1) offset = total + Math.min(want.offset, s.length);
+        if (!first && /\S/.test(s)) first = n;
         parts.push(s);
         total += s.length;
         continue;
@@ -21564,7 +21744,9 @@ function startSelection(diag, loaderHost, web) {
         continue;
       }
       if (n !== root && skipForContext(n, tag)) continue;
-      const kids = visibleKids(n, tag);
+      const seen = visibleKids(n, tag);
+      const kids = (whole && seen === n.childNodes && web.sourceKids(n)) || seen;
+      if (whole && n !== root && setApart(n)) { parts.push(' '); total += 1; stack.push(GAP); }
       const markAt = want && n === want.node && kids === n.childNodes ? Math.min(want.offset, kids.length) : -1;
       if (markAt === kids.length) stack.push(MARK);
       for (let i = kids.length - 1; i >= 0; i--) {
@@ -21572,7 +21754,7 @@ function startSelection(diag, loaderHost, web) {
         if (i === markAt) stack.push(MARK);
       }
     }
-    return { text: parts.join(''), offset: want ? offset : undefined };
+    return { text: parts.join(''), offset: want ? offset : undefined, first };
   }
 
   function ensureHost() {
@@ -21738,6 +21920,8 @@ function startSelection(diag, loaderHost, web) {
     pending.anchor = shown.commonAncestorContainer;
     pending.contextRoot = r.commonAncestorContainer;
     pending.start = { node: r.startContainer, offset: r.startOffset };
+    pending.partial = cur.partial || null;
+    pending.whole = cur.whole || null;
     pending.langHint = langOf(pending.anchor) || attrOfEl(doc.documentElement, 'lang') || '';
     home.homeFor(pending.anchor);
     const rect = rectOf(shown);
@@ -21925,9 +22109,9 @@ function startSelection(diag, loaderHost, web) {
     const langHint = langOf(anchor) || attrOfEl(doc.documentElement, 'lang') || '';
     const why = selectionSkipReason(text, { targetLang: cacheView.targetLang, translateSameLang: cacheView.translateSameLang, langHint });
     if (why) { skip(why); return; }
-    const key = `${location.href}\u0000${text}`;
+    const key = `${location.href}\u0000${text}${cur.whole ? `\u0000${cur.picked}` : ''}`;
     if (phase === 'icon' && key === lastKey) { repositionIcon(); return; }
-    pending = { text, anchor, contextRoot: r.commonAncestorContainer, start: { node: r.startContainer, offset: r.startOffset }, langHint, rect: rectOf(shown), href: location.href, partial: cur.partial || null };
+    pending = { text, anchor, contextRoot: r.commonAncestorContainer, start: { node: r.startContainer, offset: r.startOffset }, langHint, rect: rectOf(shown), href: location.href, partial: cur.partial || null, whole: cur.whole || null };
     lastKey = key;
     if (cacheView.trigger === 'direct') {
       if (key === lastDirectKey) return;
@@ -22025,7 +22209,7 @@ function startSelection(diag, loaderHost, web) {
       closeAll('hidden');
       return;
     }
-    const para = paraTextOf(p.contextRoot, p.start, p.partial);
+    const para = p.whole ? paraTextOf(p.contextRoot, p.whole.at || p.start, null, true) : paraTextOf(p.contextRoot, p.start, p.partial);
     const context = buildSelectionContext(para.text, p.text, SELECTION_CONTEXT_MAX_CHARS, para.offset);
     const body = noProto();
     body.text = p.text;

@@ -4777,6 +4777,29 @@ test('懸浮球：Prime Video 播放器開著（dv-player-fullscreen，不是瀏
   assert.equal(display(web), 'block');
 });
 
+test('Prime Video 控制列出現／收起：字幕上移與懸浮球出現用同一個判斷，同時變、同時回去', async () => {
+  const env = makeEnv({ href: PV, pageFetch: okPage, gmStore: pvStore('7d'.repeat(32)), readyState: 'complete' });
+  const { player } = buildPlayer(env);
+  env.clock.runTimers(300);
+  player.classList.add('dv-player-fullscreen');
+  await settle(env);
+  const now = () => [layerOf(env).stack.style.bottom, env.dom.document.getElementById('yakuru-ball').style.props.display];
+  assert.deepEqual(now(), ['90px', 'none']);
+  const title = env.dom.document.createElement('div');
+  title.className = 'atvwebplayersdk-title-text';
+  const handle = env.dom.document.createElement('div');
+  handle.className = 'atvwebplayersdk-progress-bar-handle';
+  handle.rect = { left: 300, top: 800, width: 12, height: 12 };
+  player.appendChild(handle);
+  player.appendChild(title);
+  await settle(env);
+  assert.deepEqual(now(), ['124px', 'block']);
+  title.remove();
+  await settle(env);
+  assert.deepEqual(now(), ['90px', 'none']);
+  assert.deepEqual(env.by('web-error'), []);
+});
+
 test('懸浮球：播放器開著時字幕模組被收掉（teardown）→ 補一次「關了」、球恢復（之後沒有人觀察播放器）；播放器沒開時收掉不送', async () => {
   const secret = '6c'.repeat(32);
   const display = (e) => e.dom.document.getElementById('yakuru-ball').style.props.display;

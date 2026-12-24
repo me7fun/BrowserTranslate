@@ -352,7 +352,7 @@ function installTrustedTypes(ctx, opts, log) {
 }
 
 function makeEnv({
-  href = 'https://example.com/article', gmStore = {}, page, readyState = 'complete', iframe = false, host,
+  raf = () => 0, href = 'https://example.com/article', gmStore = {}, page, readyState = 'complete', iframe = false, host,
   evalBlocked = false, now, pageFetch, tickets = 'off', autoSettings, source = SOURCE, parent, size, unsafeTop, tt = null,
 } = {}) {
   const dom = makeDom();
@@ -506,7 +506,7 @@ function makeEnv({
     performance, URL, Response, TextDecoder, TextEncoder, Promise, Math, JSON,
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
-    requestAnimationFrame: () => 0,
+    requestAnimationFrame: raf,
     cancelAnimationFrame: () => {},
     MutationObserver: MO,
     IntersectionObserver: IO,
@@ -1304,6 +1304,130 @@ test('Prime Video 頁：腳本啟動時播放器已經開著（字幕模組比�
   assert.equal(pv.dom.document.fullscreenElement, null, '不是瀏覽器全螢幕');
   assert.equal(ballHost(pv).style.props.display, 'none');
   assert.deepEqual(pv.by('web-error'), []);
+});
+
+const frameSoon = (fn) => { queueMicrotask(fn); return 1; };
+const shownBall = (env) => ballHost(env).style.props.display;
+const setFs = (env, el) => { env.dom.document.fullscreenElement = el; env.dom.document.fire('fullscreenchange'); };
+const outside = (env) => env.win.fire('pointerdown', { isTrusted: true, target: env.dom.body });
+async function playing({ controls = false, href = 'https://www.primevideo.com/detail/x' } = {}) {
+  let player = null;
+  const title = () => player.childNodes.find((c) => c.classList.contains('atvwebplayersdk-title-text'));
+  const env = makeEnv({
+    href, gmStore: paired(), pageFetch: async () => new Response('{}'), raf: frameSoon,
+    page: (h, dom) => {
+      articlePage(h, dom);
+      player = h('div', { id: 'dv-web-player', class: 'dv-player-fullscreen' }, ...(controls ? [h('div', { class: 'atvwebplayersdk-title-text' }, 'Show')] : []));
+      dom.body.appendChild(player);
+    },
+  });
+  await settle(env);
+  const bar = async (on) => {
+    if (on) player.appendChild(env.h('div', { class: 'atvwebplayersdk-title-text' }, 'Show'));
+    else title().remove();
+    await settle(env);
+  };
+  return { env, player, bar };
+}
+const fine = (env) => { assert.deepEqual(env.by('web-error'), []); assert.deepEqual(env.by('error'), []); };
+
+test('Prime Video 播放中的懸浮球：控制列出現就顯示、收起就藏（沒有 video、沒有字幕也會更新）；啟動時控制列已經在 → 一掛上就顯示', async () => {
+  const { env, bar } = await playing();
+  assert.equal(shownBall(env), 'none', '前提：播放中、控制列收著');
+  await bar(true);
+  assert.equal(shownBall(env), 'block');
+  await bar(false);
+  assert.equal(shownBall(env), 'none');
+  await bar(true);
+  assert.equal(shownBall(env), 'block', '可以反覆');
+  const early = await playing({ controls: true });
+  assert.equal(shownBall(early.env), 'block');
+  await early.bar(false);
+  assert.equal(shownBall(early.env), 'none');
+  fine(env);
+  fine(early.env);
+});
+
+test('Prime Video 播放中的懸浮球：面板開著時控制列收起，球和面板都留著；點外面、Esc 關掉面板後才藏', async () => {
+  for (const close of [outside, (env) => env.win.fire('keydown', { isTrusted: true, key: 'Escape' })]) {
+    const { env, bar } = await playing({ controls: true });
+    ballClick(env);
+    await bar(false);
+    assert.ok(panelOf(env), '面板留著');
+    assert.equal(shownBall(env), 'block');
+    close(env);
+    assert.equal(panelOf(env), null);
+    assert.equal(shownBall(env), 'none', '面板關了、控制列也收著');
+    fine(env);
+  }
+  const { env, bar } = await playing({ controls: true });
+  ballClick(env);
+  outside(env);
+  assert.equal(shownBall(env), 'block', '控制列還在：關面板不藏球');
+  await bar(false);
+  assert.equal(shownBall(env), 'none');
+});
+
+test('Prime Video 播放中的懸浮球：滑鼠停在球上、正在拖曳時控制列收起也留著，離開或放開後才藏', async () => {
+  const { env, bar } = await playing({ controls: true });
+  ballHost(env).fire('pointerenter', { isTrusted: true });
+  await bar(false);
+  assert.equal(shownBall(env), 'block', '停在球上');
+  ballHost(env).fire('pointerleave', { isTrusted: true });
+  assert.equal(shownBall(env), 'none', '離開');
+  await bar(true);
+  ballHost(env).fire('pointerenter', { isTrusted: true });
+  ballEl(env).fire('pointerdown', { isTrusted: true, button: 0, clientX: 10, clientY: 400 });
+  env.win.fire('pointermove', { isTrusted: true, clientX: 10, clientY: 300 });
+  ballHost(env).fire('pointerleave', { isTrusted: true });
+  await bar(false);
+  assert.equal(shownBall(env), 'block', '拖曳中');
+  env.win.fire('pointerup', { isTrusted: true });
+  assert.equal(shownBall(env), 'none', '放開');
+  fine(env);
+});
+
+test('Prime Video 播放中的懸浮球：瀏覽器全螢幕一律藏、面板也關，停留的狀態不留到離開之後', async () => {
+  const { env, bar } = await playing({ controls: true });
+  ballHost(env).fire('pointerenter', { isTrusted: true });
+  ballClick(env);
+  setFs(env, env.dom.body);
+  assert.equal(shownBall(env), 'none');
+  assert.equal(panelOf(env), null);
+  setFs(env, null);
+  assert.equal(shownBall(env), 'block', '控制列還在');
+  await bar(false);
+  assert.equal(shownBall(env), 'none', '沒有殘留的停留狀態');
+  fine(env);
+});
+
+test('Prime Video 播放中的懸浮球：關播放器、播放器被移除 → 球照常顯示；再開播放器時不帶上次的控制列狀態', async () => {
+  const { env, player, bar } = await playing({ controls: true });
+  player.classList.remove('dv-player-fullscreen');
+  await settle(env);
+  assert.equal(shownBall(env), 'block');
+  await bar(false);
+  assert.equal(shownBall(env), 'block', '沒在播放：控制列不影響球');
+  player.classList.add('dv-player-fullscreen');
+  await settle(env);
+  assert.equal(shownBall(env), 'none');
+  await bar(true);
+  assert.equal(shownBall(env), 'block');
+  player.remove();
+  for (let i = 0; i < 3; i++) { env.clock.runTimers(1000); await settle(env); }
+  assert.equal(shownBall(env), 'block');
+  env.dom.body.appendChild(env.h('div', { id: 'dv-web-player', class: 'dv-player-fullscreen' }));
+  for (let i = 0; i < 3; i++) { env.clock.runTimers(1000); await settle(env); }
+  assert.equal(shownBall(env), 'none', '新的播放器沒有控制列');
+  fine(env);
+});
+
+test('懸浮球：非 Prime Video 的網站有同名的播放器與控制列元素時不受影響', async () => {
+  const { env, bar } = await playing({ controls: true, href: 'https://news.example.org/a' });
+  assert.equal(shownBall(env), 'block');
+  await bar(false);
+  assert.equal(shownBall(env), 'block');
+  fine(env);
 });
 
 test('舊外層＋新內層：只有 { isOverride, bootOk, onRuntimeTeardown, notifyPlayerOpen } 的 host 也一切正常，bootOk 被呼叫；觸發翻譯經 notifyPlayerOpen 通知', async () => {
@@ -3108,7 +3232,7 @@ test('0.9.4 C1b：全域範圍是設定頁才能選的「主要內容與側邊�
   assert.deepEqual(pressed(env, 'scope'), ['main']);
 });
 
-test('0.9.4 C2：再點球、Esc、點外面（腳本自己的其他浮層也算）、開始拖曳都會關；拖曳後不會誤開；全螢幕與播放器打開時球與面板一起藏', async () => {
+test('0.9.4 C2：再點球、Esc、點外面（腳本自己的其他浮層也算）、開始拖曳都會關；拖曳後不會誤開；全螢幕時球與面板一起藏；播放器打開時面板開著就留著，關了才藏', async () => {
   const env = makeEnv({ gmStore: paired(), page: articlePage });
   ballClick(env);
   assert.ok(panelOf(env));
@@ -3166,9 +3290,12 @@ test('0.9.4 C2：再點球、Esc、點外面（腳本自己的其他浮層也算
   pv.dom.body.appendChild(pv.h('div', { id: 'dv-web-player', class: 'dv-player-fullscreen' }));
   for (let i = 0; i < 3; i++) { pv.clock.runTimers(1000); await settle(pv); }
   assert.deepEqual(pv.by('player-open').map((d) => d.open), [true], '前提：播放器打開');
-  assert.equal(ballHost(pv).style.props.display, 'none');
+  assert.equal(ballHost(pv).style.props.display, 'block', '面板開著：球和面板都留著');
+  assert.ok(panelOf(pv));
+  pv.win.fire('pointerdown', { isTrusted: true, target: pv.dom.body });
   assert.equal(panelOf(pv), null);
-  assert.deepEqual(pv.by('web-panel').filter((d) => d.action === 'close').map((d) => d.why), ['player']);
+  assert.equal(ballHost(pv).style.props.display, 'none', '面板關掉才藏');
+  assert.deepEqual(pv.by('web-panel').filter((d) => d.action === 'close').map((d) => d.why), ['outside']);
 });
 
 test('0.9.4 C3：Alt+A 不經過面板，翻譯與還原照舊；面板開著時按 Alt+A 照常翻、面板的按鈕跟著變', async () => {
