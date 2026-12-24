@@ -1,15 +1,15 @@
 ---
 type: Decision
 title: 影片即時語音字幕的流程：抓聲音、本機 Whisper、常駐 Claude、疊字幕
-description: 從播放器抓聲音，經本機 faster-whisper（GPU）辨識、常駐的 claude 翻譯後疊成字幕；切段用 Whisper 內建 VAD，「邊講邊出字」預設開，Whisper 輸出簡體時只重轉「判成中文且含簡體專用字」的段。
-tags: [live-subtitle, whisper, faster-whisper, vad, claude, latency, generic-site, video]
+description: 從播放器抓聲音，經本機 faster-whisper（GPU）辨識、常駐的 claude 翻譯後疊成字幕；預設 large-v3-turbo 是五種模型實測後選的，比準度時頭尾多聽到的字不算錯；切段用 Whisper 內建 VAD，「邊講邊出字」預設開，Whisper 輸出簡體時只重轉「判成中文且含簡體專用字」的段。
+tags: [live-subtitle, whisper, haas, cer, benchmark, faster-whisper, vad, claude, latency, generic-site, video]
 status: stable
 sources:
   - plans/done/imt-lite-m8-twitch.md
   - plans/done/imt-lite-live-interim.md
   - plans/done/yakuru-live-hant-retry.md
   - plans/yakuru-asr-any-site.md
-  - 實測：本機 20 句日文直播延遲量測；台灣中文直播 133 段離線重放
+  - 實測：本機 20 句日文直播延遲量測；台灣中文直播 133 段離線重放；五種語音模型轉同 40 句日文
 ---
 
 # 影片即時語音字幕的流程：抓聲音、本機 Whisper、常駐 Claude、疊字幕
@@ -26,6 +26,17 @@ sources:
 ## 為什麼這樣選
 
 - **切段用 Whisper 套件內建的停頓偵測（Silero VAD），不自己寫、也不固定切**：固定 3 秒切段會把字切斷；自己寫能量式 VAD 在有背景音樂時不好調。內建的那一套裝了套件就有、在 CPU 上跑。
+- **Whisper 預設 `large-v3-turbo`**：同 40 句日文（RTX 5070 Ti 筆電，float16），錯字率與每句中位數如下。turbo 和 large-v3 的差距在誤差內，但快很多、顯示卡記憶體也少；medium、small 明顯較常聽錯。Haas-ja 最快、錯字率最低，但只有日文，所以是選項、不是預設。
+
+  | 模型 | 錯字率 | 每句 |
+  |---|---|---|
+  | Haas-ja | 7.4% | 0.03 秒 |
+  | large-v3-turbo | 10.0% | 0.32 秒 |
+  | large-v3 | 12.6% | 0.84 秒 |
+  | medium | 15.5% | 0.73 秒 |
+  | small | 21.1% | 0.32 秒 |
+
+- **比語音模型的準度時，頭尾多聽到的字不算錯**：測試音檔的頭尾常有參考稿沒收錄的真話，照整句比對，聽得越完整的模型被扣越多分。large-v3 用整句比對是 20.4%，看起來比 turbo（13.2%）差很多，頭尾不扣分後差距就在誤差內。代價是頭尾幻聽出來的字也不會被扣到，要另外看。
 - **常駐 claude**：每句 Haiku 約 0.7 到 0.9 秒、Sonnet 約 1.6 到 2.5 秒；每句重開行程光啟動就吃掉這個預算。
 - **「邊講邊出字」預設開**：講話途中就辨識目前累積的音訊並顯示暫定列。實測讓音訊到第一個字出現的中位數從約 3.5 秒降到 0.8 秒，句尾到定稿幾乎不變慢，所以預設開。代價是講話中持續重辨識會多吃顯示卡，但單次只要幾百毫秒。
 
