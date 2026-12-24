@@ -1083,6 +1083,40 @@ test('runClaudeJsonFast：格式錯一次 → 重試成功；is_error → CLAUDE
   await assert.rejects(runFast('schema-always').p, (e) => e.code === 'SCHEMA_MISMATCH' && e.retried === true);
 });
 
+// ---- Haiku 不理 MAX_THINKING_TOKENS，關思考要另帶 --effort low（docs/knowledge/integrations/claude-cli-headless-isolation.md）----
+
+const OFF = Object.freeze({ MAX_THINKING_TOKENS: '0' });
+const EFFORT_LOW = ['--effort', 'low'];
+
+test('buildArgs：haiku＋env 關思考才多帶 --effort low（在隔離旗標後、系統提示前）；其他情況逐字不變', () => {
+  const tail = (model, extra = []) => ['-p', '--output-format', 'json', '--model', model, ...ISOLATION_FLAGS, ...extra, '--system-prompt', 'S'];
+  assert.deepEqual(buildArgs({ model: 'haiku', systemPrompt: 'S', env: OFF }), tail('haiku', EFFORT_LOW));
+  for (const env of [undefined, {}, { MAX_THINKING_TOKENS: '5000' }]) {
+    assert.deepEqual(buildArgs({ model: 'haiku', systemPrompt: 'S', env }), tail('haiku'), JSON.stringify(env));
+  }
+  for (const model of ['sonnet', 'opus']) assert.deepEqual(buildArgs({ model, systemPrompt: 'S', env: OFF }), tail(model), model);
+});
+
+for (const [name, start] of [
+  ['runClaudeJson', (extra) => run('ok', extra)],
+  ['runClaudeJsonFast', (extra) => runFast('ok', extra)],
+  ['runClaudeJsonStream', (extra) => runStream('ok', extra)],
+  ['runClaudeImageJson', (extra) => runImage('ok', extra)],
+]) {
+  test(`${name}：haiku＋關思考，子行程 argv 有 --effort low；haiku＋開、sonnet＋關沒有`, async () => {
+    for (const [model, env, want] of [['haiku', OFF, true], ['haiku', {}, false], ['sonnet', OFF, false]]) {
+      const s = start({ model, env: { ...env } });
+      await s.p;
+      const { argv } = readLaunches(s.logFile).find((r) => r.argv.includes('--model'));
+      const at = argv.indexOf('--effort');
+      assert.equal(at !== -1, want, `${model} ${JSON.stringify(env)}`);
+      if (want) assert.equal(argv[at + 1], 'low');
+      const iso = argv.indexOf('--setting-sources');
+      assert.deepEqual(argv.slice(iso, iso + ISOLATION_FLAGS.length), [...ISOLATION_FLAGS]);
+    }
+  });
+}
+
 test('收尾：所有假替身與孫行程都已結束', async () => {
   for (const f of allLogs) readLaunches(f);
   assert.ok(procs.size() > 10);
