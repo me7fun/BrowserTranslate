@@ -17,6 +17,7 @@
 - [llm-short-strings-latitude-needs-meaning-guard](/pitfalls/llm-short-strings-latitude-needs-meaning-guard.md) — 讓模型對短字串「不要照字面」時要同時寫明意思不變、數字符號每個都留、半句話只翻那幾個字，並用真實失敗的字串實測
 - [overlay-on-third-party-images](/pitfalls/overlay-on-third-party-images.md) — 疊譯圖時要用伺服器量到的實際寬高定位、照背景圖的 cover 幾何算位置、CSP 擋 blob 與 data 時改用 createImageBitmap 加 canvas、canvas 被污染時改請瀏覽器分享這個分頁，捲動時疊層比頁面慢一拍是已知限制。
 - [local-model-runtime](/pitfalls/local-model-runtime.md) — transformers 5 載模型會去找 kernels 套件，沒裝就失敗，要先設 USE_HUB_KERNELS=NO；CUDA_VISIBLE_DEVICES 是空字串時 is_available() 仍可能回 True，要一併看 device_count()。
+- [message-to-idle-background-session](/pitfalls/message-to-idle-background-session.md) — 對沒有行程的背景對話傳話，回報成功其實沒送到：傳話前看 claude agents 有沒有 pid，沒有就用 --resume 喚醒並把話帶過去
 - [page-element-replaced-while-awaiting](/pitfalls/page-element-replaced-while-awaiting.md) — 等非同步結果時記住的網頁元素可能被網站換成一樣的新元素：元素離開頁面才找接手的，條件要嚴，找不到就放棄
 - [page-to-local-tool-transfer](/pitfalls/page-to-local-tool-transfer.md) — 在第三方網頁裡用 fetch 連 http://127.0.0.1 的本機小伺服器會一直等不到回應、也沒有錯誤；改用表單送出（整頁跳過去）、伺服器存完回 303 轉到下一頁；接收端要能同時處理多條連線，大檔不經對話回傳
 - [scoring-tool-denominator-and-self-check](/pitfalls/scoring-tool-denominator-and-self-check.md) — 拿參考答案比幾個模型的算分工具：缺輸出的項目要進分母算全錯、計分範圍不同就不下結論、要有「參考答案當結果＝滿分」的測試、參考框鬆緊不一時另列「部分對上」、「多出來的」要拆成「框鬆」與「真的沒對到」、可調門檻先講好或兩邊都掃
@@ -30,3 +31,4 @@
 - [windows-child-process-output-codepage](/pitfalls/windows-child-process-output-codepage.md) — Windows 接回 PowerShell／cmd 的輸出，中文隨主控台字碼頁變亂碼：輸出端固定 UTF-8，改不了就用 GetOEMCP() 解碼，測試只印 True／False，驗收切 950／932／437
 - [windows-git-crlf-breaks-byte-checks](/pitfalls/windows-git-crlf-breaks-byte-checks.md) — autocrlf 讓主資料夾與 worktree 把腳本和設定頁取出成 CRLF，「腳本不含 CR」與設定頁測試整批失敗，檔案還多出約 10 KB 吃掉大小預算；用 .gitattributes 固定 eol=lf，改完要重新取出並前後量 CR 數量。
 - [windows-taskkill-tree](/pitfalls/windows-taskkill-tree.md) — Windows 上不要用 taskkill /T 結束行程樹：行程編號重用會波及無關行程；測試判斷行程結束了沒也不能只看編號
+- [worktree-held-by-codex-broker](/pitfalls/worktree-held-by-codex-broker.md) — 收 worktree 時資料夾刪不掉：背景對話或 Codex 外掛的常駐行程 app-server-broker 把它當工作目錄
