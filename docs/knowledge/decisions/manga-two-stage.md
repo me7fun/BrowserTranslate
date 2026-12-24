@@ -17,7 +17,7 @@ sources:
 
 ## 現在用什麼
 
-**這條路線由 [manga-local-pipeline](manga-local-pipeline.md) 取代**：找字、讀字、擦字、貼字都用本機模型，Claude 只收整頁文字、不看圖；設定 `image.manga` 也併進翻譯引擎的選項。取代的原因：規則式找框抓不到彩色頁與框外的字，而且沒登入 Claude 就不能用。取代它的程式在分支 `dispatch/p3-8b-lettering`；看到程式裡還有 `yakuru/image-manga.js`，就是還沒併進來，跑的仍是這條。
+**這條路線由 [manga-local-pipeline](manga-local-pipeline.md) 取代**：找字、讀字、擦字、貼字都用本機模型，Claude 只收整頁文字、不看圖；設定 `image.manga` 也併進翻譯引擎的選項。取代的原因：規則式找框抓不到彩色頁與框外的字，而且沒登入 Claude 就不能用。這條路線的程式（`yakuru/image-manga.js`）已經拿掉。
 
 這頁還有用的部分：
 
@@ -83,5 +83,5 @@ sources:
 ## 下次從哪接
 
 - 要改漫畫翻譯，從 [manga-local-pipeline](manga-local-pipeline.md) 接，不要從這裡接。
-- 收成一套時（分支 `dispatch/p3-8b-lettering`）拿掉 `yakuru/image-manga.js` 與它的提示詞；`yakuru/render/manga_render.py`（本機貼字在用）與 `yakuru/render/manga_detect.py`（前者載入它，比對工具也用）留著，不要當成沒人用的檔刪掉。當時的計畫是 plans/yakuru-manga-two-stage.md；試驗程式 tools/twostage-trial 留在本機分支 yakuru-image-twostage，本機 VLM 試驗在 yakuru-image-vlm-trial（兩個都沒推上遠端）。
+- 收成一套時拿掉 `yakuru/image-manga.js` 與它的提示詞；`yakuru/render/manga_render.py`（本機貼字在用）與 `yakuru/render/manga_detect.py`（前者載入它，比對工具也用）留著，不要當成沒人用的檔刪掉。當時的計畫是 plans/yakuru-manga-two-stage.md；試驗程式 tools/twostage-trial 留在本機分支 yakuru-image-twostage，本機 VLM 試驗在 yakuru-image-vlm-trial（兩個都沒推上遠端）。
 - 本機管線的找字與擦字見 [manga-local-text-detector](manga-local-text-detector.md)、[manga-local-inpaint](manga-local-inpaint.md)。

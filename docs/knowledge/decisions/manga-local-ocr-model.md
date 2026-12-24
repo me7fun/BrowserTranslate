@@ -101,7 +101,7 @@ sources:
 
 ## 下次從哪接
 
-- 試驗腳本在分支 `dispatch/p3-manga-local` 的 `yakuru/tools/manga-ocr-models/`（共用骨架、各模型辨識器、輸入框變體、分項算分、混用與去重、逐塊對照頁）；環境重建、各模型選定設定、量法、各試驗的完整數字寫在同資料夾的 README。這些是試驗腳本；產品的讀字程式在 `yakuru/render/mangalocal/ocr.py`，整條流程見 [manga-local-pipeline](manga-local-pipeline.md)。
+- 試驗腳本在 `yakuru/tools/manga-ocr-models/`（共用骨架、各模型辨識器、輸入框變體、分項算分、混用與去重、逐塊對照頁）；環境重建、各模型選定設定、量法、各試驗的完整數字寫在同資料夾的 README。這些是試驗腳本；產品的讀字程式在 `yakuru/render/mangalocal/ocr.py`，整條流程見 [manga-local-pipeline](manga-local-pipeline.md)。
 - 總表一個指令重算：`node yakuru/tools/manga-ocr-models/summary.js --set <樣本根>\p33-root --out p33-summary`（寫 `out\p33-summary\summary.md`）。
 - 樣本、參考答案、讀字結果、Python 環境與模型檔都在 repo 外 `C:\Work\SideProject\yakuru-image-samples\`（樣本根 `manga-local\`）；mit48px 的腳本在 `manga-local-models\p33-mit48px\run_mit48px.py`。
 - 換模型時：寫一個辨識器類別接骨架，用同一份找字定案的框與參考框各跑一次，先去重，再用 `summary.js` 的算法比；前處理在找字框上調。
