@@ -149,6 +149,21 @@ test('(b) analyze：假的找字與讀字；有對話框、只有框外字、完
   assert.equal(c.block.skip, null);
 });
 
+test('(b) analyze：讀字前塗掉標音，只換送讀字的裁圖；原圖與塊欄位不變，塗失敗就照原圖讀', { skip: SKIP }, async () => {
+  const c = get(await cases(), 'analyzeRuby');
+  const boxes = [[0, 0, 160, 260], [200, 0, 360, 260]];
+  const calls = [[[260, 160, 3], 'v', 40], [[260, 160, 3], 'v', 40]];
+  for (const k of ['masked', 'raises']) {
+    assert.equal(c[k].ok, true, k);
+    assert.deepEqual(c[k].calls, calls, `${k}：每塊用自己的裁圖、dir、讀字前的字級`);
+    assert.deepEqual(c[k].boxes, boxes, k);
+    assert.equal(c[k].workIntact, true, `${k}：原圖不能被改到`);
+  }
+  assert.deepEqual(c.masked.seenPlain, [true, true], '標音塗成底色、正文像素不變');
+  assert.deepEqual(c.masked.seenOriginal, [false, true], '沒標音的塊逐像素相同');
+  assert.deepEqual(c.raises.seenOriginal, [true, true], '丟例外照原圖讀');
+});
+
 test('(c) check_blocks：框出界、id 重複、字級超界、parts 過多等一律 RENDER_FAILED', { skip: SKIP }, async () => {
   const c = get(await cases(), 'checkBlocks');
   assert.equal(c.good, 'ok');

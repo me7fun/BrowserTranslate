@@ -33,7 +33,7 @@ const { translateInput } = require('./input');
 const { writeText } = require('./write');
 const { createTicketTable, TICKET_ID_RE } = require('./tickets');
 const { translateImage, validateImageRequest, imageStats, MAX_SUBMIT_BODY_BYTES: IMAGE_SUBMIT_BODY_BYTES } = require('./image');
-const { isLocalMode: isLocalImageMode } = require('./image-local');
+const { translatorOf: imageTranslatorOf } = require('./image-local');
 const { createWhisperManager } = require('./live-whisper');
 const { createLiveTranslator } = require('./live-claude');
 const { createLiveService } = require('./live');
@@ -525,7 +525,7 @@ async function createServer(options = {}) {
     manager: livePlamo, host: plamoHost, getConfig: () => store.get(), log, isShuttingDown: () => shuttingDown, limits: liveLimits.plamoTranslate,
   });
 
-  // Google 翻譯引擎（使用者把某個功能選成 'google'、或網頁翻譯暫時改用時會用；全伺服器共用名額；關機時中止在途請求）
+  // Google 翻譯引擎（使用者把某個功能選成 'google'、或網頁、圖片翻譯暫時改用時會用；全伺服器共用名額；關機時中止在途請求）
   const googleTranslator = createGoogleTranslator({ ...(googleFetch ? { fetch: googleFetch } : {}), shutdownSignal: shutdownCtl.signal, log });
 
   // ---- Claude Code 的可用狀態與暫時改用別的引擎（plans/yakuru-claude-onboarding.md；規則見 claude-state.js）----
@@ -570,6 +570,10 @@ async function createServer(options = {}) {
     if (plamoLocked()) return false;
     try { return plamoHost.status().state !== 'error'; } catch { return false; }
   }
+  function mangaLocalReady() {
+    if (typeof childMarker === 'function' && !childMarker()) return false;
+    return !venvLocked() && mangaLocalHost.available();
+  }
   function notePlamoFallback(task) {
     if (plamoFallbackTasks.has(task)) return;
     plamoFallbackTasks.add(task);
@@ -583,19 +587,22 @@ async function createServer(options = {}) {
       if (cfg.models.subtitles === GOOGLE_MODEL) return null;
       return cfg.models.subtitles === PLAMO_MODEL ? GLOSSARY_FALLBACK_MODEL : cfg.models.subtitles;
     }
+    if (task === 'image' && imageTranslatorOf(cfg) !== 'claude') return imageTranslatorOf(cfg);
     return cfg.models[task];
   }
-  // 這個功能現在實際會用的引擎：{ engine, fallback }（fallback＝暫時改用的引擎；沒換是 null）。舊腳本（newScript=false）一律照設定
-  function engineFor(task, newScript) {
+  // 這個功能現在實際會用的引擎：{ engine, fallback }（fallback＝暫時改用的引擎；沒換是 null）。
+  // canSwitch=false（舊腳本；或圖片交件沒宣告 fallbackNotice，plans/yakuru-image-one-pipeline.md 第 1 節）一律照設定
+  function engineFor(task, canSwitch) {
     const configured = configuredEngine(task, store.get());
-    if (!newScript || !FALLBACK_TASKS.includes(task)) return { engine: configured, fallback: null };
+    if (!canSwitch || !FALLBACK_TASKS.includes(task)) return { engine: configured, fallback: null };
     const st = claudeState.get().state;
-    const ready = claudeUnavailable(st) && isClaude(configured) && PLAMO_FALLBACK_TASKS.includes(task) ? plamoReady() : false;
+    const wanted = claudeUnavailable(st) && isClaude(configured);
+    const ready = wanted && (task === 'image' ? mangaLocalReady() : PLAMO_FALLBACK_TASKS.includes(task) && plamoReady());
     const engine = effectiveEngine(task, configured, st, ready);
     return engine === configured ? { engine, fallback: null } : { engine, fallback: engine };
   }
   // 功能請求的 Claude 相關資訊：腳本認不認得新錯誤碼與備援提示；順便讓狀態機有機會自動重試（有請求、間隔夠久才會真的探測）
-  // touch=false：這筆請求確定用不到 Claude（圖片翻譯選「本機」），不去確認它的狀態
+  // touch=false：這筆請求確定用不到 Claude（圖片翻譯選 Google／PLaMo），不去確認它的狀態
   function claudeCtx(req, { touch = true } = {}) {
     if (touch) claudeState.touch();
     return { newScript: !scriptTooOld(req.headers['x-imt-script'], CLAUDE_FALLBACK_SCRIPT_VERSION), engineHint: engineHintOf(req) };
@@ -626,12 +633,14 @@ async function createServer(options = {}) {
   //   - 自檢：deps.ensureIsolation 換成 gatedIsolation
   //   - Claude 路線回 CLAUDE_NOT_LOGGED_IN（狀態已由 onNotLoggedIn 改好）：腳本認得、而且現在有替代引擎 → 同一個請求改走備援一次；
   //     腳本認得但沒有替代引擎 → 原樣丟出；舊腳本 → 換成 ISOLATION_CHECK_FAILED
+  //     已經在用備援、而 Claude 這時恢復了 → 改回 Claude 一次（圖片的長圖只有 Claude 收，plans/yakuru-image-one-pipeline.md 第 1 節）
   // 沒換引擎、也沒出這兩種錯誤時，結果與錯誤和以前逐字相同
   //   - opts.tagEngine（只有影片字幕傳）：成功值多一個 engine＝這次實際交給模組的引擎（設定值，或暫時改用的那個）；
   //     要不要放進回應由各端點看請求的腳本版本決定（engineOf）。其他功能的成功值不變
   function runFeature(task, ctx, baseDeps, start, opts = {}) {
+    const canSwitch = ctx.newScript && opts.canSwitch !== false;
     const launch = () => {
-      const { engine, fallback } = engineFor(task, ctx.newScript);
+      const { engine, fallback } = engineFor(task, canSwitch);
       if (fallback === PLAMO_MODEL) notePlamoFallback(task);
       if (fallback) log.info(`[yakuru] ${ts()} Claude Code 無法使用，暫時改用 task=${task} engine=${fallback}`);
       const deps = { ...baseDeps, ensureIsolation: gatedIsolation(ctx.newScript), ...(fallback ? { engine } : {}) };
@@ -651,7 +660,7 @@ async function createServer(options = {}) {
           const code = err && err.code;
           if (code !== 'CLAUDE_NOT_LOGGED_IN' && code !== 'CLAUDE_NOT_FOUND') throw err;
           if (!ctx.newScript) throw new ClaudeError('ISOLATION_CHECK_FAILED', OLD_SCRIPT_MESSAGE);
-          if (switched || cur.fallback || !engineFor(task, true).fallback) throw err;
+          if (switched || engineFor(task, canSwitch).fallback === cur.fallback) throw err;
           switched = true;
           cur = launch();
           for (const fn of progressSubs) {
@@ -694,7 +703,7 @@ async function createServer(options = {}) {
     ...mangaLocalOptions,
   });
   // 圖片翻譯：同字幕（有快取、有紀錄），多一個下載器（沒注入時 image.js 用 image-fetch.js 的 fetchImage）；
-  // 漫畫本機路線另外用 worker 與 Google／PLaMo 翻譯器（image-local.js）
+  // 另外用本機 worker 與 Google／PLaMo 翻譯器（image-local.js）
   const imageDeps = {
     store, cache, queue, history, log, ensureIsolation, claudeOptions, fetchImage: injectedFetchImage, maintenance: venvLocked,
     mangaLocal: mangaLocalHost, google: googleTranslator, plamo: plamoTranslator,
@@ -1068,9 +1077,10 @@ async function createServer(options = {}) {
   //   logSuffix：附在交件／取件 log 行尾的標記（字幕為空字串，log 與抽出前逐字相同）
   //   deps：交給 translate 的依賴（預設 subtitleDeps：字幕與網頁不傳，行為不變；圖片傳 imageDeps）
   //   task：Claude 狀態與暫時改用別的引擎用的功能名（runFeature；預設同 kind）
-  //   usesClaude()：這次交件會不會用到 Claude（預設會）；回 false 就不順便確認 Claude 的狀態（圖片翻譯選「本機」時）
+  //   usesClaude()：這次交件會不會用到 Claude（預設會）；回 false 就不順便確認 Claude 的狀態（圖片翻譯選 Google／PLaMo 時）
+  //   canSwitch(body)：這個腳本會不會顯示「暫時改用」的提示（預設會）；回 false 就不換引擎（plans/yakuru-image-one-pipeline.md 第 1 節）
   //   bodyLimit：交件的請求本文上限（位元組；沒給＝security.js 的預設 2 MB）。取件一律是預設
-  function makeTicketHandlers({ kind, validate, translate, resultField, logSuffix = '', deps = subtitleDeps, task = kind, usesClaude = () => true, bodyLimit }) {
+  function makeTicketHandlers({ kind, validate, translate, resultField, logSuffix = '', deps = subtitleDeps, task = kind, usesClaude = () => true, canSwitch = () => true, bodyLimit }) {
     const table = tickets.forKind(kind);
     // 網頁翻譯的結果帶 noInline（這次的引擎或設定不收行內重排）時，原樣放在那一筆結果的最上層；其他種類沒有這個欄位
     const noInlineOf = (value) => (value && value.noInline === true ? { noInline: true } : {});
@@ -1108,7 +1118,7 @@ async function createServer(options = {}) {
       }
       let outcome;
       try {
-        job = runFeature(task, ctx, deps, (d) => translate(translateBody, d, { urgent }), { tagEngine: task === 'subtitles' });
+        job = runFeature(task, ctx, deps, (d) => translate(translateBody, d, { urgent }), { tagEngine: task === 'subtitles', canSwitch: canSwitch(translateBody) });
         outcome = await settleWithin(job.promise, submitGraceMs);
       } catch (err) {
         slot.release();
@@ -1203,7 +1213,7 @@ async function createServer(options = {}) {
   // 交件可以直接帶圖片內容（base64，最多 3.5 MB 的圖）：只有這一條的本文上限放寬到 6 MB，取件與其他路徑仍是 2 MB
   const imageTickets = makeTicketHandlers({
     kind: 'image', validate: validateImageRequest, translate: translateImage, resultField: 'result', logSuffix: ' task=image', deps: imageDeps,
-    usesClaude: () => !isLocalImageMode(store.get()), bodyLimit: IMAGE_SUBMIT_BODY_BYTES,
+    usesClaude: () => imageTranslatorOf(store.get()) === 'claude', canSwitch: (body) => body.fallbackNotice === true, bodyLimit: IMAGE_SUBMIT_BODY_BYTES,
   });
 
   // 人名對照表：結構與 handleTranslateSubtitles 相同（通行碼、關機檢查、JSON 內容型別、斷線取消、X-Cache）
@@ -1294,7 +1304,7 @@ async function createServer(options = {}) {
         userscriptVersion,
         // 顯示卡記憶體的估計表（vram.js 是唯一的一份；設定頁用它算「目前選的組合估計要多少」，不自己抄常數）
         vram: vram.publicTable(),
-        // 漫畫本機翻譯的元件裝好沒（只看檔案，不跑 Python）：設定頁據此決定「漫畫翻譯用：本機」能不能選（舊伺服器沒有這個鍵）
+        // 漫畫本機翻譯的元件裝好沒（只看檔案，不跑 Python）：設定頁據此決定圖片翻譯能不能選 Google／PLaMo（舊伺服器沒有這個鍵）
         mangaLocal: { installed: mangaLocalHost.available() },
       },
     });

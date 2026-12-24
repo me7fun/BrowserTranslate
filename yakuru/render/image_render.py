@@ -45,6 +45,8 @@ except Exception:  # 直譯器裡缺套件：當成「不能產生譯圖」
 MAX_INPUT_BYTES = 24 * 1024 * 1024
 MAX_PIXELS = 12000000
 MAX_SIDE = 4096
+MAX_LONG_WIDTH = 1456
+MAX_LONG_HEIGHT = 13000
 MAX_BLOCKS = 200        # 同 image.js 的 MAX_BLOCKS（密集圖約 150 塊；伺服器先截斷，不會送超過的）
 MAX_KEEP = 400          # 純保護框（同文塊、截斷塊）上限，同 image.js 的 MAX_KEEP
 MAX_DST_CHARS = 2000
@@ -1860,6 +1862,7 @@ def plan_blocks(rgb, alpha, blocks, W, H):
             if logo_like(rgb, P, box, p['bg'], p['fg'], unit, b['dir']):
                 # 標誌字（粗大的實心字形、沿著文字方向跨出框外）：擦不乾淨也不該換掉，保留原圖並保護起來
                 p['skip'] = True
+                p['unerasable'] = True
                 p['T'] = list(P)
                 continue
             # 沿著文字方向最多長 2.5 個字（框太窄的殘字）；垂直方向最多 0.3 行（只補被切到的筆畫），
@@ -1892,6 +1895,7 @@ def plan_blocks(rgb, alpha, blocks, W, H):
                 # 沿著文字方向緊接著是擦不掉的深色實心字（標誌字）：寫上去只會和殘塊疊在一起，
                 # 這塊保留原圖；它的筆畫範圍當成跳過的塊保護起來
                 p['skip'] = True
+                p['unerasable'] = True
                 p['T'] = clamp_rect([min(box[0], E[0]), min(box[1], E[1]), max(box[2], E[2]), max(box[3], E[3])], W, H)
                 continue
             if b['dir'] == 'h':
@@ -1987,6 +1991,16 @@ def rotated_tiny(b):
     x1, y1, x2, y2 = b['box']
     w, h = x2 - x1, y2 - y1
     return b['dir'] == 'h' and h > 1.3 * w and max(w, h) < 48
+
+
+def is_missed(p):
+    """跳過的塊算不算「沒翻」（missed，伺服器回 partial）：模型給了譯文、圖上卻還是原文，又不是刻意保留的。
+    空框、譯文一個字都畫不出；render-v7 起加上擦不乾淨而保留原圖的標誌字（描邊、logo_like、沿文字方向 cut）——
+    譯文等於原文、照片上的小裝飾字（rotated_tiny）本來就不用動，不算。"""
+    if p.get('empty') or p.get('unrenderable'):
+        return True
+    b = p['block']
+    return bool(p.get('outlined') or p.get('unerasable')) and not same_text(b) and not rotated_tiny(b)
 
 
 def alignment_of(i, plans, W):
@@ -2367,13 +2381,18 @@ def draw_block(out, out_a, p, W, H):
 # 輸入輸出
 # ---------------------------------------------------------------------------
 
+def too_large(w, h):
+    max_height = MAX_LONG_HEIGHT if w <= MAX_LONG_WIDTH else MAX_SIDE
+    return w > MAX_SIDE or h > max_height or w * h > MAX_PIXELS
+
+
 def validate_request(req):
     if not isinstance(req, dict):
         raise RenderError('RENDER_FAILED', 'request')
     W, H = req.get('width'), req.get('height')
     if not (isinstance(W, int) and isinstance(H, int) and W > 0 and H > 0):
         raise RenderError('RENDER_FAILED', 'dims')
-    if W > MAX_SIDE or H > MAX_SIDE or W * H > MAX_PIXELS:
+    if too_large(W, H):
         raise RenderError('IMAGE_TOO_LARGE', 'dims')
     blocks = req.get('blocks')
     if not isinstance(blocks, list) or len(blocks) > MAX_BLOCKS:
@@ -2428,7 +2447,7 @@ def open_image(raw, W, H):
     if im.format not in SUPPORTED_FORMATS:
         raise RenderError('IMAGE_UNSUPPORTED', 'format')
     w, h = im.size
-    if w > MAX_SIDE or h > MAX_SIDE or w * h > MAX_PIXELS:
+    if too_large(w, h):
         raise RenderError('IMAGE_TOO_LARGE', 'dims')
     if (w, h) != (W, H):
         raise RenderError('RENDER_FAILED', 'size-mismatch')
@@ -2507,8 +2526,7 @@ def render(req):
                 continue
             if p['skip']:
                 stats['skipped'] += 1
-                # 模型給了譯文、圖上卻還是原文、又不是刻意保留的：空框跳過、譯文一個字都畫不出（伺服器回 partial）
-                stats['missed'] += 1 if (p.get('empty') or p.get('unrenderable')) else 0
+                stats['missed'] += 1 if is_missed(p) else 0
                 continue
             stats['solid' if p['solid'] else ('clear' if p['clear'] else ('inner' if p['inner'] else 'busy'))] += 1
             stats['grown'] += 1 if p['grown'] else 0

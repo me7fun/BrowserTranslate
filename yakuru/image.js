@@ -6,15 +6,8 @@
 //   → 用內容雜湊查譯圖快取 →（同內容同設定正在做的就接上）→ 文字框快取，沒有就 urgent 排隊呼叫
 //   runClaudeImageJson、解碼輸出（decodeImageOutput：模型的精簡陣列只在這裡解成內部物件）、寫文字框快取
 //   → 等 render 名額 → 產生譯圖（Python；譯文塊＋純保護框）→ 寫譯圖快取與紀錄。
-//   漫畫路線（image.manga 開著時，在一段式的譯圖快取之前；plans/yakuru-manga-two-stage.md「流程」）：
-//   → 漫畫譯圖快取 → 路線快取（記著「不是漫畫」就走一段式）→（同內容同設定正在做的就接上）→ 漫畫文字快取，
-//   沒有就等 render 名額跑本機偵測（image-manga.js；失敗／逾時＝這次走一段式、不記路線；不是漫畫＝記路線、走一段式）
-//   → urgent 排隊呼叫 runClaudeImageJson（圖＝偵測的標號圖、提示 image-manga-v2、decodeMangaOutput）→ 寫漫畫文字快取
-//   → 等 render 名額 → 漫畫畫法（Python）→ 寫漫畫譯圖快取與紀錄。image.manga 關著＝完全是一段式（不偵測、不讀這三把鍵）。
-//   漫畫本機路線（image.manga 開著且 image.mangaEngine＝'local'，在 Claude 版漫畫路線之前；流程與規則見 image-local.js）：
-//   常駐 Python worker 找字讀字 → Google／PLaMo 翻譯 → worker 擦字貼字。所有圖片都走這條（不看是不是漫畫），
-//   成功、沒字、失敗都在這裡結束：任何情況都不自檢、不呼叫 Claude。
-//   回應的 result＝{ width, height, blocks, rendered:{ mediaType, base64 } | null（沒有文字）, partial?: true }（兩條路線同形狀）。
+//   翻譯引擎（image.translator）與本機那一套（image-local.js）怎麼分流：plans/yakuru-image-one-pipeline.md 第 1 節
+//   回應的 result＝{ width, height, blocks, rendered:{ mediaType, base64 } | null（沒有文字）, partial?: true }。
 //   partial：有塊不合格被丟掉、超過 MAX_BLOCKS 被截斷、或舊腳本（沒宣告 maxBlocks）只拿到前 80 塊；
 //   前兩種不寫快取（下次重試）。純保護框（keep）只給 renderer、不送腳本。
 //
@@ -42,20 +35,21 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const { makeKey } = require('./cache');
-const { runClaudeImageJson, NOT_LOGGED_IN_MESSAGE, NOT_FOUND_MESSAGE } = require('./claude');
+const { runClaudeImageJson, runClaudeJson, NOT_LOGGED_IN_MESSAGE, NOT_FOUND_MESSAGE } = require('./claude');
 const { HttpError } = require('./security');
 const { LANG_NAMES, ts, formatUsage, settleEntry, normalizeTargetLang } = require('./subtitles');
 const { fetchImage: defaultFetchImage, parseImageHeader, normalizeOrigin, DEFAULT_MAX_BYTES } = require('./image-fetch');
 const imageRender = require('./image-render');
-const imageManga = require('./image-manga');
 const imageLocal = require('./image-local');
+const { THINKING_OFF_ENV } = require('./image-text');
+const { SPLIT_VERSION, needsSplit } = require('./image-long');
+const { usableLongCache, startLongRead } = require('./image-long-job');
 const { GOOGLE_PUBLIC } = require('./google-text');
 const { PLAMO_PUBLIC } = require('./plamo-translate');
 
 const TASK = 'image';
 const PROMPT_VERSION = 'image-v4';
 const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
-const MANGA_PROMPT_FILE = path.join(__dirname, 'prompts', `${imageManga.MANGA_PROMPT_VERSION}.md`);
 const MAX_URL_CHARS = 4096;
 const MAX_ORIGIN_CHARS = 256;
 // 一張圖最多幾塊（譯文塊＋同文塊）。早期的 80 是保守值：密集的資訊圖（47 張縣卡×3 塊＋頁首尾）要 150 塊上下，
@@ -81,17 +75,11 @@ const MAX_CONTENT_BASE64 = Math.ceil(MAX_CONTENT_BYTES / 3) * 4;
 // 圖片交件的請求本文上限：3.5 MB 的圖轉 base64 約 4.67 MB，加上其他欄位留餘裕；其他路徑維持 security.js 的 2 MB
 const MAX_SUBMIT_BODY_BYTES = 6 * 1024 * 1024;
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
-const THINKING_OFF_ENV = Object.freeze({ MAX_THINKING_TOKENS: '0' });
 
 let systemPromptCache = null;
 function loadSystemPrompt() {
   if (systemPromptCache === null) systemPromptCache = fs.readFileSync(PROMPT_FILE, 'utf8');
   return systemPromptCache;
-}
-let mangaPromptCache = null;
-function loadMangaSystemPrompt() {
-  if (mangaPromptCache === null) mangaPromptCache = fs.readFileSync(MANGA_PROMPT_FILE, 'utf8');
-  return mangaPromptCache;
 }
 
 const badRequest = (message) => new HttpError(400, 'INVALID_REQUEST', message);
@@ -201,10 +189,12 @@ function validateImageOutput(data, { width, height }) {
   return { blocks, keep };
 }
 
+const isSameDst = (dst, targetLang) => targetLang !== 'en' && dst.trim().toLowerCase() === SAME_MARK;
+
 // 模型的一塊 → { box, dir, src, dst } 或同文塊 { box, dir, same: true }；不合格丟錯（訊息只講第幾塊、欄位與上下限）。
 // 精簡格式：[x1,y1,x2,y2,"h|v",原文,譯文]（7 個）或 [x1,y1,x2,y2,"h|v","same"]（6 個）；也收物件格式 {box,dir,src,dst}。
-// 同文塊只認那個 6 個值的陣列：物件少了 src／dst 是壞的塊（不然壞掉的輸出會被當成「不用翻」寫進快取）。
-function decodeEntry(e, n, wh) {
+// 同文塊認 6 個值的陣列，以及非 en 目標而譯文寫 same 的塊。物件少了 src／dst 是壞的塊（不然壞掉的輸出會被當成「不用翻」寫進快取）。
+function decodeEntry(e, n, wh, targetLang) {
   let box;
   let dir;
   let src;
@@ -231,6 +221,7 @@ function decodeEntry(e, n, wh) {
   if (same) return { box: b, dir, same: true };
   checkText(src, `第 ${n} 塊的 src`, MAX_SRC_CHARS);
   checkText(dst, `第 ${n} 塊的 dst`, MAX_DST_CHARS);
+  if (isSameDst(dst, targetLang)) return { box: b, dir, same: true };
   return { box: b, dir, src, dst };
 }
 
@@ -251,7 +242,7 @@ function salvageBox(e, wh) {
 // 不整批退回：先篩出合格的塊，再取前 MAX_BLOCKS 塊（同文塊也算），之後的當保護框；src＋dst 合計超過上限的也算截斷。
 // 只有結構壞掉、或原始回覆非空卻一塊都不合格時才丟錯（走 runClaudeImageJson 的重試）；合法的空結果 {"blocks":[]} 直接接受。
 // 錯誤訊息會進重試提示：只講第幾塊、欄位名與上下限（寬高是請求裡的值），不帶模型回傳的內容。
-function decodeImageOutput(data, wh) {
+function decodeImageOutput(data, wh, targetLang) {
   if (!isPlainObject(data)) throw new Error('輸出必須是一個 JSON 物件');
   if (!Array.isArray(data.blocks)) throw new Error('blocks 必須是陣列');
   const blocks = [];
@@ -265,7 +256,7 @@ function decodeImageOutput(data, wh) {
   data.blocks.forEach((e, i) => {
     let d;
     try {
-      d = decodeEntry(e, i + 1, wh);
+      d = decodeEntry(e, i + 1, wh, targetLang);
     } catch (err) {
       dropped += 1;
       if (firstError === null) firstError = err.message;
@@ -301,15 +292,15 @@ function buildImagePrompt({ width, height, targetLang }) {
 }
 
 // 文字框快取鍵：圖片內容雜湊＋目標語言＋模型＋提示詞版本＋思考開關（關著時不放鍵）
-function imageCacheKey({ imageHash, targetLang, model, thinking = false }) {
-  return makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input: { imageHash, targetLang, thinking: thinking === true ? true : undefined } });
+function imageCacheKey({ imageHash, targetLang, model, thinking = false, split }) {
+  return makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input: { imageHash, targetLang, thinking: thinking === true ? true : undefined, split } });
 }
 
 // 譯圖快取鍵：文字框快取鍵的內容再加 renderVersion（改了繪製方式只重做譯圖，文字框快取照用）
-function imageRenderCacheKey({ imageHash, targetLang, model, thinking = false, renderVersion = imageRender.RENDER_VERSION }) {
+function imageRenderCacheKey({ imageHash, targetLang, model, thinking = false, split, renderVersion = imageRender.RENDER_VERSION }) {
   return makeKey({
     task: TASK, model, promptVersion: PROMPT_VERSION,
-    input: { imageHash, targetLang, thinking: thinking === true ? true : undefined, renderVersion },
+    input: { imageHash, targetLang, thinking: thinking === true ? true : undefined, split, renderVersion },
   });
 }
 
@@ -344,7 +335,8 @@ const PUBLIC_ERRORS = Object.freeze({
   SCHEMA_MISMATCH: [502, '模型回覆的格式不符合要求'],
   IMAGE_RENDER_UNAVAILABLE: [503, '無法產生譯圖：需要本機 Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv，含 opencv 與 pillow）'],
   IMAGE_RENDER_FAILED: [502, '產生譯圖失敗'],
-  // 漫畫本機路線的翻譯（image.mangaTranslator＝google｜plamo，image-local.js）：Google／PLaMo 的錯誤碼照各自的表
+  MANGA_LOCAL_NOT_INSTALLED: [503, '缺「漫畫本機翻譯」元件，請到設定頁安裝，或把圖片翻譯改成 Claude'],
+  // 翻譯引擎選 Google／PLaMo（image-local.js）的錯誤碼照各自的表
   // （同 webpage.js／selection.js 的做法；PLAMO_PUBLIC 的 COMPONENT_MAINTENANCE 和下一行同狀態同訊息）
   ...PLAMO_PUBLIC,
   ...GOOGLE_PUBLIC,
@@ -387,9 +379,7 @@ const copyResult = (r, limit = MAX_BLOCKS) => {
     rendered: r.rendered ? { mediaType: r.rendered.mediaType, base64: r.rendered.base64 } : null,
   };
   // render-v6：renderer 判定有塊沒畫上去（空框跳過、譯文畫不出，missed）也標 partial；回應不帶 missed 欄位
-  // 漫畫路線（image-manga-v2）：框外還有台詞（unboxed）、有框和字對不上（cut，不擦不寫）的結果照寫快取，回應照樣標 partial；
-  // 回應不帶 unboxed、cut 欄位
-  if (r.partial === true || r.blocks.length > limit || r.missed > 0 || r.unboxed > 0 || r.cut > 0) out.partial = true;
+  if (r.partial === true || r.blocks.length > limit || r.missed > 0) out.partial = true;
   return out;
 };
 
@@ -435,16 +425,13 @@ function createSemaphore(max) {
 }
 
 // state = { jobs: Map<jobKey, entry>, claude: Map<譯圖快取鍵, rec>（同內容同設定共用的 claude＋render）,
-//           dl: semaphore, render: semaphore, closed,
-//           mangaFailed: 偵測失敗、漫畫畫法失敗過的圖（鍵＝圖片雜湊＋偵測版本，值＝'detect-failed'｜'render-failed'；
-//                        只在這個行程的記憶體裡、有上限，重啟就重試） }
+//           dl: semaphore, render: semaphore, closed }
 const stateByQueue = new WeakMap();
 function getState(queue, signal) {
   let st = stateByQueue.get(queue);
   if (!st) {
     st = {
       jobs: new Map(), claude: new Map(), dl: createSemaphore(MAX_DOWNLOADS), render: createSemaphore(MAX_RENDERS), closed: false, hooked: false,
-      mangaFailed: imageManga.createBoundedSet(imageManga.MANGA_FAIL_MEMORY),
     };
     stateByQueue.set(queue, st);
   }
@@ -488,23 +475,6 @@ function renderedFrom(base) {
   return out;
 }
 
-// 讀漫畫譯圖快取：同 readCachedRender，另外帶回 unboxed（框外還有幾段台詞）與 cut（框和字對不上、沒擦沒寫的框數）——
-// image-manga-v2 起這兩種照寫快取，回應標 partial。有給但不是 0 到上限的整數 → 當作沒有快取（同漫畫文字快取的驗證）。
-// 沒有任何一塊（舊版在「一筆 say 都沒有」時寫的 rendered=null）→ 不算命中：現在這種頁退回一段式
-// （同一組設定的漫畫文字快取裡沒有 say → no-say-cached）。
-async function readCachedMangaRender(cache, key, log) {
-  const base = await readCachedResult(cache, key, log, true);
-  if (!base || base.blocks.length === 0) return null;
-  const okCount = (v, max) => v === undefined || (Number.isInteger(v) && v >= 0 && v <= max);
-  const u = base.raw.unboxed;
-  const c = base.raw.cut;
-  if (!okCount(u, imageManga.MAX_UNBOXED) || !okCount(c, imageManga.MAX_REGIONS)) return null;
-  const out = renderedFrom(base);
-  if (out && u > 0) out.unboxed = u;
-  if (out && c > 0) out.cut = c;
-  return out;
-}
-
 // 讀文字框快取：讀不到或內容不合格都當作沒有快取。回 { width, height, blocks, keep }（withRaw 時多 raw＝原始 data）或 null。
 // 快取裡一律是內部物件格式（decodeImageOutput 的產物；部分結果不寫快取）。
 async function readCachedResult(cache, key, log, withRaw = false) {
@@ -529,6 +499,17 @@ async function readCachedResult(cache, key, log, withRaw = false) {
   }
 }
 
+function moveSameToKeep(cached, targetLang) {
+  if (!cached) return cached;
+  const blocks = [];
+  const keep = [...cached.keep];
+  for (const b of cached.blocks) {
+    if (isSameDst(b.dst, targetLang)) keep.push({ box: b.box, dir: b.dir });
+    else blocks.push(b);
+  }
+  return { ...cached, blocks, keep: keep.slice(0, MAX_KEEP) };
+}
+
 // 讀快取的共用部分：讀不到、讀失敗都回 null（失敗記一行警告，同 readCachedResult）
 async function readCacheData(cache, key, log) {
   let hit = null;
@@ -539,29 +520,6 @@ async function readCacheData(cache, key, log) {
     return null;
   }
   return hit && isPlainObject(hit.data) ? hit.data : null;
-}
-
-// 讀路線快取：內容剛好是 { manga:false } 才算（記著「這張圖不是漫畫」）；其他一律當作沒有紀錄
-async function readCachedRoute(cache, key, log) {
-  const data = await readCacheData(cache, key, log);
-  return Boolean(data && data.manga === false && Object.keys(data).length === 1);
-}
-
-// 讀漫畫文字快取：{ route:'manga', width, height, regions, items:[[id,src,dst,cat]], unboxed }，
-// 用和模型回覆相同的驗證（validateRegions＋decodeMangaOutput）；有任何一筆不合格、缺編號（＝部分結果，本來就不會寫）、
-// unboxed 不是 0 到 MAX_UNBOXED 的整數、寬高和這張圖不同 → 當作沒有快取。回 { regions, items, unboxed } 或 null。
-// unboxed>0（框外還有台詞）照收：偵測版本不變時框不會變，重翻也補不上框外的字（回應照樣標 partial）。
-async function readCachedMangaText(cache, key, { width, height }, log) {
-  const data = await readCacheData(cache, key, log);
-  if (!data || data.route !== 'manga' || data.width !== width || data.height !== height || !Array.isArray(data.items)) return null;
-  try {
-    const regions = imageManga.validateRegions(data.regions, { width, height });
-    const out = imageManga.decodeMangaOutput({ items: data.items, unboxed: data.unboxed }, regions);
-    if (out.dropped > 0 || out.missing > 0) return null;
-    return { regions, items: out.items, unboxed: out.unboxed };
-  } catch {
-    return null;
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -575,7 +533,6 @@ async function runImageJob(entry, ctx) {
   const { req, model, thinking, history, log, ensureIsolation, fetchImageFn, state, cache, renderer } = ctx;
   const t0 = Date.now();
   const d = entry.desc;
-  // d.route：走漫畫路線時是 'manga'（log 多一個 route=manga、紀錄多一個 route 欄位）；一段式不設，log 和紀錄和以前逐字相同
   const line = (result, extra = '') => `task=${TASK} ${routeTag(d)}model=${model} urlHost=${d.host} bytes=${d.bytes} dims=${d.dims} blocks=${d.blocks} ${extra}result=${result} src=${d.src}`;
   const record = (row) => history.add({ task: TASK, model, count: d.blocks === '-' ? 0 : d.blocks, ...routeRow(d), ...row });
   const settleCached = (result) => {
@@ -587,8 +544,7 @@ async function runImageJob(entry, ctx) {
     settleEntry(state.jobs, entry, true, { result, cached: true, retried: false, durationMs });
   };
   try {
-    // 自檢不過連快取也不給。本機路線不用 Claude（沒裝、沒登入也能翻）：不檢查
-    if (ensureIsolation && !ctx.local) await ensureIsolation();
+    if (ensureIsolation && ctx.local.translator === 'claude') await ensureIsolation();
     if (entry.settled) return;
 
     // ① 等下載名額 → 下載（不記「網址 → 內容」：同網址換了內容時一定拿到新內容）（關機時的中止只管得到當下已存在的下載：之後才走到這裡的一律不開始）
@@ -630,19 +586,18 @@ async function runImageJob(entry, ctx) {
     }
     d.bytes = img.buffer.length;
     d.dims = `${header.width}x${header.height}`;
-    imageRender.inspectRenderable(img.buffer, header); // render 不了的圖（太大、動圖、EXIF 要旋轉）不呼叫 claude
-    const keyArgs = { imageHash: sha256(img.buffer), targetLang: req.targetLang, model, thinking };
-    // 本機路線（image.manga 開著且 image.mangaEngine＝'local'，image-local.js）：一定在裡面結算（翻好、沒字、失敗、取消），
-    // 下面全是 Claude 的路線，不可以走到
-    if (ctx.local) {
-      await imageLocal.runLocalRoute(entry, ctx, { buffer: img.buffer, header, imageHash: keyArgs.imageHash, t0, downloadMs, hooks: LOCAL_HOOKS });
-      return;
+    const long = ctx.local.translator === 'claude' && needsSplit(header); // 長圖（plans/yakuru-image-long.md）：只有選 Claude 才收，切段讀、不走本機拆字
+    if (ctx.local.temporary && needsSplit(header)) {
+      imageRender.inspectRenderable(img.buffer, header, { long: true });
+      if (ensureIsolation) await ensureIsolation();
+      throw Object.assign(new Error('long image needs claude'), { code: 'CLAUDE_NOT_LOGGED_IN' });
     }
+    imageRender.inspectRenderable(img.buffer, header, { long }); // render 不了的圖（太大、動圖、EXIF 要旋轉）不呼叫 claude
+    const keyArgs = { imageHash: sha256(img.buffer), targetLang: req.targetLang, model, thinking, split: long ? SPLIT_VERSION : undefined };
     const renderKey = imageRenderCacheKey(keyArgs);
-
-    // 漫畫路線（image.manga 開著）：結算了（快取命中、翻好、失敗、取消）就結束；回 false＝這次走下面的一段式
-    if (ctx.manga && await runMangaRoute(entry, ctx, { buffer: img.buffer, header, keyArgs, t0, downloadMs, line, settleCached })) return;
-    if (entry.settled) return;
+    if (!long && await imageLocal.runLocalRoute(entry, ctx, {
+      buffer: img.buffer, header, imageHash: keyArgs.imageHash, t0, downloadMs, hooks: LOCAL_HOOKS,
+    })) return;
 
     // ② 用內容雜湊查譯圖快取（同網址再按、不同網址同一張圖都會命中：不呼叫 claude、不 render）
     const hit = await readCachedRender(cache, renderKey, log);
@@ -655,10 +610,10 @@ async function runImageJob(entry, ctx) {
       // 維護中（安裝或移除 Python 環境／譯圖套件）：還沒呼叫 claude 就擋下，不白花一次
       if (ctx.maintenance && ctx.maintenance()) throw Object.assign(new Error('maintenance'), { code: 'COMPONENT_MAINTENANCE' });
       if (!renderer.available()) throw Object.assign(new Error('no renderer'), { code: 'IMAGE_RENDER_UNAVAILABLE', reason: 'no-interpreter' });
-      const cachedBlocks = await readCachedResult(cache, imageCacheKey(keyArgs), log);
+      const cachedBlocks = moveSameToKeep(await readCachedResult(cache, imageCacheKey(keyArgs), log, long), req.targetLang);
       if (entry.settled) return;
       rec = state.claude.get(renderKey);
-      if (!rec) rec = startShared({ ...ctx, renderKey, blocksKey: imageCacheKey(keyArgs), cachedBlocks, buffer: img.buffer, header, desc: { ...d } });
+      if (!rec) rec = startShared({ ...ctx, long, renderKey, blocksKey: imageCacheKey(keyArgs), cachedBlocks: long ? usableLongCache(cachedBlocks, header) : cachedBlocks, buffer: img.buffer, header, desc: { ...d } });
     }
     rec.count += 1;
     entry.stage = 'wait-claude';
@@ -689,15 +644,14 @@ async function runImageJob(entry, ctx) {
   }
 }
 
-// log 與紀錄的路線標記：漫畫路線 'route=manga '／{ route:'manga' }；一段式是空的（log 與紀錄和以前逐字相同）
 const routeTag = (d) => (d && d.route ? `route=${d.route} ` : '');
-const routeRow = (d) => (d && d.route ? { route: d.route } : {});
+const routeRow = (d) => (d && d.route ? { route: 'manga' } : {});
 
-// claude 階段（一段式與漫畫路線共用）：urgent 排隊 → 隔離自檢 → runClaude（逾時、思考開關、取消都看 rec.ctl）→ finish(res, start)
+// claude 階段（一段式與只收文字共用）：urgent 排隊 → 隔離自檢 → runClaude（逾時、思考開關、取消都看 rec.ctl）→ finish(res, start)
 // 解碼、寫快取、記結束的 log，回 finish 的值。失敗：最後一位等待者取消不記紀錄；其餘記一筆紀錄並標 RECORDED，丟 publicError。
-// image：回 { mediaType, base64 } 的函式（輪到才編 base64，排隊期間不多佔記憶體）。
+// image：回 { mediaType, base64 } 的函式（輪到才編 base64，排隊期間不多佔記憶體）；沒給＝只送文字。
 function enqueueClaude(ctx, rec, { desc, timing, stopped, prompt, systemPrompt, image, validate, finish }) {
-  const { model, thinking, timeoutMs, store, queue, history, log, ensureIsolation, runClaude, claudeOptions, state } = ctx;
+  const { model, thinking, timeoutMs, store, queue, history, log, ensureIsolation, runClaude, runClaudeText, claudeOptions, state } = ctx;
   const enqueuedAt = Date.now();
   return queue.enqueue(async () => {
     rec.phase = 'claude';
@@ -719,11 +673,11 @@ function enqueueClaude(ctx, rec, { desc, timing, stopped, prompt, systemPrompt, 
         config: store.get(), // 只用來解析 claude 啟動方式
         validate,
         systemPrompt,
-        image: image(),
       };
+      if (image) runOpts.image = image();
       if (!thinking) runOpts.env = { ...claudeOptions.env, ...THINKING_OFF_ENV };
       runOpts.signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
-      const res = await runClaude(runOpts);
+      const res = await (image ? runClaude : runClaudeText)(runOpts);
       if (rec.ctl.signal.aborted) throw stopped();   // 回來時已經取消（取消與完成競態）：丟掉、不寫快取
       return await finish(res, start);
     } catch (err) {
@@ -740,11 +694,10 @@ function enqueueClaude(ctx, rec, { desc, timing, stopped, prompt, systemPrompt, 
   }, { urgent: true });
 }
 
-// 畫圖階段（一段式與漫畫路線共用）：等 render 名額 → run(signal)（呼叫器，可用 rec.ctl 中止）→ 記一行 log，回呼叫器的結果。
+// 畫圖階段：等 render 名額 → run(signal)（呼叫器，可用 rec.ctl 中止）→ 記一行 log，回呼叫器的結果。
 // 失敗時替整條管線記一筆紀錄（取消、關機不記）；pipe＝{ start, claudeRan, retried }（整條管線的起點與 claude 階段的結果）。
 // count：log 的 blocks=（要畫的塊數）；statsText(stats)：log 結尾的計數。
-// soft(pub)：回 true 的失敗只記 log、不記紀錄（呼叫端接著改走別的路，紀錄由那條路記）；一段式不傳。
-async function renderStage(ctx, rec, { desc, timing, stopped, count, pipe, run, statsText, soft }) {
+async function renderStage(ctx, rec, { desc, timing, stopped, count, pipe, run, statsText }) {
   const { model, history, log, state } = ctx;
   rec.phase = 'wait-render';
   rec.renderWait = state.render.acquire();
@@ -763,7 +716,6 @@ async function renderStage(ctx, rec, { desc, timing, stopped, count, pipe, run, 
     const pub = publicError(rec.ctl.signal.aborted ? stopped() : err, log);
     if (pub.code !== 'CANCELLED' && pub.code !== 'SHUTTING_DOWN') {
       log.info(`[yakuru] ${ts()} 譯圖 ${rline(pub.code)}${pub.detail ? ` detail=${pub.detail}` : ''}`);
-      if (soft && !rec.ctl.signal.aborted && soft(pub)) throw pub;
       history.add({ task: TASK, model, count: 0, ...routeRow(desc), durationMs: Date.now() - pipe.start, cached: !pipe.claudeRan, retried: pipe.retried, ok: false, error: errorInfo(pub) });
       Object.defineProperty(pub, RECORDED, { value: true });
     }
@@ -782,12 +734,27 @@ function registerRec(state, rec) {
   return rec;
 }
 
-// 漫畫本機路線（image-local.js）用的接點：快取讀取與驗證、共用工作登記、對外錯誤與紀錄標記都沿用這裡的同一份
+function enqueueClaudeText(ctx, rec, { desc, timing, stopped, call }) {
+  return enqueueClaude(ctx, rec, {
+    desc, timing, stopped, ...call,
+    finish: async (res, start) => {
+      timing.claudeMs = Date.now() - start;
+      ctx.log.info(`[yakuru] ${ts()} 翻譯結束 task=${TASK} ${routeTag(desc)}model=${ctx.model} urlHost=${desc.host} bytes=${desc.bytes} dims=${desc.dims} durationMs=${timing.claudeMs} result=ok retried=${res.retried}${formatUsage(res.rawEnvelope)}`);
+      return res;
+    },
+  });
+}
+
 const LOCAL_HOOKS = Object.freeze({
-  readCacheData, readCachedResult, renderedFrom, registerRec, errorInfo,
+  readCacheData, readCachedResult, renderedFrom, registerRec, errorInfo, enqueueClaudeText,
   publicError: (err, log) => publicError(err, log),
   markRecorded: (pub) => { if (!pub[RECORDED]) Object.defineProperty(pub, RECORDED, { value: true }); },
   isRecorded: (pub) => Boolean(pub && pub[RECORDED]),
+});
+
+const LONG_KIT = Object.freeze({
+  task: TASK, promptVersion: PROMPT_VERSION, limits: Object.freeze({ maxBlocks: MAX_BLOCKS, maxKeep: MAX_KEEP, maxTotalChars: MAX_TOTAL_CHARS }),
+  enqueueClaude, buildImagePrompt, loadSystemPrompt, decodeImageOutput, errorInfo, publicError, markRecorded: LOCAL_HOOKS.markRecorded,
 });
 
 // 同內容同設定共用的一份「claude（或文字框快取）→ render」。回 rec：
@@ -814,10 +781,10 @@ function startShared(ctx) {
     systemPrompt: loadSystemPrompt(),
     image: () => ({ mediaType, base64: buffer.toString('base64') }),
     // 唯一解碼點：精簡陣列 → 內部物件。原始回覆非空卻一塊都不合格、或結構壞掉才丟錯（走重試）
-    validate: (data) => { decodeImageOutput(data, { width, height }); },
+    validate: (data) => { decodeImageOutput(data, { width, height }, req.targetLang); },
     finish: async (res, start) => {
       let out;
-      try { out = decodeImageOutput(res.data, { width, height }); } catch {
+      try { out = decodeImageOutput(res.data, { width, height }, req.targetLang); } catch {
         throw Object.assign(new Error('輸出不符合格式'), { code: 'SCHEMA_MISMATCH', retried: res.retried });
       }
       const partial = out.dropped > 0 || out.truncated > 0;
@@ -860,12 +827,13 @@ function startShared(ctx) {
     let partial = false;
     let retried = false;
     let claudeRan = false;
+    let unread = 0;
     if (cachedBlocks) {
-      ({ blocks, keep } = cachedBlocks);
+      ({ blocks, keep, missed: unread = 0 } = cachedBlocks);
     } else {
-      rec.job = claudeJob();
+      rec.job = ctx.long ? startLongRead(ctx, rec, { desc, timing, stopped, kit: LONG_KIT }) : claudeJob();
       const v = await rec.job.promise;
-      ({ blocks, keep } = v.result);
+      ({ blocks, keep, missed: unread = 0 } = v.result);
       partial = v.result.partial === true;
       ({ retried } = v);
       claudeRan = true;
@@ -875,7 +843,8 @@ function startShared(ctx) {
     const step = blocks.length ? await renderStep(blocks, keep, { start, claudeRan, retried }) : null;
     const result = { width, height, blocks, keep, rendered: step ? step.rendered : null };
     // render-v6：renderer 判定有塊沒畫上去（missed）——和 Claude 那層的 partial 分開：重試結果一樣，譯圖快取照寫並記住
-    if (step && step.missed > 0) result.missed = step.missed;
+    const missed = unread + (step ? step.missed : 0);
+    if (missed > 0) result.missed = missed;
     buffer = null;
     if (partial) {
       result.partial = true;   // 部分結果不寫譯圖快取
@@ -889,280 +858,6 @@ function startShared(ctx) {
     const durationMs = Date.now() - start;
     history.add({ task: TASK, model, count: blocks.length, durationMs, cached: !claudeRan, retried, ok: true }); // 整條管線一筆
     return { result, cached: !claudeRan, retried, durationMs, timing: { ...timing } };
-  })();
-  return registerRec(state, rec);
-}
-
-// ---------------------------------------------------------------------------
-// 漫畫路線（plans/yakuru-manga-two-stage.md「流程」第 2–9 步）
-// ---------------------------------------------------------------------------
-
-// 走漫畫路線（runImageJob 在一段式的譯圖快取之前呼叫）。回 true＝這份工作已經結算（漫畫譯圖快取命中、翻好、失敗）或已取消；
-// false＝這次走一段式（路線快取記著「不是漫畫」、偵測說不是、Claude 讀完一筆 say 都沒有、偵測或漫畫畫法失敗——
-// 含這個行程裡失敗過的圖、維護中、沒有 Python）。
-// 失敗時丟出（runImageJob 照一段式的方式記 log 與紀錄）。
-async function runMangaRoute(entry, ctx, { buffer, header, keyArgs, t0, downloadMs, line, settleCached }) {
-  const { state, cache, log, renderer, model } = ctx;
-  const d = entry.desc;
-  const mKeys = { ...keyArgs, detector: imageManga.DETECT_VERSION };
-  const renderKey = imageManga.mangaRenderCacheKey(mKeys);
-  const oneStage = (reason, extra = '') => {
-    delete d.route;
-    log.info(`[yakuru] ${ts()} 圖片翻譯路線 task=${TASK} model=${model} urlHost=${d.host} dims=${d.dims} route=one-stage reason=${reason}${extra}`);
-    entry.stage = 'start';
-    entry.claudeRec = null;
-    return entry.settled;
-  };
-
-  // ② 漫畫譯圖快取（命中：不跑任何 Python、不呼叫 claude）
-  const hit = await readCachedMangaRender(cache, renderKey, log);
-  if (entry.settled) return true;
-  if (hit) { d.route = 'manga'; settleCached(hit); return true; }
-
-  // ③ 路線快取：記著「這張圖不是漫畫」→ 一段式
-  const routeKey = imageManga.mangaRouteCacheKey(mKeys);
-  const notManga = await readCachedRoute(cache, routeKey, log);
-  if (entry.settled) return true;
-  if (notManga) return oneStage('route-cached');
-
-  // ④ 這個行程裡偵測失敗或漫畫畫法失敗過的圖 → 一段式（不再重跑偵測；重啟就重試）
-  const failKey = `${keyArgs.imageHash}|${imageManga.DETECT_VERSION}`;
-  const failed = state.mangaFailed.get(failKey);
-  if (failed) return oneStage(`${failed}-before`);
-
-  // ⑤ 同內容同設定的漫畫工作正在做 → 接上；否則讀漫畫文字快取，新開一份（偵測 → claude → 畫圖；文字快取命中就只畫圖）
-  let rec = state.claude.get(renderKey);
-  if (!rec) {
-    // 維護中、沒有 Python：這次走一段式——一段式先查它自己的譯圖快取（升級前翻過的照樣回），沒有快取才在它原本的位置丟同樣的錯
-    if (ctx.maintenance && ctx.maintenance()) return oneStage('maintenance');
-    if (!renderer.available()) return oneStage('no-interpreter');
-    const textKey = imageManga.mangaCacheKey(mKeys);
-    const cachedText = await readCachedMangaText(cache, textKey, header, log);
-    if (entry.settled) return true;
-    rec = state.claude.get(renderKey);
-    // 讀快取的空檔裡別的請求可能剛把這張圖記成失敗過（它的工作已結束、不在 state.claude）
-    if (!rec && state.mangaFailed.has(failKey)) return oneStage(`${state.mangaFailed.get(failKey)}-before`);
-    if (!rec) rec = startManga({ ...ctx, renderKey, textKey, routeKey, failKey, cachedText, buffer, header, desc: { ...d, route: 'manga' } });
-  }
-  rec.count += 1;
-  entry.stage = 'wait-claude';
-  entry.claudeRec = rec;
-  d.route = 'manga';
-  const value = await rec.promise;
-  if (entry.settled) return true;
-  if (value.fallback) return oneStage(value.fallback, `${value.why ? ` why=${value.why}` : ''}${value.detail ? ` detail=${value.detail}` : ''}`);
-  d.blocks = value.result.blocks.length;
-  const tm = value.timing || {};
-  const stages = `downloadMs=${downloadMs} detectMs=${tm.detectMs || 0} queueMs=${tm.queueMs || 0} claudeMs=${tm.claudeMs || 0} renderMs=${tm.renderMs || 0} `;
-  const missed = value.result.missed > 0 ? value.result.missed : 0;
-  const unboxed = value.result.unboxed > 0 ? value.result.unboxed : 0;
-  const cut = value.result.cut > 0 ? value.result.cut : 0;
-  const part = value.result.partial || missed || unboxed || cut
-    ? `partial=true ${missed ? `missed=${missed} ` : ''}${unboxed ? `unboxed=${unboxed} ` : ''}${cut ? `cut=${cut} ` : ''}` : '';
-  log.info(`[yakuru] ${ts()} 圖片翻譯 ${line('ok', `cached=${value.cached} durationMs=${Date.now() - t0} retried=${value.retried} regions=${value.regions} ${stages}${part}`)}`);
-  settleEntry(state.jobs, entry, true, value);
-  return true;
-}
-
-// 同內容同設定共用的一份漫畫工作「偵測（或漫畫文字快取）→ claude → 漫畫畫法」。回 rec（形狀同 startShared，abortEntry 照樣用）：
-//   phase：'wait-detect'（等 render 名額）｜'detecting'（偵測行程）｜'wait-claude'｜'claude'｜'wait-render'｜'rendering'
-//   偵測佔 state.render 名額（和畫圖共用，server.js 的「有 render 在跑就不能維護元件」不用改）；取消／關機時 rec.ctl 結束偵測行程。
-//   promise 成功值：
-//   - 這次走一段式：{ fallback:'not-manga'（已寫路線快取）｜'no-say'（Claude 讀完一筆 say 都沒有；回覆完整才寫漫畫文字快取）
-//     ｜'no-say-cached'（漫畫文字快取裡沒有 say）｜'detect-failed'（不記路線）｜'render-failed'（漫畫畫法失敗；不記路線）,
-//     why?（not-manga 的原因）, detail?（render-failed 的原因代碼）}。偵測或畫法失敗時記進 state.mangaFailed
-//     （IMAGE_RENDER_UNAVAILABLE＝沒有直譯器、缺套件這類環境問題不記：裝好之後同一張圖不用等重啟）
-//   - 漫畫：{ result: { width, height, blocks, keep:[], rendered, partial?, missed? }, regions, cached（沒有呼叫 claude）, retried,
-//     durationMs, timing: { detectMs, queueMs, claudeMs, renderMs } }
-//   失敗丟 publicError（已記過紀錄的帶 RECORDED）。
-//   partial（不寫漫畫文字快取與漫畫譯圖快取）：有筆被丟、claude 漏了偵測到的編號、畫圖時重跑的偵測和這次的框對不上
-//   （後者只不寫譯圖快取）。只是 unboxed>0（框外還有台詞）或有 cut（框和字對不上，那些框不擦不寫）：兩把快取照寫、
-//   內容帶 unboxed／cut，回應標 partial（命中時也是）。
-//   畫法判定放不下或畫不出的塊（missed，tooLong／unrenderable）：同一段式 render-v6，重試結果一樣 → 譯圖快取照寫並記住、回應標 partial。
-const NO_FALLBACK = new Set(['CANCELLED', 'SHUTTING_DOWN', 'COMPONENT_MAINTENANCE']);   // 漫畫畫法遇到這些不退回一段式
-const ENV_FAILURE = 'IMAGE_RENDER_UNAVAILABLE';   // 沒有直譯器、缺套件：這次退回一段式，但不記成這張圖失敗過
-function startManga(ctx) {
-  const {
-    req, model, cache, history, log, claudeOptions, state, mangaParts,
-    renderKey, textKey, routeKey, failKey, cachedText, header, desc,
-  } = ctx;
-  let { buffer } = ctx;
-  const { width, height, mediaType } = header;
-  const rec = { key: renderKey, count: 0, phase: cachedText ? 'wait-render' : 'wait-detect', job: null, ctl: new AbortController(), renderWait: null, promise: null };
-  const stopped = () => Object.assign(new Error('stopped'), { code: state.closed ? 'SHUTTING_DOWN' : 'CANCELLED' });
-  const timing = { detectMs: 0, queueMs: 0, claudeMs: 0, renderMs: 0 };
-  const tag = `task=${TASK} route=manga model=${model} urlHost=${desc.host} dims=${desc.dims}`;
-
-  // 偵測：等 render 名額 → 偵測行程。回偵測結果；失敗（含逾時、版本不符、輸出不合）回 null＝這次走一段式。
-  // 取消／關機（rec.ctl）、維護鎖照樣丟出。detectFailCode：失敗時的錯誤碼（決定要不要記成失敗過）
-  let detectFailCode = null;
-  const detectStep = async () => {
-    rec.phase = 'wait-detect';
-    rec.renderWait = state.render.acquire();
-    let release;
-    try { release = await rec.renderWait.promise; } finally { rec.renderWait = null; }
-    const start = Date.now();
-    try {
-      if (rec.ctl.signal.aborted) throw stopped();
-      rec.phase = 'detecting';
-      const det = await mangaParts.detector.detect({
-        buffer, mediaType, width, height, signal: rec.ctl.signal, track: claudeOptions.track,
-        ...(ctx.maintenance ? { blocked: ctx.maintenance } : {}),
-      });
-      timing.detectMs = Date.now() - start;
-      const count = det.manga ? ` regions=${det.regions.length}` : '';
-      log.info(`[yakuru] ${ts()} 漫畫偵測 ${tag} durationMs=${timing.detectMs} result=${det.manga ? 'manga' : 'not-manga'}${det.why ? ` why=${det.why}` : ''}${count}${det.ms !== null && det.ms !== undefined ? ` detectorMs=${det.ms}` : ''}`);
-      return det;
-    } catch (err) {
-      timing.detectMs = Date.now() - start;
-      if (rec.ctl.signal.aborted) throw stopped();
-      if (err && err.code === 'COMPONENT_MAINTENANCE') throw err;
-      detectFailCode = err && err.code;
-      const reason = err && typeof err.reason === 'string' ? err.reason : ((err && err.code) || 'ERROR');
-      log.info(`[yakuru] ${ts()} 漫畫偵測 ${tag} durationMs=${timing.detectMs} result=failed detail=${/^[\w=:.-]{1,40}$/.test(reason) ? reason : 'ERROR'}`);
-      return null;
-    } finally {
-      release();
-    }
-  };
-
-  // claude：圖＝標號圖、系統提示 image-manga-v2、使用者訊息多一個編號個數；解碼 decodeMangaOutput
-  //   （譯文帶換欄記號「|」：文字快取與送給畫法的保留，給腳本的 blocks 由 mangaBlocks 拿掉）
-  const claudeJob = (det) => enqueueClaude(ctx, rec, {
-    desc, timing, stopped,
-    prompt: imageManga.buildMangaPrompt({ width, height, targetLang: req.targetLang, langName: LANG_NAMES[req.targetLang], count: det.regions.length }),
-    systemPrompt: loadMangaSystemPrompt(),
-    image: () => ({ mediaType: det.marked.mediaType, base64: det.marked.base64 }),
-    validate: (data) => { imageManga.decodeMangaOutput(data, det.regions); },
-    finish: async (res, start) => {
-      let out;
-      try { out = imageManga.decodeMangaOutput(res.data, det.regions); } catch {
-        throw Object.assign(new Error('輸出不符合格式'), { code: 'SCHEMA_MISMATCH', retried: res.retried });
-      }
-      // 丟筆、漏編號＝Claude 那層的部分結果：兩把漫畫快取都不寫（下次重新呼叫）。只是 unboxed>0（框外還有台詞）照寫、
-      // 內容帶 unboxed——偵測版本不變時框不會變，重翻也補不上框外的字；回應照樣標 partial。
-      // 一筆 say 都沒有的完整回覆也照寫：這份文字快取就是「這張圖在這組翻譯設定下沒有台詞框」的紀錄
-      // （鍵含目標語言、模型、思考、提示版本、偵測版本），之後讀到就直接退回一段式（rec.promise）
-      const partial = out.dropped > 0 || out.missing > 0;
-      const says = out.items.filter((it) => it.cat === 'say').length;
-      if (!partial) {
-        const data = {
-          route: 'manga', width, height, regions: det.regions,
-          items: out.items.map((it) => [it.id, it.src, it.dst, it.cat]), unboxed: out.unboxed,
-        };
-        try {
-          await cache.set(textKey, { task: TASK, model, promptVersion: imageManga.MANGA_PROMPT_VERSION, data });
-        } catch (e) {
-          log.warn(`[yakuru] ${ts()} 警告：寫入圖片翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
-        }
-      }
-      const durationMs = Date.now() - start;
-      timing.claudeMs = durationMs;
-      const cuts = out.items.filter((it) => it.cat === 'cut').length;
-      const counts = ` items=${out.items.length} say=${says}${partial || out.unboxed > 0 || cuts > 0 ? ` dropped=${out.dropped} missing=${out.missing} unboxed=${out.unboxed} cut=${cuts}` : ''}`;
-      log.info(`[yakuru] ${ts()} 翻譯結束 ${tag} bytes=${desc.bytes}${counts} durationMs=${durationMs} result=ok retried=${res.retried}${formatUsage(res.rawEnvelope)}`);
-      return { items: out.items, partial, unboxed: out.unboxed, retried: res.retried };
-    },
-  });
-
-  // 記住「這張圖不是漫畫」（路線快取 {manga:false}；鍵只含圖與偵測版本，換版本會重新判斷）
-  const rememberOneStage = async () => {
-    try {
-      await cache.set(routeKey, { task: imageManga.ROUTE_TASK, model: imageManga.ROUTE_MODEL, promptVersion: imageManga.ROUTE_PROMPT_VERSION, data: { manga: false } });
-    } catch (e) {
-      log.warn(`[yakuru] ${ts()} 警告：寫入圖片翻譯快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
-    }
-  };
-
-  rec.promise = (async () => {
-    const start = Date.now();
-    let regions;
-    let items;
-    let partial = false;
-    let unboxed = 0;
-    let retried = false;
-    let claudeRan = false;
-    if (cachedText) {
-      ({ regions, items, unboxed } = cachedText);
-    } else {
-      const det = await detectStep();
-      if (rec.ctl.signal.aborted) throw stopped();
-      if (!det) {   // 真的失敗（取消、關機、維護鎖都是丟出、不到這裡）：記住，這個行程裡不再偵測這張圖（環境問題不記）
-        buffer = null;
-        if (detectFailCode !== ENV_FAILURE) state.mangaFailed.add(failKey, 'detect-failed');
-        return { fallback: 'detect-failed' };
-      }
-      if (!det.manga) {
-        buffer = null;
-        await rememberOneStage();
-        return { fallback: 'not-manga', why: det.why };
-      }
-      ({ regions } = det);
-      rec.phase = 'wait-claude';
-      rec.job = claudeJob(det);
-      const v = await rec.job.promise;
-      ({ items, partial, unboxed, retried } = v);
-      claudeRan = true;
-    }
-    if (rec.ctl.signal.aborted) throw stopped();
-    // 一筆 say 都沒有（不論 unboxed、cut）：偵測只框到擬聲、標題、不是字的框，台詞多半印在沒有框的地方——
-    // 這次退回一段式（每位等待者各自走一段式，含它的快取）；不寫譯圖快取、也不寫只看偵測的路線快取
-    // （「沒有台詞」和目標語言、模型、提示版本有關：翻成原文語言時整頁都是 same）。
-    // 記不記住由漫畫文字快取決定：回覆完整的已在 finish 寫進文字快取，下次讀到直接走這裡（no-say-cached）；
-    // 有丟筆、漏編號的不寫，下次重新偵測、重新叫漫畫提示
-    if (!items.some((it) => it.cat === 'say')) {
-      buffer = null;
-      return { fallback: cachedText ? 'no-say-cached' : 'no-say' };
-    }
-    const blocks = imageManga.mangaBlocks(items, regions);
-    const draw = items.filter((it) => it.cat === 'say').map((it) => ({ id: it.id, dst: it.dst }));
-    let rendered = null;
-    let missed = 0;
-    if (draw.length) {
-      let out;
-      try {
-        out = await renderStage(ctx, rec, {
-          desc, timing, stopped, count: draw.length, pipe: { start, claudeRan, retried },
-          run: (signal) => mangaParts.renderer.render({
-            buffer, mediaType, width, height, items: draw, targetLang: req.targetLang, signal, track: claudeOptions.track,
-            ...(ctx.maintenance ? { blocked: ctx.maintenance } : {}),
-          }),
-          statsText: (s) => Object.entries(s).map(([k, v]) => ` ${k}=${v}`).join(''),
-          soft: (pub) => !NO_FALLBACK.has(pub.code),
-        });
-      } catch (err) {
-        // 漫畫畫法失敗（取消、關機、維護鎖以外）：這次退回一段式（每位等待者各自走一段式，含它的快取），記住這張圖。
-        // renderStage 已在 finally 還回 render 名額；這份 rec 一結束就從 state.claude 移除。漫畫文字快取留著無妨。
-        if (rec.ctl.signal.aborted || !err || NO_FALLBACK.has(err.code)) throw err;
-        buffer = null;
-        if (err.code !== ENV_FAILURE) state.mangaFailed.add(failKey, 'render-failed');
-        return { fallback: 'render-failed', detail: err.detail && /^[\w=:.-]{1,40}$/.test(err.detail) ? err.detail : err.code };
-      }
-      rendered = { mediaType: out.mediaType, base64: out.base64 };
-      const s = out.stats || {};
-      if (Number.isInteger(s.missed) && s.missed > 0) missed = s.missed;
-      // 畫圖時重跑的偵測和這次的框對不上（編號找不到、框數不同）：結果不可靠，標 partial、不寫譯圖快取
-      if ((Number.isInteger(s.unmatched) && s.unmatched > 0) || (Number.isInteger(s.regions) && s.regions !== regions.length)) partial = true;
-    }
-    buffer = null;
-    const result = { width, height, blocks, keep: [], rendered };
-    if (missed > 0) result.missed = missed;
-    if (unboxed > 0) result.unboxed = unboxed;   // 框外還有台詞：譯圖快取照寫並記住，回應標 partial（copyResult）
-    // 框和字對不上（cut）：那些框不送進畫法（不擦不寫）；重翻也不會變好 → 譯圖快取照寫並記住，回應標 partial
-    const cut = items.filter((it) => it.cat === 'cut').length;
-    if (cut > 0) result.cut = cut;
-    if (partial) {
-      result.partial = true;   // 部分結果不寫譯圖快取
-    } else {
-      try {
-        await cache.set(renderKey, { task: TASK, model, promptVersion: imageManga.MANGA_PROMPT_VERSION, data: result });
-      } catch (e) {
-        log.warn(`[yakuru] ${ts()} 警告：寫入譯圖快取失敗（${(e && e.code) || (e && e.name) || 'ERROR'}）`);
-      }
-    }
-    const durationMs = Date.now() - start;
-    history.add({ task: TASK, model, count: blocks.length, route: 'manga', durationMs, cached: !claudeRan, retried, ok: true }); // 整條管線一筆
-    return { result, regions: regions.length, cached: !claudeRan, retried, durationMs, timing: { ...timing } };
   })();
   return registerRec(state, rec);
 }
@@ -1185,9 +880,7 @@ function abortEntry(state, entry) {
       if (!rec) return true; // 還在登記共用工作前的同步區段之外：之後看 entry.settled
       if (rec.count > 1) { rec.count -= 1; return true; }   // 別張同內容的圖也在等：只退出
       if (!(rec.phase === 'wait-claude' && rec.job && rec.job.cancel())) {
-        // claude 執行中（或剛好開始）、等 render 名額、render 中：中止（claude 與 render 都看 rec.ctl.signal）；
-        // 漫畫路線的等偵測名額（wait-detect，renderWait）、偵測中（detecting：偵測行程看 rec.ctl.signal，結束整棵行程樹）同樣處理
-        // （已經走到一段式的 entry 不會停在漫畫的 rec 上：runMangaRoute 退回時清掉 entry.claudeRec）
+        // claude 執行中（或剛好開始）、等 render 名額、render 中：中止（claude 與 render 都看 rec.ctl.signal）
         rec.ctl.abort();
         if (rec.renderWait) rec.renderWait.cancel(Object.assign(new Error('cancelled'), { code: 'CANCELLED' }));
       }
@@ -1200,10 +893,10 @@ function abortEntry(state, entry) {
   }
 }
 
-// deps: { store, cache, queue, history, log, ensureIsolation, claudeOptions, fetchImage?, runClaude?, renderer?（測試注入）,
+// deps: { store, cache, queue, history, log, ensureIsolation, claudeOptions, fetchImage?, runClaude?, runClaudeText?, renderer?（測試注入）,
 //   maintenance?（components.js 的維護鎖：回 true＝不呼叫 claude、不啟動譯圖行程，以 503 COMPONENT_MAINTENANCE 失敗），
-//   manga?（測試注入漫畫路線的 { detector, renderer }；正式用 image-manga.js 的 defaultManga()）,
-//   mangaLocal?（manga-local-host.js 的 host；漫畫本機路線用，沒給＝本機元件不可用）, google?, plamo?（本機路線的翻譯器） }
+//   mangaLocal?（manga-local-host.js 的 host；沒給＝本機元件不可用）, google?, plamo?（翻譯引擎選它們時用）,
+//   engine?（'google'＝暫時改用 Google，蓋過設定；plans/yakuru-image-one-pipeline.md 第 1 節） }
 // opts：與字幕／網頁的號碼牌介面相同（{ urgent }），圖片一律 urgent，所以不用。
 // 回傳 { promise, cancel, promote }：
 //   promise 成功值 { result: { width, height, blocks, rendered, partial? }, cached, retried, durationMs }（cached＝沒有呼叫 claude）；
@@ -1219,6 +912,7 @@ function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unuse
   const { store, cache, queue, history, ensureIsolation, claudeOptions = {} } = deps;
   const fetchImageFn = deps.fetchImage || defaultFetchImage;
   const runClaude = deps.runClaude || runClaudeImageJson;
+  const runClaudeText = deps.runClaudeText || runClaudeJson;
   const renderer = deps.renderer || imageRender.defaultRenderer(); // 正式：直譯器路徑只由 LOCALAPPDATA 推得
   const log = deps.log || defaultLog;
 
@@ -1229,14 +923,10 @@ function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unuse
   const model = settings.models.image;
   const timeoutMs = settings.timeouts.image * 1000;
   const thinking = block.thinking === true; // 只有明確設成 true 才開
-  const manga = block.manga !== false;      // 漫畫路線：預設開，只有明確設成 false 才關（關＝完全照一段式）
-  // 漫畫本機路線（image.manga 開著且 image.mangaEngine＝'local'；image-local.js）：null＝不走（預設 claude 時一行新程式都不跑）
-  const local = manga ? imageLocal.localContext(settings, deps) : null;
+  const local = imageLocal.localContext(settings, deps);
   const content = req.content || null;
   const srcKey = content ? contentKeyOf(content) : urlKeyOf(req.url, req.pageOrigin);
-  // 漫畫路線開著時鍵多一段：設定改了之後的請求不會接上另一條路線進行中的工作；設定相同的照舊併成一件。
-  // 本機路線再多引擎與翻譯器（改了翻譯器的請求不接上舊翻譯器進行中的工作）
-  const jobKey = `${srcKey}|${model}|${req.targetLang}|${thinking ? 1 : 0}${manga ? '|manga' : ''}${local ? `|local:${local.translator}` : ''}`;
+  const jobKey = `${srcKey}|${model}|${req.targetLang}|${thinking ? 1 : 0}|${local.translator}`;
   const state = getState(queue, claudeOptions.signal);
   if (state.closed) throw publicError({ code: 'SHUTTING_DOWN' });
   const host = content ? '-' : hostOf(req.url);
@@ -1259,8 +949,7 @@ function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unuse
     };
     state.jobs.set(jobKey, entry);
     runImageJob(entry, {
-      req, content, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, fetchImageFn, state, renderer,
-      manga, mangaParts: manga ? (deps.manga || imageManga.defaultManga()) : null, local,
+      req, content, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, runClaudeText, claudeOptions, fetchImageFn, state, renderer, local,
       maintenance: typeof deps.maintenance === 'function' ? deps.maintenance : null,
     }).catch(() => log.warn(`[yakuru] ${ts()} 警告：圖片翻譯共用工作意外錯誤`));
   }
@@ -1329,5 +1018,4 @@ module.exports = {
   translateImage,
   imageStats,
   loadSystemPrompt,
-  loadMangaSystemPrompt,
 };

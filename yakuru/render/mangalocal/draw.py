@@ -24,10 +24,13 @@
 #   1. 字級（size_flow）：原字級 S＝block['font']（原字的字形邊長）÷ 我們字型的字形佔比（同 manga_render.orig_size 的換法），
 #      至少 MIN_FONT。先在第一級範圍排：S 排得下、而且字塊面積 < 第一級範圍的 FILL_RATIO → 每次 +1px 往上放大，
 #      直到再大就排不下或字塊面積達到原文範圍（block['box']）面積，最多 ENLARGE_MAX×S；S 排不下 → 縮到 FLOOR_RATIO×S
-#      （無條件進位、至少 MIN_FONT）；還不下 → 改第二級範圍，從 S 往下試到 FLOOR_RATIO×S；還不下 → 第二級繼續縮到 MIN_FONT；
+#      （無條件進位、至少 MIN_FONT）；真的有對話框的框時，每個字級第一級排不下就先試第二級（框內空白；字塊搬離原文位置、拆成高低不齊的短欄的不算，見 HOME_MIN、STAGGER_MAX），都不行才縮；
+#      還不下 → 改第二級範圍，從 S 往下試到 FLOOR_RATIO×S；還不下 → 第二級繼續縮到 MIN_FONT；
 #      還不下＝tooLong（不擦不寫）。比範圍外接框橫向寬（橫書：高）還大的字級一定排不下，直接跳過；字級大時跳著試
 #      （步長 字級/STEP_DIV）再逐 px 找回最大的（只省時間，結果同逐 px）。每一關找到的排法若在段（標點切的子句，或譯文裡「|」標的段）中間換欄，照
 #      manga_render.fit_text 的做法往下最多 SEG_SHRINK（15%）找只在段的邊界換欄的排法（不低於那一關的下限）。
+#      對話框裡的字放大到 KEEP_ENLARGED（1.1）×S 以上時，往下找也不低於 1.1×S（和放大上限一樣無條件捨去到整數 px）；這個下限以內找不到就保留
+#      原排法（在段的中間換欄）。例外：找到的排法只有一欄（橫書一行）、而且還比 S 大，就用它（一口氣讀完，不必為了大幾 px 拆成兩欄）。框外字沒有這個下限。
 #   2. 直橫排跟原文（block['dir']）；目標語不在 VERT_LANGS（zh-TW／zh-CN／ja）一律橫書，這時不照原字的欄形（ref＝None）。
 #   3. 可排字範圍（window 座標的 bool 遮罩，見 _Ranges）：
 #      第一級＝原文範圍 block['box'] 四周各放寬 L1_PAD 個字；bubble 再限在「框內底色區」往內 INNER_SHRINK px（框線反鋸齒）
@@ -43,11 +46,12 @@
 #        兩級只扣掉細框線（見 _cut_lines），字停在框線這一側。
 #        第二級一定包含第一級。
 #      probe['inner']（粗黑框的旁白，框線整圈落在字框裡）：兩級都只留框線以內——框線在字框裡會被當成原字的筆畫補成底色。
+#      框相交的對話框，第二級只留靠自己字框這半邊（_Ranges.half），兩塊的譯文都變大也不互疊。
 #      兩級都扣掉別塊（blocks 裡其他全部，含 skip 的）的字框 parts 外擴 GUARD 個字（跟著字級算），且夾在圖內。
 #      字（含描邊）整塊落在範圍裡；寫字時範圍外的像素一律不寫——寧可 tooLong 也不畫出框。
 #   4. 直排的英數（v_cells，換掉私有那份 manga_render 的 v_cells）：manga_render 原本已做到「兩位數字打橫擠一格、
 #      三位以上數字與兩個字以上的英文轉 90 度、單一個英數直立」；這裡補「兩個半形英數（含字母）打橫擠一格」，
-#      以及「空白隔開的幾個英文字算一整段：每個字都轉 90 度、字間的空白保留」（原本空白被丟掉、字黏在一起）。
+#      「帶符號的拉丁字母（Café）算同一個英文字」，以及「空白隔開的幾個英文字算一整段：每個字都轉 90 度、字間的空白保留」（原本空白被丟掉、字黏在一起）。
 #      全形英數（１２、ＯＫ）照一般字直立。
 #      譯文先整理（tidy_text）：中日文裡連續的「...」「。。。」「・・・」換成「…」（逐字直排會變成分開的「。。。」）、
 #      直排時「！ ？」這種全形標點之間的空白拿掉（不然「!?」不會擠成一格、多佔一格）。
@@ -74,10 +78,13 @@ FREE_PAD = 0.5          # free 的第二級：box 四周外擴 0.5 個字
 GUARD = 0.3             # 和別塊的字框至少隔 0.3 個字（同 manga_render.GUARD）
 BUBBLE_MARGIN = 0.3     # 第二級和框的邊距：字級的 0.3 倍、至少 3px（同 manga_render.BUBBLE_MARGIN）
 INNER_SHRINK = 2        # 框內底色區最外 2px 不碰（框線反鋸齒；同 manga_render.INNER_SHRINK）
-FILL_RATIO = 0.55       # 原字級排完的字塊面積 < 第一級範圍的 55% 才往上放大（brief-E）
-ENLARGE_MAX = 1.5       # 最多放大到原字級的 1.5 倍（brief-E）
+FILL_RATIO = 0.55       # 原字級排完的字塊面積 < 第一級範圍的 55% 才往上放大（plans/yakuru-manga-local.md 第 4 節）
+ENLARGE_MAX = 1.2       # 最多放大到原字級的 1.2 倍：1.5 倍時短句偶爾比旁邊的標題還大（plans/yakuru-manga-lettering.md 步驟 1）
+KEEP_ENLARGED = 1.1     # 對話框裡放大到 1.1 倍以上的字，為了只在段的邊界換欄往下縮時不低於 1.1 倍：縮回原字大小，大框會顯得很空；縮完只有一欄而且還比原字大的除外（plans/yakuru-manga-lettering.md 步驟 1）
 FLOOR_RATIO = 0.6       # 最小字級＝原字六成（使用者拍板）
-OUTLINE_DIV = 8         # 反差描邊寬＝字級/8，至少 2px（brief-E）
+HOME_MIN = 0.5          # 框內空白的排法要有一半以上疊在原文框上（取字塊、原文框面積小的當分母）才算還在原位（橫書另見 home()）；60 頁 66 塊：搬走的 0、其餘 ≥ 0.71
+STAGGER_MAX = 1.0       # 同上：欄數比第一級多、起點又高低差到一個字的不收（框內空白被畫切開，拆成一堆高低不齊的短欄）；同一批欄數變多的：要擋的 2.0、其餘 ≤ 0.7
+OUTLINE_DIV = 8         # 反差描邊寬＝字級/8，至少 2px（plans/yakuru-manga-local.md 第 4 節）
 OUTLINE_MIN = 2
 CONTRAST_MIN = 90       # 對話框裡非單色的底：和字色的灰階差 < 90 的底佔 CONTRAST_FRAC 以上＝看不清，要描邊
 CONTRAST_FRAC = 0.1
@@ -141,23 +148,37 @@ def _m():
 # 直排的格：補「兩個半形英數打橫」「英文整段轉向、保留字間空白」（規則 4）
 # ---------------------------------------------------------------------------
 
-def _ascii_word(c):
+LATIN = r'[0-9A-Za-zÀ-ÖØ-öø-ɏḀ-ỿ]'          # 不含全形英數（照一般字直立）
+LATIN_WORD = re.compile(LATIN + r'+(?:[.\'&-]' + LATIN + '+)*')
+
+
+def _latin_word(c):
     s = c['src']
-    return (c['k'] in ('ch', 'tcy', 'rot') and bool(s) and s.isascii() and s[0].isalnum()
-            and all(ch.isalnum() or ch in ".'&-" for ch in s))
+    return c['k'] in ('ch', 'tcy', 'rot') and bool(LATIN_WORD.fullmatch(s))
+
+
+def _join_latin(cells, t):
+    """帶符號的拉丁字母（Café、Noël）：manga_render 只認 ASCII，會在 é 前後切開、分到兩欄；整個字併成一格轉 90 度。"""
+    for w in LATIN_WORD.finditer(t):
+        if len(w.group()) < 2 or w.group().isascii():
+            continue
+        at = [k for k, c in enumerate(cells) if w.start() <= c['i'] < w.end()]
+        cells[at[0]:at[-1] + 1] = [{'k': 'rot', 't': w.group(), 'src': w.group(), 'cls': None, 'glue': False, 'i': w.start()}]
+    return cells
 
 
 def v_cells(text, fs):
-    """manga_render.v_cells 的結果再補兩條：
+    """manga_render.v_cells 的結果再補三條：
+    ・帶符號的拉丁字母和英文字母算同一個字（_join_latin）；
     ・單獨一個英數字串（前後不是空白隔開的另一個英數字串）剛好 2 個半形英數 → 'tcy'（打橫擠一格；原本只有兩位數字）；
     ・空白隔開的幾個英數字串＝一整段英文：每個都轉 90 度（'rot'，連單一個字母），字後面的空白併進那一格（字間距保留）。
     其餘（標點直式字形、「!?」兩個一組、波浪號轉向、三個字以上的英數轉向）照原本。"""
     m = _m()
     t = m.clean_text(text)
-    cells = m._yakuru_v_cells_orig(text, fs)
+    cells = _join_latin(m._yakuru_v_cells_orig(text, fs), t)
     groups, cur = [], []
     for c in cells:
-        if _ascii_word(c):
+        if _latin_word(c):
             if cur:
                 p = cur[-1]
                 e = p['i'] + len(p['src'])
@@ -175,7 +196,7 @@ def v_cells(text, fs):
     for g in groups:
         if len(g) == 1:
             c = g[0]
-            if len(c['src']) == 2 and all(ch.isalnum() for ch in c['src']):
+            if len(c['src']) == 2 and c['src'].isascii() and c['src'].isalnum():
                 c['k'] = 'tcy'
                 c['t'] = c['src']
             continue
@@ -243,7 +264,7 @@ def _lum(c):
 class _Ranges:
     """一塊的兩級可排字範圍。座標＝window（原圖座標的長方形，含第二級上限）；U(level, size) 回 bool 遮罩。"""
 
-    def __init__(self, rgb, blk, probe, other_parts):
+    def __init__(self, rgb, blk, probe, other_parts, joined=()):
         H, W = rgb.shape[:2]
         f = max(1.0, float(blk['font']))
         self.f = f
@@ -262,6 +283,7 @@ class _Ranges:
         self.shape = shape
         rect1 = _rect_mask(shape, win, [r1])
         parts = [[int(v) for v in p] for p in (blk.get('parts') or [box])]
+        self.parts = parts
         own = _rect_mask(shape, win, parts)
         if self.kind == 'bubble':
             self.lim = lim
@@ -320,8 +342,10 @@ class _Ranges:
         # 別塊的字框：只留碰得到 window 的
         self.others = [p for p in other_parts if p[2] > win[0] - f and p[0] < win[2] + f
                        and p[3] > win[1] - f and p[1] < win[3] + f]
+        self.joined = joined        # 相連的對話框（框相交）裡別塊的字框，見 half
         self._guard = {}
         self._dt = None
+        self._half = None
         self._l2 = {}
         self._u = {}
 
@@ -356,11 +380,7 @@ class _Ranges:
             self.lines = self._thin_lines(rgb[y1:y2, x1:x2], own, bool(probe.get('light')))
         if solid and probe.get('joined'):
             # 字的筆畫連著框線（erase.joined_strokes）：筆畫和框線是同一片，補洞補不到；擦字會把它填成底色，這裡先當成底色
-            ex1, ey1, ex2, ey2 = probe['win']
-            a1, b1, a2, b2 = max(x1, ex1), max(y1, ey1), min(x2, ex2), min(y2, ey2)
-            if a1 < a2 and b1 < b2:
-                like[b1 - y1:b2 - y1, a1 - x1:a2 - x1] |= \
-                    np.asarray(probe['mask'], bool)[b1 - ey1:b2 - ey1, a1 - ex1:a2 - ex1] & own[b1 - y1:b2 - y1, a1 - x1:a2 - x1]
+            like |= self._erased(probe) & own
         # 底色區裡的小雜點（網點、殘影）不挖洞：比 SPECK 字見方小的非底色元件當成底色
         nb = (~like & ~own).astype(np.uint8)
         n, lab, st, _ = cv2.connectedComponentsWithStats(nb, connectivity=8)
@@ -389,10 +409,27 @@ class _Ranges:
         inside = np.bincount(lab2[ownx], minlength=n2)
         fill = inside >= HOLE_IN * st2[:, 4]
         fill[0] = False
-        fill = fill[lab2] & ownx
+        # 碰到 window 邊的不是洞，是框線與框外：字框幾乎和對話框一樣大時，框外的四角也大半落在字框裡，補了字就壓到框線
+        #   （筆畫連著框線的字會一起算進來：擦字遮罩裡的部分照補，框線不在遮罩裡）
+        edge = np.zeros(n2, bool)
+        for e in (lab2[0], lab2[-1], lab2[:, 0], lab2[:, -1]):
+            edge[e] = True
+        fill = (fill & ~edge)[lab2] | ((fill & edge)[lab2] & self._erased(probe))
+        fill &= ownx
         if self.lines is not None:
             fill &= ~self.lines
         return region | fill
+
+    def _erased(self, probe):
+        """擦字遮罩（window 座標 bool）。"""
+        x1, y1, x2, y2 = self.win
+        ex1, ey1, ex2, ey2 = probe['win']
+        out = np.zeros(self.shape, bool)
+        a1, b1, a2, b2 = max(x1, ex1), max(y1, ey1), min(x2, ex2), min(y2, ey2)
+        m = np.asarray(probe['mask'], bool)
+        if a1 < a2 and b1 < b2 and m.shape == (ey2 - ey1, ex2 - ex1):
+            out[b1 - y1:b2 - y1, a1 - x1:a2 - x1] = m[b1 - ey1:b2 - ey1, a1 - ex1:a2 - ex1]
+        return out
 
     def _thin_lines(self, sub, own, light):
         """細框線（非單色底的對話框、框外字放棄避開畫面時用；window 座標 bool；線旁的反鋸齒由後面的往內縮 INNER_SHRINK 避開）。
@@ -520,6 +557,22 @@ class _Ranges:
             m = self._put(self._guard, g, _rect_mask(self.shape, self.win, self.others, g))
         return m
 
+    def half(self):
+        """每個像素「離相連對話框的字框」減「離自己字框」的距離（px）；> 0＝靠自己這邊。guard 只擋別塊的原字框，擋不到別塊用框內空白
+        變大後的譯文：相連的對話框兩塊都往中間長會疊在一起，所以第二級各留在自己這半邊。"""
+        if self._half is None:
+            ys, xs = np.ogrid[:self.shape[0], :self.shape[1]]
+
+            def dist(rects):
+                d = np.full(self.shape, np.inf, np.float32)
+                for x1, y1, x2, y2 in rects:
+                    dx = np.maximum(np.maximum(x1 - self.win[0] - xs, xs - (x2 - self.win[0] - 1)), 0)
+                    dy = np.maximum(np.maximum(y1 - self.win[1] - ys, ys - (y2 - self.win[1] - 1)), 0)
+                    d = np.minimum(d, np.hypot(dx, dy))
+                return d
+            self._half = dist(self.joined) - dist(self.parts)
+        return self._half
+
     def cap(self, level, vertical):
         """這一級排得下的字級上限（不含）以上一定排不下：字塊至少一欄寬（橫書一行高）＝字級，
         所以字級 ≤ 範圍（不扣別塊、不往內縮之前）外接框的橫向寬（直書）或高（橫書）。"""
@@ -563,6 +616,8 @@ class _Ranges:
                 base = b2
             else:
                 base = self.L2free
+            if level == 2 and self.joined:
+                base = base & ((self.half() > g) | self.L1)      # 兩塊各退一半，中間至少隔 g
             u = self._put(self._u, key, base & ~self.guard(g))
         return u
 
@@ -590,13 +645,18 @@ def _largest(try_at, level, hi, lo):
     return None
 
 
-def size_flow(S, try_at, refine, l1_area, box_area, min_font, cap=None):
+def size_flow(S, try_at, refine, l1_area, box_area, min_font, cap=None, room=False, home=None, bubble=False):
     """使用者拍板的字級順序。try_at(level, s) → 排法或 None；refine(level, fit, floor) → 段的邊界修正後的排法。
     cap(level) → 那一級的字級上限（比它大一定排不下；None＝不限）：只拿來跳過一定排不下的字級，不改結果。
     回 (排法, level) 或 None（tooLong）。
       ① 第一級從 S 往下試到 lo（＝ceil(FLOOR_RATIO×S)，至少 min_font）：
          S 就排得下、字塊面積 < FILL_RATIO×第一級範圍 → 每次 +1px 放大，到再大就排不下、或字塊面積 ≥ 原文範圍面積、
          或 ENLARGE_MAX×S 為止（取最後一個排得下的）；
+         bubble（對話框裡的字；和 room 不同，沒有對話框的框也算）：放大到 KEEP_ENLARGED×S 以上的，修正段的邊界後低於這個倍率就不修正，
+         除非修正後只有一欄（橫書一行）而且比 S 大；框外字、放不大的一律用修正後的；
+         room（真的有對話框的框，框內空白可以用）：第一級的結果比 S 小 → 第二級從 S 往下試，修正段的邊界後還是比較大就用第二級
+         （等於每個字級先試第一級、再試第二級，取第一個排得下的；兩級各自掃完，範圍遮罩的快取才不會互相清掉）；
+         home(第二級的排法, 第一級的結果)：字塊還在原文的位置、而且沒有拆成高低不齊的短欄，不是就當作那個字級排不下（只管這一步；②③ 第一級已經排不下，照舊）；
       ② 第一級到 lo 都排不下 → 第二級從 S 往下試到 lo；
       ③ 還不下 → 第二級從 lo−1 往下試到 min_font；
       ④ 還不下 → None。"""
@@ -617,7 +677,20 @@ def size_flow(S, try_at, refine, l1_area, box_area, min_font, cap=None):
                 f = g
                 if g['w'] * g['h'] >= box_area:
                     break
-        return refine(1, f, lo), 1
+        g = refine(1, f, lo)        # 從大往小找第一個：結果低於下限＝下限以內沒有
+        keep = bubble and f['size'] >= KEEP_ENLARGED * S - 1e-9 and g['size'] < int(math.floor(KEEP_ENLARGED * S + 1e-9))
+        if not keep or (g['n'] == 1 and g['size'] > S):
+            f = g
+        if room and f['size'] < S:
+            def try_home(level, s):
+                g = try_at(level, s)        # 看修正過段的邊界的排法：真正畫上去的是那個
+                return g if g is None or home is None or home(refine(level, g, lo), f) else None
+            r = _largest(try_home, 2, c2, f['size'] + 1)
+            if r is not None:
+                g = refine(2, r[1], lo)
+                if g['size'] > f['size']:
+                    return g, 2
+        return f, 1
     r = _largest(try_at, 2, c2, lo)
     if r is not None:
         return refine(2, r[1], lo), 2
@@ -682,9 +755,9 @@ def _bbox(U):
     return int(xs[0]), int(ys[0]), int(xs[-1]) + 1, int(ys[-1]) + 1
 
 
-def _plan_one(m, rgb, blk, probe, text, brk, fs, lang, other_parts, plain=False):
+def _plan_one(m, rgb, blk, probe, text, brk, fs, lang, other_parts, joined, plain=False):
     """排一塊；回 plan dict、'tooLong' 或 'unrenderable'。plain＝對話框不加描邊。"""
-    rng = _Ranges(rgb, blk, probe, other_parts)
+    rng = _Ranges(rgb, blk, probe, other_parts, joined)
     src_v = blk.get('dir') == 'v'
     vertical = src_v and lang in m.VERT_LANGS
     S = orig_font(blk, fs, src_v)
@@ -696,12 +769,14 @@ def _plan_one(m, rgb, blk, probe, text, brk, fs, lang, other_parts, plain=False)
     outline = not probe.get('solid') and (
         blk.get('kind') == 'free' or (not plain and low_contrast(rgb, rng.box, probe)))
     cache = {}
+    room = blk.get('kind') == 'bubble' and bool(blk.get('bubble'))      # 框內空白可以用；其他塊的第二級會蓋到畫
+    broken = set()       # 排出來在段的中間換欄的級
 
     def stroke_of(s):
         return m.stroke_for(fs, s) + (outline_width(s) if outline else 0)
 
     def try_at(level, s, seg=None):
-        key = (level, s, seg is not None)
+        key = (level, s, None if seg is None else seg[1:])
         if key in cache:
             return cache[key]
         U = rng.U(level, s)
@@ -725,16 +800,41 @@ def _plan_one(m, rgb, blk, probe, text, brk, fs, lang, other_parts, plain=False)
             return fit
         s0 = fit['size']
         lo = max(floor, int(math.ceil(s0 * m.SEG_SHRINK - 1e-9)))
-        for s in range(s0, lo - 1, -1):
-            g = try_at(level, s, seg=(ok, bool(brk), lo))
-            if g is not None:
-                return g
-        return fit
+
+        def by_seg(full):
+            for s in range(s0, lo - 1, -1):
+                g = try_at(level, s, seg=(ok, full or bool(brk), lo))
+                if g is not None:
+                    return g
+            return None
+        g = by_seg(False)
+        if g is not None and not m.breaks_segment(g, m.seg_starts(g['units'], brk)):
+            return g
+        broken.add(level)
+        if room and level == 2 and 1 not in broken:
+            # 第一級沒被切開的句子，換到框內空白卻被切開：欄長上限是原字的欄長，兩個字的「一個」也會排成「個｜一」。
+            #   這時欄長放寬到框內空白的長度再試一次
+            h = by_seg(True)
+            if h is not None and not m.breaks_segment(h, m.seg_starts(h['units'], brk)):
+                return h
+        return fit if g is None else g
+
+    def home(fit, first):
+        tops = [c[1] for c in fit['cols'] or ()] if vertical else ()
+        if tops and fit['n'] > first['n'] and max(tops) - min(tops) >= STAGGER_MAX * fit['size']:
+            return False
+        x, y = wx1 + fit['crop'][0] + fit['pos'][0], wy1 + fit['crop'][1] + fit['pos'][1]
+        # 橫書譯文常比原文的直欄寬很多，置中了重疊也不到門檻：中心落在原文框上就算在原位
+        if not vertical and bx1 <= x + fit['w'] / 2 <= bx2 and by1 <= y + fit['h'] / 2 <= by2:
+            return True
+        w, h = min(bx2, x + fit['w']) - max(bx1, x), min(by2, y + fit['h']) - max(by1, y)
+        return max(0, w) * max(0, h) >= HOME_MIN * min((bx2 - bx1) * (by2 - by1), fit['w'] * fit['h'])
 
     l1_area = int(rng.U(1, S).sum())
     # 放大的上限也用收過的第一級範圍算：原文框面積和第一級範圍面積取小的
     box_area = max(1, min((bx2 - bx1) * (by2 - by1), int(rng.L1.sum())))
-    got = size_flow(S, try_at, refine, l1_area, box_area, m.MIN_FONT, cap=lambda lv: rng.cap(lv, vertical))
+    got = size_flow(S, try_at, refine, l1_area, box_area, m.MIN_FONT, cap=lambda lv: rng.cap(lv, vertical),
+                    room=room, home=home, bubble=blk.get('kind') == 'bubble')
     if got is None:
         return 'tooLong', S
     fit, level = got
@@ -773,6 +873,11 @@ def _plan_one(m, rgb, blk, probe, text, brk, fs, lang, other_parts, plain=False)
             'rect': [rx, ry, rx + int(math.ceil(fit['w'])), ry + int(math.ceil(fit['h']))]}, S
 
 
+def _bubbles_meet(a, b):
+    p, q = (x.get('bubble') if x.get('kind') == 'bubble' else None for x in (a, b))
+    return bool(p and q) and min(p[2], q[2]) > max(p[0], q[0]) and min(p[3], q[3]) > max(p[1], q[1])
+
+
 def plan(rgb, blocks, items, lang, probes, report=None):
     """只排版、不動圖（見檔頭）。回 (plans, stats)。"""
     m = _m()
@@ -809,10 +914,11 @@ def plan(rgb, blocks, items, lang, probes, report=None):
             fail(i, 'unrenderable')
             continue
         others = [p for b in blocks if b['id'] != i for p in (b.get('parts') or [b['box']])]
-        res, _ = _plan_one(m, rgb, blk, probe, text, brk, fs, lang, others)
+        joined = [p for b in blocks if b['id'] != i and _bubbles_meet(b, blk) for p in (b.get('parts') or [b['box']])]
+        res, _ = _plan_one(m, rgb, blk, probe, text, brk, fs, lang, others, joined)
         if res == 'tooLong' and blk.get('kind') != 'free' and not probe.get('solid'):
             # 小對話框加了描邊才排不下：不描邊再排一次（看不太清楚也好過整塊沒翻）
-            res, _ = _plan_one(m, rgb, blk, probe, text, brk, fs, lang, others, plain=True)
+            res, _ = _plan_one(m, rgb, blk, probe, text, brk, fs, lang, others, joined, plain=True)
         if isinstance(res, str):
             fail(i, res)
             continue

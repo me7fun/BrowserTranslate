@@ -50,10 +50,8 @@ const LIVE_ENGINES = Object.freeze(['claude', 'plamo', 'google']);
 // 直播字幕的「語音辨識」引擎（和上面的翻譯引擎 live.engine 無關）：whisper＝內建的 faster-whisper；
 // haas＝speech.cpp 的 Haas-ja（只有日文）：裝了 haas-ja 元件就由伺服器自己開關（haas-host.js），否則用使用者自己開的
 const LIVE_ASR_ENGINES = Object.freeze(['whisper', 'haas']);
-// 漫畫頁的翻譯路線（image.mangaEngine，plans/yakuru-manga-local.md）：claude＝兩段式（本機找框＋Claude 讀字翻譯）；
-// local＝本機元件找字讀字、擦字貼字。本機路線的翻譯（image.mangaTranslator）：google｜plamo
-const MANGA_ENGINES = Object.freeze(['claude', 'local']);
-const MANGA_TRANSLATORS = Object.freeze(['google', 'plamo']);
+// 圖片翻譯的翻譯引擎（image.translator，plans/yakuru-image-one-pipeline.md 第 1 節）
+const IMAGE_TRANSLATORS = Object.freeze(['google', 'plamo', 'claude']);
 // 本機 PLaMo 的模型大小（plamo.size）：只選 live-plamo.js 的固定檔名（PLAMO_MODEL_FILES），不收任意路徑；2b 是預設（8b 較慢、約 5.4 GB 顯存；
 // 31b 約 20 GB，全部放顯示卡，元件安裝要求約 21 GB 顯示卡記憶體，小顯卡裝不了）
 const PLAMO_SIZES = Object.freeze(['2b', '8b', '31b']);
@@ -158,11 +156,7 @@ function defaultConfig() {
       minSize: 100,              // 腳本顯示按鈕的最小圖片尺寸（CSS 像素，寬或高小於它就不顯示；32–1000）
       thinking: false,           // 翻譯前要不要讓模型先思考：false＝子行程帶 MAX_THINKING_TOKENS=0；true＝不干預
       follow: true,              // 按 Alt+P 翻了畫面上的圖之後，換頁自動翻新的一頁（腳本讀；每一頁用掉一次圖片翻譯）
-      manga: true,               // 黑白漫畫頁先在本機找對話框再請 Claude 讀字翻譯（plans/yakuru-manga-two-stage.md）；false＝全部照一段式
-      // 圖片用哪一條路翻（manga 開著才有作用；plans/yakuru-manga-local.md）：'claude'＝上面的兩段式（行為不變）；
-      // 'local'＝所有圖片（不只漫畫）都用本機元件找字讀字、擦字貼字（image-local.js），翻譯用 mangaTranslator
-      mangaEngine: 'claude',     // MANGA_ENGINES 其中之一
-      mangaTranslator: 'google', // MANGA_TRANSLATORS 其中之一：本機路線的翻譯（PLaMo 沒裝或不可用時回 PLaMo 的錯誤，不偷偷改用 Google）
+      translator: 'claude',      // IMAGE_TRANSLATORS 其中之一（plans/yakuru-image-one-pipeline.md）
     },
     // 直播字幕（Twitch 即時語音翻譯；模型與時限沿用 models.live、timeouts.live）。
     // pythonPath 只能手動改 config.json：/api/settings 不回傳也不接受它（不讓持有通行碼的程式指定伺服器要執行的檔案）。
@@ -255,6 +249,9 @@ function deepFreeze(obj) {
 const LIVE_LOCAL_PATH_KEYS = Object.freeze(['pythonPath', 'plamoServerPath', 'plamoModelPath']);
 // 只能手動改 config.json 的 live 鍵（全部）：上面的路徑鍵＋Haas 服務的位址與模型名（理由見 defaultConfig 的 live.haasUrl）
 const LIVE_LOCAL_KEYS = Object.freeze([...LIVE_LOCAL_PATH_KEYS, 'haasUrl', 'haasModel']);
+
+// 已退役，換成 image.translator（plans/yakuru-image-one-pipeline.md 第 4 節）
+const RETIRED_IMAGE_KEYS = Object.freeze(['manga', 'mangaEngine', 'mangaTranslator']);
 
 // 設定頁看得到的部分：去掉 claude 整塊與 live 的路徑鍵（含 token）。
 // sanitizePatch 用它當白名單模板，所以這裡拿掉的欄位 PUT 送來一律是「不認得的欄位」（已退役的 google 例外，見 sanitizePatch）。
@@ -528,9 +525,8 @@ function validateSettings(input) {
     checkInt(errors, 'image.minSize', img.minSize, 32, 1000);
     checkBool(errors, 'image.thinking', img.thinking);
     checkBool(errors, 'image.follow', img.follow);
-    checkBool(errors, 'image.manga', img.manga);
-    checkEnum(errors, 'image.mangaEngine', img.mangaEngine, MANGA_ENGINES);
-    checkEnum(errors, 'image.mangaTranslator', img.mangaTranslator, MANGA_TRANSLATORS);
+    for (const k of RETIRED_IMAGE_KEYS) delete img[k];
+    checkEnum(errors, 'image.translator', img.translator, IMAGE_TRANSLATORS);
   }
 
   const lv = value.live;
@@ -603,6 +599,7 @@ function sanitizePatch(input) {
     for (const key of Object.keys(obj)) {
       const p = prefix ? `${prefix}.${key}` : key;
       if (!prefix && (key === 'token' || key === 'claude')) continue; // 唯讀欄位：忽略
+      if (prefix === 'image' && RETIRED_IMAGE_KEYS.includes(key)) continue; // 還開著的舊設定頁送來時安靜忽略（plans/yakuru-image-one-pipeline.md）
       if (prefix === 'input' && key === 'triggerSpaces') continue; // 已退役欄位（0.9.6）：還開著的舊設定頁送來時安靜忽略
       if (!prefix && key === 'google') continue;   // 已退役（Google 官方金鑰）：還開著的舊設定頁送來 apiKey／apiKeySet 時安靜忽略
       if (!Object.prototype.hasOwnProperty.call(tmpl, key)) {
@@ -771,7 +768,7 @@ function settleConfig(parsed, configPath) {
   };
   for (let round = 0; round < 3; round++) {
     const { errors, value } = validateSettings(merged);
-    if (!errors.length) return { config: settleUiLang(value, parsed), warnings, preserved };
+    if (!errors.length) return { config: settleImageTranslator(settleUiLang(value, parsed), parsed), warnings, preserved };
     let changed = false;
     const seen = new Set();   // 同一個鍵一輪只處理一次（清單有好幾筆不合時會有好幾個錯誤）
     for (const e of errors) {
@@ -826,6 +823,15 @@ function settleUiLang(config, parsed) {
   const raw = isPlainObject(parsed.general) ? parsed.general.uiLangFollow : undefined;
   if (typeof raw !== 'boolean') g.uiLangFollow = g.uiLang === 'zh-TW' && g.targetLang === 'zh-TW';
   if (g.uiLangFollow) g.uiLang = uiLangForTarget(g.targetLang);
+  return config;
+}
+
+// 舊的三個漫畫鍵 → image.translator（plans/yakuru-image-one-pipeline.md 第 4 節；只改記憶體，下一次存檔寫進去）
+function settleImageTranslator(config, parsed) {
+  const raw = isPlainObject(parsed.image) ? parsed.image : {};
+  if (!IMAGE_TRANSLATORS.includes(raw.translator) && raw.manga !== false && raw.mangaEngine === 'local') {
+    config.image.translator = raw.mangaTranslator === 'plamo' ? 'plamo' : 'google';
+  }
   return config;
 }
 
@@ -1025,8 +1031,7 @@ module.exports = {
   WHISPER_MODELS,
   LIVE_ENGINES,
   LIVE_ASR_ENGINES,
-  MANGA_ENGINES,
-  MANGA_TRANSLATORS,
+  IMAGE_TRANSLATORS,
   PLAMO_SIZES,
   PLAMO_PARALLEL_MIN,
   PLAMO_PARALLEL_MAX,

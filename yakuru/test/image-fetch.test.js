@@ -7,7 +7,7 @@ const http = require('node:http');
 
 const {
   isBlockedIp, parseImageHeader, fetchImage, normalizeOrigin, ImageError,
-  DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_MS, MAX_REDIRECTS, MAX_SIDE, MAX_PIXELS,
+  DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_MS, MAX_REDIRECTS, MAX_SIDE, MAX_HEIGHT, MAX_PIXELS,
 } = require('../image-fetch');
 
 const SAMPLE = fs.readFileSync(path.join(__dirname, 'fixtures', 'image-sample.png'));
@@ -173,17 +173,19 @@ test('parseImageHeader：SVG／HTML／空的／截斷的／JPEG 先遇到 SOS／
   ]) assert.throws(() => parseImageHeader(buf), unsupported, label);
 });
 
-test('parseImageHeader：單邊超過 4096 或總像素超過 16,000,000 → IMAGE_TOO_LARGE（413）；剛好在上限內放行', () => {
+test('parseImageHeader：寬超過 4096、高超過 13000 或總像素超過 16,000,000 → IMAGE_TOO_LARGE（413）；剛好在上限內放行', () => {
   assert.equal(MAX_SIDE, 4096);
+  assert.equal(MAX_HEIGHT, 13000);
   assert.equal(MAX_PIXELS, 16000000);
   const tooLarge = (e) => e instanceof ImageError && e.code === 'IMAGE_TOO_LARGE' && e.status === 413;
   assert.throws(() => parseImageHeader(pngHeader(4097, 10)), tooLarge);
-  assert.throws(() => parseImageHeader(pngHeader(10, 4097)), tooLarge);
+  assert.throws(() => parseImageHeader(pngHeader(10, 13001)), tooLarge);
   assert.throws(() => parseImageHeader(pngHeader(4096, 4096)), tooLarge, '16,777,216 像素');
   assert.throws(() => parseImageHeader(webpVp8x(5000, 100)), tooLarge);
   assert.throws(() => parseImageHeader(jpegHeader(4100, 100)), tooLarge);
   assert.deepEqual(parseImageHeader(pngHeader(4000, 4000)), { mediaType: 'image/png', width: 4000, height: 4000 }, '剛好 16,000,000');
   assert.deepEqual(parseImageHeader(pngHeader(4096, 3906)), { mediaType: 'image/png', width: 4096, height: 3906 });
+  assert.deepEqual(parseImageHeader(pngHeader(1230, 13000)), { mediaType: 'image/png', width: 1230, height: 13000 });
 });
 
 // ---------------------------------------------------------------------------

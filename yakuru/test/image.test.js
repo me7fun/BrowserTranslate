@@ -101,7 +101,7 @@ function fakeRenderer({ hold = false, error, unavailable = false, stats = {} } =
 let seq = 0;
 function makeDeps({ settings = {}, fetcher = fakeFetcher(), claude = fakeClaude(), renderer = fakeRenderer(), concurrency = 2, ensureIsolation, signal } = {}) {
   seq += 1;
-  const cfg = deepMerge(deepMerge(defaultConfig(), { image: { manga: false } }), { token: 'x'.repeat(64), ...settings });
+  const cfg = deepMerge(defaultConfig(), { token: 'x'.repeat(64), ...settings });
   const logs = [];
   allLogs.push(logs);
   const log = { info: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)) };
@@ -784,6 +784,66 @@ test('0.14.4 decodeImageOutput（單一解碼點）：精簡陣列 → 內部物
       return true;
     });
   }
+});
+
+test('decodeImageOutput：7 個值或物件格式的譯文是 same → 只進 keep；目標語言 en 照常當譯文；6 個值不受影響', () => {
+  const data = { blocks: [
+    [10, 20, 110, 60, 'h', '北海道', 'same'],
+    [10, 70, 110, 110, 'v', '原', ' Same \n'],
+    { box: [10, 120, 110, 160], dir: 'h', src: '原', dst: 'SAME' },
+    [10, 170, 110, 210, 'h', 'same'],
+    [10, 220, 110, 260, 'h', '原', 'same day'],
+  ] };
+  for (const lang of [undefined, 'zh-TW', 'ja']) {
+    const out = image.decodeImageOutput(data, WH, lang);
+    assert.deepEqual(out.blocks.map((b) => b.dst), ['same day'], String(lang));
+    assert.deepEqual(out.keep.map((k) => k.box[1]), [20, 70, 120, 170], String(lang));
+    assert.deepEqual([out.dropped, out.truncated], [0, 0]);
+  }
+  const en = image.decodeImageOutput(data, WH, 'en');
+  assert.deepEqual(en.blocks.map((b) => b.dst), ['same', ' Same \n', 'SAME', 'same day']);
+  assert.deepEqual(en.keep.map((k) => k.box[1]), [170]);
+});
+
+test('claude 回 7 個值的 same：zh-TW 不畫那塊、進 keep；en 照畫', async () => {
+  for (const [targetLang, drawn] of [['zh-TW', 1], ['en', 2]]) {
+    const data = { blocks: [cBlk(0), [...cBox(1), 'h', '同じ', 'same']] };
+    const { deps, renderer } = makeDeps({ claude: fakeClaude({ data }) });
+    const out = await translateImage(body(URL_A, { ...NEW_SCRIPT, targetLang }), deps).promise;
+    assert.equal(out.result.blocks.length, drawn, targetLang);
+    assert.equal(renderer.calls[0].blocks.length, drawn, targetLang);
+    assert.equal(renderer.calls[0].keep.length, 2 - drawn, targetLang);
+  }
+});
+
+test('claude 回的全是 7 個值的 same → 沒有要翻的字：不 render、rendered: null；再送一次走快取', async () => {
+  const data = { blocks: [[...cBox(0), 'h', '原', 'same'], [...cBox(1), 'h', '字', 'Same']] };
+  const { deps, claude, renderer } = makeDeps({ claude: fakeClaude({ data }) });
+  const out = await translateImage(body(), deps).promise;
+  assert.deepEqual(out.result, { width: 1200, height: 800, blocks: [], rendered: null });
+  assert.equal((await translateImage(body(), deps).promise).cached, true);
+  assert.deepEqual([claude.calls.length, renderer.calls.length], [1, 0]);
+});
+
+test('文字框快取裡舊資料的 dst=same：不呼叫 claude、那塊不送 renderer、進 keep；全是 same → 不 render；en 不搬', async () => {
+  const imageHash = require('node:crypto').createHash('sha256').update(SAMPLE).digest('hex');
+  const old = (i, dst) => ({ box: cBox(i), dir: 'h', src: `原${i}`, dst });
+  const run = async (targetLang, blocks, keep) => {
+    const t = makeDeps();
+    await t.deps.cache.set(imageCacheKey({ imageHash, targetLang, model: 'opus' }), { task: 'image', model: 'opus', promptVersion: PROMPT_VERSION, data: { width: 1200, height: 800, blocks, keep } });
+    const out = await translateImage(body(URL_A, { ...NEW_SCRIPT, targetLang }), t.deps).promise;
+    assert.equal(t.claude.calls.length, 0);
+    return { out, calls: t.renderer.calls };
+  };
+  const mixed = await run('zh-TW', [old(0, '譯0'), old(1, ' Same ')], [{ box: cBox(2), dir: 'h' }]);
+  assert.deepEqual(mixed.out.result.blocks, [old(0, '譯0')]);
+  assert.deepEqual(mixed.calls[0].blocks, [old(0, '譯0')]);
+  assert.deepEqual(mixed.calls[0].keep, [{ box: cBox(2), dir: 'h' }, { box: cBox(1), dir: 'h' }]);
+  const all = await run('zh-TW', [old(0, 'same'), old(1, 'SAME')], []);
+  assert.deepEqual(all.out.result, { width: 1200, height: 800, blocks: [], rendered: null });
+  assert.equal(all.calls.length, 0);
+  const en = await run('en', [old(0, 'same')], []);
+  assert.deepEqual(en.calls[0].blocks, [old(0, 'same')]);
 });
 
 test('0.14.4 超過 200 塊：先篩有效塊再取前 200（之後的當純保護框）、不重試；有丟棄或截斷 → partial、兩種快取都不寫（下次重新呼叫 claude）', async () => {

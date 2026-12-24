@@ -7,7 +7,7 @@ const { effectiveEngine, createClaudeState, FALLBACK_TASKS } = require('../claud
 
 const quiet = { info: () => {}, warn: () => {} };
 
-test('effectiveEngine：只有設定是 Claude、而且沒裝／沒登入才換；網頁 → Google；反白／輸入框／字幕／直播 → 本機可用才 PLaMo；寫作／圖片／對照表不換', () => {
+test('effectiveEngine：只有設定是 Claude、而且沒裝／沒登入才換；網頁 → Google；反白／輸入框／字幕／直播 → 本機可用才 PLaMo；圖片 → 本機那一套可用才 Google；寫作／對照表不換', () => {
   const rows = [
     ['webpage', 'sonnet', 'missing', false, 'google'],
     ['webpage', 'haiku', 'not-logged-in', true, 'google'],
@@ -25,13 +25,20 @@ test('effectiveEngine：只有設定是 Claude、而且沒裝／沒登入才換�
     ['live', 'claude', 'not-logged-in', false, 'claude'],
     ['live', 'plamo', 'ok', true, 'plamo'],
     ['write', 'sonnet', 'not-logged-in', true, 'sonnet'],
-    ['image', 'opus', 'missing', true, 'opus'],
+    ['image', 'opus', 'missing', true, 'google'],
+    ['image', 'opus', 'not-logged-in', true, 'google'],
+    ['image', 'opus', 'not-logged-in', false, 'opus'],
+    ['image', 'opus', 'ok', true, 'opus'],
+    ['image', 'opus', 'unusable', true, 'opus'],
+    ['image', 'opus', null, true, 'opus'],
+    ['image', 'plamo', 'missing', true, 'plamo'],
+    ['image', 'google', 'missing', true, 'google'],
     ['glossary', 'haiku', 'missing', true, 'haiku'],
   ];
   for (const [task, configured, state, ready, expected] of rows) {
     assert.equal(effectiveEngine(task, configured, state, ready), expected, `${task} ${configured} ${state} ${ready}`);
   }
-  assert.deepEqual([...FALLBACK_TASKS], ['webpage', 'selection', 'input', 'subtitles', 'live']);
+  assert.deepEqual([...FALLBACK_TASKS], ['webpage', 'selection', 'input', 'subtitles', 'live', 'image']);
 });
 
 function deferred() {

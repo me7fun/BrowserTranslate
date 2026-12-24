@@ -265,6 +265,86 @@ def free_frame_case(name, dst, th=2, invert=False, tone_only=False, halo=False, 
             'l1InL2': bool(not (rg.U(1, f2) & ~rg.U(2, f2)).any())}
 
 
+def joined_case(f, name='joined', lang='zh-TW'):
+    rgb = page()
+    L, R, AXJ = (200, 320), (380, 320), (110, 170)
+    for c in (L, R):
+        cv2.ellipse(rgb, c, AXJ, 0, 0, 360, (0, 0, 0), 3)
+    for c in (L, R):
+        cv2.ellipse(rgb, c, (AXJ[0] - 2, AXJ[1] - 2), 0, 0, 360, (255, 255, 255), -1)
+    boxes = [[333, 242, 387, 398], [193, 242, 247, 398]]
+    for b in boxes:
+        fake_glyphs(rgb, b, f, True)
+    erased = erase_boxes(rgb, boxes, (255, 255, 255))
+    bubs = [[c[0] - AXJ[0], c[1] - AXJ[1], c[0] + AXJ[0], c[1] + AXJ[1]] for c in (R, L)]
+    dst = '今天天氣很好我們一起去公園散步然後再去吃飯晚上一起看電影回家'
+    return measure(name, rgb, erased, [block(i + 1, boxes[i], 'bubble', bubs[i], 'v', f) for i in (0, 1)],
+                   [{'id': 1, 'dst': dst}, {'id': 2, 'dst': dst}], lang, {i + 1: probe(i + 1, box=boxes[i]) for i in (0, 1)})
+
+
+def beside_case():
+    """彩色底的旁白框，正中一欄原字，背景的深色塊從兩側伸到字旁邊：原欄位長度不夠排原字級的譯文，框裡旁邊的空白卻夠長。"""
+    rgb = page(150)
+    rgb[185:520, 160:480] = (205, 200, 215)
+    cv2.rectangle(rgb, (160, 185), (479, 519), (255, 255, 255), 3)
+    box = [300, 200, 340, 440]
+    rgb[360:395, 250:390] = (70, 80, 110)
+    erased = erase_boxes(rgb, [[300, 200, 340, 360], [300, 395, 340, 440]], (205, 200, 215))
+    fake_glyphs(rgb, box, 32, True)
+    return measure('beside', rgb, erased, [block(1, box, 'bubble', [160, 185, 480, 520], 'v', 32)],
+                   [{'id': 1, 'dst': '美味的點心'}], 'zh-TW', {1: probe(1, solid=False, bg=None, box=box)})
+
+
+def stagger_case(f):
+    """圓的對話框，一條灰帶從左右兩側伸進來、中間斷開：原字級只排得成很多短欄、有的在帶子上面有的在下面。"""
+    rgb = page()
+    bubble(rgb, (320, 320), (115, 115))
+    rgb[345:357, 208:270] = 120
+    rgb[345:357, 355:432] = 120
+    box = [262, 262, 379, 382]
+    erased = rgb.copy()
+    fake_glyphs(rgb, box, f, True)
+    return measure('stagger', rgb, erased, [block(1, box, 'bubble', [205, 205, 435, 435], 'v', f)],
+                   [{'id': 1, 'dst': '這是一段沒有標點而且比原文長上許多的測試用'}], 'zh-TW', {1: probe(1, box=box)},
+                   lambda res, out, ch, g1: res.update(tops=col_tops(ch, res['info'][0])))
+
+
+def col_tops(changed, q):
+    """直排每欄（用全空的直行切開）第一個墨點的 y。"""
+    x1, y1, x2, y2 = q['rect']
+    m = changed[y1:y2, x1:x2]
+    return [int(np.flatnonzero(m[:, a:b].any(axis=1))[0]) + y1 for a, b in runs(m.any(axis=0)) if b - a >= 0.4 * q['size']]
+
+
+def ko_column_case(name, art_x=None):
+    """原文一欄直排、譯成橫書韓文：大的白底對話框裡譯文一定比原文欄寬。art_x＝欄右邊貼著一塊畫，寬譯文只能整塊擺到左邊。"""
+    rgb = page()
+    bubble(rgb, (320, 320), (230, 250))
+    box = [304, 268, 336, 372]
+    if art_x:
+        rgb[150:500, art_x:art_x + 150] = 120
+    erased = rgb.copy()
+    fake_glyphs(rgb, box, 32, True)
+    return measure(name, rgb, erased, [block(1, box, 'bubble', [90, 70, 550, 570], 'v', 32)],
+                   [{'id': 1, 'dst': '그러니까…'}], 'ko', {1: probe(1, box=box)})
+
+
+def flow_case(fits, seg, room, home=None, S=40, side=90, bubble=True, n=2):
+    """size_flow 的假排版：fits[級]＝那一級排得下的最大字級；seg[級]＝只在段的邊界換欄時的最大字級（None＝排不出）；
+    home＝第二級的字塊還在原文位置的最大字級（None＝不檢查）；side＝字塊邊長（90＝已經夠滿、不放大）；
+    bubble＝對話框裡的字；n＝修正後的欄數（修正前固定 2 欄）。回 [字級, 級]。"""
+    def try_at(lv, s):
+        return {'size': s, 'w': side, 'h': side, 'n': 2} if s <= fits[lv] else None
+
+    def refine(lv, fit, floor):
+        g = seg.get(lv)
+        lo = max(floor, int(np.ceil(fit['size'] * 0.85)))
+        return dict(fit, size=min(g, fit['size']), n=n) if g is not None and min(g, fit['size']) >= lo else fit
+    r = D.size_flow(S, try_at, refine, 10000, 10000, 9, room=room, bubble=bubble,
+                    home=None if home is None else lambda fit, first: fit['size'] <= home)
+    return None if r is None else [r[0]['size'], r[1]]
+
+
 def huge_case():
     import time
     rs = np.random.RandomState(5)
@@ -294,14 +374,14 @@ def main():
     f = 24
     l1pad = int(round(D.L1_PAD * f))
 
-    def bubble_case(name, dst, axes=AX, lang='zh-TW', d='v', box=VBOX, check_l1=False):
+    def bubble_case(name, dst, axes=AX, lang='zh-TW', d='v', box=VBOX, has_bub=True, gbox=None, kind='bubble'):
         rgb = page()
         bubble(rgb, C, axes)
         inside = inside_mask(C, axes)
-        fake_glyphs(rgb, box, f, d == 'v')
-        erased = erase_boxes(rgb, [box], (255, 255, 255))
+        fake_glyphs(rgb, gbox or box, f, d == 'v')
+        erased = erase_boxes(rgb, [gbox or box], (255, 255, 255))
         bub = [C[0] - axes[0], C[1] - axes[1], C[0] + axes[0], C[1] + axes[1]]
-        blocks = [block(1, box, 'bubble', bub, d, f)]
+        blocks = [block(1, box, kind, bub if has_bub else None, d, f)]
 
         def extra(res, out, changed, g1):
             res['outsideBubble'] = int((changed & ~inside).sum())
@@ -310,8 +390,20 @@ def main():
 
     # 規則 1：字少放大（≤1.5 倍、不出原文範圍）
     cases.append(bubble_case('enlarge', '好啊'))
-    # 規則 1／3：字多縮小，六成內排得下就停在第一級
-    cases.append(bubble_case('shrinkL1', '今天天氣很好我們一起去公園散步'))
+    # 規則 1：放大過的短句，為了只在標點換欄往下縮不低於 1.1 倍（欄長差一點放不下後半句／剛好放得下）
+    cases.append(bubble_case('keepEnlarged', '不行，我們快回家', box=[282, 254, 358, 386]))
+    cases.append(bubble_case('keepEnlargedFits', '不行，我們快回家', box=[282, 246, 358, 394]))
+    # 規則 1：下限只管對話框裡的字（沒有對話框的框也算）；框外字照舊縮。縮完只有一欄（橫書一行）、還比原字大的也照舊縮
+    cases.append(bubble_case('keepEnlargedNoBub', '不行，我們快回家', box=[282, 254, 358, 386], has_bub=False))
+    cases.append(bubble_case('keepEnlargedFree', '不行，我們快回家', box=[282, 254, 358, 386], has_bub=False, kind='free'))
+    cases.append(bubble_case('keepEnlargedOne', '我們快回家', box=[282, 254, 358, 386]))
+    cases.append(bubble_case('keepEnlargedOneH', '我們回家', box=[268, 282, 372, 358], d='h'))
+    # 規則 1／3：對話框裡還空 → 原字級不縮，用框內空白；沒有對話框的框、框外字照舊在原文範圍裡縮；框很小時也照舊
+    LINE15 = '今天天氣很好我們一起去公園散步'
+    cases.append(bubble_case('keepSize', LINE15))
+    cases.append(bubble_case('shrinkL1', LINE15, has_bub=False))
+    cases.append(bubble_case('keepWord', '一個', box=[308, 306, 332, 330]))
+    cases.append(bubble_case('tightL1', LINE15, axes=(46, 100)))
     # 規則 3：六成還不下 → 第二級（框內空白處），字級回到比六成大
     cases.append(bubble_case('level2', '今天天氣很好我們一起去公園散步然後再去吃飯晚上一起看電影回家之前買點水果明天見'))
     # 規則 3：小對話框，第二級也要縮到六成以下（不低於 MIN_FONT）
@@ -363,6 +455,17 @@ def main():
         cases.append(measure(name, rgb, erased, [block(1, OBOX, 'bubble', bub, 'v', f)], [{'id': 1, 'dst': dst}],
                              'zh-TW', {1: probe(1, box=OBOX)},
                              lambda res, out, ch, g1: res.update(col=col_parts(res, g1))))
+
+    # 規則 3：字框幾乎和對話框一樣大（斜寫的手寫字）→ 框外的四角、框線不當成字的筆畫補進範圍
+    cases.append(bubble_case('snugBox', '好……吧……', axes=(58, 60), box=[266, 264, 374, 376], gbox=[290, 285, 350, 355]))
+
+    # 規則 1：框內空白只在原文旁邊 → 不搬過去，留在原欄位縮字
+    cases.append(beside_case())
+    cases.append(stagger_case(24))
+
+    # 規則 3：相連的兩個對話框（各有自己的框、兩塊譯文都長）→ 都用到框內空白，也不跑到隔壁那半邊、互不相疊
+    cases.append(joined_case(f))
+    cases.append(joined_case(f, 'joinedH', 'en'))
 
     # 規則 3：不畫到別塊的字區（同一個對話框裡左右兩塊；只畫右邊那塊、譯文長到要用第二級）
     rgb = page()
@@ -510,8 +613,31 @@ def main():
     bubble(rgb, C, AX)
     cases.append(measure('eraseMissed', rgb, rgb.copy(), [block(1, VBOX, 'bubble', big, 'v', 24)], [{'id': 1, 'dst': '好啊'}],
                          'zh-TW', {1: dict(probe(1, box=VBOX), missed=True)}))
+    # 規則 1：橫書譯文比直排原文欄寬，置中在原文上就算在原位；整塊擺到欄旁邊的仍不算
+    cases.append(ko_column_case('koColumn'))
+    cases.append(ko_column_case('koBeside', art_x=342))
+
     tidy = [[s, D.tidy_text(s, 'zh-TW')] for s in ('我認為...', '這。。。', '可口的...！ ？', '啊……', '好......', '嗯・・・', '嗯．．．？', '3.5 公里。', '你好。我是', '真的！ ！ ！', '好 啊', '嗯. . .')]
     tidy_en = D.tidy_text('Well... ok', 'en')
+
+    # 規則 1：先試框內空白再縮（room），用假排版驗順序
+    flow = {'keep': flow_case({1: 30, 2: 50}, {}, True), 'old': flow_case({1: 30, 2: 50}, {}, False),
+            'less': flow_case({1: 30, 2: 34}, {}, True), 'same': flow_case({1: 30, 2: 30}, {}, True),
+            'segBack': flow_case({1: 30, 2: 31}, {2: 28}, True), 'segRoom': flow_case({1: 50, 2: 50}, {1: 35, 2: 40}, True),
+            'homeBack': flow_case({1: 30, 2: 50}, {}, True, 30), 'homeLess': flow_case({1: 30, 2: 50}, {}, True, 35),
+            'homeFloor': flow_case({1: 10, 2: 30}, {}, True, 5), 'floor': flow_case({1: 10, 2: 20}, {}, True), 'none': flow_case({1: 5, 2: 6}, {}, True)}
+
+    # 規則 1：放大後修正段的邊界的下限（原字的 1.1 倍）；字塊小（side=30）才會放大
+    def grow(fit, seg, S=40, room=True, two=None, bubble=True, n=2):
+        return flow_case({1: fit, 2: two or fit}, {1: seg, 2: seg}, room, S=S, side=30, bubble=bubble, n=n)
+    flow_keep = {'back': grow(60, 41), 'below': grow(60, 38), 'edge': grow(44, 40), 'above': grow(60, 45), 'at': grow(60, 44),
+                 'little': grow(43, 41), 'littleBelow': grow(43, 37, room=False), 'gate': grow(17, 15, S=16, room=False),
+                 'floorDown': grow(60, 19, S=18), 'floorDownBack': grow(60, 18, S=18),
+                 'shrink': grow(30, 26, room=False), 'same': grow(40, 35, room=False), 'level2': grow(10, 26, two=30),
+                 'noRoom': grow(60, 41, room=False), 'free': grow(60, 41, room=False, bubble=False), 'freeSame': grow(47, 40, room=False, bubble=False),
+                 'one': grow(60, 41, n=1), 'oneSame': grow(47, 40, n=1), 'three': grow(60, 41, n=3)}
+    # 下限不比原字小、也不超過放大上限：S 從 MIN_FONT 到 300，只在段的邊界換欄要縮回 S
+    flow_small = [[S, grow(2 * S, S, S=S)[0]] for S in range(D._m().MIN_FONT, 301)]
 
     # Claude 版不受影響：另外載入一份 manga_render，它的 v_cells 照舊（「AB」轉向、不是打橫）
     import importlib.util
@@ -521,7 +647,8 @@ def main():
     fsx = mr.FontSet(mr.font_paths('zh-TW', '中')[0], True)
     claude = [[c['k'], c['t']] for c in mr.v_cells('第AB話', fsx)]
     local = [[c['k'], c['t']] for c in D.v_cells('第AB話', fsx)]
-    print(json.dumps({'ok': True, 'cases': cases, 'claudeCells': claude, 'localCells': local, 'tidy': tidy, 'tidyEn': tidy_en, 'tidyH': D.tidy_text('真的...！ ！', 'zh-TW', False),
+    latin = [[[c['k'], c['src']] for c in D.v_cells(t, fsx)] for t in ('是“Tōkyō”。', 'É', '去Café Noël吧', 'ＯＫ吧')]
+    print(json.dumps({'ok': True, 'cases': cases, 'flow': flow, 'flowKeep': flow_keep, 'flowSmall': flow_small, 'latin': latin, 'claudeCells': claude, 'localCells': local, 'tidy': tidy, 'tidyEn': tidy_en, 'tidyH': D.tidy_text('真的...！ ！', 'zh-TW', False),
                       'minFont': D._m().MIN_FONT, 'l1pad': l1pad, 'font': f}, ensure_ascii=False))
 
 

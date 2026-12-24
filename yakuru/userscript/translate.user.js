@@ -2113,9 +2113,12 @@ const MESSAGES = Object.freeze({
     imgWorking: '翻譯中…',
     imgSlow: '圖片字多，翻譯中…（已等 {sec} 秒）',
     imgPartial: '部分文字未翻譯',
+    imgClaudeLogin: 'Claude Code 還沒登入：在終端機執行 claude 登入後就能翻。沒登入時，裝了「漫畫本機翻譯」元件（在設定頁安裝）就會改用 Google 翻譯，很長的圖除外',
+    imgClaudeMissing: '找不到 Claude Code，請看設定頁的安裝說明。沒有它時，裝了「漫畫本機翻譯」元件（在設定頁安裝）就會改用 Google 翻譯，很長的圖除外',
     imgBlocked: '這個網站不允許顯示譯圖',
     imgRenderOff: '無法產生譯圖：伺服器那台電腦需要 Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv，含 opencv 與 pillow）',
     imgRenderFail: '產生譯圖失敗',
+    imgMangaMissing: '缺「漫畫本機翻譯」元件，請到設定頁安裝，或把圖片翻譯改成 Claude',
     imgPageUnreadable: '這個網站把畫面保護起來，讀不到內容',
     imgPageNone: '畫面上沒有找到可以翻的圖',
     imgTabAsk: '請在瀏覽器跳出的視窗按「允許」，讓 Yakuru 讀這個分頁的畫面',
@@ -2312,9 +2315,12 @@ const MESSAGES = Object.freeze({
     imgWorking: 'Translating…',
     imgSlow: 'Lots of text in this image, still translating… ({sec}s)',
     imgPartial: "Some text wasn't translated",
+    imgClaudeLogin: 'Claude Code is not signed in. Run claude in a terminal to sign in. Until then, Google Translate is used if the "Local manga translation" component is installed (settings page), except for very long images.',
+    imgClaudeMissing: 'Claude Code was not found. See the setup instructions on the settings page. Without it, Google Translate is used if the "Local manga translation" component is installed (settings page), except for very long images.',
     imgBlocked: "This site doesn't allow showing the translated image",
     imgRenderOff: "Can't make translated images: the server's computer needs the Python environment (%LOCALAPPDATA%\\Yakuru\\whisper-venv, with opencv and pillow)",
     imgRenderFail: "Couldn't make the translated image",
+    imgMangaMissing: 'The "Local manga translation" component isn\'t installed. Install it on the settings page, or switch image translation to Claude.',
     imgPageUnreadable: "This site protects what's on screen, so it can't be read",
     imgPageNone: 'No images to translate on screen',
     imgTabAsk: 'Press "Allow" in the browser\'s pop-up so Yakuru can read this tab',
@@ -2511,9 +2517,12 @@ const MESSAGES = Object.freeze({
     imgWorking: '翻訳中…',
     imgSlow: '文字が多い画像です。翻訳中…（{sec} 秒経過）',
     imgPartial: '一部の文字は翻訳していません',
+    imgClaudeLogin: 'Claude Code にログインしていません。ターミナルで claude を実行してログインしてください。未ログインの間は、「漫画のローカル翻訳」コンポーネント（設定ページ）があれば Google 翻訳を使います（とても長い画像を除く）',
+    imgClaudeMissing: 'Claude Code が見つかりません。設定ページのインストール手順を確認してください。ない間は、「漫画のローカル翻訳」コンポーネント（設定ページ）があれば Google 翻訳を使います（とても長い画像を除く）',
     imgBlocked: 'このサイトでは翻訳した画像を表示できません',
     imgRenderOff: '翻訳画像を作れません：サーバーのパソコンに Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv、opencv と pillow 入り）が必要です',
     imgRenderFail: '翻訳画像を作れませんでした',
+    imgMangaMissing: '「漫画のローカル翻訳」コンポーネントがインストールされていません。設定ページでインストールするか、画像翻訳を Claude に切り替えてください。',
     imgPageUnreadable: 'このサイトは画面を保護しているため、内容を読み取れません',
     imgPageNone: '画面に翻訳できる画像が見つかりません',
     imgTabAsk: 'ブラウザーに表示される画面で「許可」を押して、Yakuru がこのタブの画面を読めるようにしてください',
@@ -4935,6 +4944,7 @@ const IMAGE_ERROR_KEYS = Object.freeze({
   FEATURE_DISABLED: 'imgOff', IMAGE_FETCH_FAILED: 'imgFetch', IMAGE_FETCH_TIMEOUT: 'imgFetch', IMAGE_URL_BLOCKED: 'imgFetch',
   IMAGE_TOO_LARGE: 'imgTooLarge', IMAGE_UNSUPPORTED: 'imgFormat', QUEUE_FULL: 'selBusy', ISOLATION_CHECK_FAILED: 'isolationFailed',
   SHUTTING_DOWN: 'serverDown', TIMEOUT: 'selTimeout', IMAGE_RENDER_UNAVAILABLE: 'imgRenderOff', IMAGE_RENDER_FAILED: 'imgRenderFail',
+  MANGA_LOCAL_NOT_INSTALLED: 'imgMangaMissing',
   SCRIPT_TOO_OLD: 'scriptTooOld',
   CLAUDE_NOT_LOGGED_IN: 'claudeNotLoggedIn', CLAUDE_NOT_FOUND: 'claudeMissing',
 });
@@ -10950,6 +10960,10 @@ const IMG_FAIL_MIN_MS = 1500;
 const IMG_SLOW_MS = 15000;
 const IMG_SLOW_STEP_MS = 5000;
 const IMG_PARTIAL_MS = 3500;
+const IMG_TIP_KEYS = Object.freeze({ claudeNotLoggedIn: 'imgClaudeLogin', claudeMissing: 'imgClaudeMissing' });
+const IMG_TIP_MAX_MS = 4000;
+const IMG_LONG_TIP_MAX_MS = 7000;
+const IMG_LONG_TIPS = Object.freeze(['imgClaudeLogin', 'imgClaudeMissing', 'fallbackGoogle']);
 const IMG_OCC_STEP_PX = 32;
 const IMG_OCC_MAX_POINTS = 430;
 
@@ -10964,7 +10978,7 @@ const IMG_CSS = [
   '.btn.ld::after{position:absolute;}',
   '.st.ld::before{flex:none;}',
   '@keyframes imt-img-spin{to{transform:rotate(360deg);}}',
-  '.st{position:fixed;z-index:3;transform:translate(-50%,-50%);box-sizing:border-box;display:flex;align-items:center;gap:8px;max-width:260px;'
+  '.st{position:fixed;z-index:3;transform:translate(-50%,-50%);box-sizing:border-box;display:flex;align-items:center;gap:8px;width:max-content;max-width:min(260px,calc(100vw - 16px));white-space:pre-line;'
     + 'padding:6px 12px;border-radius:6px;background:rgba(20,20,20,.88);color:#fff;font:13px/1.4 "Segoe UI",system-ui,sans-serif;pointer-events:none;}',
   '.ov{position:fixed;z-index:1;pointer-events:none;margin:0;padding:0;border:0;display:block;}',
   '.off{display:none !important;}',
@@ -11367,6 +11381,12 @@ function startImage(diag, loaderHost) {
     return [...follow.anchors].some((el) => el.isConnected !== false && followShown(el) && !!followClip(el, vw, vh));
   }
 
+  function tipCenter(c, size, view) {
+    if (!(size > 0 && view > 0)) return c;
+    const edge = size / 2 + 8;
+    return edge * 2 > view ? view / 2 : Math.min(view - edge, Math.max(edge, c));
+  }
+
   function place(ent) {
     const img = ent.img;
     const cs = computed(img);
@@ -11383,8 +11403,10 @@ function startImage(diag, loaderHost) {
     px(ent.btn, 'top', bt);
     if (ent.st) {
       show(ent.st, vis);
-      px(ent.st, 'left', (Math.max(l, 0) + Math.min(rr, vw)) / 2);
-      px(ent.st, 'top', (Math.max(t, 0) + Math.min(bb, vh)) / 2);
+      const size = ent.st.getBoundingClientRect();
+      const de = doc.compatMode === 'BackCompat' ? null : doc.documentElement;
+      px(ent.st, 'left', tipCenter((Math.max(l, 0) + Math.min(rr, vw)) / 2, size.width, finiteOr(de && de.clientWidth, 0) || vw));
+      px(ent.st, 'top', tipCenter((Math.max(t, 0) + Math.min(bb, vh)) / 2, size.height, finiteOr(de && de.clientHeight, 0) || vh));
     }
     if (ent.ov) placeOverlay(ent, cs, sib ? null : box, { left: l, top: t, right: rr, bottom: bb }, vis, vw, vh);
   }
@@ -11525,6 +11547,11 @@ function startImage(diag, loaderHost) {
     return holes;
   }
 
+  function tipMs(ent, keys, min) {
+    const max = keys.some((k) => IMG_LONG_TIPS.includes(k)) ? IMG_LONG_TIP_MAX_MS : IMG_TIP_MAX_MS;
+    return Math.min(max, Math.max(min, ent.st.textContent.length * 70));
+  }
+
   function setStatus(ent, key, loading, params) {
     clearTimeout(ent.stTimer);
     ent.stTimer = null;
@@ -11535,7 +11562,7 @@ function startImage(diag, loaderHost) {
     }
     if (!ent.st) ent.st = rootEl.appendChild(mk('div', 'st'));
     ent.st.classList[loading ? 'add' : 'remove']('ld');
-    ent.st.textContent = t(key, uiLang(), params);
+    ent.st.textContent = [].concat(key).map((k) => t(k, uiLang(), params)).join('\n');
   }
 
   function idle(ent, key) {
@@ -11547,8 +11574,7 @@ function startImage(diag, loaderHost) {
     label(ent);
     setStatus(ent, key || null, false);
     if (key) {
-      const ms = Math.min(4000, Math.max(IMG_FAIL_MIN_MS, ent.st.textContent.length * 70));
-      ent.stTimer = setTimeout(g(() => { setStatus(ent, null); idle(ent); }, 'img-tip'), ms);
+      ent.stTimer = setTimeout(g(() => { setStatus(ent, null); idle(ent); }, 'img-tip'), tipMs(ent, [].concat(key), IMG_FAIL_MIN_MS));
     }
     if (!key && hovered !== ent.img) drop(ent);
     else place(ent);
@@ -11621,6 +11647,7 @@ function startImage(diag, loaderHost) {
     body.targetLang = view.targetLang;
     body.pageOrigin = location.origin;
     body.maxBlocks = IMAGE_MAX_BLOCKS;
+    body.fallbackNotice = true;
     if (ent.kind === 'img') {
       ent.sib = bgSibling(ent.img, computed(ent.img));
       body.url = imageRequestUrl(ent.src);
@@ -11676,17 +11703,19 @@ function startImage(diag, loaderHost) {
       ent.stTimer = null;
       const res = validateImageResult(v.result);
       const partial = !!res && res.partial === true;
-      diag('img-result', { ok: !!res, ms: Math.round(performance.now() - t0), blocks: res ? res.blocks.length : null, cached: v.cached === true, partial });
+      diag('img-result', { ok: !!res, ms: Math.round(performance.now() - t0), blocks: res ? res.blocks.length : null, cached: v.cached === true, partial, ...(v.fallback ? { fallback: v.fallback } : {}) });
       if (!res) return idle(ent, 'selFailed');
-      if (!res.blocks.length) return idle(ent, partial ? 'imgPartial' : 'imgNoText');
+      const borrowed = [fallbackNoteKey(v.fallback)].filter(Boolean);
+      if (!res.blocks.length) return idle(ent, [partial ? 'imgPartial' : 'imgNoText', ...borrowed]);
       if (!res.rendered) return idle(ent, 'serverOutdated');
       ent.handle = null;
-      swapIn(ent, res, live);
+      swapIn(ent, res, live, [...(partial ? ['imgPartial'] : []), ...borrowed]);
     }, 'img-result'), g((err) => {
       if (!live()) return;
       const e = isObj(err) ? err : {};
       diag('img-result', { ok: false, ms: Math.round(performance.now() - t0), kind: e.kind || null, status: e.status || 0, code: e.code || null });
-      idle(ent, imageOutcome(e));
+      const key = imageOutcome(e);
+      idle(ent, IMG_TIP_KEYS[key] || key);
     }, 'img-result'));
   }
 
@@ -11732,18 +11761,18 @@ function startImage(diag, loaderHost) {
     }
   }
 
-  function swapIn(ent, res, live) {
+  function swapIn(ent, res, live, notes) {
     const blob = blobOf(res.rendered);
     const t0 = performance.now();
     if (ent.kind === 'canvas' || ent.kind === 'bg' || ent.kind === 'tab') {
-      if (makeBitmap && blob) return swapCanvas(ent, res, blob, live, t0, 0);
+      if (makeBitmap && blob) return swapCanvas(ent, res, blob, live, t0, 0, notes);
       diag('img-swap', { ok: false, tried: 0, kind: 'canvas' });
       return idle(ent, 'imgBlocked');
     }
     const list = candidates(res.rendered, blob);
     const next = (i) => {
       if (i >= list.length) {
-        if (!ent.sib && makeBitmap && blob) return swapCanvas(ent, res, blob, live, t0, list.length);
+        if (!ent.sib && makeBitmap && blob) return swapCanvas(ent, res, blob, live, t0, list.length, notes);
         diag('img-swap', { ok: false, tried: list.length });
         return idle(ent, 'imgBlocked');
       }
@@ -11754,7 +11783,7 @@ function startImage(diag, loaderHost) {
         if (!alive) { for (const rest of list.slice(i + 1)) if (rest.blob) revoke(rest.url); return; }
         if (!ok) return next(i + 1);
         for (const rest of list.slice(i + 1)) if (rest.blob) revoke(rest.url);
-        applySwap(ent, c, res.width, res.partial === true);
+        applySwap(ent, c, res.width, notes);
         diag('img-swap', { ok: true, kind: c.blob ? 'blob' : 'data', ms: Math.round(performance.now() - t0) });
       });
     };
@@ -11765,7 +11794,7 @@ function startImage(diag, loaderHost) {
     try { if (bmp && typeof bmp.close === 'function') bmp.close(); } catch (_) { }
   }
 
-  function swapCanvas(ent, res, blob, live, t0, tried) {
+  function swapCanvas(ent, res, blob, live, t0, tried, notes) {
     const valid = () => !dead && live() && ent.phase === 'loading' && ent.img.isConnected !== false;
     const moved = g(() => { if (srcChanged(ent, true)) { drop(ent, 'swapped'); return true; } return false; }, 'img-canvas-check');
     const fail = g(() => {
@@ -11780,7 +11809,7 @@ function startImage(diag, loaderHost) {
           const canvas = mk('canvas', 'ov');
           const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
           if (ctx) {
-            applyCanvas(ent, canvas, ctx, bmp, res.partial === true);
+            applyCanvas(ent, canvas, ctx, bmp, notes);
             if (ent.ov && ent.ov.bitmap === bmp) diag('img-swap', { ok: true, kind: 'canvas', ms: Math.round(performance.now() - t0) });
             return undefined;
           }
@@ -11810,7 +11839,7 @@ function startImage(diag, loaderHost) {
     return undefined;
   }
 
-  function applySwap(ent, c, fileW, partial) {
+  function applySwap(ent, c, fileW, notes) {
     const items = [];
     const setAttr = (el, name, value) => {
       const had = el.hasAttribute(name);
@@ -11838,7 +11867,7 @@ function startImage(diag, loaderHost) {
     }
     ent.swap = items;
     ent.blob = c.blob ? c.url : null;
-    finishDone(ent, partial);
+    finishDone(ent, notes);
   }
 
   const OCC_DOC = Object.freeze(['mouseover', 'mouseout']);
@@ -11901,7 +11930,7 @@ function startImage(diag, loaderHost) {
     for (const type of ANIM_END) doc[op](type, onAnimEnd, OCC_OPTS);
   }
 
-  function applyCanvas(ent, canvas, ctx, bitmap, partial) {
+  function applyCanvas(ent, canvas, ctx, bitmap, notes) {
     const img = ent.img;
     let snap = null;
     if (tagOf(img) === 'IMG') {
@@ -11914,15 +11943,15 @@ function startImage(diag, loaderHost) {
     rootEl.appendChild(canvas);
     ent.ov = { canvas, ctx, bitmap, key: '', snap, occ: null };
     watchOcc();
-    finishDone(ent, partial);
+    finishDone(ent, notes);
   }
 
-  function finishDone(ent, partial) {
+  function finishDone(ent, notes) {
     ent.phase = 'done';
     setStatus(ent, null);
-    if (partial) {
-      setStatus(ent, 'imgPartial', false);
-      ent.stTimer = setTimeout(g(() => { setStatus(ent, null); place(ent); }, 'img-partial'), IMG_PARTIAL_MS);
+    if (notes.length) {
+      setStatus(ent, notes, false);
+      ent.stTimer = setTimeout(g(() => { setStatus(ent, null); place(ent); }, 'img-partial'), tipMs(ent, notes, IMG_PARTIAL_MS));
     }
     label(ent);
     place(ent);

@@ -3,6 +3,7 @@
  漫畫本機翻譯的常駐 Python worker 的生命週期與指令排隊（plans/yakuru-manga-local.md 第 1、5 節）。協定見 render/manga_local_worker.py 檔頭；
  回來的內容由 image-local.js 驗證。計畫沒寫到的規則：
  - 環境帶 USE_HUB_KERNELS=NO（docs/knowledge/pitfalls/local-model-runtime.md）。childMarker() 回空值＝不啟動。
+ - 元件不齊 → MANGA_LOCAL_NOT_INSTALLED／not-installed（選 Google／PLaMo 時照這個碼回給使用者；選 Claude 時 image-local.js 退回一段式）。
  - hello 回 ok:false（缺套件、模型載不起來）→ 這一件 IMAGE_RENDER_UNAVAILABLE、行程收掉，下一件再試。
  - 崩潰：同一件最多重啟一次再送一次，第二次還是崩潰 → IMAGE_RENDER_FAILED／crashed。直譯器啟動不了不算崩潰、不重啟。
  - 逾時、單行超過 maxLineBytes → 只殺自己開的那棵行程（claude.killTree），這件 IMAGE_RENDER_FAILED／timeout｜overflow。
@@ -281,7 +282,7 @@ function createMangaLocalHost({
     if (closed) throw renderError('IMAGE_RENDER_UNAVAILABLE', 'closed');
     if (job && job.settled) throw renderError('CANCELLED', 'aborted');
     const s = setup();
-    if (s.complete !== true) throw renderError('IMAGE_RENDER_UNAVAILABLE', 'not-installed');
+    if (s.complete !== true) throw renderError('MANGA_LOCAL_NOT_INSTALLED', 'not-installed');
     const reader = s.vlComplete === true ? 'paddle' : 'manga-ocr';
     const p = spawnProc(s, reader);
     cur = p;
@@ -363,7 +364,7 @@ function createMangaLocalHost({
     if (signal && signal.aborted) return Promise.reject(renderError('CANCELLED', 'aborted'));
     if (typeof blocked === 'function' && blocked()) return Promise.reject(renderError('COMPONENT_MAINTENANCE', 'maintenance'));
     if (closed) return Promise.reject(renderError('IMAGE_RENDER_UNAVAILABLE', 'closed'));
-    if (!available()) return Promise.reject(renderError('IMAGE_RENDER_UNAVAILABLE', 'not-installed'));
+    if (!available()) return Promise.reject(renderError('MANGA_LOCAL_NOT_INSTALLED', 'not-installed'));
     return new Promise((resolveP, rejectP) => {
       const job = { cmd, payload, resolve: resolveP, reject: rejectP, settled: false, signal, blocked, onAbort: null };
       if (signal) {

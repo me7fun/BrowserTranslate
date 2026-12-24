@@ -116,7 +116,7 @@ PLaMo 3 Translate 模型由 Preferred Networks（PFN）發佈，採用 PLaMo Com
 
 - **Tampermonkey**（瀏覽器擴充功能）：從 Edge 或 Chrome 的擴充功能商店安裝。
 - **Claude Code**（Anthropic 的命令列工具）：用 Claude 翻譯時需要；請照 Anthropic 的說明安裝與登入。文字會送到 Anthropic，適用 Anthropic 的條款。
-- **Google 翻譯**：網頁翻譯選了「Google 翻譯」時，網頁段落會送到 Google 的翻譯端點（非官方用法）。
+- **Google 翻譯**：功能選了「Google 翻譯」時，以及網頁翻譯、圖片翻譯選 Claude 而 Claude Code 沒裝或沒登入、暫時改用時，要翻的文字會送到 Google 的翻譯端點（非官方用法）；圖片翻譯只送讀出來的文字，不送圖片。
 
 ## 隨原始碼一起散佈的第三方內容
 

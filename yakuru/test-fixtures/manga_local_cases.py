@@ -82,6 +82,8 @@ def blk(**kw):
     b = {'id': 1, 'box': [400, 400, 440, 480], 'parts': [], 'kind': 'bubble', 'bubble': None, 'dir': 'v', 'font': 20,
          'score': 0.9, 'neighbors': [], 'src': 'こんにちは', 'conf': 0.9, 'hitLimit': False}
     b.update(kw)
+    if b['kind'] == 'bubble' and 'bubble' not in kw:
+        b['bubble'] = list(b['box'])
     return b
 
 
@@ -245,6 +247,34 @@ def dirfont_furigana():
     return {'dir': info['dir'], 'font': info['font'], 'line': info['line'], 'how': info['how']}
 
 
+def _column_ruby(img, x, y, n, size, furi):
+    """一欄 n 個字，第一個字右邊貼標音。回墨跡外框。"""
+    b = column(img, x, y, n, size, step=int(round(size * 1.4)))
+    glyph(img, x + size + 3, y + 2, furi)
+    return [b[0], b[1], x + size + 3 + furi, b[3]]
+
+
+def dirfont_ruby_column():
+    # 單欄直排旁邊有標音：整欄寬超過 1.8 個字，只看投影段會變成「好幾行、每行一個字」的橫排。每行放得下 3 個字以上的真橫排不動。
+    img = canvas(400, 400)
+    a = _column_ruby(img, 60, 40, 4, 30, 27)
+    b = htext(img, 160, 40, 6, 3, 24)
+    return {'ruby': B.dir_font_info(img, pad(a, 3))['dir'], 'rows': B.dir_font_info(img, pad(b, 3))['dir']}
+
+
+def dirfont_unsplit():
+    # 筆畫、描邊全黏成一大片（投影切不出欄也切不出行）：寬明顯大於高是橫排；接近正方照日漫預設直排。
+    out = {}
+    for k, w in (('wide', 170), ('square', 110)):
+        img = canvas(300, 200)
+        cv2.rectangle(img, (43, 43), (40 + w - 4, 40 + 90 - 4), (0, 0, 0), 6)
+        for i in range(30):
+            x, y = 54 + (i % 6) * ((w - 28) // 6), 54 + (i // 6) * 13
+            cv2.rectangle(img, (x, y), (x + 6, y + 6), (0, 0, 0), -1)
+        out[k] = B.dir_font_info(img, [35, 35, 45 + w, 135])['dir']
+    return out
+
+
 def _loose_char(img, x, y, size):
     """筆畫鬆散的手寫字：一橫、一豎、一點三筆互不相連（筆畫之間空 3 px），size×size。"""
     t = max(2, int(round(size / 10)))
@@ -313,6 +343,65 @@ def blocks_free_merge():
     out = B.build_blocks(img, d)
     return {'n': len(out), 'parts': sorted(len(b['parts']) for b in out), 'kinds': [b['kind'] for b in out],
             'fonts': sorted(b['font'] for b in out)}
+
+
+def _free_parts(img, *inks):
+    out = B.build_blocks(img, {'page': [det(pad(b, 3), 'text_free') for b in inks], 'tiles': [], 'bubbles': []})
+    return sorted(len(b['parts']) for b in out)
+
+
+def _halftone(img, box):
+    x0, y0, x1, y1 = box
+    yy, xx = np.mgrid[y0:y1, x0:x1]
+    img[y0:y1, x0:x1][((yy // 2 + xx // 2) % 2) == 0] = 90
+
+
+def blocks_free_divider():
+    # 框外字之間有框線、格間、表格線 → 不併；中間是空白、網點、沒有橫貫的線 → 照併
+    out = {}
+    for k in ('blank', 'line', 'slanted', 'gutter', 'stub', 'halftone', 'tableLine'):
+        img = canvas(300, 500)
+        if k in ('halftone', 'tableLine'):
+            _halftone(img, [60, 176, 180, 190])
+        a, b = column(img, 100, 40, 4, 30), column(img, 100, 193, 3, 30)
+        if k == 'line':
+            cv2.line(img, (60, 181), (180, 181), (0, 0, 0), 2)
+        elif k == 'slanted':
+            cv2.line(img, (60, 178), (180, 187), (0, 0, 0), 2)
+        elif k == 'gutter':
+            cv2.rectangle(img, (0, 178), (299, 187), (0, 0, 0), -1)
+        elif k == 'stub':
+            cv2.line(img, (60, 181), (112, 181), (0, 0, 0), 2)
+        elif k == 'tableLine':
+            cv2.line(img, (60, 182), (180, 182), (255, 255, 255), 2)
+        out[k] = _free_parts(img, a, b)
+    img = canvas(300, 300)
+    a, b = column(img, 160, 40, 5, 20), column(img, 130, 40, 5, 20)
+    out['sideBlank'] = _free_parts(img, a, b)
+    cv2.line(img, (155, 20), (155, 200), (0, 0, 0), 1)
+    out['sideLine'] = _free_parts(img, a, b)
+    return out
+
+
+def blocks_free_rows():
+    # 上下兩行橫排：左緣或中線對齊才是同一段話；錯開的（標題與內文小標）各自一塊
+    out = {}
+    for k, x, n in (('left', 40, 4), ('center', 40 + 46, 4), ('offset', 150, 6)):
+        img = canvas(500, 200)
+        row(img, 40, 40, 8, 20)
+        row(img, x, 72, n, 20)
+        step = 23
+        out[k] = _free_parts(img, [40, 40, 40 + 7 * step + 20, 60], [x, 72, x + (n - 1) * step + 20, 92])
+    return out
+
+
+def blocks_free_inflated():
+    # 底不均時量不到欄距，欄寬會變成整塊的寬；距離門檻改用墨跡塊大小當上限，隔很遠的兩塊不併。底乾淨時照欄寬算
+    def it(y, reliable):
+        return {'box': [100, y, 260, y + 260], 'cls': 'text_free', 'score': 0.9, 'dir': 'v', 'font': 150, 'line': 150,
+                'unit': B.gap_unit(150, 20, reliable)}
+    return {'uneven': len(B.group_items([it(0, False), it(370, False)], [])), 'near': len(B.group_items([it(0, False), it(300, False)], [])),
+            'clean': len(B.group_items([it(0, True), it(370, True)], []))}
 
 
 def blocks_narration():
@@ -432,6 +521,25 @@ def cls_margin_neg():
             'big': run_classify(blk(kind='free', src='旁白です', box=[10, 300, 40, 500], font=20))}
 
 
+PANGRAM = 'The quick brown fox jumps over the lazy dog.'
+GIBBER = 'vellomqaribendovellomquaribendo'
+
+
+def cls_garbage():
+    # 讀字器在沒有字的地方吐出來的：英文打字範例句（空白、大小寫、標點不定，也會重複或截尾）；花紋讀成一長串拉丁字母（框外、信心很低）
+    pan = {'spaced': PANGRAM, 'joined': PANGRAM.replace(' ', ''), 'upper': PANGRAM.upper().rstrip('.'), 'full': PANGRAM.replace(' ', '').translate(
+        {c: c + 0xFEE0 for c in range(0x21, 0x7F)}), 'twice': PANGRAM * 2, 'cut': PANGRAM + PANGRAM[:20]}
+    out = {'pos': {k: run_classify(blk(kind='free', src=v)) for k, v in pan.items()}}
+    out['pos']['bubble'] = run_classify(blk(src=PANGRAM))
+    f = lambda src, conf, reader='paddle', **kw: run_classify(blk(**dict({'kind': 'free', 'src': src, 'conf': conf}, **kw)), reader=reader)
+    out['pos']['gibber'] = f(GIBBER, 0.29)
+    out['neg'] = {'inSentence': f('He typed: ' + PANGRAM, 0.9), 'prefix': f(PANGRAM[:19], 0.9), 'sign': f('GRAND OPENING SALE', 0.45),
+                  'surer': f(GIBBER, 0.4), 'short': f('WELCOME', 0.29), 'mixed': f('ようこそ' + GIBBER[:14], 0.29),
+                  'digits': f('2026 0731 1234 5678 AB', 0.29), 'bubble': f(GIBBER, 0.29, kind='bubble'),
+                  'noConf': f(GIBBER, None), 'otherReader': f(GIBBER, 0.29, 'manga-ocr')}
+    return out
+
+
 def cls_sfx_pos():
     # 頁面對話字級中位數＝20（run_classify 的 4 塊台詞）
     return {'repeat': run_classify(blk(kind='free', src='ドドド', font=20)),
@@ -448,9 +556,9 @@ def cls_sfx_pos():
             'unit2': run_classify(blk(kind='free', src='そわそわ', font=16)),
             'unit3': run_classify(blk(kind='free', src='きゅるきゅるきゅる〜', font=20)),
             'unitLong': run_classify(blk(kind='free', src='ゴーゴー！', font=20)),
-            # 第一版接受：和對話字級差很多的 3 字以內片假名一般詞仍會擋（大字的「アリス」、小字的「ダメ」）
+            # 第一版接受：和對話字級差很多的 3 字以內片假名一般詞仍會擋（大字的「アリス」）；「ダメ」在 TALK_WORDS，不擋
             'acceptAlice': run_classify(blk(kind='free', src='アリス', font=30)),
-            'acceptDame': run_classify(blk(kind='free', src='ダメ', font=14))}
+            'talkDame': run_classify(blk(kind='free', src='ダメ', font=14))}
 
 
 def cls_sfx_unsure_pos():
@@ -584,7 +692,11 @@ def font_by_text():
             'normal': f(24, [[0, 0, 60, 240]], 16.0),
             # 大字旁邊有標音、讀字把標音也讀進來：字級是對的（56 頁實例「和」＋「なごむ」，1.52 倍），不改
             'rubyBig': f(52, [[0, 0, 79, 59]], 4.0),
-            'one': f(58, [[0, 0, 58, 57]], 1.0), 'noText': f(40, [[0, 0, 50, 50]], 0.0)}
+            'one': f(58, [[0, 0, 58, 57]], 1.0), 'noText': f(40, [[0, 0, 50, 50]], 0.0),
+            # 粗黑大字只量到筆畫之間的小塊 → 往上修；標點也佔位置（「あ〜〜〜」不能照一個字算）；單欄不超過框寬；沒給原文只往下修
+            'tiny': f(6, [[0, 0, 58, 55]], 1.0, '番'), 'tinyLatin': f(6, [[0, 0, 168, 27]], 9.0, 'WESTGATEPARKINGLOT'),
+            'dots': f(24, [[0, 0, 46, 173]], 1.0, 'あ〜〜〜'), 'narrow': f(4, [[0, 0, 15, 300]], 2.0, 'うえ'),
+            'loose': f(20, [[0, 0, 114, 171]], 13.0, '今日はいい天気なので散歩する'), 'tinyNoSrc': f(6, [[0, 0, 58, 55]], 1.0)}
 
 
 CASES = {
@@ -606,9 +718,14 @@ CASES = {
     'dirfont_single_h': dirfont_single_h,
     'dirfont_furigana': dirfont_furigana,
     'dirfont_loose_slant': dirfont_loose_slant,
+    'dirfont_unsplit': dirfont_unsplit,
+    'dirfont_ruby_column': dirfont_ruby_column,
     'blocks_same_bubble': blocks_same_bubble,
     'blocks_neighbors': blocks_neighbors,
     'blocks_free_merge': blocks_free_merge,
+    'blocks_free_inflated': blocks_free_inflated,
+    'blocks_free_rows': blocks_free_rows,
+    'blocks_free_divider': blocks_free_divider,
     'blocks_narration': blocks_narration,
     'blocks_no_bubble': blocks_no_bubble,
     'blocks_tile_and_dedupe': blocks_tile_and_dedupe,
@@ -623,6 +740,7 @@ CASES = {
     'cls_pageno_neg': cls_pageno_neg,
     'cls_margin_pos': cls_margin_pos,
     'cls_margin_neg': cls_margin_neg,
+    'cls_garbage': cls_garbage,
     'cls_sfx_pos': cls_sfx_pos,
     'cls_sfx_neg': cls_sfx_neg,
     'cls_sfx_unsure_pos': cls_sfx_unsure_pos,

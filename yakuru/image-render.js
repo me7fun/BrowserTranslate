@@ -9,12 +9,14 @@ const path = require('node:path');
 const claude = require('./claude');
 const { parseImageHeader } = require('./image-fetch');
 
-const RENDER_VERSION = 'render-v6';
+const RENDER_VERSION = 'render-v7';
 const RENDER_TIMEOUT_MS = 20000;
 const MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const MAX_OUTPUT_BASE64 = 12 * 1024 * 1024;
 const MAX_RENDER_PIXELS = 12000000;
 const MAX_RENDER_SIDE = 4096;
+const MAX_LONG_WIDTH = 1456;
+const MAX_LONG_HEIGHT = 13000;
 const SCRIPT_PATH = path.join(__dirname, 'render', 'image_render.py');
 const OUTPUT_TYPES = new Set(['image/png', 'image/jpeg']);
 const REASON_RE = /^[\w:.-]{1,40}$/;
@@ -24,6 +26,7 @@ function renderError(code, reason) {
   const messages = {
     IMAGE_RENDER_UNAVAILABLE: '無法產生譯圖：需要本機 Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv，含 opencv 與 pillow）',
     IMAGE_RENDER_FAILED: '產生譯圖失敗',
+    MANGA_LOCAL_NOT_INSTALLED: '缺「漫畫本機翻譯」元件，請到設定頁安裝，或把圖片翻譯改成 Claude',
     IMAGE_TOO_LARGE: '圖片太大，無法翻譯',
     IMAGE_UNSUPPORTED: '不支援這張圖的格式',
     CANCELLED: '譯圖已取消',
@@ -121,9 +124,10 @@ function jpegOrientation(b) {
   return 1;
 }
 
-function inspectRenderable(buffer, header) {
+function inspectRenderable(buffer, header, { long = false } = {}) {
   const { mediaType, width, height } = header;
-  if (width > MAX_RENDER_SIDE || height > MAX_RENDER_SIDE || width * height > MAX_RENDER_PIXELS) {
+  const maxHeight = long && width <= MAX_LONG_WIDTH ? MAX_LONG_HEIGHT : MAX_RENDER_SIDE;
+  if (width > MAX_RENDER_SIDE || height > maxHeight || width * height > MAX_RENDER_PIXELS) {
     throw renderError('IMAGE_TOO_LARGE', 'render-dims');
   }
   if ((mediaType === 'image/gif' && gifAnimated(buffer)) || (mediaType === 'image/png' && pngAnimated(buffer))
@@ -237,6 +241,8 @@ module.exports = {
   MAX_OUTPUT_BASE64,
   MAX_RENDER_PIXELS,
   MAX_RENDER_SIDE,
+  MAX_LONG_WIDTH,
+  MAX_LONG_HEIGHT,
   SCRIPT_PATH,
   STAT_KEYS,
   renderError,

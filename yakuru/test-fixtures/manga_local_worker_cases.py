@@ -354,6 +354,75 @@ def case_analyze():
 
 
 # ---------------------------------------------------------------------------
+# analyze：讀字前塗掉標音（只換送讀字的裁圖）
+# ---------------------------------------------------------------------------
+def ruby_page():
+    """左半頁有標音、右半頁沒有，各兩欄正文。回 (有標音的整頁, 只有正文的整頁)。"""
+    img = np.full((260, 360, 3), 255, np.uint8)
+
+    def col(x, y, n, size, step):
+        for k in range(n):
+            top = y + k * step
+            cv2.rectangle(img, (x, top), (x + size - 1, top + size - 1), (0, 0, 0), max(1, int(round(size / 16))))
+            cv2.line(img, (x, top + size // 2), (x + size // 2, top + size // 2), (0, 0, 0), max(1, int(round(size / 16))))
+    for off in (0, 200):
+        col(off + 90, 10, 5, 40, 46)
+        col(off + 20, 10, 5, 40, 46)
+    plain = img.copy()
+    col(134, 12, 3, 16, 18)
+    return img, plain
+
+
+class RecordingReader(FakeReader):
+    def read_batch(self, crops):
+        self.seen = [np.asarray(c).copy() for c in crops]
+        return FakeReader.read_batch(self, crops)
+
+
+def case_analyze_ruby():
+    img, plain = ruby_page()
+    boxes = [[0, 0, 160, 260], [200, 0, 360, 260]]
+    B, R = W.mod('boxes'), W.mod('ruby')
+    real_build, real_mask = B.build_blocks, R.mask_ruby
+
+    def build(work, det):
+        return [{'id': i, 'box': list(b), 'parts': [list(b)], 'kind': 'free', 'bubble': None, 'dir': 'v', 'font': 40,
+                 'score': 0.9, 'neighbors': []} for i, b in enumerate(boxes, 1)]
+
+    def go(mask):
+        calls, held = [], {}
+
+        class Det(FakeDet):
+            def detect(self, rgb):
+                held['work'], held['before'] = rgb, rgb.copy()
+                return self.det
+
+        def spy(crop_rgb, dir, font):
+            calls.append([list(crop_rgb.shape), dir, font])
+            return mask(crop_rgb, dir, font)
+        B.build_blocks, R.mask_ruby = build, spy
+        m = FakeModels()
+        m.detector = Det({'page': [], 'tiles': [], 'bubbles': [], 'ms': {}})
+        m.reader = RecordingReader()
+        try:
+            res = W.analyze(m, {'imageBase64': png_b64(img), 'mediaType': 'image/png', 'width': 360, 'height': 260})
+        finally:
+            B.build_blocks, R.mask_ruby = real_build, real_mask
+
+        def same(i, page):
+            x1, y1, x2, y2 = boxes[i]
+            return bool(np.array_equal(m.reader.seen[i], page[y1:y2, x1:x2]))
+        return {'ok': res['ok'], 'calls': calls, 'boxes': [b['box'] for b in res['blocks']],
+                'seenPlain': [same(0, plain), same(1, plain)], 'seenOriginal': [same(0, img), same(1, img)],
+                'workIntact': bool(np.array_equal(held['work'], held['before']) and np.array_equal(held['work'], img))}
+
+    def boom(crop_rgb, dir, font):
+        crop_rgb[:] = 0        # 丟例外前先弄髒傳進去的陣列：原圖與送讀的圖都不能受影響
+        raise ValueError('fake')
+    return {'masked': go(real_mask), 'raises': go(boom)}
+
+
+# ---------------------------------------------------------------------------
 # (c) check_blocks 的拒絕案例
 # ---------------------------------------------------------------------------
 def case_check_blocks():
@@ -405,7 +474,7 @@ def case_detect_pure():
 
 
 CASES = {'renderBasic': case_render_basic, 'renderKeep': case_render_keep, 'renderAlpha': case_render_alpha,
-         'analyze': case_analyze, 'checkBlocks': case_check_blocks, 'detectPure': case_detect_pure,
+         'analyze': case_analyze, 'analyzeRuby': case_analyze_ruby, 'checkBlocks': case_check_blocks, 'detectPure': case_detect_pure,
          'inpainterErrors': case_inpainter_errors, 'oom': case_oom}
 
 

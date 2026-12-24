@@ -2862,11 +2862,11 @@ test('模型分頁的 Google 說明：任何一個功能選了 Google 就顯示�
   for (const lang of LANGS) for (const [k, re] of Object.entries(expect[lang])) assert.match(I18N[lang][k] || '', re, `${lang} ${k}`);
 });
 
-test('找不到 Claude Code 時的文案（plans/yakuru-google-all-tasks.md 步驟 5）：不再寫「只有網頁能選 Google」「寫作輔助一定要 Claude Code」；改成各功能（圖片除外）可改用 Google、圖片翻譯與寫作的潤飾、照要點寫要 Claude Code；直播的提示多「或 Google 翻譯」', () => {
+test('找不到 Claude Code 時的文案（plans/yakuru-google-all-tasks.md 步驟 5）：不再寫「只有網頁能選 Google」「寫作輔助一定要 Claude Code」；改成各功能可改用 Google、圖片翻譯裝了元件會暫時改用（只送文字、不送圖片）、寫作的潤飾、照要點寫要 Claude Code；直播的提示多「或 Google 翻譯」', () => {
   const want = {
-    'zh-TW': [/網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」/, /圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code/],
-    en: [/web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate/, /Image translation and the writing assistant's Polish and Write from notes require Claude Code/],
-    ja: [/ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」/, /画像翻訳と文章作成アシストの推敲・要点から作成には Claude Code が必要です/],
+    'zh-TW': [/網頁、反白、輸入框、影片字幕、直播字幕與寫作輔助的「翻譯」/, /圖片翻譯裝了「漫畫本機翻譯」元件，就會暫時改用 Google 翻譯（只送讀到的文字，不送圖片/, /；寫作輔助的潤飾、照要點寫一定要 Claude Code/],
+    en: [/web pages, selected text, input boxes, video subtitles, live captions and the writing assistant's Translate/, /image translation uses Google Translate for the time being \(only the text that was read is sent, not the image/, /\. The writing assistant's Polish and Write from notes require Claude Code/],
+    ja: [/ウェブページ、選択テキスト、入力欄、動画字幕、ライブ字幕と文章作成アシストの「翻訳」/, /画像翻訳は「漫画のローカル翻訳」コンポーネントがあれば、一時的に Google 翻訳を使います（読み取った文字だけを送り、画像は送りません/, /。文章作成アシストの推敲・要点から作成には Claude Code が必要です/],
   };
   for (const lang of LANGS) {
     for (const k of ['claude.envNotice', 'claude.envNoticeRecheck', 'gs.s4Desc']) for (const re of want[lang]) assert.match(I18N[lang][k], re, `${lang} ${k}`);
@@ -3245,20 +3245,20 @@ const IMG_FNS = ['imageAvailable', 'img'];
 const IMG_SAMPLE = { enabled: false, minSize: 240, thinking: true };
 const imgPublic = (image = IMG_SAMPLE) => config.toPublicSettings({ ...config.defaultConfig(), image });
 const IMG_UI_KEYS = ['nav.image', 'us.imgGateOld', 'us.imgGateNone', 'img.title', 'img.desc', 'img.enabledTitle', 'img.enabledDesc', 'img.minSizeTitle', 'img.minSizeDesc',
-  'img.thinkingTitle', 'img.thinkingDesc', 'img.followTitle', 'img.followDesc', 'img.mangaTitle', 'img.mangaDesc', 'img.howTitle', 'img.howDesc',
-  'img.mangaEngineTitle', 'img.mangaEngineDesc', 'img.mangaEngineClaude', 'img.mangaEngineLocal', 'img.mangaEngineLocalShort', 'img.mangaLocalGate', 'img.mangaLocalMissing', 'img.mangaTranslatorTitle', 'img.mangaTranslatorDesc'];
+  'img.thinkingTitle', 'img.thinkingDesc', 'img.followTitle', 'img.followDesc', 'img.howTitle', 'img.howDesc',
+  'img.translatorTitle', 'img.translatorDesc', 'img.localShort', 'img.localTip', 'img.localMissing'];
 
 test('圖片翻譯：字典三語都有新鍵；每個 image.* 都有 field.* 與 detail.*（清單取自 config.js）；錯誤代碼 FEATURE_DISABLED／IMAGE_* 都有說明', () => {
   for (const k of IMG_UI_KEYS) for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
   const paths = leafPaths(config.defaultConfig().image, 'image');
-  assert.deepEqual(paths.sort(), ['image.enabled', 'image.follow', 'image.manga', 'image.mangaEngine', 'image.mangaTranslator', 'image.minSize', 'image.thinking']);
+  assert.deepEqual(paths.sort(), ['image.enabled', 'image.follow', 'image.minSize', 'image.thinking', 'image.translator']);
   for (const p of [...paths, 'models.image', 'timeouts.image']) {
     assert.ok(KEYS.includes(`field.${p}`), `缺 field.${p}`);
     assert.ok(KEYS.includes(`detail.${p}`), `缺 detail.${p}`);
   }
   assert.ok(KEYS.includes('field.image'));
   for (const code of ['FEATURE_DISABLED', 'IMAGE_URL_BLOCKED', 'IMAGE_TOO_LARGE', 'IMAGE_UNSUPPORTED', 'IMAGE_FETCH_FAILED', 'IMAGE_FETCH_TIMEOUT',
-    'IMAGE_RENDER_UNAVAILABLE', 'IMAGE_RENDER_FAILED']) {
+    'IMAGE_RENDER_UNAVAILABLE', 'IMAGE_RENDER_FAILED', 'MANGA_LOCAL_NOT_INSTALLED']) {
     assert.ok(KEYS.includes(`err.${code}`), code);
     for (const lang of LANGS) assert.ok(typeof I18N[lang][`err.${code}`] === 'string' && I18N[lang][`err.${code}`].trim(), `${lang} 缺 err.${code}`);
   }
@@ -3267,6 +3267,11 @@ test('圖片翻譯：字典三語都有新鍵；每個 image.* 都有 field.* �
     for (const k of ['err.IMAGE_RENDER_UNAVAILABLE', 'img.desc']) {
       for (const s of ['Python', '%LOCALAPPDATA%\\Yakuru\\whisper-venv', 'opencv', 'pillow']) assert.ok(I18N[lang][k].includes(s), `${lang} ${k} 缺 ${s}`);
     }
+  }
+  assert.equal(I18N['zh-TW']['err.MANGA_LOCAL_NOT_INSTALLED'], '缺「漫畫本機翻譯」元件，請到設定頁安裝，或把圖片翻譯改成 Claude');
+  for (const [lang, name] of [['zh-TW', '漫畫本機翻譯'], ['en', 'Local manga translation'], ['ja', '漫画のローカル翻訳']]) {
+    for (const s of [name, 'Claude']) assert.ok(I18N[lang]['err.MANGA_LOCAL_NOT_INSTALLED'].includes(s), `${lang} 缺 ${s}`);
+    assert.ok(I18N[lang]['comp.nameMangaLocal'].startsWith(name), lang);
   }
   // 說明改成「伺服器產生譯圖、換上去」（不再是半透明框疊在原文上）
   for (const [lang, re] of [['zh-TW', /一樣大的譯圖換上去/], ['en', /swaps in a translated copy of the same size/], ['ja', /同じ大きさの翻訳画像に差し替えます/]]) {
@@ -3279,11 +3284,11 @@ test('圖片翻譯：字典三語都有新鍵；每個 image.* 都有 field.* �
   assert.equal(formatDetail({ path: 'image.enabled', message: 'x' }), '啟用圖片翻譯：必須是布林值（true 或 false）');
 });
 
-test('圖片翻譯：分頁開頭寫明「按了的那張由本機伺服器下載、交給 Claude；沒按的不送」（修訂 9）；思考開關提醒 Haiku 很慢；模型說明不再寫圖片翻譯還沒上線；不寫技術名詞', () => {
+test('圖片翻譯：分頁開頭寫明「按了的那張由本機伺服器下載、交給選的翻譯引擎；沒按的不送」（修訂 9）；思考開關提醒 Haiku 很慢；模型說明不再寫圖片翻譯還沒上線；不寫技術名詞', () => {
   const want = {
-    'zh-TW': [/按了「譯」的那張圖片/, /本機伺服器/, /Claude/, /沒按的圖片不會送出/],
-    en: [/press "T" on an image/, /local server downloads that image/, /Claude/, /images you don't press are never sent/],
-    ja: [/「訳」を押した画像/, /ローカルサーバー/, /Claude/, /押していない画像は送信されません/],
+    'zh-TW': [/按了「譯」的那張圖片/, /本機伺服器/, /用下面選的翻譯引擎/, /沒按的圖片不會送出/],
+    en: [/press "T" on an image/, /local server downloads that image/, /the engine you choose below/, /images you don't press are never sent/],
+    ja: [/「訳」を押した画像/, /ローカルサーバー/, /下で選んだ翻訳エンジン/, /押していない画像は送信されません/],
   };
   const slow = { 'zh-TW': /模型選 Haiku 又開思考會很慢，常要 10–30 秒/, en: /Choosing Haiku with thinking on is very slow, often 10–30 seconds/, ja: /Haiku を選んで思考をオンにするとかなり遅く、10～30 秒ほど/ };
   for (const lang of LANGS) {
@@ -3333,7 +3338,7 @@ test('圖片翻譯：側欄項目在「服務與功能」群組、影片字幕�
   assert.deepEqual(run({ vars: ['PAGES'] }, 'PAGES'), ['general', 'subtitles', 'models', 'env', 'server']);
   assert.ok(run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES').includes('image'));
   const card = HTML.slice(HTML.indexOf('id="h-img"'), HTML.indexOf('id="st-image"'));
-  const order = ['img-us-gate', 'sw-img-enabled', 'in-img-min-size', 'sw-img-thinking', 'sw-img-follow', 'sw-img-manga', 'row-img-manga-engine', 'row-img-manga-translator', 'row-img-how'].map((id) => card.indexOf(`id="${id}"`));
+  const order = ['img-us-gate', 'sw-img-enabled', 'row-img-translator', 'in-img-min-size', 'sw-img-thinking', 'sw-img-follow', 'row-img-how'].map((id) => card.indexOf(`id="${id}"`));
   assert.ok(order.every((x, i) => x >= 0 && (i === 0 || x > order[i - 1])), JSON.stringify(order));
   assert.equal(attrOf(markupTag('sw-img-thinking'), 'aria-labelledby'), 'lbl-img-thinking');
   assert.match(markupTag('row-img-thinking'), /^<div class="imt-row" id="row-img-thinking">$/);
@@ -3381,10 +3386,10 @@ test('圖片翻譯：renderImage() 依伺服器有沒有 settings.image 藏／�
   assert.equal(r.nodes['nav-image'].hidden, false);
   assert.equal(r.nodes['row-img-thinking'].hidden, false);
   assert.equal(r.calls.route, 0);
-  assert.deepEqual(r.switches, { 'sw-img-enabled': false, 'sw-img-thinking': true, 'sw-img-follow': false, 'sw-img-manga': false });
+  assert.deepEqual(r.switches, { 'sw-img-enabled': false, 'sw-img-thinking': true, 'sw-img-follow': false });
   assert.deepEqual(r.numbers, { 'in-img-min-size': 240 });
   r = scenario(imgPublic(config.defaultConfig().image), 'image');
-  assert.deepEqual(r.switches, { 'sw-img-enabled': true, 'sw-img-thinking': false, 'sw-img-follow': true, 'sw-img-manga': true }, '預設：開啟、不思考');
+  assert.deepEqual(r.switches, { 'sw-img-enabled': true, 'sw-img-thinking': false, 'sw-img-follow': true }, '預設：開啟、不思考');
   assert.deepEqual(r.numbers, { 'in-img-min-size': 100 });
   r = scenario({ general: {}, image: { enabled: true, minSize: 100 } }, 'image');
   assert.equal(r.nodes['row-img-thinking'].hidden, true, '伺服器沒有 thinking 鍵就不顯示那一列');
@@ -3398,7 +3403,7 @@ test('圖片翻譯：renderImage() 依伺服器有沒有 settings.image 藏／�
 test('圖片翻譯：開關與最小尺寸送出的部分更新過得了伺服器驗證（config.js），範圍與 HTML 一致、超出一格就被拒；狀態區塊存在', () => {
   const T = run({ fns: IMG_FNS, vars: ['IMG_SWITCHES', 'IMG_NUMBER_FIELDS'], env: { tk: tkId } }, '{ IMG_SWITCHES, IMG_NUMBER_FIELDS }');
   const cfg = imgPublic();
-  const want = { 'sw-img-enabled': 'enabled', 'sw-img-thinking': 'thinking', 'sw-img-follow': 'follow', 'sw-img-manga': 'manga' };
+  const want = { 'sw-img-enabled': 'enabled', 'sw-img-thinking': 'thinking', 'sw-img-follow': 'follow' };
   assert.deepEqual(T.IMG_SWITCHES.map((f) => f.id).sort(), Object.keys(want).sort());
   for (const f of T.IMG_SWITCHES) {
     assert.deepEqual(f.patch(true), { image: { [want[f.id]]: true } });
@@ -3458,227 +3463,109 @@ test('圖片翻譯：翻頁後自動翻譯（image.follow，plans/yakuru-page-fo
   assert.equal(f.get(imgPublic(config.defaultConfig().image)), true, '預設開');
 });
 
-test('圖片翻譯：漫畫頁先找對話框再翻（image.manga，plans/yakuru-manga-two-stage.md）——在翻頁後自動翻譯之後、用法之前多一列開關；三語文字；伺服器沒有這個鍵時那一列藏起來；開關送得過伺服器驗證', () => {
-  const row = markupTag('row-img-manga');
-  assert.match(row, /^<div class="imt-row" id="row-img-manga">$/);
-  const sw = markupTag('sw-img-manga');
-  assert.equal(attrOf(sw, 'role'), 'switch');
-  assert.equal(attrOf(sw, 'aria-labelledby'), 'lbl-img-manga');
-  const card = HTML.slice(HTML.indexOf('id="h-img"'), HTML.indexOf('id="st-image"'));
-  const at = ['row-img-follow', 'row-img-manga', 'row-img-how'].map((id) => card.indexOf(`id="${id}"`));
-  assert.ok(at[0] >= 0 && at[1] > at[0] && at[2] > at[1], JSON.stringify(at));
-  const want = {
-    'zh-TW': ['漫畫頁先找對話框再翻', '開著時，黑白漫畫頁會先在這台電腦找出對話框，再請 Claude 讀字翻譯，譯文畫回對話框裡；彩色頁、橫書的漫畫和一般圖片照原本的做法。關掉就全部照原本的做法（都用 Claude）。下面選「本機」時，所有圖片改在這台電腦處理。'],
-    en: ['Find speech bubbles first on comic pages', 'When on, black-and-white comic pages are first searched on this computer for speech bubbles, then Claude reads and translates the text, and the translation is drawn back into the bubbles. Color pages, comics written horizontally, and other images are translated the usual way. When off, everything is translated the usual way (with Claude). If you choose "This computer" below, all images are handled on this computer instead.'],
-    ja: ['漫画ページは先に吹き出しを探して翻訳', 'オンのときは、白黒の漫画ページはこのパソコンで先に吹き出しを見つけてから Claude に文字を読んで翻訳させ、訳文を吹き出しの中に描き戻します。カラーのページ、横書きの漫画、ふつうの画像はこれまでどおりの方法で翻訳します。オフにするとすべてこれまでどおりの方法（Claude）で翻訳します。下で「このパソコン」を選ぶと、すべての画像をこのパソコンで処理します。'],
-  };
-  for (const lang of LANGS) {
-    assert.deepEqual([I18N[lang]['img.mangaTitle'], I18N[lang]['img.mangaDesc']], want[lang], lang);
-    assert.equal(I18N[lang]['field.image.manga'], want[lang][0], `${lang} 錯誤訊息的欄位名`);
-    assert.equal(I18N[lang]['detail.image.manga'], I18N[lang]['detail.image.thinking'], `${lang} 只收布林`);
-  }
-  function scenario(image) {
-    const nodes = { 'nav-image': { hidden: true }, 'page-image': { hidden: false }, 'row-img-thinking': { hidden: true }, 'row-img-follow': { hidden: true }, 'row-img-manga': { hidden: false } };
-    const switches = {};
-    const env = { tk: tkId, state: { settings: { general: {}, image }, page: 'image' }, $: (id) => nodes[id] || { id },
-      setSwitch: (b, on) => { switches[b.id] = on; }, syncNumber: () => {}, route: () => {} };
-    run({ fns: [...IMG_FNS, 'renderImage'], vars: ['IMG_SWITCHES', 'IMG_NUMBER_FIELDS'], env }, 'renderImage()');
-    return { hidden: nodes['row-img-manga'].hidden, on: switches['sw-img-manga'] };
-  }
-  assert.deepEqual(scenario({ enabled: true, minSize: 100, thinking: false, follow: true }), { hidden: true, on: false }, '舊伺服器沒有這個鍵：藏起來');
-  assert.deepEqual(scenario({ enabled: true, minSize: 100, thinking: false, follow: true, manga: true }), { hidden: false, on: true });
-  assert.deepEqual(scenario({ enabled: true, minSize: 100, thinking: false, follow: true, manga: false }), { hidden: false, on: false });
-  const T = run({ fns: IMG_FNS, vars: ['IMG_SWITCHES', 'IMG_NUMBER_FIELDS'], env: { tk: tkId } }, '{ IMG_SWITCHES }');
-  const f = T.IMG_SWITCHES.find((x) => x.id === 'sw-img-manga');
-  assert.deepEqual(f.patch(false), { image: { manga: false } });
-  assert.ok(serverAccepts(f.patch(true)) && serverAccepts(f.patch(false)));
-  assert.equal(f.get(imgPublic(config.defaultConfig().image)), true, '預設開');
-});
-
-// 漫畫本機翻譯（plans/yakuru-manga-local.md 第 5 節）：漫畫頁開關下面兩列下拉——漫畫翻譯用（image.mangaEngine：claude｜local）、
-// 本機模式的翻譯（image.mangaTranslator：google｜plamo）
-const IMG_MANGA_FNS = ['imageAvailable', 'img', 'renderImageManga', 'mangaLocalInstalled', 'imgMangaEngineOptions', 'imgMangaTrOptions', 'compAvailable', 'gateMissing', 'haasGateOff', 'setGated'];
-function imgMangaScenario(image, { comp = null, meta = {}, plamo = null } = {}) {
+// 翻譯引擎（image.translator，plans/yakuru-image-one-pipeline.md 第 1 節）
+const IMG_TR_FNS = ['imageAvailable', 'img', 'renderImageTranslator', 'mangaLocalInstalled', 'imgTranslatorOptions', 'compAvailable', 'gateMissing', 'haasGateOff', 'setGated'];
+const IMG_ON = { enabled: true, minSize: 100, thinking: false, follow: true, translator: 'claude' };
+const imgWith = (translator) => ({ ...IMG_ON, translator });
+function imgTrScenario(image, { comp = null, meta = {}, plamo = null } = {}) {
   const nodes = {};
   const node = (id) => (nodes[id] = nodes[id] || { id, hidden: true, inert: false, _cls: new Set(), get classList() { const s = this._cls; return { toggle: (c, on) => (on ? s.add(c) : s.delete(c)) }; } });
-  const dd = () => ({ opts: null, value: undefined, setOptions(o) { this.opts = o; }, setValue(v) { this.value = v; } });
-  const ddImgMangaEngine = dd();
-  const ddImgMangaTr = dd();
+  const dd = { opts: null, value: undefined, setOptions(o) { this.opts = o; }, setValue(v) { this.value = v; } };
   const env = {
     state: { settings: image === undefined ? { general: {} } : { general: {}, image }, meta, comp, haasStatus: null }, $: node,
-    t: (k) => `<${k}>`, tk: tkId, hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k), plamoUsable: () => plamo, ddImgMangaEngine, ddImgMangaTr,
+    t: (k) => `<${k}>`, tk: tkId, hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k), plamoUsable: () => plamo, ddImgTranslator: dd,
   };
-  run({ fns: IMG_MANGA_FNS, vars: GATE_VARS, env }, 'renderImageManga()');
-  const gated = (id) => nodes[id]._cls.has('imt-gated') && nodes[id].inert;
-  return { nodes, gated, engine: ddImgMangaEngine, tr: ddImgMangaTr };
+  run({ fns: IMG_TR_FNS, vars: GATE_VARS, env }, 'renderImageTranslator()');
+  const hint = nodes['img-local-gate'] && {
+    shown: !nodes['img-local-gate'].hidden, warn: nodes['img-local-gate']._cls.has('imt-row-warn'),
+    text: ['tip', 'missing'].filter((k) => !nodes[`img-local-gate-${k}`].hidden).join(),
+  };
+  return {
+    nodes, dd, hint, disabled: (dd.opts || []).filter((o) => o.disabled).map((o) => o.value),
+    thinkingOff: Boolean(nodes['row-img-thinking'] && nodes['row-img-thinking'].inert && nodes['row-img-thinking']._cls.has('imt-gated')),
+    plamoGate: nodes['img-plamo-gate'] && !nodes['img-plamo-gate'].hidden,
+  };
 }
-const IMG_MANGA_ON = { enabled: true, minSize: 100, thinking: false, follow: true, manga: true, mangaEngine: 'claude', mangaTranslator: 'google' };
 
-test('圖片翻譯：漫畫翻譯用／本機模式的翻譯——在漫畫頁開關之後、用法之前多兩列下拉；預設隱藏；提示與「去安裝」連結；下拉送出 image.mangaEngine／mangaTranslator；三語文字白話', () => {
+test('圖片翻譯的卡片只有一個「翻譯引擎」下拉（總開關下面、預設隱藏）；舊的漫畫開關與兩列拿掉；下拉送出 image.translator；提示各有「去安裝」', () => {
   const card = HTML.slice(HTML.indexOf('id="h-img"'), HTML.indexOf('id="st-image"'));
-  const at = ['row-img-manga', 'row-img-manga-engine', 'row-img-manga-translator', 'row-img-how'].map((id) => card.indexOf(`id="${id}"`));
-  assert.ok(at.every((x, i) => x >= 0 && (i === 0 || x > at[i - 1])), JSON.stringify(at));
-  for (const id of ['row-img-manga-engine', 'row-img-manga-translator', 'img-manga-local-gate', 'img-manga-plamo-gate']) assert.match(markupTag(id), /\shidden[\s>]/, `${id} 預設隱藏`);
-  assert.match(markupTag('row-img-manga-engine'), /^<div class="imt-row" id="row-img-manga-engine" hidden>$/);
-  assert.match(markupTag('row-img-manga-translator'), /^<div class="imt-row" id="row-img-manga-translator" hidden>$/);
-  assert.match(markup, /id="img-manga-local-gate" hidden><span id="img-manga-local-gate-need" data-i18n="img\.mangaLocalGate"><\/span><span id="img-manga-local-gate-missing" data-i18n="img\.mangaLocalMissing" hidden><\/span> <a href="#env" data-gate="mangaLocal" data-i18n="gate\.goInstall"><\/a>/);
-  assert.match(markup, /id="img-manga-plamo-gate" hidden><span data-i18n="gate\.plamo"><\/span> <a href="#env" data-gate="plamo" data-i18n="gate\.goInstall"><\/a>/);
-  assert.doesNotMatch(HTML, /img-claude-gate-local|img\.claudeMangaLocal/, '「其他圖片仍要 Claude」已不成立，拿掉');
-  for (const id of ['lbl-img-manga-engine', 'slot-img-manga-engine', 'lbl-img-manga-translator', 'slot-img-manga-translator']) markupTag(id);
-  assert.match(mainCode, /labelId: 'lbl-img-manga-engine',\n    onChange: function \(v\) \{ save\('image', \{ image: \{ mangaEngine: v \} \}\); \}/);
-  assert.match(mainCode, /labelId: 'lbl-img-manga-translator',\n    onChange: function \(v\) \{ save\('image', \{ image: \{ mangaTranslator: v \} \}\); \}/);
-  assert.match(mainCode, /\$\('slot-img-manga-engine'\)\.appendChild\(ddImgMangaEngine\.el\);/);
-  assert.match(mainCode, /\$\('slot-img-manga-translator'\)\.appendChild\(ddImgMangaTr\.el\);/);
-  assert.match(extractFn('renderCompGates'), /renderLiveAsr\(\);\n\s*renderImageManga\(\);/, '最後畫（變灰蓋在整張卡的變灰之後）');
-  assert.match(extractFn('route'), /if \(state\.loaded && page === 'image'\) renderImageManga\(\);/, '進圖片翻譯頁時照最新的本機模型狀態重畫（PLaMo 選項看 plamoUsable）');
-  assert.doesNotMatch(extractFn('renderImageManga'), /save\(|api\(|state\.settings\s*=/, '只改畫面、不送設定');
+  assert.equal(card.split('id="slot-').length - 1, 1);
+  assert.doesNotMatch(HTML, /img-manga|img\.manga|mangaEngine|mangaTranslator|image\.manga/);
+  assert.match(markupTag('row-img-translator'), /^<div class="imt-row" id="row-img-translator" hidden>$/);
+  assert.match(markup, /id="img-local-gate" hidden>.*<a href="#env" data-gate="mangaLocal" data-i18n="gate\.goInstall"><\/a><\/div>/);
+  assert.match(markup, /id="img-plamo-gate" hidden>.*<a href="#env" data-gate="plamo" data-i18n="gate\.goInstall"><\/a><\/div>/);
+  assert.match(mainCode, /labelId: 'lbl-img-translator',\n    onChange: function \(v\) \{ save\('image', \{ image: \{ translator: v \} \}\); \}/);
+  assert.match(mainCode, /\$\('slot-img-translator'\)\.appendChild\(ddImgTranslator\.el\);/);
+  assert.match(extractFn('renderCompGates'), /renderLiveAsr\(\);\n\s*renderImageTranslator\(\);/);
+  assert.match(extractFn('route'), /page === 'image'\) renderImageTranslator\(\);/);
+  for (const [from, to] of [['save', 'renderAll'], ['renderAll', 'applyUiLang'], ['applyUiLang', 'renderEnv'], ['renderEnv', 'renderCompGates']]) {
+    assert.ok(extractFn(from).includes(`${to}(`), `存檔、換語言後要重畫：${from} → ${to}`);
+  }
+  assert.doesNotMatch(extractFn('renderImageTranslator'), /save\(|api\(|state\.settings\s*=/, '只改畫面、不送設定');
+});
+
+test('翻譯引擎的文字：三語都說清楚送出什麼、試用、元件名稱一致；不用術語，也不寫「本機模式」', () => {
   const want = {
-    'zh-TW': {
-      trial: [/「本機」還在試用，翻譯可能不準/, /^本機（試用，翻譯可能不準；不用登入 Claude）$/],
-      engine: [/所有圖片（不只漫畫）都在這台電腦/, /不用 Claude；/, /讀字以日文為主，其他語言的圖可能讀不準或讀錯/, /第一次使用（或閒置幾分鐘後）要先載入模型，會慢幾十秒/, /有顯示卡較快/],
-      gate: [/「環境」分頁/, /「漫畫本機翻譯」元件/, /裝好之前不能選/],
-      tr: [/Google 翻譯免費、要連網/, /文字會送到 Google/, /PLaMo 3 在這台電腦翻/, /要先安裝 PLaMo 模型/],
-      page: /關掉就全部照原本的做法（都用 Claude）。下面選「本機」時，所有圖片改在這台電腦處理/,
-    },
-    en: {
-      trial: [/"This computer" is experimental, and its translations may be inaccurate/, /^This computer \(experimental, may be inaccurate; no Claude sign-in\)$/],
-      engine: [/all images, not just comics/, /without using Claude/, /works best with Japanese; text in other languages may be misread/, /loads the models first and takes tens of seconds longer/, /a graphics card makes it faster/],
-      gate: [/Environment tab/, /"Local manga translation" component/, /can't be chosen until then/],
-      tr: [/Google Translate is free and needs an internet connection/, /the text goes to Google/, /PLaMo 3 translates on this computer/, /needs a PLaMo model installed first/],
-      page: /When off, everything is translated the usual way \(with Claude\)\. If you choose "This computer" below, all images are handled on this computer/,
-    },
-    ja: {
-      trial: [/「このパソコン」は試験提供中で、翻訳が正確でないことがあります/, /^このパソコン（試験提供中、翻訳が不正確な場合あり。Claude のログイン不要）$/],
-      engine: [/漫画に限らずすべての画像/, /Claude は使いません/, /日本語が中心で、ほかの言語の画像はうまく読めない/, /モデルの読み込みで数十秒遅くなります/, /グラフィックボードがあると速くなります/],
-      gate: [/「環境」タブ/, /「漫画のローカル翻訳」コンポーネント/, /インストールするまでは選べません/],
-      tr: [/Google 翻訳は無料でインターネット接続が必要/, /文字は Google に送られます/, /PLaMo 3 はこのパソコンで翻訳/, /PLaMo モデルのインストールが必要/],
-      page: /これまでどおりの方法（Claude）で翻訳します。下で「このパソコン」を選ぶと、すべての画像をこのパソコンで処理します/,
-    },
+    'zh-TW': [/只送出讀到的文字，不送圖片/, /不會用到 Claude/, /試用，翻譯可能不準/, /一般圖片會把圖片交給 Claude/],
+    en: [/only the text that was read is sent, not the image/, /Neither uses Claude/, /experimental, so translations may be inaccurate/, /the image itself goes to Claude/],
+    ja: [/文字だけを送り、画像は送りません/, /Claude は使わず/, /試験提供中で、翻訳が正確でない/, /画像を Claude に渡します/],
   };
+  const name = { 'zh-TW': '「漫畫本機翻譯」', en: '"Local manga translation"', ja: '「漫画のローカル翻訳」' };
   for (const lang of LANGS) {
     const d = I18N[lang];
-    assert.match(d['img.mangaEngineDesc'], want[lang].trial[0], `${lang} 說明標明試用、翻譯可能不準`);
-    assert.match(d['img.mangaEngineLocal'], want[lang].trial[1], `${lang} 選項標明試用、翻譯可能不準`);
-    for (const re of want[lang].engine) assert.match(d['img.mangaEngineDesc'], re, `${lang} img.mangaEngineDesc`);
-    for (const re of want[lang].gate) assert.match(d['img.mangaLocalGate'], re, `${lang} img.mangaLocalGate`);
-    for (const re of want[lang].tr) assert.match(d['img.mangaTranslatorDesc'], re, `${lang} img.mangaTranslatorDesc`);
-    assert.match(d['img.mangaDesc'], want[lang].page, `${lang} img.mangaDesc`);
-    assert.doesNotMatch(d['img.mangaEngineDesc'], /其他圖片仍|other images still|ほかの画像はこれまで/, `${lang} 舊說法（其他圖片仍用 Claude）拿掉`);
-    assert.equal(d['img.mangaEngineClaude'], 'Claude');
-    assert.ok(d['img.mangaEngineLocal'].includes(d['img.mangaLocalGate'].match(/[「"]([^」"]+)[」"]/)[1]), `${lang} 提示裡的選項名和下拉一致`);
-    assert.ok(d['img.mangaEngineLocal'].startsWith(d['img.mangaEngineLocalShort']), `${lang} 按鈕上的短名是整句的開頭`);
-    assert.ok(d['img.mangaTranslatorDesc'].includes(d['img.mangaEngineTitle']), `${lang} 說明裡的列名和標題一致`);
-    assert.equal(d['field.image.mangaEngine'], d['img.mangaEngineTitle'], `${lang} 錯誤訊息的欄位名`);
-    assert.equal(d['field.image.mangaTranslator'], d['img.mangaTranslatorTitle'], `${lang} 錯誤訊息的欄位名`);
-    assert.equal(d['detail.image.mangaEngine'], d['detail.live.engine'], `${lang} 只收選項`);
-    assert.equal(d['detail.image.mangaTranslator'], d['detail.live.engine'], `${lang} 只收選項`);
-    for (const k of ['img.mangaEngineDesc', 'img.mangaLocalGate', 'img.mangaLocalMissing', 'img.mangaTranslatorDesc']) assert.doesNotMatch(d[k], /manga-local|mangaEngine|mangaTranslator|llama|torch|CUDA|VRAM|OCR/i, `${lang} ${k} 白話`);
+    for (const re of want[lang]) assert.match(d['img.translatorDesc'], re, lang);
+    for (const k of ['img.localTip', 'img.localMissing']) assert.ok(d[k].includes(name[lang]), `${lang} ${k}`);
+    assert.ok(d['comp.nameMangaLocal'].startsWith(name[lang].slice(1, -1)), lang);
+    assert.equal(d['field.image.translator'], d['img.translatorTitle']);
+    assert.equal(d['detail.image.translator'], d['detail.live.engine']);
+    for (const k of ['img.translatorDesc', 'img.localTip', 'img.localMissing']) assert.doesNotMatch(d[k], /manga-local|llama|torch|CUDA|VRAM|OCR/i, `${lang} ${k}`);
+    for (const [k, v] of Object.entries(d)) assert.doesNotMatch(v, /本機模式|\blocal mode\b|ローカルモード|選「本機」/, `${lang} ${k}`);
   }
 });
 
-test('圖片翻譯：漫畫翻譯兩列的選項、值、變灰與提示（renderImageManga）——舊伺服器藏起來；漫畫關著兩列變灰、選 Claude 第二列變灰；本機元件沒裝（meta 沒有 mangaLocal 也算）顯示提示；PLaMo 用不了選項變灰＋提示', () => {
-  const OFF = false;
-  // 舊伺服器：沒有 mangaEngine → 兩列都藏；沒有 mangaTranslator → 只藏第二列
-  let r = imgMangaScenario({ enabled: true, minSize: 100, thinking: false, follow: true, manga: true });
-  assert.deepEqual([r.nodes['row-img-manga-engine'].hidden, r.nodes['row-img-manga-translator'].hidden, r.engine.opts], [true, true, null]);
-  r = imgMangaScenario({ ...IMG_MANGA_ON, mangaTranslator: undefined });
-  assert.deepEqual([r.nodes['row-img-manga-engine'].hidden, r.nodes['row-img-manga-translator'].hidden, r.tr.opts], [false, true, null]);
-  r = imgMangaScenario(undefined);
-  assert.deepEqual([r.nodes['row-img-manga-engine'].hidden, r.nodes['row-img-manga-translator'].hidden], [true, true], '沒有 settings.image');
-  assert.equal(run({ fns: IMG_MANGA_FNS, vars: GATE_VARS, env: { state: { settings: null } } }, 'renderImageManga()'), undefined, '設定還沒讀到');
-  // 預設（漫畫開、Claude、Google），meta 沒有 mangaLocal → 當成沒裝：「本機」變灰、提示顯示但不醒目（沒選本機）
-  r = imgMangaScenario(IMG_MANGA_ON);
-  assert.deepEqual(r.engine.opts, [{ value: 'claude', label: '<img.mangaEngineClaude>' }, { value: 'local', label: '<img.mangaEngineLocal>', short: '<img.mangaEngineLocalShort>', disabled: true }]);
-  assert.deepEqual(r.tr.opts, [{ value: 'google', label: '<model.google>', short: '<model.google.short>' }, { value: 'plamo', label: '<model.plamo>' }]);
-  assert.deepEqual([r.engine.value, r.tr.value], ['claude', 'google']);
-  assert.deepEqual([r.nodes['row-img-manga-engine'].hidden, r.nodes['row-img-manga-translator'].hidden], [false, false]);
-  assert.deepEqual([r.gated('row-img-manga-engine'), r.gated('row-img-manga-translator')], [OFF, true], '選 Claude：第二列變灰');
-  assert.deepEqual([r.nodes['img-manga-local-gate'].hidden, r.nodes['img-manga-local-gate']._cls.has('imt-row-warn')], [false, false]);
-  assert.equal(r.nodes['img-manga-plamo-gate'].hidden, true, 'PLaMo 不知道能不能用：不擋');
-  // 設定是本機、沒裝（裝完又移除）：兩列都能操作（可以改回 Claude），提示用醒目字色
-  r = imgMangaScenario({ ...IMG_MANGA_ON, mangaEngine: 'local' }, { meta: { mangaLocal: { installed: false } } });
-  assert.deepEqual([r.gated('row-img-manga-engine'), r.gated('row-img-manga-translator')], [OFF, OFF]);
-  assert.deepEqual([r.engine.value, r.nodes['img-manga-local-gate'].hidden, r.nodes['img-manga-local-gate']._cls.has('imt-row-warn')], ['local', false, true]);
-  // 裝好了（meta）→ 不提示
-  r = imgMangaScenario({ ...IMG_MANGA_ON, mangaEngine: 'local' }, { meta: { mangaLocal: { installed: true } } });
-  assert.equal(r.nodes['img-manga-local-gate'].hidden, true);
-  for (const m of [{ mangaLocal: null }, { mangaLocal: 'yes' }, { mangaLocal: { installed: 'true' } }]) {
-    assert.equal(imgMangaScenario({ ...IMG_MANGA_ON, mangaEngine: 'local' }, { meta: m }).nodes['img-manga-local-gate'].hidden, false, `${JSON.stringify(m)} 當成沒裝`);
+test('翻譯引擎的選項與提示：舊伺服器藏起來；元件沒裝時 Google、PLaMo 不能選——選 Claude 是一行提示，選 Google／PLaMo 是醒目的「不能翻」；裝好都可選；PLaMo 用不了只擋 PLaMo', () => {
+  assert.equal(run({ fns: IMG_TR_FNS, vars: GATE_VARS, env: { state: { settings: null } } }, 'renderImageTranslator()'), undefined);
+  for (const image of [undefined, { enabled: true, minSize: 100, manga: true, mangaEngine: 'local' }]) {
+    const old = imgTrScenario(image);
+    assert.deepEqual([old.nodes['row-img-translator'].hidden, old.dd.opts, old.thinkingOff], [true, null, false]);
   }
-  // 元件清單讀到「漫畫本機翻譯」那一項時以它為準（在環境頁裝好或移除後不用重新整理）；清單沒有這一項 → 看 meta
-  const all = (status) => ({ 'python-env': status, 'image-render': status, 'manga-local': status });
-  r = imgMangaScenario({ ...IMG_MANGA_ON, mangaEngine: 'local' }, { comp: compList(all('installed')), meta: { mangaLocal: { installed: false } } });
-  assert.equal(r.nodes['img-manga-local-gate'].hidden, true, '環境頁剛裝好');
-  r = imgMangaScenario({ ...IMG_MANGA_ON, mangaEngine: 'local' }, { comp: compList({ ...all('installed'), 'manga-local': 'missing' }) });
-  assert.equal(r.nodes['img-manga-local-gate'].hidden, false, '環境頁剛移除（meta 沒說裝好）');
-  // 環境頁剛移除：清單 missing、meta 仍是 true（meta 只在載入頁面時更新）→ 以清單為準，當成沒裝：提示顯示、「本機」不能選
-  // （測試模式把模型指到別處時也會這樣，是已知的、只影響開發）
-  r = imgMangaScenario({ ...IMG_MANGA_ON, mangaEngine: 'local' }, { comp: compList({ ...all('installed'), 'manga-local': 'missing' }), meta: { mangaLocal: { installed: true } } });
-  assert.equal(r.nodes['img-manga-local-gate'].hidden, false, '環境頁剛移除（清單 missing、meta 仍是 true）→ 當成沒裝、提示要顯示');
-  assert.equal(r.engine.opts[1].disabled, true, '環境頁剛移除（清單 missing、meta 仍是 true）→「本機」不能選');
-  r = imgMangaScenario({ ...IMG_MANGA_ON, mangaEngine: 'local' }, { comp: compList({ 'python-env': 'installed', 'image-render': 'installed' }), meta: { mangaLocal: { installed: true } } });
-  assert.equal(r.nodes['img-manga-local-gate'].hidden, true, '清單沒有這一項（舊伺服器）→ 看 meta');
-  // 漫畫頁關著 → 兩列都變灰（值照常顯示、不改）
-  r = imgMangaScenario({ ...IMG_MANGA_ON, manga: false, mangaEngine: 'local', mangaTranslator: 'plamo' });
-  assert.deepEqual([r.gated('row-img-manga-engine'), r.gated('row-img-manga-translator'), r.engine.value, r.tr.value], [true, true, 'local', 'plamo']);
-  // 漫畫頁關著、設定是本機、元件沒裝：伺服器不走本機路線（圖片照常用 Claude）→ 不顯示「所有圖片翻譯都會失敗」，改顯示一般的「要先安裝」（不醒目）
-  assert.deepEqual([r.nodes['img-manga-local-gate'].hidden, r.nodes['img-manga-local-gate']._cls.has('imt-row-warn')], [false, false]);
-  assert.deepEqual([r.nodes['img-manga-local-gate-need'].hidden, r.nodes['img-manga-local-gate-missing'].hidden], [false, true]);
-  // 圖片翻譯要的元件沒裝 → 跟著整張卡變灰（renderCompGates 之後畫，不能把它恢復）
-  r = imgMangaScenario({ ...IMG_MANGA_ON, mangaEngine: 'local' }, { comp: compList({ ...all('installed'), 'image-render': 'missing' }) });
-  assert.deepEqual([r.gated('row-img-manga-engine'), r.gated('row-img-manga-translator')], [true, true]);
-  // PLaMo 3 確定用不了 → 選項變灰（目前選著的照常顯示）＋提示
-  r = imgMangaScenario({ ...IMG_MANGA_ON, mangaEngine: 'local', mangaTranslator: 'plamo' }, { plamo: false, meta: { mangaLocal: { installed: true } } });
-  assert.deepEqual(r.tr.opts[1], { value: 'plamo', label: '<model.plamoMissing>', disabled: true });
-  assert.deepEqual([r.tr.value, r.nodes['img-manga-plamo-gate'].hidden], ['plamo', false]);
-  r = imgMangaScenario({ ...IMG_MANGA_ON, mangaEngine: 'local', mangaTranslator: 'plamo' }, { plamo: true });
-  assert.deepEqual([r.tr.opts[1], r.nodes['img-manga-plamo-gate'].hidden], [{ value: 'plamo', label: '<model.plamo>' }, true]);
+  for (const meta of [{}, { mangaLocal: { installed: false } }, { mangaLocal: null }, { mangaLocal: { installed: 'yes' } }]) {
+    const r = imgTrScenario(IMG_ON, { meta });
+    assert.deepEqual([r.nodes['row-img-translator'].hidden, r.dd.value, r.disabled], [false, 'claude', ['google', 'plamo']]);
+    assert.deepEqual(r.hint, { shown: true, warn: false, text: 'tip' });
+  }
+  for (const v of ['google', 'plamo']) {
+    const r = imgTrScenario(imgWith(v));
+    assert.deepEqual([r.dd.value, r.disabled, r.hint], [v, ['google', 'plamo'], { shown: true, warn: true, text: 'missing' }]);
+  }
+  const ok = { mangaLocal: { installed: true } };
+  let r = imgTrScenario(IMG_ON, { meta: ok, plamo: true });
+  assert.deepEqual([r.disabled, r.hint.shown, r.plamoGate], [[], false, false]);
+  assert.deepEqual(r.dd.opts, [
+    { value: 'google', label: '<model.google>', short: '<model.google.short>' }, { value: 'plamo', label: '<model.plamo>' }, { value: 'claude', label: 'Claude' },
+  ]);
+  r = imgTrScenario(imgWith('plamo'), { meta: ok, plamo: false });
+  assert.deepEqual([r.dd.value, r.disabled, r.dd.opts[1].label, r.plamoGate], ['plamo', ['plamo'], '<model.plamoMissing>', true]);
+  assert.equal(imgTrScenario(imgWith('plamo'), { plamo: false }).plamoGate, false, '元件沒裝時只留一行提示');
+  for (const v of ['claude', 'google']) assert.equal(imgTrScenario(imgWith(v), { meta: ok, plamo: false }).plamoGate, false, `選 ${v}：沒有顯示卡的人不該一直看到 PLaMo 的提示`);
 });
 
-test('圖片翻譯：本機元件沒裝 →「本機」選項變灰不能選；設定已經是本機而元件不在 → 醒目提示「所有圖片翻譯都會失敗」；裝好 → 可選、不提示', () => {
-  // 沒裝、選 Claude：本機不能選，提示「要先安裝」那句
-  let r = imgMangaScenario(IMG_MANGA_ON, { meta: { mangaLocal: { installed: false } } });
-  assert.deepEqual(r.engine.opts[1], { value: 'local', label: '<img.mangaEngineLocal>', short: '<img.mangaEngineLocalShort>', disabled: true });
-  assert.deepEqual([r.nodes['img-manga-local-gate'].hidden, r.nodes['img-manga-local-gate']._cls.has('imt-row-warn')], [false, false]);
-  assert.deepEqual([r.nodes['img-manga-local-gate-need'].hidden, r.nodes['img-manga-local-gate-missing'].hidden], [false, true]);
-  // 沒裝、設定是本機（裝完又移除）：值照常顯示、選項仍變灰；提示換成醒目的「所有圖片翻譯都會失敗」
-  r = imgMangaScenario({ ...IMG_MANGA_ON, mangaEngine: 'local' }, { comp: compList({ 'python-env': 'installed', 'image-render': 'installed', 'manga-local': 'missing' }) });
-  assert.equal(r.engine.value, 'local');
-  assert.equal(r.engine.opts[1].disabled, true);
-  assert.deepEqual([r.nodes['img-manga-local-gate'].hidden, r.nodes['img-manga-local-gate']._cls.has('imt-row-warn')], [false, true]);
-  assert.deepEqual([r.nodes['img-manga-local-gate-need'].hidden, r.nodes['img-manga-local-gate-missing'].hidden], [true, false]);
-  // 裝好：可選、不提示
-  r = imgMangaScenario(IMG_MANGA_ON, { meta: { mangaLocal: { installed: true } } });
-  assert.deepEqual(r.engine.opts[1], { value: 'local', label: '<img.mangaEngineLocal>', short: '<img.mangaEngineLocalShort>' });
-  assert.equal(r.nodes['img-manga-local-gate'].hidden, true);
-  // 標記：兩句各一個 span，同一個「去安裝」連結
-  assert.match(markup, /id="img-manga-local-gate" hidden><span id="img-manga-local-gate-need" data-i18n="img\.mangaLocalGate"><\/span><span id="img-manga-local-gate-missing" data-i18n="img\.mangaLocalMissing" hidden><\/span> <a href="#env" data-gate="mangaLocal" data-i18n="gate\.goInstall"><\/a>/);
-  // 文字和伺服器實際行為一致：沒裝時不是只有漫畫頁失敗，而是所有圖片（image-local.js 在 analyze 之前就回 IMAGE_RENDER_UNAVAILABLE）
-  const want = {
-    'zh-TW': { gate: [/裝好之前不能選/], missing: [/所有圖片翻譯都會失敗/, /不會改用 Claude/, /改回 Claude/], desc: /要先裝好本機元件才能選「本機」/ },
-    en: { gate: [/can't be chosen until then/], missing: [/every image translation will fail/, /Claude isn't used instead/, /switch back to Claude/], desc: /can be chosen only after the local component is installed/ },
-    ja: { gate: [/インストールするまでは選べません/], missing: [/すべての画像の翻訳が失敗します/, /Claude に切り替わることはありません/, /Claude に戻してください/], desc: /インストールしてから選べます/ },
-  };
-  for (const lang of LANGS) {
-    const d = I18N[lang];
-    for (const re of want[lang].gate) assert.match(d['img.mangaLocalGate'], re, `${lang} img.mangaLocalGate`);
-    for (const re of want[lang].missing) assert.match(d['img.mangaLocalMissing'], re, `${lang} img.mangaLocalMissing`);
-    assert.match(d['img.mangaEngineDesc'], want[lang].desc, `${lang} img.mangaEngineDesc`);
-    assert.doesNotMatch(d['img.mangaLocalGate'], /漫畫頁會翻譯失敗|comic pages will fail|漫画ページの翻訳は失敗/, `${lang} 舊說法（只有漫畫頁失敗）拿掉`);
-    assert.doesNotMatch(d['img.mangaLocalMissing'], /manga-local|mangaEngine|llama|torch|CUDA|VRAM|OCR/i, `${lang} 白話`);
-  }
+test('翻譯引擎：元件裝了沒以環境頁的清單為準，清單沒有這一項才看 meta', () => {
+  const all = (status) => Object.fromEntries(componentsMod.COMPONENT_IDS.map((id) => [id, status]));
+  const shown = (comp, installed) => imgTrScenario(IMG_ON, { comp: compList(comp), meta: { mangaLocal: { installed } } }).hint.shown;
+  assert.equal(shown(all('installed'), false), false, '環境頁剛裝好');
+  assert.equal(shown({ ...all('installed'), 'manga-local': 'missing' }, true), true, '環境頁剛移除');
+  assert.equal(shown({ 'python-env': 'installed', 'image-render': 'installed' }, true), false, '舊伺服器的清單沒有這一項');
 });
 
-test('圖片翻譯：三語的本機元件提示都包含元件名（comp.nameMangaLocal 括號前那一段）', () => {
-  for (const lang of LANGS) {
-    const d = I18N[lang];
-    const name = d['comp.nameMangaLocal'].split(/\s*[（(]/)[0];
-    assert.ok(name.length >= 4, `${lang} 元件名：${name}`);
-    for (const k of ['img.mangaLocalGate', 'img.mangaLocalMissing']) assert.ok(d[k].includes(name), `${lang} ${k} 要包含「${name}」`);
-  }
+test('「先思考」只有選 Claude 才能按；圖片翻譯的套件沒裝時跟著整張卡變灰', () => {
+  const all = Object.fromEntries(componentsMod.COMPONENT_IDS.map((id) => [id, 'installed']));
+  const off = (v, comp = all) => imgTrScenario(imgWith(v), { comp: compList(comp) }).thinkingOff;
+  assert.deepEqual([off('google'), off('plamo'), off('claude')], [true, true, false]);
+  assert.equal(off('claude', { ...all, 'image-render': 'missing' }), true);
 });
 
-test('翻譯紀錄表：模型欄 local（漫畫本機路線）顯示三語的「本機」短名，不顯示原字串；Google 與 Claude 模型照舊', () => {
+test('翻譯紀錄表：模型欄 local（圖片翻譯選 Google／PLaMo）顯示三語的「本機」短名，不顯示原字串；Google 與 Claude 模型照舊', () => {
   const mk = (tag, cls, text) => ({ tag, cls, textContent: text, title: '', children: [], appendChild(c) { this.children.push(c); } });
   const nodes = { 'history-body': { children: [], replaceChildren() { this.children = []; }, appendChild(c) { this.children.push(c); } }, 'history-wrap': {}, 'history-empty': {} };
   const env = {
@@ -3688,11 +3575,11 @@ test('翻譯紀錄表：模型欄 local（漫畫本機路線）顯示三語的�
   run({ fns: ['renderHistory'], vars: ['MODEL_LABELS'], env }, `renderHistory(${JSON.stringify([
     { task: 'image', model: 'local', ok: true }, { task: 'image', model: 'google', ok: true }, { task: 'image', model: 'sonnet', ok: true }, { task: 'image', model: 'qwen', ok: true },
   ])})`);
-  assert.deepEqual(nodes['history-body'].children.map((tr) => tr.children[2].textContent), ['<img.mangaEngineLocalShort>', 'Google', 'Sonnet', 'qwen']);
-  for (const lang of LANGS) assert.ok(I18N[lang]['img.mangaEngineLocalShort'] && I18N[lang]['img.mangaEngineLocalShort'] !== 'local', lang);
+  assert.deepEqual(nodes['history-body'].children.map((tr) => tr.children[2].textContent), ['<img.localShort>', 'Google', 'Sonnet', 'qwen']);
+  for (const lang of LANGS) assert.ok(I18N[lang]['img.localShort'] && I18N[lang]['img.localShort'] !== 'local', lang);
 });
 
-test('圖片翻譯：找不到 Claude 時，漫畫頁開著而且選本機 → 圖片頁不提示要 Claude、模型分頁不標「需要 Claude Code」、環境頁不列為暫停；選 Claude 或漫畫頁關著照舊', () => {
+test('圖片翻譯：找不到 Claude 時，選 Google／PLaMo → 圖片頁不提示、模型分頁不標、環境頁不列為暫停；選 Claude 或舊伺服器照舊', () => {
   function marks(image, iso = { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' }) {
     const nodes = {};
     const $ = (id) => (nodes[id] = nodes[id] || { hidden: true });
@@ -3700,27 +3587,58 @@ test('圖片翻譯：找不到 Claude 時，漫畫頁開著而且選本機 → �
     run({ fns: ['liveAvailable', 'lv', 'mdl', 'plamoTaskList', 'plamoSelectable', 'claudeMissing', 'claudeOnlyTask', 'renderClaudeMarks'], env: { state: { settings, meta: {}, iso, comp: null }, $ } }, 'renderClaudeMarks()');
     return [nodes['img-claude-gate'].hidden, nodes['m-claude-image'].hidden];
   }
-  assert.deepEqual(marks({ ...IMG_MANGA_ON, mangaEngine: 'local' }), [true, true], '本機模式：所有圖片都不用 Claude');
-  assert.deepEqual(marks(IMG_MANGA_ON), [false, false], '選 Claude');
-  assert.deepEqual(marks({ ...IMG_MANGA_ON, manga: false, mangaEngine: 'local' }), [false, false], '漫畫頁關著：照舊用 Claude');
-  assert.deepEqual(marks({ enabled: true, minSize: 100 }), [false, false], '舊伺服器');
-  const paused = (image) => fallbackText(clState('missing'), { ...config.toPublicSettings(config.defaultConfig()), image });
-  assert.doesNotMatch(paused({ ...IMG_MANGA_ON, mangaEngine: 'local' }), /圖片翻譯/);
-  assert.match(paused(IMG_MANGA_ON), /圖片翻譯/);
-  assert.match(paused({ ...IMG_MANGA_ON, manga: false, mangaEngine: 'local' }), /圖片翻譯/);
-  assert.deepEqual(marks({ ...IMG_MANGA_ON, mangaEngine: 'local' }, null), [true, true], 'Claude 找得到：都不顯示');
+  const paused = (image) => /圖片翻譯/.test(fallbackText(clState('missing'), { ...config.toPublicSettings(config.defaultConfig()), image }));
+  for (const [image, hidden] of [[imgWith('google'), true], [imgWith('plamo'), true], [IMG_ON, false], [{ enabled: true, minSize: 100 }, false]]) {
+    assert.deepEqual(marks(image), [hidden, hidden], JSON.stringify(image));
+    assert.equal(paused(image), !hidden, JSON.stringify(image));
+  }
+  assert.deepEqual(marks(IMG_ON, null), [true, true], 'Claude 找得到：都不顯示');
 });
 
-test('圖片翻譯：漫畫翻譯兩列送出的值過得了伺服器驗證（config.js）、亂填被拒；預設 Claude＋Google 翻譯', () => {
-  const T = run({ fns: ['imgMangaEngineOptions', 'imgMangaTrOptions'], env: { t: (k) => k, tk: tkId } }, '{ e: imgMangaEngineOptions(), tr: imgMangaTrOptions(true) }');
-  for (const o of T.e) assert.ok(serverAccepts({ image: { mangaEngine: o.value } }), o.value);
-  for (const o of T.tr) assert.ok(serverAccepts({ image: { mangaTranslator: o.value } }), o.value);
-  assert.deepEqual([T.e.map((o) => o.value), T.tr.map((o) => o.value)], [['claude', 'local'], ['google', 'plamo']]);
-  assert.ok(!serverAccepts({ image: { mangaEngine: 'qwen' } }) && !serverAccepts({ image: { mangaTranslator: 'deepl' } }) && !serverAccepts({ image: { mangaEngine: true } }));
-  const def = config.defaultConfig().image;
-  assert.deepEqual([def.mangaEngine, def.mangaTranslator], ['claude', 'google']);
-  const pub = imgPublic(def).image;
-  assert.deepEqual([pub.mangaEngine, pub.mangaTranslator], ['claude', 'google'], 'GET /api/settings 會回這兩個鍵（設定頁才會顯示兩列）');
+test('圖片翻譯：Claude 沒裝或沒登入而暫時改用 Google（plans/yakuru-image-one-pipeline.md 第 1 節）：圖片頁說明只送文字、不標「需要 Claude Code」；沒有替代引擎照舊標；三語文案', () => {
+  let fallbackShown = null;
+  function marks(image, iso = { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' }, claude = null) {
+    const nodes = {};
+    const $ = (id) => (nodes[id] = nodes[id] || { hidden: true });
+    const settings = { ...config.toPublicSettings(config.defaultConfig()), image };
+    run({ fns: ['liveAvailable', 'lv', 'mdl', 'plamoTaskList', 'plamoSelectable', 'claudeMissing', 'claudeOnlyTask', 'renderClaudeMarks'], env: { state: { settings, meta: {}, iso, comp: null, claude }, $ } }, 'renderClaudeMarks()');
+    fallbackShown = !nodes['img-claude-fallback'].hidden;
+    return [nodes['img-claude-gate'].hidden, nodes['m-claude-image'].hidden];
+  }
+  const google = { ...CL_NONE, image: 'google' };
+  for (const st of ['missing', 'not-logged-in']) {
+    assert.deepEqual(marks(IMG_ON, undefined, clState(st, google)), [true, true], st);
+    assert.equal(fallbackShown, true, st);
+    assert.equal(fallbackText(clState(st, google), { models: { image: 'opus' }, image: IMG_ON }), '目前暫時改用：圖片翻譯→Google 翻譯');
+  }
+  assert.deepEqual(marks(IMG_ON, undefined, clState('missing')), [false, false], '沒有替代引擎：照舊標');
+  assert.equal(fallbackShown, false);
+  marks(imgWith('google'), undefined, clState('missing', google));
+  assert.equal(fallbackShown, false, '剛改選 Google、狀態還是舊的：不說暫時改用');
+  assert.match(markupTag('img-claude-fallback'), /\shidden[\s>]/);
+  for (const [lang, words] of [['zh-TW', ['Google', '不送圖片']], ['en', ['Google', 'not the image']], ['ja', ['Google', '画像は送りません']]]) {
+    for (const w of words) assert.ok(I18N[lang]['img.claudeFallback'].includes(w) && I18N[lang]['img.needClaude'].includes(w), `${lang} ${w}`);
+    assert.ok(/沒裝或沒登入|isn't installed or signed in|ログインしていない/.test(I18N[lang]['img.translatorDesc']), lang);
+  }
+});
+
+test('翻譯引擎的文字：三語都寫明很長的圖、本機讀字失敗時，選 Claude 會把圖片交給 Claude', () => {
+  const want = {
+    'zh-TW': /一般圖片會把圖片交給 Claude[^。]*很長的圖[^。]*讀字失敗[^。]*。/,
+    en: /the image itself goes to Claude[^.]*very long images[^.]*reading the text on this computer fails/,
+    ja: /とても長い画像[^。]*読み取りに失敗[^。]*画像を Claude に渡します/,
+  };
+  for (const lang of LANGS) assert.match(I18N[lang]['img.translatorDesc'], want[lang], lang);
+  const installed = { 'zh-TW': /裝了「漫畫本機翻譯」元件時，漫畫在這台電腦讀字/, en: /with the "Local manga translation" component installed, comic text is read/, ja: /「漫画のローカル翻訳」コンポーネントがあれば、漫画はこのパソコンで/ };
+  for (const lang of LANGS) assert.match(I18N[lang]['img.translatorDesc'], installed[lang], `${lang} 讀字在本機要裝元件`);
+});
+
+test('翻譯引擎的選項過得了伺服器驗證（config.js）、和伺服器的清單一樣；亂填被拒；預設 Claude', () => {
+  const values = run({ fns: ['imgTranslatorOptions'], env: { t: (k) => k, tk: tkId } }, 'imgTranslatorOptions(true, true)').map((o) => o.value);
+  assert.deepEqual(values, [...config.IMAGE_TRANSLATORS]);
+  for (const v of values) assert.ok(serverAccepts({ image: { translator: v } }), v);
+  assert.ok(!serverAccepts({ image: { translator: 'deepl' } }));
+  assert.equal(imgPublic(config.defaultConfig().image).image.translator, 'claude');
 });
 
 test('圖片翻譯的版本提示：< 0.10.0 顯示太舊、偵測不到顯示沒裝、>= 0.10.0 隱藏；跟著 renderUserscript() 重畫；腳本本身就是 0.10.0 以上', () => {
@@ -4562,7 +4480,7 @@ test('模型分頁的本機翻譯模型區塊：狀態文字三語（已載入�
     'plamo.error', 'plamo.release', 'plamo.reload', 'plamo.missing', 'plamo.scopeTitle', 'plamo.scopeDesc', 'plamo.thinkingNA', 'model.plamo', 'model.plamoMissing', 'models.plamoNote',
     'err.PLAMO_NOT_RELEASING', 'err.PLAMO_IN_USE', 'err.PLAMO_NOT_WANTED', 'err.PLAMO_NOT_READY', 'err.PLAMO_TRUNCATED', 'err.PLAMO_EMPTY', 'err.PLAMO_HTTP_ERROR'];
   for (const k of keys) for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
-  const scope = { 'zh-TW': [/寫作輔助/, /圖片翻譯/, /Sonnet/, /讀音/], en: [/writing assistant/, /image translation/, /Sonnet/, /readings/], ja: [/文章作成アシスト/, /画像翻訳/, /Sonnet/, /読み/] };
+  const scope = { 'zh-TW': [/寫作輔助/, /圖片翻譯/, /Sonnet/, /讀音/], en: [/writing assistant/, /image translation/i, /Sonnet/, /readings/], ja: [/文章作成アシスト/, /画像翻訳/, /Sonnet/, /読み/] };
   for (const lang of LANGS) {
     assert.deepEqual(placeholders(I18N[lang]['plamo.releasing']), ['{sec}'], lang);
     for (const re of scope[lang]) assert.match(I18N[lang]['plamo.scopeDesc'], re, `${lang} 寫明不提供的功能與人名對照表用 Sonnet、字典模式不可用`);
@@ -5928,8 +5846,7 @@ test('確認框（漫畫本機翻譯）：按下安裝前多一行說明（內�
     const d = I18N[lang];
     assert.ok(d['comp.cfNoteMangaLocal'].includes('lama_large_512px.ckpt') && !d['comp.cfNoteMangaLocal'].includes('big-lama'), `${lang} 只點名漫畫版權重`);
     assert.match(d['comp.cfNoteMangaLocal'], { 'zh-TW': /由個人帳號發佈，不是原作者的官方來源/, en: /published by a personal account, not by the original authors/, ja: /個人アカウントの公開で、原作者の公式配布ではありません/ }[lang], lang);
-    // 環境頁「顯示卡」的說明：本機模式會用到顯示卡（沒有也能跑），不能說圖片翻譯一律不需要
-    assert.match(d['env.gpuDesc'], { 'zh-TW': /圖片翻譯用「本機」時有顯示卡會快很多、沒有也能用，用 Claude 時不需要/, en: /Image translation set to "This computer" is much faster with one but works without it; with Claude it does not need one/, ja: /「このパソコン」で行う場合はあるとずっと速くなり（なくても使えます）、Claude を使う場合は不要/ }[lang], lang);
+    assert.match(d['env.gpuDesc'], { 'zh-TW': /圖片翻譯的「漫畫本機翻譯」有顯示卡會快很多、沒有也能用/, en: /"Local manga translation" component for images is much faster with one but works without it/, ja: /「漫画のローカル翻訳」は、あるとずっと速くなります（なくても使えます）/ }[lang], lang);
     assert.ok(d['comp.cfNoteMangaLocal'].includes(d['comp.cfExtra'].replace(/[：:]\s*$/, '')), `${lang} 說明裡指到的「另外會下載」和那一行的標籤同一個詞`);
     assert.ok(/PaddleOCR-VL/.test(d['comp.nameMangaOcrVl']), lang);
     // PaddleOCR-VL 的說明照實測：整體和內建的差不多準（不說「比較準」），強項是對話框外的字與橫排字；寫出約 4.6 GB
@@ -6837,7 +6754,7 @@ test('開始使用：腳本屬性變動、切換語言（renderUserscript）、C
   assert.match(extractFn('route'), /if \(state\.loaded && page === 'start'\) renderGuide\(\);/);
 });
 
-test('開始使用：文案——三語都寫出 userscriptAutoUpdate、config.json 與設定檔位置，說明設定頁沒有開關；第 4 步寫明寫作輔助與圖片翻譯要 Claude Code；第 2 步寫出擴充功能頁的網址', () => {
+test('開始使用：文案——三語都寫出 userscriptAutoUpdate、config.json 與設定檔位置，說明設定頁沒有開關；第 4 步寫明寫作輔助的潤飾、照要點寫要 Claude Code；第 2 步寫出擴充功能頁的網址', () => {
   for (const lang of LANGS) {
     const how = I18N[lang]['gs.autoHow'] || '';
     for (const s of ['userscriptAutoUpdate', 'config.json', '%LOCALAPPDATA%\\Yakuru\\data\\', 'false']) assert.ok(how.includes(s), `${lang} gs.autoHow 缺 ${s}`);
@@ -6847,7 +6764,7 @@ test('開始使用：文案——三語都寫出 userscriptAutoUpdate、config.j
     assert.ok(s4.includes('Claude Code') && s4.includes('Google'), `${lang} gs.s4Desc`);
   }
   assert.match(I18N['zh-TW']['gs.autoHow'] || '', /設定頁/);
-  assert.match(I18N['zh-TW']['gs.s4Desc'] || '', /圖片翻譯與寫作輔助的潤飾、照要點寫一定要 Claude Code/);
+  assert.match(I18N['zh-TW']['gs.s4Desc'] || '', /寫作輔助的潤飾、照要點寫一定要 Claude Code/);
   assert.match(I18N['zh-TW']['gs.doneDesc'] || '', /不寫進設定檔/);
 });
 
@@ -7365,7 +7282,7 @@ test('A128 renderCompGates：缺元件的功能變灰（class＋inert，不改�
     const env = {
       state: { comp, settings, meta: { plamoTasks }, haasStatus: null }, $: node, hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
       renderModelOptions: () => redraw.push('models'), renderLiveModel: () => redraw.push('liveModel'), renderLiveAsr: () => redraw.push('liveAsr'),
-      renderImageManga: () => redraw.push('imageManga'),
+      renderImageTranslator: () => redraw.push('imageTranslator'),
     };
     run({ fns: ['compAvailable', 'gateMissing', 'haasGateOff', 'setGated', 'setGatedRows', 'renderCompGates', 'plamoTaskList'], vars: GATE_VARS, env }, 'renderCompGates()');
     const gated = (id) => [nodes[id]._cls.has('imt-gated'), nodes[id].inert];
@@ -7376,7 +7293,7 @@ test('A128 renderCompGates：缺元件的功能變灰（class＋inert，不改�
   assert.deepEqual([r.nodes['live-comp-gate'].hidden, r.gated('live-card-rest'), r.nodes['img-comp-gate'].hidden, r.gated('img-card-rest')], [false, [true, true], false, [true, true]]);
   for (const id of ['live-card', 'row-live-enabled', 'img-card', 'row-img-enabled']) assert.deepEqual(r.gated(id), [false, false], `總開關按得到 ${id}`);
   assert.deepEqual([r.nodes['m-plamo-gate'].hidden, r.nodes['m-plamo-comp-gate'].hidden, r.gated('m-plamo-card'), r.gated('m-plamo-gl-card')], [false, false, [true, true], [true, true]]);
-  assert.deepEqual(r.redraw, ['models', 'liveModel', 'liveAsr', 'imageManga'], '漫畫翻譯兩列最後畫（變灰蓋在整張卡的變灰之後）');
+  assert.deepEqual(r.redraw, ['models', 'liveModel', 'liveAsr', 'imageTranslator'], '翻譯引擎最後畫（變灰蓋在整張卡的變灰之後）');
   r = R(compList(all('missing')), { plamoTasks: [] });
   assert.deepEqual([r.nodes['m-plamo-gate'].hidden, r.gated('m-plamo-card')], [true, [false, false]], '舊伺服器沒有 PLaMo：不提示');
   r = R(compList(all('installed')));
@@ -7406,7 +7323,7 @@ test('元件壓灰保守版：總開關永遠能按；直播卡只有 Python 環
     }
     const env = {
       state: { comp, settings: {}, meta: { plamoTasks: ['webpage'] }, haasStatus: null }, $: node, hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k),
-      renderModelOptions: () => {}, renderLiveModel: () => {}, renderLiveAsr: () => {}, renderImageManga: () => {},
+      renderModelOptions: () => {}, renderLiveModel: () => {}, renderLiveAsr: () => {}, renderImageTranslator: () => {},
     };
     const helpers = ['setGated', 'setGatedRows'].filter((n) => mainCode.includes(`\n  function ${n}(`));
     run({ fns: ['compAvailable', 'gateMissing', 'haasGateOff', ...helpers, 'renderCompGates', 'plamoTaskList'], vars: GATE_VARS, env }, 'renderCompGates()');
