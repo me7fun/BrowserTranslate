@@ -9842,14 +9842,13 @@
   function scheduleCompTick() {
     clearTimeout(compTickTimer);
     compTickTimer = null;
-    var job = compHasJob(state.comp) ? state.comp.job : null;
-    if (state.page !== 'env' || document.hidden || !job || typeof job.elapsedMs !== 'number') return;
+    var comps = state.comp && Array.isArray(state.comp.components) ? state.comp.components : [];
+    var c = comps.filter(function (x) { return !!(x && x.job && typeof x.job.elapsedMs === 'number'); })[0];
+    if (state.page !== 'env' || document.hidden || !c) return;
     compTickTimer = setTimeout(function () {
-      if (state.comp && Array.isArray(state.comp.components)) {
-        state.comp.components.forEach(function (c) { if (c && compRows[c.id]) updateCompProgress(compRows[c.id], c.job); });
-      }
+      if (compRows[c.id]) updateCompProgress(compRows[c.id], c.job);
       scheduleCompTick();
-    }, 1000 - Math.max(0, job.elapsedMs + Date.now() - state.compAt) % 1000);
+    }, 1000 - Math.max(0, c.job.elapsedMs + Date.now() - state.compAt) % 1000);
   }
   // 重建後把焦點放回同一個按鈕；那個按鈕不在了（例如確認後確認框收起）就依序找「取消」、第一個可按的按鈕、整列
   function compRestoreFocus(rec, act) {

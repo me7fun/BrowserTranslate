@@ -5537,7 +5537,7 @@ function fakeDom() {
 const COMP_VARS = ['COMP_ACTIONS', 'COMP_NAMES', 'COMP_STATUS', 'COMP_PHASES', 'COMP_BLOCKERS', 'COMP_WARNINGS', 'COMP_FEATURES', 'COMP_MANUAL', 'COMP_PLAMO_FILES', 'COMP_VRAM_KEYS', 'COMP_CF_NOTES'];
 const COMP_ROW_FNS = ['el', 'hasOwn', 'setTitle', 'formatSize', 'compSize', 'compName', 'compStatusText', 'compBadgeClass', 'compPhaseText', 'compProgressPct', 'compList',
   'compMetaLine', 'compUsesLine', 'compNotes', 'safeHttpsUrl', 'siteName', 'compButton', 'compLinkLine', 'compExtraLine', 'compRowSig', 'buildCompRow', 'updateCompProgress',
-  'compRestoreFocus', 'renderCompList', 'vramModels', 'compTakeover', 'compTakeoverLines', 'compElapsedText', 'compHasJob', 'scheduleCompTick'];
+  'compRestoreFocus', 'renderCompList', 'vramModels', 'compTakeover', 'compTakeoverLines', 'compElapsedText', 'scheduleCompTick'];
 const tVars = (k, vars) => (vars ? `${k}|${JSON.stringify(vars)}` : k);
 // 組一個能畫元件列的環境；回傳畫列的函式與假 DOM
 function compHarness({ state = {}, calls = [], recheckBusy = false } = {}) {
@@ -5972,7 +5972,7 @@ test('元件列的秒數：每秒原地更新，不重建列、焦點不掉、�
   let clock = 50000;
   t.mock.method(Date, 'now', () => clock);
   const job = takeoverJob({ phase: 'venv', step: 3, steps: 8, elapsedMs: 4300, progress: null });
-  const comps = (j) => ({ job: j, components: [compBase({ status: 'installing', job: j, actions: { install: false, remove: false, cancel: true } }), mangaBlocked()] });
+  const comps = (j) => ({ job: { ...j, elapsedMs: j.elapsedMs + 5 }, components: [compBase({ status: 'installing', job: j, actions: { install: false, remove: false, cancel: true } }), mangaBlocked()] });
   const h = compHarness({ state: { page: 'env', compAt: clock, comp: comps(job) } });
   h.renderCompList();
   h.scheduleCompTick();
@@ -5981,7 +5981,7 @@ test('元件列的秒數：每秒原地更新，不重建列、焦點不掉、�
   node.querySelector('[data-act="cancel"]').focus();
   assert.equal(num(), 'comp.elapsedSec|{"s":4}');
   const tick = () => { const [, ms, fn] = h.calls.pop(); clock += ms; fn(); return ms; };
-  assert.equal(tick(), 700, '對齊下一秒');
+  assert.equal(tick(), 700, '對齊列上那個秒數的下一秒（頂層的 job 晚幾毫秒才算）');
   assert.equal(num(), 'comp.elapsedSec|{"s":5}');
   assert.equal(tick(), 1000);
   assert.equal(num(), 'comp.elapsedSec|{"s":6}');
