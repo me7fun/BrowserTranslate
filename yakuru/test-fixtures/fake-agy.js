@@ -123,6 +123,10 @@ function translate(prompt) {
     if (argv[1] !== 'clean' || argv[2] !== '--yes' || argv.length !== 4) { process.stderr.write(`Error: conversation "${argv[3]}" not found\n`); process.exitCode = 1; return; }
     if (env.FAKE_AGY_CLEAN === 'fail') { process.stderr.write(MARK); process.exitCode = 1; return; }
     if (env.FAKE_AGY_CLEAN === 'gone') { process.stderr.write(`Error: conversation "${argv[3]}" not found\n`); process.exitCode = 1; return; }
+    if (env.FAKE_AGY_CLEAN === 'delete') {
+      const dir = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'conversations');
+      for (const ext of ['db', 'db-wal', 'db-shm', 'pb']) fs.rmSync(path.join(dir, `${argv[3]}.${ext}`), { force: true });
+    }
     console.log('Deleted 1 conversation(s)');
     return;
   }
