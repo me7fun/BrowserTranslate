@@ -129,7 +129,7 @@ test('第一次選 GPT：先跳確認框、焦點在取消；取消、Esc、點�
   p.$('ai-cancel').fire('click');
   p.dd.pick('gemini');
   assert.equal([1, 2, 3].map((n) => p.$(`ai-dialog-${n}`).textContent).join(''),
-    '內容會送到 Google，可能被用來改進產品；對話紀錄會留在這台電腦，刪不乾淨。官方沒寫明能不能這樣用，違規可能被停用 Antigravity。工具已設定擋下，但無法自動確認全部關好。');
+    '內容會送到 Google，可能被用來改進產品；這台電腦上的對話紀錄用完會自動刪，但會留下編號和時間。官方沒寫明能不能這樣用，違規可能被停用 Antigravity。工具已設定擋下，但無法自動確認全部關好。');
   assert.equal(p.$('ai-terms').href, 'https://antigravity.google/terms');
   p.win.ls.hashchange[0]();
   assert.equal(dlg.open, false, '離開分頁就關掉');
