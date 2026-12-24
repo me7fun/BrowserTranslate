@@ -971,14 +971,26 @@ async function runClaudeSearchJson(opts) {
   });
 }
 
-async function runAttempts({
+// cacheGate（選填，cache-gate.js；只有網頁翻譯傳）：等待不算進時限，等完才拿 lease 與預熱行程（plans/yakuru-api-credit.md「實作補充」）
+async function runAttempts(opts, impl) {
+  const { cacheGate, model, systemPrompt, signal } = opts;
+  const turn = cacheGate && opts.billing ? cacheGate.turn({ model, systemPrompt, signal }) : null;
+  try {
+    return await attemptLoop(opts, impl, turn);
+  } finally {
+    if (turn) turn.leave();
+  }
+}
+
+async function attemptLoop({
   prompt, timeoutMs, config,
   resolveCommand = resolveClaudeCommand,
   killTree: killFn = killTree, log = defaultLog, signal, env, track,
   maxOutputBytes, closeWaitMs, cwd, lingerMs, maxLingering, onNotLoggedIn, billing,
-}, { makeArgs, newAttempt, makeInput, keepStdinOpen = false, takeWarm }) {
+}, { makeArgs, newAttempt, makeInput, keepStdinOpen = false, takeWarm }, turn) {
   const started = Date.now();
-  const deadline = started + timeoutMs;
+  let deadline = started + timeoutMs;
+  let cacheWaitMs = 0;
   let resolved;
   try {
     resolved = resolveCommand(config);
@@ -1000,15 +1012,24 @@ async function runAttempts({
     }
     if (remaining <= 0) throw new ClaudeError('TIMEOUT', `翻譯超過時限 ${timeoutSec} 秒`, { retried });
 
-    const lease = billing ? billing.lease({ subscriptionOnly }) : null;
+    const newLease = () => (billing ? billing.lease({ subscriptionOnly }) : null);
+    let lease = newLease();
+    if (turn) {
+      const enteredAt = Date.now();
+      lease = await turn.enter(lease, newLease);
+      const waited = Date.now() - enteredAt;
+      deadline += waited;
+      cacheWaitMs += waited;
+    }
     const credit = Boolean(lease && lease.source === 'credit');
     const args = makeArgs({ bare: credit && lease.bare === true });
     const attemptEnv = lease && lease.env ? { ...lease.env, ...env } : env;
     const run = newAttempt();
+    const onLine = turn && run.onLine ? (line, ctl) => { turn.sawLine(line); return run.onLine(line, ctl); } : run.onLine;
     const warm = takeWarm && !(signal && signal.aborted) ? takeWarm({ resolved, args, env: attemptEnv, cwd }) : null;
     const r = await spawnOnce({
       resolved, args, input: makeInput ? makeInput(currentPrompt) : currentPrompt, timeoutMs: remaining,
-      killTree: killFn, log, signal, env: attemptEnv, track, maxOutputBytes, closeWaitMs, cwd, onLine: run.onLine, keepStdinOpen, lingerMs, maxLingering,
+      killTree: killFn, log, signal, env: attemptEnv, track, maxOutputBytes, closeWaitMs, cwd, onLine, keepStdinOpen, lingerMs, maxLingering,
       warm: warm || undefined,
     });
 
@@ -1031,14 +1052,17 @@ async function runAttempts({
       if (outcome.apiError === 'credit-exhausted' && !subscriptionOnly) {
         billing.exhausted(lease.gen, outcome.apiError);
         subscriptionOnly = true;
+        if (turn) turn.leave();
         continue;
       }
       if (outcome.apiError) billing.noteApiError(lease.gen, outcome.apiError);
       if (outcome.quotesCli) outcome.message = CREDIT_ERROR_MESSAGES[outcome.apiError || 'unknown'];
     }
+    if (turn) turn.leave(outcome.ok);
     if (outcome.ok) {
       const ok = { data: outcome.data, rawEnvelope: outcome.envelope, retried, durationMs: Date.now() - started };
       if (jsonDiags.length) ok.jsonDiags = jsonDiags;
+      if (cacheWaitMs > 0) ok.cacheWaitMs = cacheWaitMs;
       return ok;
     }
     if (!outcome.retryable) {

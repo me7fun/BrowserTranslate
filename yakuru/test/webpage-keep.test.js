@@ -184,6 +184,28 @@ test('補翻本身失敗（丟錯）：整批不失敗，第一次合格的段�
   assert.match(logs.info.find((l) => /翻譯結束/.test(l)), / result=ok .*markFail=1 markRetry=1 markFixed=0/);
 });
 
+test('快取閘門只交給第一次、補翻不帶；等閘門的時間不佔補翻的時間預算（plans/yakuru-api-credit.md「實作補充」）', async () => {
+  const cacheGate = { turn: () => null };
+  const realNow = Date.now;
+  let offset = 0;
+  try {
+    Date.now = () => realNow() + offset;
+    const calls = [];
+    const runClaude = async (opts) => {
+      calls.push(opts);
+      const first = calls.length === 1;
+      if (first) offset = 8000;
+      return { ...reply(inputOf(opts.prompt).items.map((it) => ({ id: it.id, text: first ? SHIFTED : RIGHT }))), ...(first ? { cacheWaitMs: 8000 } : {}) };
+    };
+    const { deps } = makeDeps({ runClaude, cacheGate }, { timeouts: { ...defaultConfig().timeouts, webpage: 10 } });
+    const out = await translateWebpage({ items: [{ id: 'y', text: SRC, marks: 3, keep: [2, 3] }] }, deps).promise;
+    assert.deepEqual(calls.map((c) => c.cacheGate === cacheGate), [true, false]);
+    assert.equal(calls[1].cacheGate, undefined);
+    assert.ok(calls[1].timeoutMs > 9000);
+    assert.deepEqual(out.items, [{ id: 'y', text: RIGHT }]);
+  } finally { Date.now = realNow; }
+});
+
 test('時間預算：剩下不到 5 秒不補翻（期限 4 秒）；已用時間過半也不補翻', async () => {
   const shifted = async (opts) => reply(inputOf(opts.prompt).items.map((it) => ({ id: it.id, text: SHIFTED })));
   {

@@ -650,3 +650,18 @@ test('--bare 自檢通過時，預熱池裡沒帶 --bare 的閒置行程收掉�
   assert.equal(await idleBare(), true);
   assert.equal(pool.groupCount(), 1);
 });
+
+test('網頁翻譯同時多批：額度＋sonnet 先送一批建快取，回應開始才放行；反白不等（plans/yakuru-api-credit.md「實作補充」）', async (t) => {
+  const hold = path.join(fs.mkdtempSync(path.join(root, 'gate-')), 'start');
+  const s = await startServer(t, { env: { FAKE_CLAUDE_START_HOLD_FILE: hold }, settings: { concurrency: 4, models: { webpage: 'sonnet', selection: 'sonnet' } } });
+  await s.turnOn();
+  const web = ['a', 'b', 'c'].map((x) => s.post('/translate/webpage', WEB(`gate ${x}`)));
+  const webRuns = () => s.runs().filter((r) => r.task === 'webpage').length;
+  await until(() => webRuns() === 1, '第一批啟動');
+  const sel = s.post('/translate/selection', { text: 'gate word', targetLang: 'zh-TW' });
+  await until(() => s.runs().some((r) => r.task === 'selection'), '反白啟動');
+  assert.equal(webRuns(), 1);
+  fs.writeFileSync(hold, '1');
+  for (const r of await Promise.all([...web, sel])) assert.equal(r.status, 200, r.text);
+  assert.equal(webRuns(), 3);
+});

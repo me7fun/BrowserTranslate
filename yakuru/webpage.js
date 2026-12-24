@@ -603,7 +603,7 @@ function partialOk(e, text) {
 }
 
 async function runSharedJob(entry, ctx) {
-  const { missUids, entries, keys, targetLang, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, warmPool, inflight, pageTitle, terms } = ctx;
+  const { missUids, entries, keys, targetLang, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaude, claudeOptions, warmPool, cacheGate, inflight, pageTitle, terms } = ctx;
   const titledOf = (list) => (pageTitle ? list.filter((u) => titleApplies(entries.get(u))).length : 0);
   const titledLog = (n) => (n ? ` titled=${n}` : '');
   const termsOf = (list) => {
@@ -675,6 +675,7 @@ async function runSharedJob(entry, ctx) {
         };
         const res = await runClaude({
           ...runOpts,
+          cacheGate,
           onText: (txt) => {
             if (entry.settled) return;
             let added = 0;
@@ -700,7 +701,7 @@ async function runSharedJob(entry, ctx) {
         let markRetry = 0;
         let markFixed = 0;
         if (bad.length) {
-          const used = Date.now() - start;
+          const used = Date.now() - start - (res.cacheWaitMs || 0);
           const left = timeoutMs - used;
           if (used <= timeoutMs / 2 && left >= MARK_REPAIR_MIN_MS && entry.waiters.size > 0) {
             markRetry = bad.length;
@@ -886,7 +887,7 @@ function routeWebpage(reqIn, deps, opts, { settings, log }) {
           inflight.set(jobKey, entry);
           runSharedJob(entry, {
             missUids: missTexts, entries, keys, targetLang, model, thinking, timeoutMs, store, cache, queue, history, log,
-            ensureIsolation, runClaude, claudeOptions, warmPool: deps.warmPool, inflight, pageTitle, terms,
+            ensureIsolation, runClaude, claudeOptions, warmPool: deps.warmPool, cacheGate: deps.cacheGate, inflight, pageTitle, terms,
           }).catch(() => log.warn(`[yakuru] ${ts()} 警告：網頁翻譯共用工作意外錯誤`));
         }
         entry.subs.add(notifyProgress);
