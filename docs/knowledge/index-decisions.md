@@ -19,6 +19,7 @@
 - [plamo-finetune-deferred](/decisions/plamo-finetune-deferred.md) — 訓練（微調）本機翻譯模型 PLaMo 先不做：它出廠就是翻譯專用、再教進步有限，標記放錯位置改從送法下手；附授權、模型、工具、顯示卡、教材來源（不用 Claude 譯文）與現成替代，下次先做「訓幾步、合併、轉 GGUF、載得起來」小實驗。
 - [player-auto-seek-vs-user-seek](/decisions/player-auto-seek-vs-user-seek.md) — Prime Video 在廣告期間會自己發出 seeking，字幕對齊把它當使用者跳轉就藏起譯文約 19.5 秒；改以廣告開始時的正片位置為錨過濾樣本後暫定偏移，通則是靠播放器事件對時間的功能都會被平台自己的自動跳轉騙到。
 - [public-repo-test-images](/decisions/public-repo-test-images.md) — 公開的 repo 只放有公開授權的測試圖（附授權全文）與自製圖；商業網站截圖只放在 repo 外的本機樣本資料夾，且每一類回歸至少要有一張圖抓得到。
+- [selection-on-translated-page](/decisions/selection-on-translated-page.md) — 頁面只顯示譯文時，反白譯文的一部分要改送那一整段的原文（直接送會被當成已是中文而略過、不出現按鈕）；剛好選滿一個詞只翻那個詞，原文順序從翻譯紀錄取。
 - [server-fetches-images](/decisions/server-fetches-images.md) — 腳本只能連 127.0.0.1，所以圖片翻譯的圖由本機伺服器代下載；不帶 cookie、擋內網位址、限大小與型別、可帶 Referer。以後新增任何由伺服器代抓網址的功能都照這套。
 - [settings-live-apply](/decisions/settings-live-apply.md) — 設定頁存檔後，外觀、位置與還沒翻的頁面立刻換；會讓已翻好內容重送的設定（語言、範圍、顯示方式、模型）下次翻譯才換，打開面板只讀設定不重翻；新增設定時先照這個歸類。
 - [short-paragraph-page-title](/decisions/short-paragraph-page-title.md) — 平假名寫的短詞缺主題時 Claude 會誤判，附上頁面標題後 27 格全對、每批多約 135 token；只附給 Claude 的短段落，快取鍵含標題雜湊，推翻了先前網頁翻譯不帶頁面標題的做法。
