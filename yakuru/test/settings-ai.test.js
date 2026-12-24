@@ -110,7 +110,7 @@ test('選 Claude：只多選 AI 與短標；圖片、直播的選單照舊；沒
 });
 
 test('模型短標：三語的 Opus、Google 是新說法；整份字典沒有「沒測過」；沒有短標的模型只顯示名稱、沒有冒號', async () => {
-  const want = { 'zh-TW': ['稍慢，較準', '快，準度普通'], en: ['a bit slower, accurate', 'fast, fair accuracy'], ja: ['やや遅い・より正確', '速い・精度は普通'] };
+  const want = { 'zh-TW': ['稍慢，較準', '快，準度普通'], en: ['mid-speed, accurate', 'fast, fair accuracy'], ja: ['やや遅い・より正確', '速い・精度は普通'] };
   for (const [lang, [opus, google]] of Object.entries(want)) {
     assert.deepEqual([I18N[lang]['ai.tagSlightlySlow'], I18N[lang]['ai.tagGoogle']], [opus, google], lang);
     assert.ok(!('ai.tagUntested' in I18N[lang]), `${lang} ai.tagUntested`);
