@@ -1,11 +1,13 @@
 ---
 type: Decision
 title: 替使用者裝 Python、Node、模型：只用官方免安裝包、不碰系統
-description: 元件一律用官方免安裝壓縮包安裝到自己的資料夾（不寫登錄、不加 PATH），pip 要加 --no-cache-dir，暫存與備份用專用名稱，暖機放在提交之後，非官方來源要先問使用者並標明；清單改版後，已經裝好的不會自動更新。
-tags: [distribution, components, python, node, pip, installer]
+description: 元件一律用官方免安裝壓縮包安裝到自己的資料夾（不寫登錄、不加 PATH），pip 要加 --no-cache-dir，暫存與備份用專用名稱，要換掉使用者自己裝的環境時先在旁邊裝好再改名換上、舊的保留，暖機放在提交之後，非官方來源要先問使用者並標明；清單改版後，已經裝好的不會自動更新。
+tags: [distribution, components, python, node, pip, installer, takeover, rollback]
 status: stable
 sources:
   - plans/done/imt-lite-dist-stage2.md
+  - plans/yakuru-env-takeover.md
+  - branch dispatch/p13-env-takeover 9cdd400（暫存資料夾真的下載換完兩次；取消、中途結束伺服器、檔案被占用都換回舊的）
   - 真機實測：pip 不加 --no-cache-dir 會在 %LOCALAPPDATA%\pip\Cache 留下 1.48 GB
   - branch dispatch/p3-manga-local 97e0bd1（清單拿掉一個檔，已裝好的仍是「已安裝」、舊檔留著）
 ---
@@ -26,7 +28,7 @@ sources:
 ## 操作上定下的規則
 
 - **pip 的 `--no-cache-dir`**（由測試 `components.test.js` 負責）：不加會在使用者的 `%LOCALAPPDATA%\pip\Cache` 留下 1.48 GB。
-- **暫存與備份用專用名稱**（`.imt-new-<tag>`、`.imt-old-<tag>`），引擎只動紀錄裡記下的檔與資料夾；既有資料夾沒有紀錄、又不是空的，一律拒絕安裝（`TARGET_EXISTS`），不覆蓋。
+- **暫存與備份用專用名稱**（`.imt-new-<tag>`、`.imt-old-<tag>`），引擎只動紀錄裡記下的檔與資料夾；既有資料夾沒有紀錄、又不是空的，一律拒絕安裝（`TARGET_EXISTS`），不覆蓋。唯一的例外是使用者自己按了「換成新的」，見下一節。
 - **暖機放在提交之後**（原因與做法見 [gpu-binary-first-run-compile-cache](../pitfalls/gpu-binary-first-run-compile-cache.md)）。
 - **下載只走清單裡的網址**，限 https，轉址後的主機也要在寫死的允許清單內；雜湊或大小不符就丟掉。
 - **來源不是官方的元件（例如只有第三方轉檔的模型）要先問使用者**，同意後才做，並在設定頁的確認列標明來源與授權。
@@ -36,3 +38,12 @@ sources:
   - 模型多了一個必要檔（`component-paths.js` 的必要檔清單也加了）：會顯示檔案不完整，要重新安裝。
 
   所以發佈前要用「舊元件＋新程式」實際跑一次。不能共用舊檔時，要讓使用者知道得移除再安裝，或讓程式自己認得出舊版。
+
+## 換掉使用者自己裝的環境
+
+只擋不給出路的話，不懂 Python 的使用者會卡在「不給裝又不給用」。所以使用者按確認後可以換掉，做法如下：
+
+- **新的先在旁邊整套裝好、檢查過，最後才停功能、兩次改名換上。** 不要先停用舊的再裝：下載安裝要好幾分鐘，這段時間功能不能用，中途失敗還得靠還原。換上之前的失敗都沒碰到舊的。
+- **舊的只改名保留，不刪。** 保留用的名稱不能符合引擎清暫存的規則，否則下次啟動會被清掉。
+- **中斷後照磁碟上實際有哪幾份來還原**，不只看交易紀錄寫到哪一步，因為改名和寫紀錄之間也會中斷。先確認舊的回到原位，才刪新的；認不出來的組合什麼都不刪，留著紀錄與維護鎖。
+- **套件裝好不等於能用。** 模型沿用使用者自己的時，要用 worker 實際的離線找法確認找得到；找不到就讓那個元件可以再按安裝，不要顯示已安裝。
