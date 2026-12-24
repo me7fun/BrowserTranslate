@@ -460,7 +460,8 @@ test('換環境：準備期間不鎖 venv、其他元件照舊顯示；使用中
   await until(async () => (await comp.describe()).job?.phase === 'waiting', 'waiting');
   await sleep(100);
   const d = await comp.describe();
-  assert.deepEqual(d.job, { id: 'python-env', action: 'takeover', phase: 'waiting', progress: null, cancelRequested: false, cancellable: true });
+  assert.ok(d.job.elapsedMs >= 100, String(d.job.elapsedMs));
+  assert.deepEqual(d.job, { id: 'python-env', action: 'takeover', phase: 'waiting', step: 7, steps: 8, elapsedMs: d.job.elapsedMs, progress: null, cancelRequested: false, cancellable: true });
   assert.equal(stops, 0, '使用中不停常駐行程');
   await expectHttp(comp.request('install', { id: 'llama-server', confirm: true }), 409, 'COMPONENT_BUSY');
   await expectHttp(takeover(comp), 409, 'COMPONENT_BUSY');

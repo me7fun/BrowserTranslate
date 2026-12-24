@@ -2534,7 +2534,7 @@
       "img.needClaude": "圖片翻譯選的是 Claude，但這台電腦上找不到 Claude Code。請安裝 Claude Code；或安裝「漫畫本機翻譯」元件，就會暫時改用 Google 翻譯（只送讀到的文字，不送圖片）。",
       "img.claudeFallback": "Claude Code 目前無法使用，圖片翻譯暫時改用 Google 翻譯：在這台電腦讀字，只把讀到的文字送到 Google，不送圖片。很長的圖要等 Claude Code 恢復才能翻。",
       "img.localShort": "本機",
-      "img.localTip": "漫畫要裝「漫畫本機翻譯」元件才會準；裝好後也才能選 Google 翻譯或 PLaMo 3。",
+      "img.localTip": "裝「漫畫本機翻譯」元件，漫畫連對話框外的字也會翻；裝好後也才能選 Google 翻譯或 PLaMo 3。",
       "img.localMissing": "「漫畫本機翻譯」元件沒裝，現在圖片都不能翻。請安裝元件，或改選 Claude。",
       "img.howTitle": "怎麼用",
       "img.howDesc": "游標移到圖片上 → 按右上角的「譯」→ 圖片中央顯示「翻譯中…」，等幾秒圖片就換成譯圖；按「原」換回原圖。文字多的圖片可能要 10 秒以上。同一張圖片再翻一次會直接用伺服器的快取。需要登入才看得到的圖片抓不到；有些網站不允許顯示譯圖，會提示並保留原圖。漫畫閱讀器這類把頁面畫在畫面上的網站，圖片上不會出現「譯」：按 Alt+P，畫面上看得到的頁面一起翻（游標經過這種頁面後，Tampermonkey 選單和懸浮球面板也會多一項「翻譯畫面上的圖」）；再按一次 Alt+P 換回原圖。有些網站把畫面保護起來（例如少年ジャンプ＋），按 Alt+P 時瀏覽器會問要不要分享這個分頁，按允許才讀得到；同一頁之後不用再按。這種頁面開著「翻頁後自動翻譯」時：在新版的 Edge 或 Chrome 上，按鍵、點擊或滾輪不會讓譯圖閃回原圖，換了頁約半秒內舊的譯圖會收掉，新的一頁接著自動翻譯；頁面捲到只剩一小部分看得到、或瀏覽器不支援時，按鍵、點擊或滾輪照舊會讓譯圖先藏起來，換了頁就翻新的一頁、沒換就顯示回來。關著時只要按鍵、點擊或滾輪，譯圖就會收掉，要再按一次 Alt+P。網站自己換頁（沒有按鍵、點擊或滾輪）時舊譯圖可能留著，動一下就會藏起來或收掉。翻譯用的是螢幕上顯示的大小，字太小時先把頁面放大。瀏覽器不能分享分頁、或頁面在內嵌框架裡時，會提示讀不到內容。",
@@ -3075,7 +3075,11 @@
       "comp.phRemoving": "刪除檔案",
       "comp.phRecovering": "收拾上次沒做完的工作",
       "comp.phUnknown": "處理中（{phase}）",
-      "comp.progress": "{done} / {total}（{pct}%）",
+      "comp.step": "第 {step} 步，共 {steps} 步・{phase}",
+      "comp.progress": "{done}／{total}・{pct}%",
+      "comp.progressPackages": "{done}／{total} 個",
+      "comp.elapsedSec": "已 {s} 秒",
+      "comp.elapsedMin": "已 {m} 分 {s} 秒",
       "comp.takeover": "換成新的",
       "comp.stTakeover": "正在換成新的",
       "comp.tkOld": "這是以前手動裝的。現在的功能照常能用，但不能加裝新的功能；要加裝就先換成新的。",
@@ -3678,7 +3682,7 @@
       "img.needClaude": "Image translation is set to Claude, but Claude Code wasn't found on this computer. Install Claude Code, or install the \"Local manga translation\" component to use Google Translate for the time being (only the text that was read is sent, not the image).",
       "img.claudeFallback": "Claude Code is unavailable right now, so image translation is using Google Translate for the time being: the text is read on this computer and only that text is sent to Google, not the image. Very long images have to wait until Claude Code is available again.",
       "img.localShort": "This computer",
-      "img.localTip": "Comics are only accurate with the \"Local manga translation\" component installed; you also need it to choose Google Translate or PLaMo 3.",
+      "img.localTip": "With the \"Local manga translation\" component installed, text outside speech bubbles in comics is translated too; you also need it to choose Google Translate or PLaMo 3.",
       "img.localMissing": "The \"Local manga translation\" component isn't installed, so no images can be translated right now. Install it, or choose Claude.",
       "img.howTitle": "How to use it",
       "img.howDesc": "Move the pointer over an image → press \"T\" in the top-right corner → \"Translating…\" appears in the middle of the image, and after a few seconds the image is replaced by the translated one; press the button again to switch back. Images with a lot of text can take over 10 seconds. Translating the same image again uses the server's cache. Images that need you to sign in can't be downloaded; some sites don't allow showing the translated image, in which case you'll see a note and the original stays. On comic readers that draw pages on the screen, there is no \"T\" on those pages: press Alt+P to translate the pages you can see at once (after the pointer passes over such a page, the Tampermonkey menu and the floating ball panel also get \"Translate images on screen\"); press Alt+P again to switch back. Some sites protect what's on screen (for example Shonen Jump+): when you press Alt+P, the browser asks whether to share this tab, and the page can be read only if you allow it; after that you won't be asked again on the same page. On these pages, with \"Translate the next page automatically\" on: in recent versions of Edge or Chrome, a key press, click, or scroll doesn't make the translated images flash back to the original, and when the page changes, the old translated images are removed within about half a second and the new page is then translated automatically; if the page is scrolled so that only a small part of it is visible, or the browser doesn't support this, a key press, click, or scroll still hides the translated images first: if the page changed, the new page is translated; if not, they come back. With it off, any key press, click, or scroll removes the translated images, so press Alt+P again. If the site turns the page by itself (without a key press, click, or scroll), the old translation may stay until you do something. Translation uses the size shown on screen, so zoom in on the page first if the text is small. If the browser can't share the tab, or the page is inside an embedded frame, you'll see a note that it can't be read.",
@@ -4219,7 +4223,11 @@
       "comp.phRemoving": "Deleting files",
       "comp.phRecovering": "Finishing the previous job",
       "comp.phUnknown": "Working ({phase})",
-      "comp.progress": "{done} / {total} ({pct}%)",
+      "comp.step": "Step {step} of {steps} · {phase}",
+      "comp.progress": "{done} / {total} · {pct}%",
+      "comp.progressPackages": "{done} / {total} packages",
+      "comp.elapsedSec": "{s} sec elapsed",
+      "comp.elapsedMin": "{m} min {s} sec elapsed",
       "comp.takeover": "Replace with a new one",
       "comp.stTakeover": "Being replaced",
       "comp.tkOld": "This was installed by hand earlier. What works now keeps working, but new features can't be added until it is replaced with a new one.",
@@ -4822,7 +4830,7 @@
       "img.needClaude": "画像翻訳は Claude に設定されていますが、このパソコンに Claude Code が見つかりません。Claude Code をインストールするか、「漫画のローカル翻訳」コンポーネントをインストールすると、一時的に Google 翻訳を使います（読み取った文字だけを送り、画像は送りません）。",
       "img.claudeFallback": "Claude Code を現在使えないため、画像翻訳は一時的に Google 翻訳を使っています。このパソコンで文字を読み取り、その文字だけを Google に送ります。画像は送りません。とても長い画像は、Claude Code が使えるようになるまで翻訳できません。",
       "img.localShort": "このパソコン",
-      "img.localTip": "漫画を正確に翻訳するには「漫画のローカル翻訳」コンポーネントが必要です。Google 翻訳や PLaMo 3 も、インストールすると選べます。",
+      "img.localTip": "「漫画のローカル翻訳」コンポーネントを入れると、漫画の吹き出しの外の文字も翻訳されます。Google 翻訳や PLaMo 3 も、インストールすると選べます。",
       "img.localMissing": "「漫画のローカル翻訳」コンポーネントがインストールされていないため、今は画像を翻訳できません。インストールするか、Claude を選んでください。",
       "img.howTitle": "使い方",
       "img.howDesc": "画像にポインターを合わせる → 右上の「訳」を押す → 画像の中央に「翻訳中…」が出て、数秒で翻訳画像に差し替わります。「原」を押すと元の画像に戻ります。文字の多い画像は 10 秒以上かかることがあります。同じ画像をもう一度翻訳するとサーバーのキャッシュを使います。ログインしないと見られない画像は取得できません。翻訳画像の表示を許可しないサイトでは、お知らせを出して元の画像のままにします。画面にページを描く漫画ビューアーでは、そのページに「訳」は出ません。Alt+P を押すと、見えているページをまとめて翻訳します（ポインターがそのようなページを通ると、Tampermonkey のメニューとフローティングボールのパネルにも「画面の画像を翻訳」が加わります）。もう一度 Alt+P を押すと元に戻ります。画面を保護しているサイト（例：少年ジャンプ＋）では、Alt+P を押すとブラウザーがこのタブを共有するか確認します。許可すると読み取れます。同じページでは次から押す必要はありません。このようなページでは、「ページをめくったら自動で翻訳」がオンのとき、新しい Edge や Chrome では、キー操作・クリック・スクロールをしても翻訳画像が原画像に戻ってちらつくことはなく、ページが変わると約 0.5 秒で古い翻訳画像が消え、続けて新しいページを自動で翻訳します。ページのごく一部しか見えないところまでスクロールしたときや、ブラウザーが対応していないときは、これまでどおりキー操作・クリック・スクロールをすると翻訳画像がいったん隠れ、ページが変わっていれば新しいページを翻訳し、変わっていなければ元に戻ります。オフのときは、キー操作・クリック・スクロールをすると翻訳画像が消えるので、もう一度 Alt+P を押してください。サイトが自分でページを切り替えたとき（キー操作・クリック・スクロールなし）は古い翻訳画像が残ることがありますが、操作すると隠れるか消えます。翻訳には画面に表示されている大きさを使うので、文字が小さいときは先にページを拡大してください。ブラウザーがタブを共有できない場合や、ページが埋め込みフレームの中にある場合は、読み取れないとお知らせします。",
@@ -5363,7 +5371,11 @@
       "comp.phRemoving": "ファイルを削除中",
       "comp.phRecovering": "前回の作業の後始末中",
       "comp.phUnknown": "処理中（{phase}）",
-      "comp.progress": "{done} / {total}（{pct}%）",
+      "comp.step": "手順 {step}／{steps}・{phase}",
+      "comp.progress": "{done}／{total}・{pct}%",
+      "comp.progressPackages": "{done}／{total} 個",
+      "comp.elapsedSec": "{s} 秒経過",
+      "comp.elapsedMin": "{m} 分 {s} 秒経過",
       "comp.takeover": "新しいものに入れ替える",
       "comp.stTakeover": "入れ替え中",
       "comp.tkOld": "以前に手動で入れたものです。今ある機能はそのまま使えますが、新しい機能は追加できません。追加するには、先に新しいものに入れ替えてください。",
@@ -6392,6 +6404,7 @@
     credit: null,         // 最近一次 GET /api/claude-credit（舊伺服器沒有 → null；plans/yakuru-api-credit.md）
     ai: null,             // 最近一次 GET /api/ai（舊伺服器沒有 → null；plans/yakuru-other-ai.md）
     comp: null,           // 最近一次成功的 GET /api/components（環境頁）
+    compAt: 0,
     compErr: null,        // 最近一次 GET /api/components 的錯誤（成功就清掉）
     compBusy: null,       // 送出中的 POST /api/components/*：{ id, action }
     compConfirm: null,    // 打開中的確認框：{ id, action }（install｜remove）
@@ -9368,6 +9381,7 @@
   // 按「安裝」「移除」先在那一列打開確認框，按確定才送 POST（內文只有 { id, confirm: true }）；「取消」照 actions.cancel 可按
   //（不能中途停的階段伺服器會延到安全點）
   var compPollTimer = null;
+  var compTickTimer = null;
   var compSeq = 0;
   var compRecheckBusy = false;
   var compRefreshQueued = false; // 重新檢查在途時有一般重讀被擋下：重新檢查回來後補讀一次
@@ -9390,9 +9404,10 @@
     var p = job && job.phase;
     // 使用者要求取消後的還原：不是「失敗」
     if (p === 'rollback' && job.cancelRequested === true) return t(tk('comp.phCancelRollback'));
-    return hasOwn(COMP_PHASES, p) ? t(COMP_PHASES[p]) : t(tk('comp.phUnknown'), { phase: String(p) });
+    var text = hasOwn(COMP_PHASES, p) ? t(COMP_PHASES[p]) : t(tk('comp.phUnknown'), { phase: String(p) });
+    return job && job.step > 0 && job.steps > 0 ? t(tk('comp.step'), { step: job.step, steps: job.steps, phase: text }) : text;
   }
-  // 進度百分比：progress 有 done／total 才算；沒有（安裝程式、pip 等）回 null＝不確定進度的樣式
+  // 進度百分比：progress 有 done／total 才算；沒有數字或不知道總量回 null＝不確定進度的樣式
   function compProgressPct(p) {
     if (!p || typeof p !== 'object') return null;
     var done = Number(p.done);
@@ -9684,7 +9699,7 @@
   }
   // 一列的「內容簽名」：除了進度數字以外的全部（含介面語言、確認框、送出中、重新檢查在途、復原沒做完）；簽名沒變就不重建那一列
   function compRowSig(c) {
-    var job = c.job && typeof c.job === 'object' ? [c.job.action, c.job.phase, c.job.cancelRequested, c.job.cancellable] : null;
+    var job = c.job && typeof c.job === 'object' ? [c.job.action, c.job.phase, c.job.step, c.job.steps, c.job.cancelRequested, c.job.cancellable] : null;
     var plain = {};
     Object.keys(c).forEach(function (k) { if (k !== 'job') plain[k] = c[k]; });
     var cf = state.compConfirm && state.compConfirm.id === c.id ? state.compConfirm.action : '';
@@ -9804,19 +9819,36 @@
     rec.node = row;
     return rec;
   }
+  function compElapsedText(ms) {
+    var sec = Math.floor(Math.max(0, ms) / 1000);
+    return sec < 60 ? t(tk('comp.elapsedSec'), { s: sec }) : t(tk('comp.elapsedMin'), { m: Math.floor(sec / 60), s: sec % 60 });
+  }
   function updateCompProgress(rec, job) {
     if (!rec.track) return;
-    var pct = compProgressPct(job && job.progress);
+    var p = job && job.progress;
+    var pct = compProgressPct(p);
     rec.track.classList.toggle('is-indeterminate', pct === null);
-    if (pct === null) {
-      rec.track.removeAttribute('aria-valuenow');
-      rec.bar.style.width = '';
-      rec.num.textContent = '';
-      return;
-    }
-    rec.track.setAttribute('aria-valuenow', String(pct));
-    rec.bar.style.width = pct + '%';
-    rec.num.textContent = t(tk('comp.progress'), { done: formatSize(job.progress.done), total: formatSize(job.progress.total), pct: pct });
+    if (pct === null) rec.track.removeAttribute('aria-valuenow');
+    else rec.track.setAttribute('aria-valuenow', String(pct));
+    rec.bar.style.width = pct === null ? '' : pct + '%';
+    var text = '';
+    if (pct !== null) {
+      text = p.unit === 'packages' ? t(tk('comp.progressPackages'), { done: p.done, total: p.total })
+        : t(tk('comp.progress'), { done: formatSize(p.done), total: formatSize(p.total), pct: pct });
+    } else if (p && p.unit === 'bytes') text = formatSize(p.done) || '';
+    else if (job && typeof job.elapsedMs === 'number') text = compElapsedText(job.elapsedMs + Date.now() - state.compAt);
+    if (rec.num.textContent !== text) rec.num.textContent = text;
+  }
+  function scheduleCompTick() {
+    clearTimeout(compTickTimer);
+    compTickTimer = null;
+    var comps = state.comp && Array.isArray(state.comp.components) ? state.comp.components : [];
+    var c = comps.filter(function (x) { return !!(x && x.job && typeof x.job.elapsedMs === 'number'); })[0];
+    if (state.page !== 'env' || document.hidden || !c) return;
+    compTickTimer = setTimeout(function () {
+      if (compRows[c.id]) updateCompProgress(compRows[c.id], c.job);
+      scheduleCompTick();
+    }, 1000 - Math.max(0, c.job.elapsedMs + Date.now() - state.compAt) % 1000);
   }
   // 重建後把焦點放回同一個按鈕；那個按鈕不在了（例如確認後確認框收起）就依序找「取消」、第一個可按的按鈕、整列
   function compRestoreFocus(rec, act) {
@@ -9883,6 +9915,7 @@
     renderEnvInfo();
     renderEnvNotices();
     renderCompList();
+    scheduleCompTick();
     renderClaudeMarks();
     renderCompGates(); // 元件裝好或移除後，其他分頁的變灰跟著變（不用重新整理頁面）
   }
@@ -10083,6 +10116,7 @@
       if (state.comp || recheck) setStatus('env', 'error', function () { return formatApiError(failed); }, null, serverText(failed));
     } else {
       state.comp = d;
+      state.compAt = Date.now();
       state.compErr = null;
       if (recheck) setStatus('env', 'success', msg('status.refreshed'));
       else if (statusData.env && (statusData.env.kind === 'error' || statusData.env.kind === 'pending')) setStatus('env', '', null);

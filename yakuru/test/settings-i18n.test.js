@@ -5537,7 +5537,7 @@ function fakeDom() {
 const COMP_VARS = ['COMP_ACTIONS', 'COMP_NAMES', 'COMP_STATUS', 'COMP_PHASES', 'COMP_BLOCKERS', 'COMP_WARNINGS', 'COMP_FEATURES', 'COMP_MANUAL', 'COMP_PLAMO_FILES', 'COMP_VRAM_KEYS', 'COMP_CF_NOTES'];
 const COMP_ROW_FNS = ['el', 'hasOwn', 'setTitle', 'formatSize', 'compSize', 'compName', 'compStatusText', 'compBadgeClass', 'compPhaseText', 'compProgressPct', 'compList',
   'compMetaLine', 'compUsesLine', 'compNotes', 'safeHttpsUrl', 'siteName', 'compButton', 'compLinkLine', 'compExtraLine', 'compRowSig', 'buildCompRow', 'updateCompProgress',
-  'compRestoreFocus', 'renderCompList', 'vramModels', 'compTakeover', 'compTakeoverLines'];
+  'compRestoreFocus', 'renderCompList', 'vramModels', 'compTakeover', 'compTakeoverLines', 'compElapsedText', 'scheduleCompTick'];
 const tVars = (k, vars) => (vars ? `${k}|${JSON.stringify(vars)}` : k);
 // 組一個能畫元件列的環境；回傳畫列的函式與假 DOM
 function compHarness({ state = {}, calls = [], recheckBusy = false } = {}) {
@@ -5547,6 +5547,7 @@ function compHarness({ state = {}, calls = [], recheckBusy = false } = {}) {
     document: dom.document, state: { compBusy: null, compConfirm: null, comp: null, compErr: null, meta: null, ...state }, uiLang: 'zh-TW',
     t: tVars, tk: tkId, formatApiError: (e) => `err:${e.code}`, serverText: () => '', $: (id) => (id === 'comp-list' ? list : null),
     compRows: {}, compPlaceholder: false, compRecheckBusy: recheckBusy,
+    compTickTimer: null, setTimeout: (fn, ms) => { calls.push(['timer', ms, fn]); return calls.length; }, clearTimeout() {},
     compSend: (id, action) => calls.push(['send', id, action]),
     compOpenConfirm: (id, action) => calls.push(['open', id, action]),
     compCloseConfirm: (focusBack) => calls.push(['close', focusBack]),
@@ -5554,7 +5555,7 @@ function compHarness({ state = {}, calls = [], recheckBusy = false } = {}) {
   const src = [...COMP_VARS.map(extractVar), ...COMP_ROW_FNS.map(extractFn)].join('\n');
   const names = Object.keys(env);
   // eslint-disable-next-line no-new-func
-  const api = new Function(...names, `${src}\nreturn { buildCompRow, renderCompList, compNotes, compRowSig, rows: () => compRows };`)(...names.map((k) => env[k]));
+  const api = new Function(...names, `${src}\nreturn { buildCompRow, renderCompList, compNotes, compRowSig, scheduleCompTick, rows: () => compRows };`)(...names.map((k) => env[k]));
   return { ...api, env, dom, list, calls };
 }
 const compBase = (over = {}) => ({
@@ -5939,6 +5940,83 @@ test('元件清單：內容沒變的列不重建（進度條原地更新、焦�
   h.env.state.compErr = { code: 'NOT_FOUND' };
   h.renderCompList();
   assert.equal(h.list.textContent, 'err:NOT_FOUND', '從來沒讀到：顯示原因');
+});
+
+test('元件列的進度文字：有總量、沒有總量、幾個套件、沒有數字時寫經過多久；舊伺服器沒有新欄位時照舊', (t) => {
+  let clock = 1000;
+  t.mock.method(Date, 'now', () => clock);
+  const h = compHarness({ state: { compAt: 1000 } });
+  const show = (job) => {
+    h.env.state.comp = { components: [compBase({ id: 'asr', status: 'installing', job: { id: 'asr', action: 'install', phase: 'pip-download', cancelRequested: false, cancellable: true, ...job } })] };
+    h.renderCompList();
+    const r = h.rows().asr;
+    return [r.num.textContent, r.track.classList.contains('is-indeterminate'), r.track.getAttribute('aria-valuenow')];
+  };
+  const step = { step: 3, steps: 7, elapsedMs: 80000 };
+  assert.deepEqual(show({ ...step, progress: { done: 536870912, total: 1503238553, unit: 'bytes' } }), ['comp.progress|{"done":"512 MB","total":"1.4 GB","pct":35}', false, '35']);
+  assert.ok(h.rows().asr.node.textContent.includes('comp.step|{"step":3,"steps":7,"phase":"comp.phPipDownload"}'));
+  assert.deepEqual(show({ ...step, progress: { done: 536870912, total: null, unit: 'bytes' } }), ['512 MB', true, null]);
+  assert.deepEqual(show({ ...step, progress: { done: 12, total: 31, unit: 'packages' } }), ['comp.progressPackages|{"done":12,"total":31}', false, '38']);
+  assert.deepEqual(show({ ...step, progress: null }), ['comp.elapsedMin|{"m":1,"s":20}', true, null]);
+  assert.deepEqual(show({ ...step, elapsedMs: 59999, progress: null }), ['comp.elapsedSec|{"s":59}', true, null]);
+  clock = 2500;
+  assert.deepEqual(show({ ...step, elapsedMs: 59999, progress: null }), ['comp.elapsedMin|{"m":1,"s":1}', true, null], '加上收到之後又過的時間');
+  assert.deepEqual(show({ progress: null }), ['', true, null], '舊伺服器');
+  assert.ok(!h.rows().asr.node.textContent.includes('comp.step'));
+  assert.deepEqual(show({ progress: { done: 1048576, total: 2097152 } }), ['comp.progress|{"done":"1.0 MB","total":"2.0 MB","pct":50}', false, '50'], '舊伺服器的下載');
+  assert.deepEqual(show({ phase: 'rollback', step: null, steps: null, elapsedMs: 0, progress: null }), ['comp.elapsedSec|{"s":1}', true, null]);
+  assert.ok(!h.rows().asr.node.textContent.includes('comp.step'), '還原沒有步數');
+});
+
+test('元件列的秒數：每秒原地更新，不重建列、焦點不掉、不在會被念出來的區域；伺服器的新值來了就以它為準；離開分頁就停', (t) => {
+  let clock = 50000;
+  t.mock.method(Date, 'now', () => clock);
+  const job = takeoverJob({ phase: 'venv', step: 3, steps: 8, elapsedMs: 4300, progress: null });
+  const comps = (j) => ({ job: { ...j, elapsedMs: j.elapsedMs + 5 }, components: [compBase({ status: 'installing', job: j, actions: { install: false, remove: false, cancel: true } }), mangaBlocked()] });
+  const h = compHarness({ state: { page: 'env', compAt: clock, comp: comps(job) } });
+  h.renderCompList();
+  h.scheduleCompTick();
+  const [node, manga] = [h.rows()['python-env'].node, h.rows()['manga-local'].node];
+  const num = () => h.rows()['python-env'].num.textContent;
+  node.querySelector('[data-act="cancel"]').focus();
+  assert.equal(num(), 'comp.elapsedSec|{"s":4}');
+  const tick = () => { const [, ms, fn] = h.calls.pop(); clock += ms; fn(); return ms; };
+  assert.equal(tick(), 700, '對齊列上那個秒數的下一秒（頂層的 job 晚幾毫秒才算）');
+  assert.equal(num(), 'comp.elapsedSec|{"s":5}');
+  assert.equal(tick(), 1000);
+  assert.equal(num(), 'comp.elapsedSec|{"s":6}');
+  h.env.state.comp = comps({ ...job, elapsedMs: 9000 });
+  h.env.state.compAt = clock;
+  h.renderCompList();
+  assert.equal(num(), 'comp.elapsedSec|{"s":9}');
+  assert.equal(h.rows()['python-env'].node, node);
+  assert.equal(h.rows()['manga-local'].node, manga, '漫畫那一列也不重建');
+  assert.ok(manga.textContent.includes('comp.tkRunning|{"phase":"comp.step|{\\"step\\":3,\\"steps\\":8,\\"phase\\":\\"comp.phVenv\\"}","name":"comp.namePython"}'), manga.textContent);
+  assert.equal(h.dom.document.activeElement, node.querySelector('[data-act="cancel"]'));
+  assert.doesNotMatch(markupTag('comp-list'), /aria-live|role=/);
+  assert.ok(node.all().every((n) => n.getAttribute('aria-live') === null && n.getAttribute('role') !== 'status'));
+  h.calls.length = 0;
+  for (const over of [{ page: 'server' }, { comp: comps({ ...job, elapsedMs: undefined }) }, { comp: { job: null, components: [] } }, { comp: null }]) {
+    Object.assign(h.env.state, { page: 'env', comp: comps(job) }, over);
+    h.scheduleCompTick();
+  }
+  h.env.state.comp = comps(job);
+  h.dom.document.hidden = true;
+  h.scheduleCompTick();
+  assert.deepEqual(h.calls, []);
+  assert.match(extractFn('renderEnv'), /scheduleCompTick\(\);/);
+  assert.match(extractAsyncFn('refreshComponents'), /state\.comp = d;\s*state\.compAt = Date\.now\(\);/);
+});
+
+test('進度的三語句子', () => {
+  const say = (lang, key, vars) => Object.entries(vars).reduce((s, [k, v]) => s.replace(`{${k}}`, v), I18N[lang][key]);
+  const all = (key, vars) => LANGS.map((lang) => say(lang, key, vars));
+  assert.deepEqual(LANGS, ['zh-TW', 'en', 'ja']);
+  assert.deepEqual(all('comp.step', { step: 3, steps: 7, phase: 'X' }), ['第 3 步，共 7 步・X', 'Step 3 of 7 · X', '手順 3／7・X']);
+  assert.deepEqual(all('comp.progress', { done: '512 MB', total: '1.4 GB', pct: 36 }), ['512 MB／1.4 GB・36%', '512 MB / 1.4 GB · 36%', '512 MB／1.4 GB・36%']);
+  assert.deepEqual(all('comp.progressPackages', { done: 12, total: 31 }), ['12／31 個', '12 / 31 packages', '12／31 個']);
+  assert.deepEqual(all('comp.elapsedSec', { s: 20 }), ['已 20 秒', '20 sec elapsed', '20 秒経過']);
+  assert.deepEqual(all('comp.elapsedMin', { m: 1, s: 20 }), ['已 1 分 20 秒', '1 min 20 sec elapsed', '1 分 20 秒経過']);
 });
 
 const TAKEOVER = { available: true, downloadSize: 1610612736, installedSize: 4617089843, restores: ['image-render', 'asr'], blockers: [] };
