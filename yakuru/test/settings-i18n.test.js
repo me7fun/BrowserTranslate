@@ -5017,7 +5017,7 @@ test('辨識引擎（Haas）：字典三語都有新鍵、佔位符一致；live
 // 底層鍵不變：選 Whisper 某個大小＝live.asrEngine 'whisper'＋live.whisperModel；選 Haas＝live.asrEngine 'haas'（whisperModel 不動，切回時用）；
 // 舊伺服器沒有 live.asrEngine → 只列 Whisper、只送 whisperModel
 const asrWithEngine = (v, extra = {}) => config.toPublicSettings(config.deepMerge(config.defaultConfig(), { live: { asrEngine: v, ...extra } }));
-const ASR_WHISPER_OPTS = config.WHISPER_MODELS.map((m) => [m, m === 'large-v3' ? `Whisper ${m}` : '<ai.tagged>']);
+const ASR_WHISPER_OPTS = config.WHISPER_MODELS.map((m) => [m, '<ai.tagged>']);
 
 test('語音辨識合併下拉：選項（新伺服器＝Whisper 各大小＋Haas-ja；舊伺服器只有 Whisper）、值（選 Haas 顯示 Haas，否則顯示 Whisper 大小）', () => {
   const T = run({ fns: ['liveAvailable', 'lv', 'liveAsrOptions', 'liveAsrValue'], vars: ['LIVE_WHISPER_MODELS', ...ASR_VARS], env: { tk: tkId, t: (k) => `<${k}>` } },
@@ -5037,14 +5037,14 @@ test('語音辨識合併下拉：選項（新伺服器＝Whisper 各大小＋Haa
   assert.equal(T.liveAsrValue(livePublic()), 'medium', '舊伺服器：顯示 whisperModel');
 });
 
-test('語音辨識合併下拉的短標：實測過的有說明、沒測過的 large-v3 只有名稱；按鈕用短名（名稱＋記憶體）；Haas-ja 沒裝也有說明、仍不能選；三語', () => {
+test('語音辨識合併下拉的短標：Whisper 四個大小都有說明、不在表裡的大小只有名稱（不加冒號）；按鈕用短名（名稱＋記憶體）；Haas-ja 沒裝也有說明、仍不能選；三語', () => {
   const vt = { 'whisper:large-v3-turbo': { mb: 2662 }, 'whisper:medium': { mb: 2048 }, 'haas:ja': { mb: 1024 } };
   const want = {
-    'zh-TW': ['Whisper large-v3-turbo：快，偶爾聽錯', 'Haas-ja：更快，較準，只有日文', 'Haas-ja（未安裝）', '・約 2.6 GB', 'Whisper medium：慢，較常聽錯', 'Whisper small：快，常聽錯'],
-    en: ['Whisper large-v3-turbo: fast, some mistakes', 'Haas-ja: faster, more accurate, Japanese only', 'Haas-ja (not installed)', ' · about 2.6 GB', 'Whisper medium: slow, more mistakes', 'Whisper small: fast, many mistakes'],
-    ja: ['Whisper large-v3-turbo：速い・聞き間違いあり', 'Haas-ja：より速い・より正確・日本語のみ', 'Haas-ja（未インストール）', '・約 2.6 GB', 'Whisper medium：遅い・聞き間違いやや多い', 'Whisper small：速い・聞き間違い多い'],
+    'zh-TW': ['Whisper large-v3-turbo：快，偶爾聽錯', 'Haas-ja：更快，較準，只有日文', 'Haas-ja（未安裝）', '・約 2.6 GB', 'Whisper medium：慢，較常聽錯', 'Whisper small：快，常聽錯', 'Whisper large-v3：慢，偶爾聽錯'],
+    en: ['Whisper large-v3-turbo: fast, some mistakes', 'Haas-ja: faster, more accurate, Japanese only', 'Haas-ja (not installed)', ' · about 2.6 GB', 'Whisper medium: slow, more mistakes', 'Whisper small: fast, many mistakes', 'Whisper large-v3: slow, some mistakes'],
+    ja: ['Whisper large-v3-turbo：速い・聞き間違いあり', 'Haas-ja：より速い・より正確・日本語のみ', 'Haas-ja（未インストール）', '・約 2.6 GB', 'Whisper medium：遅い・聞き間違いやや多い', 'Whisper small：速い・聞き間違い多い', 'Whisper large-v3：遅い・聞き間違いあり'],
   };
-  for (const [lang, [turbo, haas, missing, gb, medium, small]] of Object.entries(want)) {
+  for (const [lang, [turbo, haas, missing, gb, medium, small, large]] of Object.entries(want)) {
     const t = (k, vars) => { assert.ok(k in I18N[lang], `${lang} ${k}`); return I18N[lang][k].replace(/\{(\w+)\}/g, (m, n) => (vars && n in vars ? String(vars[n]) : m)); };
     const T = run({ fns: ['liveAvailable', 'lv', 'liveAsrOptions'], vars: ['LIVE_WHISPER_MODELS', ...ASR_VARS], env: { tk: tkId, t } }, '{ liveAsrOptions }');
     const fresh = config.toPublicSettings(config.defaultConfig());
@@ -5052,8 +5052,7 @@ test('語音辨識合併下拉的短標：實測過的有說明、沒測過的 l
     assert.deepEqual(list.map((o) => o.value), ['large-v3-turbo', 'large-v3', 'medium', 'small', 'haas'], lang);
     assert.equal(list[0].label, turbo + gb, lang);
     assert.equal(list[0].short, `Whisper large-v3-turbo${gb}`, lang);
-    assert.equal(list[1].label, 'Whisper large-v3', `${lang}：沒測過、沒估計＝只有名稱`);
-    assert.equal(list[1].short, undefined, lang);
+    assert.deepEqual([list[1].label, list[1].short], [large, 'Whisper large-v3'], `${lang}：沒估計`);
     const sizeOf = (n) => t('vram.optSuffix', { gb: n });
     assert.deepEqual([list[2].label, list[2].short], [medium + sizeOf('2.0'), `Whisper medium${sizeOf('2.0')}`], lang);
     assert.deepEqual([list[3].label, list[3].short], [small, 'Whisper small'], `${lang}：沒估計`);
@@ -5064,6 +5063,9 @@ test('語音辨識合併下拉的短標：實測過的有說明、沒測過的 l
     assert.doesNotMatch(JSON.stringify([list, off]), /undefined/, lang);
     assert.equal(T.liveAsrOptions(fresh)[0].label, turbo, `${lang} 沒有估計表`);
     assert.deepEqual(T.liveAsrOptions(livePublic()).map((o) => o.value), ['large-v3-turbo', 'large-v3', 'medium', 'small'], `${lang} 舊伺服器`);
+    // 短標表裡沒有的大小：只有名稱＋記憶體、不加冒號，按鈕不另給短名
+    const U = run({ fns: ['liveAvailable', 'lv', 'liveAsrOptions'], vars: ASR_VARS, env: { tk: tkId, t, LIVE_WHISPER_MODELS: ['unlisted'] } }, '{ liveAsrOptions }');
+    assert.deepEqual(U.liveAsrOptions(livePublic(), { vt: { 'whisper:unlisted': { mb: 1024 } } }), [{ value: 'unlisted', label: `Whisper unlisted${sizeOf('1.0')}` }], lang);
   }
 });
 

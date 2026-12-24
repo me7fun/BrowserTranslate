@@ -118,16 +118,17 @@ Yakuru 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chrome
 
 測試日期 2026-12-23，Opus 是 2026-12-24；樣本少，速度會隨電腦和網路不同。
 
-直播字幕的語音辨識，用同 40 句日文測（RTX 5070 Ti 筆電，速度會隨電腦不同）：
+直播字幕的語音辨識，用同 40 句日文測（RTX 5070 Ti 筆電，速度會隨電腦不同；音檔頭尾多聽到的字不算錯）：
 
 | 語音辨識 | 錯字率 | 每句中位數 |
 |---|---|---|
-| Haas-ja（只有日文；2026-12 較早測的） | 8.5% | 0.03 秒 |
-| Whisper large-v3-turbo | 13% | 0.3 秒 |
-| Whisper medium | 25% | 0.7 秒 |
-| Whisper small | 35% | 0.3 秒 |
+| Haas-ja（只有日文；2026-12 較早測的） | 7.4% | 0.03 秒 |
+| Whisper large-v3-turbo | 10% | 0.3 秒 |
+| Whisper large-v3 | 13% | 0.8 秒 |
+| Whisper medium | 16% | 0.7 秒 |
+| Whisper small | 21% | 0.3 秒 |
 
-Whisper large-v3 沒有測過，選單就不加說明。
+樣本只有 40 句，large-v3-turbo 和 large-v3 的差距在誤差內。
 
 ## 文字會送到哪裡
 
