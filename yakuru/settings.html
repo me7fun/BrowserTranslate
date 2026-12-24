@@ -1859,6 +1859,7 @@
                 <span class="imt-scene-name" id="lbl-m-image"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-image"/></svg><span data-i18n="task.image"></span><span class="imt-tag" id="m-claude-image" data-i18n="claude.needTag" hidden></span></span>
                 <span id="slot-m-image"></span>
               </div>
+              <p class="imt-row-desc" id="m-img-gate" hidden><span id="m-img-gate-tip" data-i18n="img.localTip"></span><span id="m-img-gate-missing" data-i18n="img.localMissing" hidden></span> <a href="#env" data-gate="mangaLocal" data-i18n="gate.goInstall"></a></p>
               <p class="imt-row-desc" id="m-ai-image" data-i18n="ai.imageNote" hidden></p>
               <div class="imt-scene">
                 <span class="imt-scene-name" id="lbl-m-live"><svg class="imt-ic" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-mic"/></svg><span data-i18n="task.live"></span><span class="imt-tag" id="m-claude-live" data-i18n="claude.needTag" hidden></span></span>
@@ -6941,7 +6942,7 @@
   $('slot-m-plamo-parallel').appendChild(ddPlamoParallel.el);
   // 本機 PLaMo 3（plans/imt-lite-plamo-all.md）：meta.plamoTasks 列出的用途（網頁、反白、輸入框、影片字幕）可以把 models.<用途> 設成 'plamo'；
   // 直播字幕的引擎另放在 live.engine（models.live 仍是 Claude 的模型）：「模型」分頁的直播下拉選 PLaMo＝live.engine 'plamo'，
-  // 選 Claude 模型＝models.live＋live.engine 'claude'（舊伺服器沒有 live.engine 就不列 PLaMo）。寫作、圖片沒有 PLaMo（寫作可以選 Google，見 modelOptions）。
+  // 選 Claude 模型＝models.live＋live.engine 'claude'（舊伺服器沒有 live.engine 就不列 PLaMo）；圖片同樣另放在 image.translator。寫作沒有 PLaMo（可以選 Google，見 modelOptions）。
   function plamoTaskList(meta) {
     return Array.isArray(meta && meta.plamoTasks) ? meta.plamoTasks : [];
   }
@@ -6952,12 +6953,16 @@
   // 下拉目前該顯示的值：直播看 live.engine（PLaMo、Google 翻譯都存在 live.engine；models.live 仍是 Claude 的模型）
   function modelValue(task, s) {
     if (task === 'live' && (lv(s).engine === 'plamo' || lv(s).engine === 'google')) return lv(s).engine;
+    if (task === 'image' && (img(s).translator === 'plamo' || img(s).translator === 'google')) return img(s).translator;
     return mdl(s)[task];
   }
   // 選了 v 要送的部分更新
   function modelPatch(task, v, s) {
     if (task === 'live' && typeof lv(s).engine === 'string') {
       return v === 'plamo' || v === 'google' ? { live: { engine: v } } : { models: { live: v }, live: { engine: 'claude' } };
+    }
+    if (task === 'image' && typeof img(s).translator === 'string') {
+      return v === 'plamo' || v === 'google' ? { image: { translator: v } } : { models: { image: v }, image: { translator: 'claude' } };
     }
     var p = { models: {} };
     p.models[task] = v;
@@ -6980,6 +6985,9 @@
     }
     // Google 翻譯：伺服器的 meta.googleTasks 列出的用途才有（舊伺服器沒有這個鍵 → 不列；直播的 'live' 在 0.16.7 起才列，值存在 live.engine）
     if (Array.isArray(meta && meta.googleTasks) && meta.googleTasks.indexOf(task) !== -1) opts.push({ value: 'google', label: t(tk('model.google')), short: t(tk('model.google.short')) });
+    if (task === 'image' && typeof img(state.settings).translator === 'string') {
+      opts = opts.concat(imgTranslatorOptions(mangaLocalInstalled(), found).filter(function (o) { return o.value !== 'claude'; }).reverse());
+    }
     return state.ai || /^(?:gpt|gemini|ai)-/.test(String(current)) ? aiOptions(task, current, opts) : opts;
   }
   // PLaMo 3（本機）能不能選：要的元件確定沒裝（llama-server 或全部模型）→ false；否則照 /api/status 的檔案檢查（plamoFound；不知道 → null，不擋）
@@ -6995,6 +7003,7 @@
       modelDropdowns[task].setOptions(modelOptions(task, cur, found, meta));
       if (state.settings) modelDropdowns[task].setValue(cur);
     });
+    renderMangaGate('m-img-gate', img(s).translator, mangaLocalInstalled());
     $('m-plamo-note').hidden = !plamoTaskList(meta).length;
     renderGoogleNote(s);
     renderPlamoSize();
@@ -7051,7 +7060,7 @@
   // 模型分頁的 Google 說明：任何一個功能選了 Google 就顯示，列出是哪些功能（照模型分頁的順序）；下一行列出選了的功能各自的限制
   function renderGoogleNote(s) {
     var limitKeys = { selection: tk('models.googleLimitSel'), subtitles: tk('models.googleLimitSub'), write: tk('models.googleLimitWrite') };
-    var chosen = ['webpage', 'selection', 'input', 'write', 'subtitles', 'live'].filter(function (task) { return modelValue(task, s) === 'google'; });
+    var chosen = ['webpage', 'selection', 'input', 'write', 'subtitles', 'image', 'live'].filter(function (task) { return modelValue(task, s) === 'google'; });
     var note = $('m-google-note');
     var limits = $('m-google-limits');
     note.hidden = !chosen.length;
@@ -7540,6 +7549,13 @@
     if (!installed || plamo === false) pl.disabled = true;
     return [google, pl, { value: 'claude', label: 'Claude' }];
   }
+  function renderMangaGate(id, v, installed) {
+    var claude = v === 'claude';
+    $(id).hidden = typeof v !== 'string' || installed;
+    $(id).classList.toggle('imt-row-warn', !claude);
+    $(id + '-tip').hidden = !claude;
+    $(id + '-missing').hidden = claude;
+  }
   // 顯示、值、提示與變灰（只改畫面、不送設定值）：元件沒裝時，選 Claude 是一行提示，選 Google／PLaMo 是醒目的「現在不能翻」；
   // 「先思考」只有 Claude 用得到，選別的就變灰。renderCompGates() 最後呼叫，所以蓋在整張卡的變灰之後
   function renderImageTranslator() {
@@ -7553,11 +7569,7 @@
     var plamo = plamoUsable();
     ddImgTranslator.setOptions(imgTranslatorOptions(installed, plamo));
     ddImgTranslator.setValue(v);
-    var gate = $('img-local-gate');
-    gate.hidden = installed;
-    gate.classList.toggle('imt-row-warn', !claude);
-    $('img-local-gate-tip').hidden = !claude;
-    $('img-local-gate-missing').hidden = claude;
+    renderMangaGate('img-local-gate', v, installed);
     $('img-plamo-gate').hidden = !(installed && plamo === false && v === 'plamo');
     setGated('row-img-thinking', gateMissing('img') !== '' || !claude);
   }
@@ -8944,7 +8956,7 @@
     var c = state.comp && state.comp.env && state.comp.env.claude;
     return !!c && c.found === false;
   }
-  // 模型分頁裡只能選 Claude 的用途：沒有「PLaMo 3（本機）」也沒有「Google 翻譯」可選（圖片永遠是；其他看伺服器的 meta——新伺服器的寫作可以選 Google）
+  // 模型分頁裡只能選 Claude 的用途：沒有「PLaMo 3（本機）」也沒有「Google 翻譯」可選（圖片一律算，選了 Google／PLaMo 由 renderClaudeMarks 排除；其他看伺服器的 meta——新伺服器的寫作可以選 Google）
   function claudeOnlyTask(task, s, meta) {
     if (plamoSelectable(task, s, meta)) return false;
     return !(Array.isArray(meta && meta.googleTasks) && meta.googleTasks.indexOf(task) !== -1);
@@ -10015,7 +10027,7 @@
     };
     var M = mdl(s);
     var L = lv(s);
-    var plamo = L.engine === 'plamo' || (!!s.chat && s.chat.engine === 'plamo') || plamoTaskList(state.meta).some(function (task) { return M[task] === 'plamo'; });
+    var plamo = L.engine === 'plamo' || (!!s.chat && s.chat.engine === 'plamo') || (img(s).enabled !== false && img(s).translator === 'plamo') || plamoTaskList(state.meta).some(function (task) { return M[task] === 'plamo'; });
     if (plamo) {
       var P = s.plamo && typeof s.plamo === 'object' ? s.plamo : {};
       var size = typeof P.size === 'string' ? P.size : '2b';

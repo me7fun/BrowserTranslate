@@ -2732,7 +2732,7 @@ test('寫作輔助的版本提示：< 0.9.0 顯示太舊、偵測不到顯示沒
 // 用設定頁真的 renderOptions() 與 MODEL_LABELS 畫模型下拉，回傳每個下拉拿到的選項
 // 模型下拉的選項與值（renderModelOptions）用到的函式
 const MODEL_OPT_FNS = ['renderModelOptions', 'modelOptions', 'modelValue', 'modelPatch', 'plamoSelectable', 'plamoTaskList', 'plamoFound', 'plamoFilesFound', 'liveAvailable', 'lv', 'mdl', 'renderPlamoSize', 'plamoSizeOptions', 'renderPlamoParallel',
-  'plamoUsable', 'gateMissing', 'compAvailable', 'renderGoogleNote'];
+  'plamoUsable', 'gateMissing', 'compAvailable', 'renderGoogleNote', 'imageAvailable', 'img', 'mangaLocalInstalled', 'imgTranslatorOptions', 'renderMangaGate'];
 // 元件沒裝時變灰（A128）用到的表
 const GATE_VARS = ['GATE_NEEDS', 'GATE_PLAMO_MODELS'];
 const gateEnv = () => ({ ...run({ vars: GATE_VARS }, `{ ${GATE_VARS.join(', ')} }`), hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) });
@@ -2748,7 +2748,8 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
   const tasks = Object.keys(config.defaultConfig().models);
   const modelDropdowns = Object.fromEntries(tasks.map((k) => [k, fake()]));
   const nodes = { 'm-plamo-note': { hidden: true }, 'm-google-note': { hidden: true, textContent: '' }, 'm-google-limits': { hidden: true, textContent: '' }, 'row-m-plamo-size': { hidden: true }, 'm-plamo-size-override': { hidden: true },
-    'm-plamo-size-gate': { hidden: true }, 'row-m-plamo-parallel': { hidden: true }, 'm-plamo-parallel-actual': { hidden: true, textContent: '' } };
+    'm-plamo-size-gate': { hidden: true }, 'row-m-plamo-parallel': { hidden: true }, 'm-plamo-parallel-actual': { hidden: true, textContent: '' },
+    'm-img-gate': { hidden: true, warn: null, classList: { toggle(c, on) { assert.equal(c, 'imt-row-warn'); nodes['m-img-gate'].warn = on; } } }, 'm-img-gate-tip': {}, 'm-img-gate-missing': {} };
   const env = {
     ...gateEnv(), renderVram() {}, // 顯示卡記憶體卡片另有測試
     state: { meta, settings, plamoStatus, liveStatus, comp }, uiLang: 'zh-TW', UI_LANGS: LANGS,
@@ -2767,6 +2768,7 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
   Object.defineProperty(out, '_note', { value: nodes['m-plamo-note'].hidden });
   Object.defineProperty(out, '_googleNote', { value: nodes['m-google-note'].hidden });
   Object.defineProperty(out, '_googleNoteText', { value: nodes['m-google-note'].textContent });
+  Object.defineProperty(out, '_imgGate', { value: nodes['m-img-gate'].hidden ? null : [nodes['m-img-gate'].warn, ...['tip', 'missing'].filter((k) => !nodes[`m-img-gate-${k}`].hidden)] });
   Object.defineProperty(out, '_googleLimits', { value: nodes['m-google-limits'].hidden ? null : nodes['m-google-limits'].textContent });
   return out;
 }
@@ -2781,13 +2783,13 @@ test('模型分頁沒有 Google 金鑰欄位（plans/imt-lite-google-pa.md 拿�
   assert.ok(out.webpage.some((o) => o[0] === 'google'));
 });
 
-test('模型分頁的 Google 選項（plans/imt-lite-google.md）：meta.googleTasks 列出的用途（只有網頁）多一個「Google 翻譯」，其他用途沒有；舊伺服器沒有這個鍵 → 不列；網頁選了 google 才顯示送到 Google 的說明', () => {
+test('模型分頁的 Google 選項（plans/imt-lite-google.md）：meta.googleTasks 列出的用途（只有網頁）多一個「Google 翻譯」，其他用途沒有（圖片看 image.translator，另有測試）；舊伺服器沒有這個鍵 → 不列；網頁選了 google 才顯示送到 Google 的說明', () => {
   const base = config.defaultConfig();
   const meta = { allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: [], googleTasks: ['webpage'] };
   const on = modelOptionsFor(meta, { settings: { ...base, models: { ...base.models, webpage: 'google' } } });
   assert.deepEqual(on.webpage.map((o) => o[0]), ['opus', 'sonnet', 'haiku', 'google']);
   assert.equal(on.webpage[3][1], 'model.google');
-  for (const task of Object.keys(base.models)) if (task !== 'webpage') assert.ok(!on[task].some((o) => o[0] === 'google'), task);
+  for (const task of Object.keys(base.models)) if (task !== 'webpage' && task !== 'image') assert.ok(!on[task].some((o) => o[0] === 'google'), task);
   assert.equal(on._values.webpage, 'google');
   assert.equal(on._googleNote, false, '選了 google：顯示說明');
   const off = modelOptionsFor(meta, { settings: base });
@@ -2815,13 +2817,12 @@ test('模型分頁的 Google 說明（models.googleNote）如實寫「先走公�
   }
 });
 
-test('各功能都能選 Google（plans/yakuru-google-all-tasks.md 步驟 5）：新伺服器的 googleTasks（反白、輸入框、影片字幕、寫作、直播）各下拉多一個 Google、圖片翻譯沒有；直播選 Google＝live.engine google；舊伺服器的 googleTasks 沒有 live → 直播不列', () => {
+test('各功能都能選 Google（plans/yakuru-google-all-tasks.md 步驟 5）：新伺服器的 googleTasks（反白、輸入框、影片字幕、寫作、直播）各下拉多一個 Google；直播選 Google＝live.engine google；舊伺服器的 googleTasks 沒有 live → 直播不列', () => {
   const base = config.toPublicSettings(config.defaultConfig());
   const meta = { allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: [], googleTasks: [...config.GOOGLE_TASKS, 'live'] };
   const got = modelOptionsFor(meta, { settings: base });
   for (const task of ['webpage', 'selection', 'input', 'subtitles', 'write']) assert.deepEqual(got[task].map((o) => o[0]), ['opus', 'sonnet', 'haiku', 'google'], task);
   assert.deepEqual(got.live.map((o) => o[0]), ['opus', 'sonnet', 'haiku', 'plamo', 'google'], 'live（有 plamoTasks 與 live.engine 時也列 PLaMo）');
-  assert.ok(!got.image.some((o) => o[0] === 'google'), '圖片翻譯沒有 Google');
   assert.equal(got._googleNote, true, '都沒選 Google：說明藏起來');
   assert.equal(got._googleLimits, null);
   // 直播：值存在 live.engine
@@ -3488,7 +3489,7 @@ test('圖片翻譯：翻頁後自動翻譯（image.follow，plans/yakuru-page-fo
 });
 
 // 翻譯引擎（image.translator，plans/yakuru-image-one-pipeline.md 第 1 節）
-const IMG_TR_FNS = ['imageAvailable', 'img', 'renderImageTranslator', 'mangaLocalInstalled', 'imgTranslatorOptions', 'compAvailable', 'gateMissing', 'haasGateOff', 'setGated'];
+const IMG_TR_FNS = ['imageAvailable', 'img', 'renderImageTranslator', 'mangaLocalInstalled', 'imgTranslatorOptions', 'renderMangaGate', 'compAvailable', 'gateMissing', 'haasGateOff', 'setGated'];
 const IMG_ON = { enabled: true, minSize: 100, thinking: false, follow: true, translator: 'claude' };
 const imgWith = (translator) => ({ ...IMG_ON, translator });
 function imgTrScenario(image, { comp = null, meta = {}, plamo = null } = {}) {
@@ -3663,6 +3664,96 @@ test('翻譯引擎的選項過得了伺服器驗證（config.js）、和伺服�
   for (const v of values) assert.ok(serverAccepts({ image: { translator: v } }), v);
   assert.ok(!serverAccepts({ image: { translator: 'deepl' } }));
   assert.equal(imgPublic(config.defaultConfig().image).image.translator, 'claude');
+});
+
+const imgSettings = (image, models = {}) => config.toPublicSettings(config.deepMerge(config.defaultConfig(), { models, image }));
+const IMG_META = (installed) => ({ allowedModels: [...config.ALLOWED_MODELS], plamoTasks: [...config.PLAMO_TASKS], googleTasks: [...config.GOOGLE_TASKS, 'live'], mangaLocal: { installed } });
+
+test('模型分頁的圖片那一格：也列 PLaMo 3 與 Google（變灰規則和圖片翻譯頁同一套）、選著的照常顯示；變灰時下面一行說明＋「去安裝」；舊伺服器只有 Claude', () => {
+  const claude = [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']];
+  const all = (over = {}) => compList({ ...Object.fromEntries(componentsMod.COMPONENT_IDS.map((id) => [id, 'installed'])), ...over });
+  const found = { state: 'stopped', serverFound: true, modelFound: true };
+  const on = [...claude, ['plamo', 'model.plamo'], ['google', 'model.google']];
+  const off = [...claude, ['plamo', 'model.plamo', 'disabled'], ['google', 'model.google', 'disabled']];
+  const noPlamo = [...claude, PLAMO_OFF, ['google', 'model.google']];
+  const cases = [
+    ['裝好、選 Claude', { translator: 'claude' }, IMG_META(true), { plamoStatus: found }, on, 'sonnet', null],
+    ['裝好、選 Google', { translator: 'google' }, IMG_META(true), { plamoStatus: found }, on, 'google', null],
+    ['裝好、選 PLaMo', { translator: 'plamo' }, IMG_META(true), { plamoStatus: found }, on, 'plamo', null],
+    ['沒裝、選 Claude', { translator: 'claude' }, IMG_META(false), { plamoStatus: found }, off, 'sonnet', [false, 'tip']],
+    ['沒裝、選著 Google', { translator: 'google' }, IMG_META(false), { plamoStatus: found }, off, 'google', [true, 'missing']],
+    ['裝好、PLaMo 找不到檔、選著 PLaMo', { translator: 'plamo' }, IMG_META(true), { plamoStatus: { ...found, modelFound: false } }, noPlamo, 'plamo', null],
+    ['清單：剛裝好', { translator: 'claude' }, IMG_META(false), { plamoStatus: found, comp: all() }, on, 'sonnet', null],
+    ['清單：剛移除', { translator: 'google' }, IMG_META(true), { plamoStatus: found, comp: all({ 'manga-local': 'missing' }) }, off, 'google', [true, 'missing']],
+    ['清單：沒有 llama-server', { translator: 'claude' }, IMG_META(true), { plamoStatus: found, comp: all({ 'llama-server': 'missing' }) }, noPlamo, 'sonnet', null],
+  ];
+  for (const [name, image, meta, ctx, opts, value, gate] of cases) {
+    const got = modelOptionsFor(meta, { settings: imgSettings(image, { image: 'sonnet' }), ...ctx });
+    assert.deepEqual([got.image, got._values.image, got._imgGate], [opts, value, gate], name);
+  }
+  assert.equal(modelOptionsFor(IMG_META(true), { settings: imgSettings({}) })._raw.image.find((o) => o.value === 'google').short, '<model.google.short>');
+  const old = modelOptionsFor(IMG_META(false), { settings: imgPublic({ enabled: true, minSize: 100 }) });
+  assert.deepEqual([old.image, old._values.image, old._imgGate], [claude, 'opus', null], '舊伺服器');
+  const row = HTML.slice(HTML.indexOf('id="slot-m-image"'), HTML.indexOf('id="slot-m-live"'));
+  assert.match(row, /id="m-img-gate" hidden><span id="m-img-gate-tip" data-i18n="img\.localTip"><\/span><span id="m-img-gate-missing" data-i18n="img\.localMissing" hidden><\/span> <a href="#env" data-gate="mangaLocal" data-i18n="gate\.goInstall"><\/a>/);
+});
+
+test('模型分頁的圖片那一格送出：Google／PLaMo 只改 image.translator；Claude 模型同一次送 models.image 與 translator claude；舊伺服器只送 models.image；都過得了伺服器驗證', () => {
+  const T = run({ fns: ['modelPatch', 'liveAvailable', 'lv', 'mdl', 'imageAvailable', 'img'] }, 'modelPatch');
+  const s = imgSettings({ translator: 'google' });
+  const sent = [[T('image', 'google', s), { image: { translator: 'google' } }], [T('image', 'plamo', s), { image: { translator: 'plamo' } }],
+    [T('image', 'sonnet', s), { models: { image: 'sonnet' }, image: { translator: 'claude' } }],
+    [T('image', 'sonnet', imgPublic({ enabled: true, minSize: 100 })), { models: { image: 'sonnet' } }]];
+  for (const [got, want] of sent) { assert.deepEqual(got, want); assert.ok(serverAccepts(got), JSON.stringify(got)); }
+});
+
+test('模型分頁與圖片翻譯頁是同一個設定：任一邊改、存檔成功或失敗、重讀之後兩邊都一致', async () => {
+  const dd = () => ({ opts: [], value: null, setOptions(o) { this.opts = o; }, setValue(v) { this.value = v; } });
+  const node = () => ({ hidden: true, classList: { toggle() {} } });
+  const nodes = {};
+  let server = imgSettings({ translator: 'claude' }, { image: 'opus' });
+  let refuse = false;
+  const state = { settings: server, meta: IMG_META(true), comp: null, page: 'models', plamoStatus: null, liveStatus: null, haasStatus: null };
+  const tab = dd();
+  const page = dd();
+  const errors = [];
+  let redrawn;
+  const env = {
+    ...gateEnv(), state, $: (id) => (nodes[id] ||= node()), t: tkId, tk: tkId, modelDropdowns: { image: tab }, ddImgTranslator: page, saveChain: Promise.resolve(), savesPending: 0,
+    MODEL_LABELS: run({ vars: ['MODEL_LABELS'] }, 'MODEL_LABELS'), msg: tkId, setStatus() {}, setRestart() {}, plamoPage: () => false, refreshLiveStatus() {},
+    setErrorStatus: (section, e) => errors.push([section, e.details[0].path]), document: { dispatchEvent() {} }, CustomEvent: class {},
+    renderPlamoSize() {}, renderPlamoParallel() {}, renderVram() {}, renderAll() {}, renderWebpage() {}, renderWrite() {}, renderImage() {}, renderLive() {}, renderChat: () => redrawn(),
+    api: async (method, p, patch) => {
+      if (method === 'GET') return { settings: server, meta: state.meta };
+      if (refuse) throw Object.assign(new Error('x'), { code: 'INVALID_SETTINGS', details: [{ path: 'image.translator' }] });
+      assert.ok(serverAccepts(patch), JSON.stringify(patch));
+      server = config.deepMerge(server, patch);
+      return { settings: server, restartRequired: false };
+    },
+  };
+  const own = ['renderPlamoSize', 'plamoSizeOptions', 'renderPlamoParallel'];
+  const page$ = run({ fns: ['save', 'renderImageTranslator', 'haasGateOff', 'setGated', ...MODEL_OPT_FNS.filter((n) => !own.includes(n))], env }, '{ save, modelPatch, renderModelOptions, renderImageTranslator }');
+  const go = async (section, patch) => {
+    await new Promise((r) => { redrawn = r; page$.save(section, patch); });
+    page$.renderModelOptions();
+    page$.renderImageTranslator();
+    return [tab.value, page.value, server.models.image];
+  };
+  const pick = (v) => go('models', page$.modelPatch('image', v, state.settings));
+  assert.deepEqual(await pick('google'), ['google', 'google', 'opus']);
+  assert.deepEqual(await pick('sonnet'), ['sonnet', 'claude', 'sonnet']);
+  assert.deepEqual(await go('image', { image: { translator: 'plamo' } }), ['plamo', 'plamo', 'sonnet']);
+  assert.deepEqual(await go('image', { image: { translator: 'claude' } }), ['sonnet', 'claude', 'sonnet']);
+  refuse = true;
+  assert.deepEqual(await pick('google'), ['sonnet', 'claude', 'sonnet'], '存檔失敗：兩邊都還原');
+  assert.deepEqual(errors, [['models', 'image.translator']]);
+  server = config.deepMerge(server, { image: { translator: 'google' } });
+  assert.deepEqual(await pick('haiku'), ['google', 'google', 'sonnet'], '失敗後重讀到別處改的值');
+});
+
+test('模型分頁的 Google 說明也列出圖片翻譯（看 image.translator）', () => {
+  const got = modelOptionsFor(IMG_META(true), { settings: imgSettings({ translator: 'google' }) });
+  assert.equal(got._googleNoteText, '<models.googleNote|list=<task.image>>');
 });
 
 test('圖片翻譯的版本提示：< 0.10.0 顯示太舊、偵測不到顯示沒裝、>= 0.10.0 隱藏；跟著 renderUserscript() 重畫；腳本本身就是 0.10.0 以上', () => {
@@ -4633,17 +4724,17 @@ test('Codex#1 模型（或直播）分頁開著時存設定成功後重讀一次
   assert.deepEqual(r.calls, ['PUT /api/settings'], '不在這兩頁不重讀');
 });
 
-test('模型分頁的 PLaMo 選項：meta.plamoTasks 的用途（網頁、反白、輸入框、影片字幕）與直播（有 live.engine）多一個「PLaMo 3（本機）」，寫作、圖片沒有；檔案不在時變灰（已選就照常顯示、標示找不到）；直播下拉值看 live.engine；送出的更新過得了伺服器驗證', () => {
+test('模型分頁的 PLaMo 選項：meta.plamoTasks 的用途（網頁、反白、輸入框、影片字幕）與直播（有 live.engine）多一個「PLaMo 3（本機）」，寫作沒有；檔案不在時變灰（已選就照常顯示、標示找不到）；直播下拉值看 live.engine；送出的更新過得了伺服器驗證', () => {
   const meta = { allowedModels: [...config.ALLOWED_MODELS], plamoTasks: [...config.PLAMO_TASKS] };
   const fresh = config.toPublicSettings(config.defaultConfig());
   const claudeOnly = [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']];
   let got = modelOptionsFor(meta, { settings: fresh, plamoStatus: { state: 'stopped', serverFound: true, modelFound: true } });
   for (const task of ['webpage', 'selection', 'input', 'subtitles', 'live']) assert.deepEqual(got[task], [...claudeOnly, ['plamo', 'model.plamo']], task);
-  for (const task of ['write', 'image']) assert.deepEqual(got[task], claudeOnly, `${task} 不提供 PLaMo`);
+  assert.deepEqual(got.write, claudeOnly, '寫作不提供 PLaMo');
   assert.equal(got._note, false, '有 plamoTasks 才顯示說明');
   // 舊伺服器（沒有 plamoTasks）：都只有 Claude、說明藏起來
   got = modelOptionsFor({ allowedModels: [...config.ALLOWED_MODELS] }, { settings: fresh });
-  for (const task of Object.keys(got)) assert.deepEqual(got[task], claudeOnly, task);
+  for (const task of Object.keys(got)) if (task !== 'image') assert.deepEqual(got[task], claudeOnly, task);
   assert.equal(got._note, true);
   // 檔案不在：一律變灰（A128：看得到但不能選）；已選的照常顯示（值不改）
   const chosen = config.toPublicSettings(config.deepMerge(config.defaultConfig(), { models: { webpage: 'plamo' }, live: { engine: 'plamo' } }));
@@ -6288,7 +6379,7 @@ const clState = (state, fallback = CL_NONE, probing = false) => ({ state, since:
 function fallbackText(cl, s, lang = 'zh-TW') {
   const dict = I18N[lang];
   const t = (k, vars) => String(dict[k]).replace(/\{(\w+)\}/g, (m, n) => (vars && n in vars ? vars[n] : m));
-  return run({ vars: ['CLAUDE_FALLBACK_ORDER'], fns: ['liveAvailable', 'lv', 'mdl', 'modelValue', 'claudeUsesTask', 'claudeFallbackText'], env: { t, tk: tkId } }, `claudeFallbackText(${JSON.stringify(cl)}, ${JSON.stringify(s)})`);
+  return run({ vars: ['CLAUDE_FALLBACK_ORDER'], fns: ['liveAvailable', 'lv', 'mdl', 'imageAvailable', 'img', 'modelValue', 'claudeUsesTask', 'claudeFallbackText'], env: { t, tk: tkId } }, `claudeFallbackText(${JSON.stringify(cl)}, ${JSON.stringify(s)})`);
 }
 
 test('暫時改用的一列：字典三語都有、佔位符一致；只在沒裝／沒登入時有字，列出有備援的功能（只列非 null）與設定用 Claude 而沒有替代引擎的功能（暫停）', () => {
@@ -6323,7 +6414,7 @@ test('暫時改用的一列：字典三語都有、佔位符一致；只在沒�
 function envInfo({ comp = { env: { node: 'v22', claude: { found: true, version: '2.1.0' }, gpu: null, diskFreeBytes: null } }, iso = { ok: true, reasonCode: null }, claude = null, settings = null } = {}) {
   const nodes = {};
   const $ = (id) => (nodes[id] = nodes[id] || { textContent: '', hidden: false, removeAttribute() {} });
-  run({ vars: ['CLAUDE_FALLBACK_ORDER'], fns: ['isoReasonText', 'claudeMissing', 'setTitle', 'formatSize', 'liveAvailable', 'lv', 'mdl', 'modelValue', 'claudeUsesTask', 'claudeFallbackText', 'renderEnvInfo'],
+  run({ vars: ['CLAUDE_FALLBACK_ORDER'], fns: ['isoReasonText', 'claudeMissing', 'setTitle', 'formatSize', 'liveAvailable', 'lv', 'mdl', 'imageAvailable', 'img', 'modelValue', 'claudeUsesTask', 'claudeFallbackText', 'renderEnvInfo'],
     env: { state: { comp, iso, claude, settings }, $, t: tVars, tk: tkId, hasKey: (k) => k === 'isoReason.CLAUDE_NOT_FOUND' } }, 'renderEnvInfo()');
   return nodes;
 }
@@ -7580,7 +7671,7 @@ test('A128 renderCompGates：缺元件的功能變灰（class＋inert，不改�
   assert.doesNotMatch(extractFn('renderCompGates'), /save\(|api\(|state\.settings\s*=/, '只改畫面、不送設定');
   // 「去安裝」連結：都是 #env、帶 data-gate；點了記下要捲到的元件（環境頁讀完元件清單時捲過去）
   const links = [...markup.matchAll(/<a href="([^"]*)" data-gate="([^"]+)" data-i18n="gate\.goInstall"><\/a>/g)];
-  assert.deepEqual(links.map((m) => m[2]).sort(), ['haas', 'img', 'live', 'live', 'mangaLocal', 'plamo', 'plamo', 'plamo', 'plamoSize']);
+  assert.deepEqual(links.map((m) => m[2]).sort(), ['haas', 'img', 'live', 'live', 'mangaLocal', 'mangaLocal', 'plamo', 'plamo', 'plamo', 'plamoSize']);
   assert.ok(links.every((m) => m[1] === '#env'));
   assert.match(mainCode, /closest\('a\[data-gate\]'\)[\s\S]{0,120}state\.compScrollTo = gateMissing\(a\.getAttribute\('data-gate'\)\) \|\| null;/);
   assert.match(extractFn('renderCompList'), /state\.compScrollTo/, '環境頁畫完元件清單時捲過去');
@@ -7641,7 +7732,7 @@ test('元件壓灰保守版：總開關永遠能按；直播卡只有 Python 環
 test('A131 顯示卡記憶體：設定頁的估計（vramEstimate）和伺服器 vram.js 的 estimateSelectionVramMb 同一套規則（PLaMo 大小＋同時翻幾段、Whisper 大小、Haas-ja、自己開的 Haas 不算）', () => {
   const vramMod = require('../vram');
   const vt = vramMod.publicTable().models;
-  const vramEstimate = run({ fns: ['vramEstimate', 'mdl', 'lv', 'liveAvailable', 'plamoTaskList'], vars: ['LIVE_ASR_NAMES'], env: { state: { meta: { plamoTasks: [...config.PLAMO_TASKS] } } } }, 'vramEstimate');
+  const vramEstimate = run({ fns: ['vramEstimate', 'mdl', 'lv', 'liveAvailable', 'imageAvailable', 'img', 'plamoTaskList'], vars: ['LIVE_ASR_NAMES'], env: { state: { meta: { plamoTasks: [...config.PLAMO_TASKS] } } } }, 'vramEstimate');
   const cases = [
     {},
     { models: { webpage: 'plamo' } },
@@ -7653,6 +7744,9 @@ test('A131 顯示卡記憶體：設定頁的估計（vramEstimate）和伺服器
     { live: { enabled: false, asrEngine: 'haas' }, models: { input: 'plamo' } },
     { chat: { engine: 'plamo' } },
     { chat: { enabled: false, engine: 'plamo' }, plamo: { size: '8b', parallel: 2 } },
+    { image: { translator: 'plamo' }, plamo: { size: '8b' } },
+    { image: { enabled: false, translator: 'plamo' } },
+    { image: { translator: 'google' } },
   ];
   for (const c of cases) {
     const s = config.toPublicSettings(config.deepMerge(config.defaultConfig(), c));
@@ -7673,7 +7767,7 @@ test('A131 顯示卡記憶體卡片：總量／估計／實際已用；估計超
     const env = {
       state: { settings, meta, gpu, gpuBusy: busy, haasStatus: null, comp: null }, $: node, t: (k, v) => (v ? `${k}|${JSON.stringify(v)}` : k), tk: tkId,
     };
-    run({ fns: ['vramModels', 'vramGb', 'vramEstimate', 'renderVram', 'haasMode', 'mdl', 'lv', 'liveAvailable', 'plamoTaskList'], vars: ['LIVE_ASR_NAMES', 'VRAM_FULL_RATIO'], env }, 'renderVram()');
+    run({ fns: ['vramModels', 'vramGb', 'vramEstimate', 'renderVram', 'haasMode', 'mdl', 'lv', 'liveAvailable', 'imageAvailable', 'img', 'plamoTaskList'], vars: ['LIVE_ASR_NAMES', 'VRAM_FULL_RATIO'], env }, 'renderVram()');
     const red = (id) => nodes[id]._cls.has('imt-vram-over');
     return { nodes, red };
   }
