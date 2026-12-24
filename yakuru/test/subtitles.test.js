@@ -1108,3 +1108,137 @@ test('thinking：A（開著）執行中把開關關掉 → 同字幕的 B 不共
   assert.notEqual(cache.sets[0], cache.sets[1]);
   assert.equal(deps.history.list().length, 2);
 });
+
+const { glossaryFingerprint } = require('../plamo-translate');
+
+const perLine = (text) => text.split('\n').map((l) => `譯${l}`).join('\n');
+
+function plamoDeps(reply = perLine) {
+  const sent = [];
+  const stored = new Map();
+  const plamo = {
+    begin: () => ({
+      translate: async (text, { history }) => {
+        sent.push({ text, history: history.map((h) => ({ ...h })) });
+        return { dst: await reply(text), retried: false };
+      },
+      promote: () => false,
+      cancel: () => false,
+      end: () => {},
+    }),
+  };
+  const settings = { ...defaultConfig(), token: 't'.repeat(64), models: { ...defaultConfig().models, subtitles: 'plamo' } };
+  const { deps, logs } = makeDeps({
+    store: { get: () => settings },
+    cache: { get: async (k) => stored.get(k) ?? null, set: async (k, v) => { stored.set(k, v); } },
+    plamo,
+  });
+  return { deps, logs, sent, stored };
+}
+const cuesOf = (...texts) => texts.map((text, i) => ({ id: i, text }));
+const textsOf = (r) => r.cues.map((c) => c.text);
+const run = (p, texts, extra = {}) => translateSubtitles({ targetLang: 'zh-TW', cues: cuesOf(...texts), ...extra }, p.deps).promise;
+const fail = (code) => Object.assign(new Error(code), { code });
+
+test('PLaMo 併格：4 格用換行接起來一次送、第 5 格起下一組，前文是上一組的原文與譯文一筆；空白格原樣回來、不占行', async () => {
+  const p = plamoDeps();
+  const r = await run(p, ['一', '二', '  ', '三', '四', '五', '六']);
+  assert.deepEqual(textsOf(r), ['譯一', '譯二', '  ', '譯三', '譯四', '譯五', '譯六']);
+  assert.deepEqual(p.sent, [
+    { text: '一\n二\n三\n四', history: [] },
+    { text: '五\n六', history: [{ src: '一\n二\n三\n四', dst: '譯一\n譯二\n譯三\n譯四' }] },
+  ]);
+  assert.ok(p.logs.info.some((l) => / groups=2 split=0$/.test(l)), p.logs.info.join('\n'));
+});
+
+test('PLaMo 併格：格內換行算進那一格的行數，譯文保留換行', async () => {
+  const p = plamoDeps();
+  const r = await run(p, ['上\r\n下', '次']);
+  assert.deepEqual(textsOf(r), ['譯上\n譯下', '譯次']);
+  assert.deepEqual(p.sent.map((s) => s.text), ['上\n下\n次']);
+});
+
+test('PLaMo 併格：合計最多 200 字（含換行）；單格超過 200 字或格內有空行的自己送', async () => {
+  const p = plamoDeps();
+  const a = '甲'.repeat(100);
+  const b = '乙'.repeat(99);
+  const long = '丙'.repeat(201);
+  const texts = [a, b, '丁', long, '戊\n\n己', '庚', '辛'];
+  await run(p, texts);
+  assert.deepEqual(p.sent.map((s) => s.text), [`${a}\n${b}`, '丁', long, '戊\n\n己', '庚\n辛']);
+});
+
+for (const [name, answer] of [
+  ['行數不對', () => '譯合在一起'],
+  ['有空行', () => '譯五\n\n譯七\n譯八'],
+  ['某一格沒過譯文檢查', () => '譯五\n譯\uFFFD\n譯七\n譯八'],
+  ['非致命錯誤', () => { throw fail('PLAMO_INVALID'); }],
+]) {
+  test(`PLaMo 併格：${name} → 只有這一組退回逐格（前文取最近 2 筆），下一組照樣併`, async () => {
+    const p = plamoDeps((text) => (text.startsWith('五\n') ? answer() : perLine(text)));
+    const r = await run(p, ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十']);
+    assert.deepEqual(textsOf(r), ['譯一', '譯二', '譯三', '譯四', '譯五', '譯六', '譯七', '譯八', '譯九', '譯十']);
+    assert.deepEqual(p.sent.map((s) => s.text), ['一\n二\n三\n四', '五\n六\n七\n八', '五', '六', '七', '八', '九\n十']);
+    assert.deepEqual(p.sent[2].history, [{ src: '三', dst: '譯三' }, { src: '四', dst: '譯四' }]);
+    assert.deepEqual(p.sent[6].history, [{ src: '五\n六\n七\n八', dst: '譯五\n譯六\n譯七\n譯八' }]);
+    assert.ok(p.logs.info.some((l) => / fallback=0 contextFailed=false groups=3 split=1$/.test(l)), p.logs.info.join('\n'));
+    assert.equal(p.stored.size, 1);
+  });
+}
+
+test('PLaMo 併格：併送逾時 → 這一批後面都不再併；逐格也失敗的格留原文、不寫快取', async () => {
+  const p = plamoDeps((text) => {
+    if (text.includes('\n') || text === '二') throw fail('PLAMO_TIMEOUT');
+    return perLine(text);
+  });
+  const r = await run(p, ['一', '二', '三', '四', '五', '六']);
+  assert.deepEqual(textsOf(r), ['譯一', '二', '譯三', '譯四', '譯五', '譯六']);
+  assert.deepEqual(p.sent.map((s) => s.text), ['一\n二\n三\n四', '一', '二', '三', '四', '五', '六']);
+  assert.ok(p.logs.info.some((l) => / fallback=1 contextFailed=false groups=2 split=1$/.test(l)), p.logs.info.join('\n'));
+  assert.equal(p.stored.size, 0);
+});
+
+test('PLaMo 併格：致命錯誤照舊往外丟，不退回逐格', async () => {
+  const p = plamoDeps(() => { throw fail('PLAMO_CRASHED'); });
+  await assert.rejects(run(p, ['一', '二']), { code: 'PLAMO_CRASHED', status: 503 });
+  assert.equal(p.sent.length, 1);
+});
+
+test('PLaMo 併格：固定短句放進組裡送、拆回後用固定譯文蓋掉（那一行不檢查）；整組都是固定短句不送；對照表有同一原文不套', async () => {
+  const p = plamoDeps((text) => text.split('\n').map((l) => (l === '僕も' ? l : `譯${l}`)).join('\n'));
+  const r = await run(p, ['一', '僕も', '二']);
+  assert.deepEqual(textsOf(r), ['譯一', '我也是', '譯二']);
+  assert.deepEqual(p.sent.map((s) => s.text), ['一\n僕も\n二']);
+  const only = plamoDeps();
+  assert.deepEqual(textsOf(await run(only, ['僕も', '私も！'])), ['我也是', '我也是！']);
+  assert.equal(only.sent.length, 0);
+  const own = plamoDeps();
+  assert.deepEqual(textsOf(await run(own, ['一', '僕も'], { glossary: [{ source: '僕も', target: '本大爺也是' }] })), ['譯一', '譯僕も']);
+});
+
+test('PLaMo 併格：批次開頭的前文合成一組先翻、只當前文；行數不對退回逐格', async () => {
+  const context = [{ text: '前一' }, { text: '前二' }];
+  const p = plamoDeps();
+  assert.deepEqual(textsOf(await run(p, ['本一', '本二'], { context })), ['譯本一', '譯本二']);
+  assert.deepEqual(p.sent, [
+    { text: '前一\n前二', history: [] },
+    { text: '本一\n本二', history: [{ src: '前一\n前二', dst: '譯前一\n譯前二' }] },
+  ]);
+  const bad = plamoDeps((text) => (text === '前一\n前二' ? '譯合在一起' : perLine(text)));
+  await run(bad, ['本一', '本二'], { context });
+  assert.deepEqual(bad.sent.map((s) => s.text), ['前一\n前二', '前一', '前二', '本一\n本二']);
+  assert.ok(bad.logs.info.some((l) => / contextFailed=false groups=1 split=0$/.test(l)), bad.logs.info.join('\n'));
+});
+
+test('PLaMo 併格：舊的逐格快取鍵不命中；新快取第二次命中、不再送模型', async () => {
+  const p = plamoDeps();
+  const keys = [];
+  const get = p.deps.cache.get;
+  p.deps.cache.get = async (k) => { keys.push(k); return get(k); };
+  await run(p, ['一', '二']);
+  const again = await run(p, ['一', '二']);
+  assert.deepEqual([again.cached, textsOf(again), p.sent.length], [true, ['譯一', '譯二'], 1]);
+  const req = validateRequest({ targetLang: 'zh-TW', cues: cuesOf('一', '二') });
+  const old = makeKey({ task: 'subtitles', model: 'plamo', promptVersion: PROMPT_VERSION, input: { ...cacheInput(req, true), plamoGlossary: glossaryFingerprint(p.deps.store.get()) } });
+  assert.notEqual(keys[0], old);
+});

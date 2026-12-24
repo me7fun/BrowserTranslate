@@ -465,13 +465,40 @@ function meTooOf(text, targetLang, glossary) {
   return `我也是${(m[2] ?? '').replace(/!/g, '！')}`;
 }
 
+const PLAMO_GROUP_CUES = 4;
+const PLAMO_GROUP_CHARS = 200;
+const cellLines = (text) => text.split(/\r\n|[\r\n\u2028\u2029]/);
+
+function plamoGroupsOf(texts) {
+  const groups = [];
+  let open = null;
+  let size = 0;
+  texts.forEach((text, i) => {
+    if (text.trim() === '') return;
+    const lines = cellLines(text);
+    const length = lines.join('\n').length;
+    if (length > PLAMO_GROUP_CHARS || lines.some((l) => l.trim() === '')) {
+      groups.push([i]);
+      open = null;
+    } else if (open && open.length < PLAMO_GROUP_CUES && size + 1 + length <= PLAMO_GROUP_CHARS) {
+      open.push(i);
+      size += 1 + length;
+    } else {
+      open = [i];
+      groups.push(open);
+      size = length;
+    }
+  });
+  return groups;
+}
+
 function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }) {
   const { glossaryFingerprint, plamoGlossaryOf, httpError, isFatal, checkCachedPlamo } = require('./plamo-translate');
   const { cache, history } = deps;
   const model = 'plamo';
   const count = req.cues.length;
   const usedContext = plamoContextOf(req.context);
-  const key = makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input: { ...cacheInput({ ...req, context: usedContext }, true), plamoGlossary: glossaryFingerprint(settings) } });
+  const key = makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input: { ...cacheInput({ ...req, context: usedContext }, true), plamoGlossary: glossaryFingerprint(settings), plamoGroup: 1 } });
   const validate = makeOutputValidator(req.cues);
   const userGlossary = [...(Array.isArray(req.glossary) ? req.glossary : []), ...plamoGlossaryOf(settings)];
   const fixedOf = (text) => meTooOf(text, req.targetLang, userGlossary);
@@ -507,43 +534,76 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
       if (!deps.plamo) throw Object.assign(new Error('no plamo'), { code: 'PLAMO_MISSING' });
       session = deps.plamo.begin({ caller: TASK, timeoutMs, urgent: promoted, glossary: plamoGlossaryOf(settings), settings });
       if (cancelled) session.cancel();
-      const out = [];
       let retried = false;
-      let fallback = 0;
       const recent = [];
-      let contextFailed = false;
+      let previous = [];
+      let joinable = true;
+      const joined = async (texts, fixed, before) => {
+        const cells = texts.map(cellLines);
+        const history = before.length ? [{ src: before.map((p) => p.src).join('\n'), dst: before.map((p) => p.dst).join('\n') }] : [];
+        let r;
+        try {
+          r = await session.translate(cells.map((l) => l.join('\n')).join('\n'), { targetLang: req.targetLang, history, extraGlossary: req.glossary });
+        } catch (e) {
+          if (isFatal(e)) throw e;
+          if (e && e.code === 'PLAMO_TIMEOUT') joinable = false;
+          return null;
+        }
+        retried = retried || r.retried;
+        const lines = r.dst.split(/\r?\n/).map((l) => l.trim());
+        if (lines.length !== cells.flat().length || lines.includes('')) return null;
+        let at = 0;
+        const out = cells.map((l) => lines.slice(at, at += l.length).join('\n'));
+        const ok = out.every((dst, n) => fixed[n] !== null || checkCachedPlamo({ src: texts[n], dst, targetLang: req.targetLang, glossary: userGlossary }).ok);
+        return ok ? out : null;
+      };
+      const translateAll = async (texts) => {
+        const out = texts.slice();
+        const groups = plamoGroupsOf(texts);
+        let split = 0;
+        for (const group of groups) {
+          const before = previous;
+          previous = [];
+          const keep = (i, dst) => {
+            out[i] = dst;
+            const pair = { src: texts[i], dst };
+            recent.push(pair);
+            previous.push(pair);
+          };
+          const fixed = group.map((i) => fixedOf(texts[i]));
+          let together = null;
+          if (joinable && group.length > 1 && fixed.includes(null)) {
+            together = await joined(group.map((i) => texts[i]), fixed, before);
+            if (!together) split += 1;
+          }
+          for (const [n, i] of group.entries()) {
+            if (fixed[n] !== null) { keep(i, fixed[n]); continue; }
+            if (together) { keep(i, together[n]); continue; }
+            let r;
+            try {
+              r = await session.translate(texts[i], { targetLang: req.targetLang, history: recent.slice(-2), extraGlossary: req.glossary });
+            } catch (e) {
+              if (isFatal(e)) throw e;
+              out[i] = null;
+              continue;
+            }
+            retried = retried || r.retried;
+            keep(i, r.dst);
+          }
+        }
+        return { out, groups: groups.length, split };
+      };
+      let contextFailed;
+      let result;
       try {
-        for (const c of usedContext) {
-          const fixed = fixedOf(c.text);
-          if (fixed !== null) { recent.push({ src: c.text, dst: fixed }); continue; }
-          try {
-            const r = await session.translate(c.text, { targetLang: req.targetLang, history: recent.slice(-2), extraGlossary: req.glossary });
-            recent.push({ src: c.text, dst: r.dst });
-          } catch (e) {
-            if (isFatal(e)) throw e;
-            contextFailed = true;
-          }
-        }
-        for (const c of req.cues) {
-          if (c.text.trim() === '') { out.push(c.text); continue; }
-          const fixed = fixedOf(c.text);
-          if (fixed !== null) { out.push(fixed); recent.push({ src: c.text, dst: fixed }); continue; }
-          let r;
-          try {
-            r = await session.translate(c.text, { targetLang: req.targetLang, history: recent.slice(-2), extraGlossary: req.glossary });
-          } catch (e) {
-            if (isFatal(e)) throw e;
-            fallback += 1;
-            out.push(c.text);
-            continue;
-          }
-          retried = retried || r.retried;
-          out.push(r.dst);
-          recent.push({ src: c.text, dst: r.dst });
-        }
+        contextFailed = (await translateAll(usedContext.map((c) => c.text))).out.includes(null);
+        result = await translateAll(req.cues.map((c) => c.text));
       } finally {
         session.end();
       }
+      const { groups, split } = result;
+      const fallback = result.out.filter((t) => t === null).length;
+      const out = result.out.map((t, i) => t ?? req.cues[i].text);
       const data = { cues: req.cues.map((c, i) => ({ id: String(c.id), text: out[i] })) };
       if (fallback === 0 && !contextFailed) {
         try {
@@ -554,7 +614,7 @@ function translateSubtitlesPlamo(req, deps, { settings, timeoutMs, log, urgent }
       }
       finished = true;
       const durationMs = Date.now() - t0;
-      log.info(`[yakuru] ${ts()} 翻譯結束 task=${TASK} model=${model} cues=${count} durationMs=${durationMs} result=ok retried=${retried} fallback=${fallback} contextFailed=${contextFailed}`);
+      log.info(`[yakuru] ${ts()} 翻譯結束 task=${TASK} model=${model} cues=${count} durationMs=${durationMs} result=ok retried=${retried} fallback=${fallback} contextFailed=${contextFailed} groups=${groups} split=${split}`);
       history.add({ task: TASK, model, count, durationMs, cached: false, retried, ok: true });
       return { cues: req.cues.map((c, i) => ({ id: c.id, text: out[i] })), cached: false, retried, durationMs };
     } catch (err) {
