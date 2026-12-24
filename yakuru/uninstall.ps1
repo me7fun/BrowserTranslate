@@ -243,6 +243,9 @@ function Invoke-Uninstall {
       if ($c -eq 'remove') {
         foreach ($d in $present) { if (-not (Remove-Dir (Join-Path $paths.Root $d))) { $ok = $false } }
         Say '已刪除可選元件'
+        foreach ($d in @(Get-ChildItem -LiteralPath $paths.Root -Directory -Filter 'whisper-venv.old-*')) {
+          Say "換環境時保留的舊 Python 環境沒有刪，不需要的話可以自己刪除：$($d.FullName)"
+        }
       } else { Say ('保留可選元件：' + ($present -join '、')) }
     }
     $dataDir = Join-Path $paths.Root 'data'

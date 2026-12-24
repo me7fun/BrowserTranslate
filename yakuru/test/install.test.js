@@ -755,6 +755,26 @@ test('移除：-Components remove -Data remove → 可選元件與 data\\ 也刪
   assert.ok(fs.existsSync(path.join(r, 'logs', 'server-0123456789ab.log')));
 });
 
+test('移除：-Components remove → 換環境時保留的舊 Python 環境不刪，印一行說明它在哪；不選刪除就不提', { skip: !win, timeout: 180000 }, async () => {
+  const { dir } = fakeRelease('1.2.3');
+  const L = newLocal();
+  assert.equal((await install(dir, L)).code, 0);
+  const r = seedOptional(L);
+  const name = 'whisper-venv.old-20261224-0123abcd';
+  write(r, `${name}/mine.txt`, 'user');
+  const kept = await uninstall(L, ['-Components', 'keep', '-Data', 'keep']);
+  assert.ok(!kept.stdout.includes(name), kept.stdout);
+  assert.equal((await install(dir, L)).code, 0);
+  const u = await uninstall(L, ['-Components', 'remove', '-Data', 'keep']);
+  assert.equal(u.code, 0, u.stdout + u.stderr);
+  const lines = u.stdout.split(/\r?\n/).filter((l) => l.includes(name));
+  assert.equal(lines.length, 1, u.stdout);
+  assert.ok(lines[0].includes(path.join(r, name)), lines[0]);
+  assert.match(lines[0], /可以自己刪除/);
+  assert.equal(fs.existsSync(path.join(r, 'whisper-venv')), false);
+  assert.equal(fs.readFileSync(path.join(r, name, 'mine.txt'), 'utf8'), 'user');
+});
+
 test('移除：-Components remove -Data keep → 只刪可選元件', { skip: !win, timeout: 180000 }, async () => {
   const L = newLocal();
   const r = seedOptional(L);
