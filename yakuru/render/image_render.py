@@ -767,11 +767,9 @@ def border_share(inside, bg, width=2):
 
 
 def dominant_color(px):
-    q = (px // 16).astype(np.int32)
+    q = (px * 0.0625).astype(np.int32)
     keys = q[:, 0] * 256 + q[:, 1] * 16 + q[:, 2]
-    vals, counts = np.unique(keys, return_counts=True)
-    top = vals[np.argmax(counts)]
-    return px[keys == top].mean(axis=0)
+    return px[keys == np.argmax(np.bincount(keys))].mean(axis=0)
 
 
 def luminance(c):
@@ -1719,7 +1717,7 @@ def busy_text(rgb, box, others, src, W, H):
     flat = inside.reshape(-1, 3)
     rim = np.concatenate([inside[:2].reshape(-1, 3), inside[-2:].reshape(-1, 3), inside[:, :2].reshape(-1, 3), inside[:, -2:].reshape(-1, 3)])
     plate = dominant_color(rim)
-    if float((np.abs(rim - plate).sum(axis=1) <= BUSY_NEAR).mean()) >= 0.6:
+    if float((apart(rim, plate) <= BUSY_NEAR).mean()) >= 0.6:
         ring = rim   # 畫面上的色塊（漫畫的白底說明框）：框內最外圈幾乎同色，那是底板；框外的畫面不能當底，不然字和底會對調
     sample = np.ascontiguousarray(flat[::max(1, len(flat) // 12000)])
     cv2.setRNGSeed(1)   # 同一張圖每次結果要一樣
@@ -1735,7 +1733,7 @@ def busy_text(rgb, box, others, src, W, H):
     for c in centers:
         near_c = None
         # 兩種量法取高的：①和字色幾乎同色（照片裡的亮處不會混進來）②從底色往字色走過一半（小字大半是反鋸齒的中間色）
-        for near, ring_near in ((np.abs(inside - c).sum(axis=2) <= BUSY_NEAR, np.abs(ring - c).sum(axis=1) <= BUSY_NEAR),
+        for near, ring_near in ((apart(inside, c) <= BUSY_NEAR, apart(ring, c) <= BUSY_NEAR),
                                 (toward(inside, ground, c), toward(ring, ground, c))):
             s_in = float(near.mean())
             if s_in < 0.03:
@@ -1759,7 +1757,7 @@ def busy_text(rgb, box, others, src, W, H):
         return None
     _, c, mask = best
     edge = None
-    mine = np.abs(inside - c).sum(axis=2) <= BUSY_NEAR
+    mine = apart(inside, c) <= BUSY_NEAR
     rare = [q[2] for q in flats if q[0] is c]
     for o, near, o_rare, o_seldom in flats:
         if float(np.abs(o - c).sum()) < 200:
@@ -1776,9 +1774,9 @@ def busy_text(rgb, box, others, src, W, H):
             continue
         mask = mask | near | mine
         break
-    d = np.abs(inside - ground).sum(axis=2)
+    d = apart(inside, ground)
     if edge is not None:
-        fg = np.median(inside[np.abs(inside - c).sum(axis=2) <= BUSY_NEAR], axis=0)
+        fg = np.median(inside[apart(inside, c) <= BUSY_NEAR], axis=0)
     else:
         fg = np.median(inside[mask & (d >= np.percentile(d[mask], 70))], axis=0)   # 筆畫中心
     # 細筆畫較淡、不算同色：緊貼著字的也要擦
@@ -1787,7 +1785,7 @@ def busy_text(rgb, box, others, src, W, H):
     bg = np.median(rest if len(rest) >= 16 else ring, axis=0)
     if edge is None and float(np.abs(fg - bg).sum()) <= BUSY_NEAR:
         return None   # 和框裡其他地方幾乎同色：挑到的是底的紋理
-    if edge is None and float((np.abs(inside - fg).sum(axis=2)[mask] <= BUSY_NEAR / 2).mean()) < BUSY_MIN_FLAT:
+    if edge is None and float((apart(inside, fg)[mask] <= BUSY_NEAR / 2).mean()) < BUSY_MIN_FLAT:
         return None   # 顏色一路漸變、沒有平塗的筆畫：挑到的是柔邊陰影
     return fg, bg, mask, edge, foreign(inside, ring)
 
@@ -1795,7 +1793,7 @@ def busy_text(rgb, box, others, src, W, H):
 def on_border(rgb, box, color):
     """框的最外 2 px 有多少是這個顏色。"""
     x1, y1, x2, y2 = box
-    near = np.abs(rgb[y1:y2, x1:x2].astype(np.float32) - color).sum(axis=2) <= BUSY_NEAR
+    near = apart(rgb[y1:y2, x1:x2].astype(np.float32), color) <= BUSY_NEAR
     return float(np.concatenate([near[:2].ravel(), near[-2:].ravel(), near[:, :2].ravel(), near[:, -2:].ravel()]).mean())
 
 
@@ -1807,8 +1805,8 @@ def foreign(inside, ring):
                                (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 20, 1.0), 1, cv2.KMEANS_PP_CENTERS)
     far = np.ones(inside.shape[:2], bool)
     for c in palette:
-        near = np.abs(inside - c).sum(axis=2) <= BUSY_NEAR
-        if float(near.mean()) <= 4 * float((np.abs(pick - c).sum(axis=1) <= BUSY_NEAR).mean()):   # 框裡多好幾倍的：伸出框外一點的筆畫
+        near = apart(inside, c) <= BUSY_NEAR
+        if float(near.mean()) <= 4 * float((apart(pick, c) <= BUSY_NEAR).mean()):   # 框裡多好幾倍的：伸出框外一點的筆畫
             far &= ~near
     return far
 
@@ -1863,7 +1861,7 @@ def shadow_of(a, b, line):
 
 def spilled(rgb, box, P, fg, mask, line):
     """伸出框外的筆畫：外擴框裡和字色同色、而且和框內的字連著的像素。不擦的話，補底會把它的顏色暈回框裡。"""
-    near = np.abs(rgb[P[1]:P[3], P[0]:P[2]].astype(np.float32) - fg).sum(axis=2) <= BUSY_NEAR
+    near = apart(rgb[P[1]:P[3], P[0]:P[2]].astype(np.float32), fg) <= BUSY_NEAR
     x1, y1 = box[0] - P[0], box[1] - P[1]
     inner = np.zeros(near.shape, bool)
     inner[y1:y1 + mask.shape[0], x1:x1 + mask.shape[1]] = mask
@@ -1881,11 +1879,23 @@ def spilled(rgb, box, P, fg, mask, line):
     return touch[labels]
 
 
+def apart(px, c):
+    """每個像素和 c 的色差（三個色版差的總和）。一塊字要算幾十次，用 OpenCV 比 np.abs(px - c).sum(axis=-1) 快好幾倍。"""
+    c = [float(q) for q in c]
+    d = cv2.transform(px.reshape(-1, 1, 3), np.array([[1, 0, 0, -c[0]], [0, 1, 0, -c[1]], [0, 0, 1, -c[2]]], np.float32))
+    return cv2.transform(np.abs(d, out=d), np.ones((1, 3), np.float32)).reshape(px.shape[:-1])
+
+
 def toward(px, ground, c):
     """像素落在底色到 c 的線段附近、而且走過一半。"""
-    v = c - ground
-    t = np.clip(((px - ground) @ v) / max(float(v @ v), 1.0), 0.0, 2.0)
-    return (t >= 0.5) & (np.sqrt(((px - (ground + t[..., None] * v)) ** 2).sum(axis=-1)) <= 48)
+    g = [float(q) for q in ground]
+    v = [float(q) - w for q, w in zip(c, g)]
+    L2 = max(sum(q * q for q in v), 1.0)
+    flat = px.reshape(-1, 1, 3)
+    t = cv2.transform(flat, np.array([[q / L2 for q in v] + [-sum(q * w for q, w in zip(v, g)) / L2]], np.float32))
+    np.clip(t, 0.0, 2.0, out=t)
+    off = cv2.transform(cv2.merge([flat, t]), np.array([[1, 0, 0, -v[0], -g[0]], [0, 1, 0, -v[1], -g[1]], [0, 0, 1, -v[2], -g[2]]], np.float32))
+    return ((t >= 0.5) & (cv2.transform(cv2.multiply(off, off), np.ones((1, 3), np.float32)) <= 48 * 48)).reshape(px.shape[:-1])
 
 
 def contrast(a, b):
@@ -2622,6 +2632,11 @@ def draw_block(out, out_a, p, W, H):
         font.draw(df, (x - x0, y - y0), s, anchor=anchor, fill=255)
         if edge is not None:
             font.draw(de, (x - x0, y - y0), s, anchor=anchor, count=False, fill=255, stroke_width=stroke, stroke_fill=255)
+    inked = (edge if edge is not None else fill).getbbox() if out_a is None else (0, 0) + fill.size   # 只疊有筆畫的範圍，邊界外本來就不變
+    if inked is None:
+        return
+    fill, edge = fill.crop(inked), edge.crop(inked) if edge is not None else None
+    x0, y0, x1, y1 = x0 + inked[0], y0 + inked[1], x0 + inked[2], y0 + inked[3]
     region = out[y0:y1, x0:x1].astype(np.float32)
     layers = []
     if edge is not None:
