@@ -23,7 +23,7 @@ test.after(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 const has = (env, name) => Object.keys(env).some((k) => k.toUpperCase() === name);
 
-function fakeBilling({ credit = true, gen = 7 } = {}) {
+function fakeBilling({ credit = true, gen = 7, bare = false } = {}) {
   const calls = { lease: [], cost: [], exhausted: [], errors: [] };
   let on = credit;
   return {
@@ -31,7 +31,7 @@ function fakeBilling({ credit = true, gen = 7 } = {}) {
     lease(opts = {}) {
       calls.lease.push(opts.subscriptionOnly === true ? 'subscription-only' : 'any');
       if (!on || opts.subscriptionOnly === true) return { source: 'subscription', gen: null, env: { ANTHROPIC_AUTH_TOKEN: undefined } };
-      return { source: 'credit', gen, env: { ANTHROPIC_API_KEY: KEY, CLAUDE_CODE_MAX_RETRIES: '1' } };
+      return { source: 'credit', gen, env: { ANTHROPIC_API_KEY: KEY, CLAUDE_CODE_MAX_RETRIES: '1' }, ...(bare ? { bare } : {}) };
     },
     addCost(g, usd) { calls.cost.push([g, usd]); },
     exhausted(g, reason) { calls.exhausted.push([g, reason]); on = false; return true; },
@@ -266,4 +266,72 @@ test('checkLogin：登入時多回 plan；沒有方案欄位或形狀不對 → 
   assert.deepEqual((await claude.checkLogin({ ...base, env: { FAKE_CLAUDE_PLAN: 'pro' } })).plan, { subscriptionType: 'pro', planTier: null });
   assert.equal((await claude.checkLogin({ ...base, env: {} })).plan, null);
   assert.equal((await claude.checkLogin({ ...base, env: { FAKE_CLAUDE_PLAN: `${'x'.repeat(200)}` } })).plan, null);
+});
+
+const isBare = (r) => r.argv.includes('--bare');
+const hasFlags = (r, flags) => r.argv.join('\0').includes(flags.join('\0'));
+
+for (const [name, run] of ROUTES) {
+  const search = name === 'runClaudeSearchJson';
+  test(`${name}：--bare ${search ? '從來不帶' : '只有用額度而且 lease 說可以時才帶'}；隔離旗標整組都在；改月費重送的那次不帶`, async () => {
+    const flags = search ? claude.SEARCH_FLAGS : claude.ISOLATION_FLAGS;
+    const seen = async (billing, result = 'ok', extra = {}) => {
+      const { opts, rows } = setup(result, billing, extra);
+      await run(opts);
+      assert.equal(rows().every((r) => hasFlags(r, flags)), true, '整組隔離旗標');
+      return rows().map(isBare);
+    };
+    assert.deepEqual(await seen(fakeBilling({ bare: true })), [!search], '額度＋自檢通過');
+    assert.deepEqual(await seen(fakeBilling()), [false], '額度，還沒通過');
+    assert.deepEqual(await seen(fakeBilling({ credit: false, bare: true })), [false], '月費');
+    assert.deepEqual(await seen(undefined), [false], '沒有 billing');
+    assert.deepEqual(await seen(fakeBilling({ bare: true }), 'exhausted'), [!search, false], '用完改月費');
+  });
+}
+
+test('月費的 lease 就算帶了 bare 也不用 --bare（它不讀月費登入）；格式重試每次照當時的 lease 決定', async () => {
+  const sub = { lease: () => ({ source: 'subscription', gen: null, env: {}, bare: true }) };
+  const a = setup('ok', sub);
+  await claude.runClaudeJson(a.opts);
+  assert.deepEqual(a.rows().map(isBare), [false]);
+  const billing = fakeBilling({ bare: true });
+  let n = 0;
+  const { lease } = billing;
+  billing.lease = (o) => ({ ...lease(o), bare: (n += 1) === 1 });
+  const b = setup('ok', billing, { FAKE_CLAUDE_MODE: 'bad-once' });
+  await claude.runClaudeJson(b.opts);
+  assert.deepEqual(b.rows().map(isBare), [true, false]);
+});
+
+test('預熱池：有沒有 --bare 分開放，不會互相拿到', async () => {
+  const pool = createWarmPool({ getSize: () => 1, log: quiet });
+  pool.setEnabled(true);
+  try {
+    const { opts, rows } = setup('ok', undefined);
+    const go = (bare) => claude.runClaudeJsonFast({ ...opts, billing: fakeBilling({ bare }), pool });
+    await go(false);
+    await go(true);
+    assert.equal(pool.stats().taken, 0, '帶 --bare 的那次不能拿沒帶的行程');
+    await go(true);
+    await go(false);
+    assert.equal(pool.stats().taken, 2);
+    assert.deepEqual(rows().map(isBare), [false, true, true, false]);
+  } finally { await pool.close(); }
+});
+
+test('checkIsolation bare：兩種輸入都只比原本多 --bare；工具清單不空一樣不通過', async () => {
+  const run = async (o, env = {}) => {
+    const logFile = path.join(root, `check-${seq += 1}.log`);
+    const res = await claude.checkIsolation({ config: CONFIG, log: quiet, cwd: path.join(root, 'cwd'), env: { FAKE_CLAUDE_LOG: logFile, ...env }, ...o });
+    return { res, argv: JSON.parse(fs.readFileSync(logFile, 'utf8').split('\n')[0]).argv };
+  };
+  for (const [inputFormat, badInit] of [[undefined, 'FAKE_CLAUDE_BARE_INIT'], ['stream-json', 'FAKE_CLAUDE_BARE_POOL_INIT']]) {
+    const plain = await run({ inputFormat });
+    const bare = await run({ inputFormat, bare: true });
+    assert.deepEqual([plain.res.ok, bare.res.ok], [true, true]);
+    assert.equal(plain.argv.includes('--bare'), false);
+    assert.equal(bare.argv.includes('--bare'), true);
+    assert.deepEqual(bare.argv.filter((a) => a !== '--bare'), plain.argv);
+    assert.equal((await run({ inputFormat, bare: true }, { [badInit]: '{"tools":["Read"]}' })).res.reasonCode, 'TOOLS_NOT_EMPTY');
+  }
 });

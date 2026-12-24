@@ -11,7 +11,7 @@ const crypto = require('node:crypto');
 
 const { createServer } = require('../server');
 const { defaultConfig, deepMerge } = require('../config');
-const { CREDIT_ERROR_MESSAGES } = require('../claude');
+const { CREDIT_ERROR_MESSAGES, ISOLATION_FLAGS } = require('../claude');
 const { PA_ENDPOINT } = require('../google-translate');
 
 const fixture = (name) => path.join(__dirname, '..', 'test-fixtures', name);
@@ -136,6 +136,9 @@ async function startServer(t, { auth = 'ok', keyResult = 'ok', env = {}, setting
 
 const WEB = (text) => ({ items: [{ id: 'a', text }], targetLang: 'zh-TW' });
 const keysOf = (rows) => rows.map((r) => r.apiKey);
+const isBare = (r) => r.argv.includes('--bare');
+const bareLogs = (s, word) => s.logs.filter((l) => l.includes('--bare 的隔離自檢') && l.includes(`自檢${word}`));
+const bareChecks = (s) => s.rows('claude.log').filter((r) => isBare(r) && ['stream-json', 'pool-check'].includes(r.kind));
 
 async function ticket(s, kind, body, headers) {
   const sub = await s.post(`/translate/${kind}/submit`, body, headers);
@@ -457,6 +460,9 @@ test('預熱池：存金鑰、勾選、取消、用完都收掉閒置行程；�
   const pool = s.srv.warmPool;
   await until(() => pool.enabled(), '預熱池打開');
   const pooled = () => s.rows('claude.log').filter((r) => r.kind === 'pool-spawn');
+  // --bare 自檢通過時會再收一次閒置行程，等它做完才看池子（plans/yakuru-api-credit.md「實作補充」）
+  let passes = 0;
+  const bareDone = () => until(() => bareLogs(s, '通過').length === passes + 1, '--bare 自檢').then(() => { passes += 1; });
   let n = 0;
   const translate = async () => {
     const from = pooled().length;
@@ -471,11 +477,13 @@ test('預熱池：存金鑰、勾選、取消、用完都收掉閒置行程；�
   assert.equal(await translate(), false);
   await s.credit('enable', { confirmed: true });
   assert.equal(pool.idleCount(), 0, '勾選');
+  await bareDone();
   assert.equal(await translate(), true);
   await s.credit('disable');
   assert.equal(pool.idleCount(), 0, '取消');
   assert.equal(await translate(), false);
   await s.credit('enable', { confirmed: true });
+  await bareDone();
   assert.equal(await translate(), true);
   s.setKeyResult('exhausted');
   assert.equal(await translate(), false, '用完：帶金鑰的閒置行程收掉、補的是月費');
@@ -523,4 +531,122 @@ test('金鑰不外洩：設定、狀態、健康檢查、log 沒有金鑰也沒�
   assert.equal(fs.readFileSync(s.configPath, 'utf8').includes(MARK), false, 'config.json');
   assert.equal(fs.readFileSync(s.stateFile, 'utf8').includes(MARK), false, '狀態檔');
   assert.equal(allText.join('\n').includes(MARK), false, '這個檔案裡所有測試收到的回應');
+});
+
+test('--bare：沒勾不驗；勾了才驗兩種輸入（不帶金鑰），通過後每次額度呼叫都帶、隔離旗標齊全；直播、上網查、月費不帶；重開也會驗', async (t) => {
+  const s = await startServer(t, { env: { FAKE_CLAUDE_WORK: '某作品' } });
+  await s.credit('key', { key: KEY });
+  await s.post('/translate/selection', { text: 'sub' });
+  assert.deepEqual([bareChecks(s).length, s.runs().some(isBare)], [0, false], '沒勾');
+  await s.credit('enable', { confirmed: true });
+  await until(() => bareLogs(s, '通過').length === 1, '通過');
+  assert.deepEqual(bareChecks(s).map((r) => [r.kind, r.apiKey]), [['stream-json', false], ['pool-check', false]]);
+  const from = s.runs().length;
+  await s.post('/translate/webpage', { ...WEB('w'), pageTitle: '某作品 第 1 話' });
+  await s.post('/translate/selection', { text: 'x' });
+  assert.equal((await ticket(s, 'image', { url: 'https://example.com/bare.png', targetLang: 'zh-TW' })).status, 'done');
+  const live = await liveSession(s);
+  await live.say('直播', 1);
+  await live.stop();
+  await until(() => s.runs().some((r) => r.kind === 'work-terms'), '上網查');
+  const rows = s.runs().slice(from);
+  assert.equal(rows.every((r) => r.apiKey), true);
+  for (const r of rows) assert.equal(isBare(r), !['live', 'work-terms'].includes(r.kind), r.task || r.kind);
+  for (const r of rows.filter(isBare)) assert.equal(r.argv.join('\0').includes(ISOLATION_FLAGS.join('\0')), true);
+  s.setKeyResult('exhausted');
+  await s.post('/translate/selection', { text: 'gone' });
+  assert.deepEqual(s.runs().slice(-2).map((r) => [r.apiKey, isBare(r)]), [[true, true], [false, false]]);
+  await s.credit('enable', { confirmed: true });
+  await until(() => bareLogs(s, '通過').length === 2, '再勾再驗');
+  await s.srv.close();
+  const again = await startServer(t, { dir: s.dir });
+  await until(() => bareLogs(again, '通過').length === 1, '重開後驗');
+});
+
+for (const [label, env] of [['文字輸入', { FAKE_CLAUDE_BARE_INIT: '{"tools":["QZTOOL"]}' }], ['stream-json 輸入', { FAKE_CLAUDE_BARE_POOL_INIT: '{"tools":["QZTOOL"]}' }],
+  ['舊版 CLI 不認得', { FAKE_CLAUDE_BARE_INIT: 'exit' }]]) {
+  test(`--bare 自檢沒過（${label}）：不使用、翻譯照常、只記一行`, async (t) => {
+    const s = await startServer(t, { env });
+    await s.turnOn();
+    await until(() => bareLogs(s, '不通過').length === 1, '不通過');
+    assert.equal((await s.post('/translate/selection', { text: 'x' })).status, 200);
+    assert.deepEqual(s.runs().map((r) => [r.apiKey, isBare(r)]), [[true, false]]);
+    assert.equal(bareLogs(s, '通過').length, 0);
+  });
+}
+
+test('--bare 自檢還沒驗完：翻譯不等它、照原本旗標；驗完才用；版本變更就先停用並重驗', async (t) => {
+  const dir = fs.mkdtempSync(path.join(root, 'srv-'));
+  const [hold, vfile] = ['hold.flag', 'version.txt'].map((n) => path.join(dir, n));
+  fs.writeFileSync(vfile, '1.0.0');
+  const s = await startServer(t, { dir, env: { FAKE_CLAUDE_BARE_HOLD_FILE: hold, FAKE_CLAUDE_VERSION_FILE: vfile }, extra: { versionTtlOkMs: 0, isolationTimeoutMs: 30000 } });
+  await s.turnOn();
+  await until(() => bareChecks(s).length === 1, '自檢開始');
+  const last = async (text) => {
+    assert.equal((await s.post('/translate/selection', { text })).status, 200);
+    const r = s.runs().at(-1);
+    return [r.apiKey, isBare(r)];
+  };
+  assert.deepEqual(await last('a'), [true, false], '還沒驗完');
+  fs.writeFileSync(hold, '');
+  await until(() => bareLogs(s, '通過').length === 1, '通過');
+  assert.deepEqual(await last('b'), [true, true]);
+  fs.rmSync(hold);
+  fs.writeFileSync(vfile, '2.0.0');
+  assert.deepEqual(await last('c'), [true, false], '版本變了：重驗完之前不用');
+  fs.writeFileSync(hold, '');
+  await until(() => bareLogs(s, '通過').length === 2, '重驗');
+  assert.deepEqual(await last('d'), [true, true]);
+});
+
+test('--bare 自檢：過期的結果作廢；丟例外當沒過、訊息不進 log；關機後不再驗下一種', async (t) => {
+  const claudeModule = require('../claude');
+  const original = claudeModule.checkIsolation;
+  const waiting = [];
+  claudeModule.checkIsolation = (o) => (o.bare ? new Promise((resolve, reject) => { waiting.push({ o, resolve, reject }); }) : original(o));
+  t.after(() => { claudeModule.checkIsolation = original; });
+  const s = await startServer(t);
+  await s.turnOn();
+  await until(() => waiting.length === 1, '第一輪');
+  await s.credit('disable');
+  await s.credit('enable', { confirmed: true });
+  await until(() => waiting.length === 2, '第二輪');
+  waiting[0].resolve({ ok: true });
+  await sleep(50);
+  assert.equal(waiting.length, 2, '過期的那輪不往下驗');
+  waiting[1].reject(new Error(MARK));
+  await until(() => bareLogs(s, '不通過').length === 1, '不通過');
+  assert.equal(s.logs.join('\n').includes(MARK), false);
+  await s.post('/translate/selection', { text: 'x' });
+  assert.deepEqual(s.runs().map(isBare), [false]);
+  await s.credit('disable');
+  await s.credit('enable', { confirmed: true });
+  await until(() => waiting.length === 3, '第三輪');
+  const closed = s.srv.close();
+  waiting[2].resolve({ ok: true });
+  await closed;
+  assert.deepEqual([waiting.length, bareLogs(s, '通過').length], [3, 0]);
+});
+
+test('--bare 自檢通過時，預熱池裡沒帶 --bare 的閒置行程收掉；之後補的都帶', async (t) => {
+  const dir = fs.mkdtempSync(path.join(root, 'srv-'));
+  const hold = path.join(dir, 'hold.flag');
+  const s = await startServer(t, { dir, warmPool: {}, settings: { concurrency: 1 }, env: { FAKE_CLAUDE_BARE_HOLD_FILE: hold }, extra: { isolationTimeoutMs: 30000 } });
+  const pool = s.srv.warmPool;
+  await until(() => pool.enabled(), '預熱池打開');
+  await s.turnOn();
+  const idleBare = async () => {
+    let row;
+    await until(() => { row = s.rows('claude.log').find((r) => r.kind === 'pool-spawn' && r.pid === pool.idlePids()[0]); return row; }, '補滿');
+    return isBare(row);
+  };
+  await s.post('/translate/webpage', WEB('one'));
+  assert.equal(await idleBare(), false);
+  fs.writeFileSync(hold, '');
+  await until(() => bareLogs(s, '通過').length === 1, '通過');
+  assert.deepEqual([pool.idleCount(), pool.groupCount()], [0, 0]);
+  await s.post('/translate/webpage', WEB('two'));
+  assert.equal(isBare(s.runs().at(-1)), true);
+  assert.equal(await idleBare(), true);
+  assert.equal(pool.groupCount(), 1);
 });
