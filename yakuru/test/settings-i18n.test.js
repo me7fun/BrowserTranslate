@@ -3651,7 +3651,7 @@ test('圖片翻譯：Claude 沒裝或沒登入而暫時改用 Google（plans/yak
 test('翻譯引擎的文字：三語都寫明選 Claude 會送圖片、裝了元件時漫畫與部分條漫通常只送文字；選 Google、PLaMo 要這個元件；最多兩句', () => {
   const want = {
     'zh-TW': [/選 Claude 會把圖片交給 Claude；有這個元件時，漫畫與部分條漫通常只送文字。/, /Google 翻譯、PLaMo 要裝「漫畫本機翻譯」/, /韓文還不穩/],
-    en: [/the image itself goes to Claude; with that component installed, usually only the text is sent for comics and some webtoons\./, /Google Translate or PLaMo \(both need "Local manga translation"\)/, /Korean is still unreliable/],
+    en: [/the image itself goes to Claude; with that component installed, usually only the text is sent for comics and some webtoons\./, /Google Translate and PLaMo both need "Local manga translation"/, /Korean is still unreliable/],
     ja: [/画像を Claude に渡しますが、このコンポーネントがあれば、漫画と一部の縦読み漫画は通常、文字だけを渡します。/, /Google 翻訳と PLaMo は「漫画のローカル翻訳」が必要/, /韓国語はまだ不安定/],
   };
   for (const lang of LANGS) for (const re of want[lang]) assert.match(I18N[lang]['img.translatorDesc'], re, lang);
