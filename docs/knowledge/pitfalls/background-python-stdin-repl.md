@@ -6,6 +6,7 @@ tags: [windows, git-bash, python, background-task, agent, heredoc, repl, stdin]
 status: stable
 sources:
   - branch dispatch/p3-manga-local（讀字模型試驗期間背景 agent 的指令，實測）
+  - main 58c58ce（hook 擋的範圍）
 ---
 
 # 背景執行的指令不要用 heredoc 把程式餵給 python：寫壞會卡在互動模式
@@ -14,7 +15,7 @@ sources:
 
 ## 規則
 
-要跑的程式先寫成檔，再用 `python <檔>` 執行；一行寫得完的用 `python -c "…"`。Claude 背景執行的指令由 hook `guard-commands.js` 負責擋；hook 不管前景執行，也看不到腳本檔裡面的指令，那些照這條做。
+要跑的程式先寫成檔，再用 `python <檔>` 執行；一行寫得完的用 `python -c "…"`。`python -`（從標準輸入讀程式）不論前景、背景都由 hook `guard-commands.js` 擋；其他寫法（沒有 `-` 的 heredoc、單獨執行 python）hook 只擋背景執行；hook 也看不到腳本檔裡面的指令，那些照這條做。
 
 ## 現象
 

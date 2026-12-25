@@ -7,6 +7,7 @@ status: stable
 sources:
   - branch dispatch/p3-7-webtoon 6b9a8c3（程式與 plans/yakuru-webtoon.md；驗收用的版本是 8ce0254）
   - branch dispatch/p3-10-webtoon-join、plans/yakuru-webtoon-join.md（接圖、選 Claude 時條漫走本機）
+  - plans/yakuru-image-route-gate.md（同一疊相連的圖一起判的試算）
   - 實測：驗收（repo 外 yakuru-image-samples\manga-p37\ 的 CRITERIA.md、pages-val.json，逐頁判定在 out\val-8ce0254\judge\，錯字率在同層 cer.json）
   - 實測：開發組（同資料夾 out\dev-findings.md 段高、manga-ocr 讀韓文、重讀；out\dev-33af687\review.md 逐塊核對）
   - 實測：接圖版對接圖前主線的逐頁判定（repo 外 yakuru-image-samples\manga-p310\ 的 judge-main-ja、judge-main-ko）
@@ -71,7 +72,7 @@ sources:
   - 上下緊貼的切片，直排塊過半，而且幾乎沒有顏色或至少一個直排塊在對話框裡。
   - 上下緊貼的切片，讀到的字韓文過半，而且對話框裡的字佔三成以上（要 PaddleOCR-VL）。
   - 高過 4096、對話框裡的字佔三成以上的長圖（要 PaddleOCR-VL 與顯示卡；判斷太慢就改由 Claude 讀圖）。
-- **條漫和商品圖只靠單張分得開的，只有高過 4096 的長圖**（看對話框裡的字佔多少）。4096 以內要先看有沒有上下緊貼的鄰圖，再看對話框，韓文商品圖仍有少數誤判。下次可試「同一疊相連的圖一起判」：還沒試，要改腳本與伺服器的介面。
+- **條漫和商品圖只靠單張分得開的，只有高過 4096 的長圖**（看對話框裡的字佔多少）。4096 以內要先看有沒有上下緊貼的鄰圖，再看對話框，韓文商品圖仍有少數誤判。「同一疊相連的圖一起判」試算過，這次沒做：整疊合算時條漫與商品圖分得很開；只看前後各 2 片多數決時，條漫 17 張全對、商品圖誤收由 8 降到 1，但人工切的長圖切片 49 片只對 38。網頁腳本只拿得到前後幾片，要改腳本與伺服器的介面，每張也都要讀完字；下次要做，先補樣本。
 
 ## 驗收結果：沒過
 
