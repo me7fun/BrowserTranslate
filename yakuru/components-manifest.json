@@ -248,13 +248,13 @@
           "licenseUrl": "https://github.com/advimman/lama/blob/main/LICENSE"
         },
         {
-          "name": "lama_large_512px.ckpt: uploaded by its author (dreMaz/AnimeMangaInpainting)",
+          "name": "lama_large_512px.ckpt: personal upload (dreMaz/AnimeMangaInpainting)",
           "url": "https://huggingface.co/dreMaz/AnimeMangaInpainting",
           "license": "MIT (model card)",
           "licenseUrl": "https://huggingface.co/dreMaz/AnimeMangaInpainting"
         },
         {
-          "name": "lama_large_512px.ckpt: license stated by the author on GitHub",
+          "name": "lama_large_512px.ckpt: license stated by dmMaze on GitHub",
           "url": "https://github.com/dmMaze/BallonsTranslator/issues/1295#issuecomment-5420765467",
           "license": "Apache-2.0",
           "licenseUrl": "https://github.com/dmMaze/BallonsTranslator/issues/1295#issuecomment-5420765467"

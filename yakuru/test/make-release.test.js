@@ -203,7 +203,13 @@ test('讀字後處理改自 manga-ocr（Apache-2.0）：THIRD-PARTY.md 的那一
       assert.ok(text.includes(s), `${name} 缺「${s}」`);
     }
   }
-  for (const s of ['Manga109-s', '<https://huggingface.co/dreMaz/AnimeMangaInpainting>', '<https://github.com/dmMaze/BallonsTranslator/issues/1295#issuecomment-5420765467>']) assert.ok(doc.includes(s), `THIRD-PARTY.md 缺「${s}」`);
+  assert.ok(doc.includes('Manga109-s'), 'THIRD-PARTY.md 缺「Manga109-s」');
+  const models = doc.split(/^(?=### )/m).find((s) => s.startsWith('### 漫畫本機翻譯的模型'));
+  assert.ok(models, 'THIRD-PARTY.md 沒有「漫畫本機翻譯的模型」一節');
+  const weights = models.split(/^(?=- )/m).find((s) => s.startsWith('- **`lama_large_512px.ckpt`**'));
+  assert.ok(weights, '表格下方沒有講擦字權重兩種授權的那一段（表格裡的不算）');
+  assert.match(weights, /模型卡[^\n]*MIT[^\n]*<https:\/\/huggingface\.co\/dreMaz\/AnimeMangaInpainting>/, '擦字權重那一段缺「模型卡寫 MIT＋模型卡網址」那一條');
+  assert.match(weights, /dmMaze[^\n<]*Apache-2\.0[^\n<]*<https:\/\/github\.com\/dmMaze\/BallonsTranslator\/issues\/1295#issuecomment-5420765467>/, '擦字權重那一段缺「dmMaze 說是 Apache-2.0＋issue 回覆網址」那一條（網址裡的 dmMaze 不算出處）');
   assert.ok(!doc.includes('發佈前確認中'));
   assert.doesNotMatch(doc, /Manga109(?!-s)/, '資料集名稱要寫全');
 });

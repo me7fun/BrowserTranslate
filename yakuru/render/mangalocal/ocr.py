@@ -44,7 +44,7 @@ manga-ocr（kha-white/manga-ocr-base@aa6573b，Apache-2.0；做法照試驗 tool
     特殊記號（[PAD] [UNK] [CLS] [SEP] [MASK]）略過、其餘用空白接起來、「 ##」接回（＝BertTokenizer.decode
     skip_special_tokens=True 的行為）→ raw。
   後處理（manga_ocr 0.1.16 的 post_process）：去掉所有空白 → 「…」換「...」→ 連續 2 個以上的「・」「.」換成同樣
-    個數的「.」→ 半形轉全形（ASCII、數字、半形片假名；照 jaconv.h2z(ascii=True, digit=True) 的對照，自己寫）。
+    個數的「.」→ 半形轉全形（ASCII、數字、半形片假名；用本檔的 h2z()，輸出和 jaconv.h2z(ascii=True, digit=True) 相同）。
     模型本身不讀振假名，text 直接用後處理結果。
   conf：生成的序列整條餵回 decoder 做一次前向（teacher forcing）取 logits 算機率。不用 generate 的
     output_logits：transformers 5.27 的 VisionEncoderDecoder 成批生成時第 2 列起回傳的 logits 不是該列的。

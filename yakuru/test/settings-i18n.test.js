@@ -5767,8 +5767,8 @@ test('確認框：元件另外列的來源與授權（extraSources）在來源�
 
 test('確認框（漫畫本機翻譯）：按下安裝前多一行說明（內容、擦字權重由微調的作者用個人帳號發佈），放在「另外會下載」上面；三語都點名個人帳號發佈的 lama_large_512px.ckpt、不再提 big-lama.pt', () => {
   const extraSources = [
-    { name: 'lama_large_512px.ckpt: uploaded by its author (dreMaz/AnimeMangaInpainting)', url: 'https://huggingface.co/dreMaz/AnimeMangaInpainting', license: 'MIT (model card)' },
-    { name: 'lama_large_512px.ckpt: license stated by the author on GitHub', url: 'https://github.com/dmMaze/BallonsTranslator/issues/1295#issuecomment-5420765467', license: 'Apache-2.0' },
+    { name: 'lama_large_512px.ckpt: personal upload (dreMaz/AnimeMangaInpainting)', url: 'https://huggingface.co/dreMaz/AnimeMangaInpainting', license: 'MIT (model card)' },
+    { name: 'lama_large_512px.ckpt: license stated by dmMaze on GitHub', url: 'https://github.com/dmMaze/BallonsTranslator/issues/1295#issuecomment-5420765467', license: 'Apache-2.0' },
   ];
   for (const id of ['manga-local', 'manga-ocr-vl']) {
     const c = compBase({ id, features: ['image'], sourcePage: 'https://pytorch.org/', licensePage: 'https://github.com/pytorch/pytorch/blob/main/LICENSE', extraSources, actions: { install: true, remove: false, cancel: false } });
