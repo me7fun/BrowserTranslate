@@ -85,7 +85,7 @@ def case_ruby_outline():
     新規則：標音擦掉、框線與淡線不動、遮罩外不變。對照：關掉規則（RUBY_SIDE=0）標音留著；標音是淡灰（不是同一種墨）也留著。"""
     H, W = 260, 400
     base = np.full((H, W, 3), 255, np.uint8)
-    cv2.ellipse(base, (200, 130), (170, 95), 0, 0, 360, (0, 0, 0), 3, cv2.LINE_AA)
+    cv2.ellipse(base, (200, 130), (170, 86), 0, 0, 360, (0, 0, 0), 3, cv2.LINE_AA)
     outline = np.any(base != 255, axis=2)
     main, dmain = with_text(base, 'MN', (215, 150), (0, 0, 0), scale=1.4, th=4)
 
@@ -838,6 +838,316 @@ def case_no_torch():
     return {'torchImported': 'torch' in sys.modules, 'device': inp.device, 'loaded': inp.load_ms}
 
 
+class SpotInpainter:
+    """假的擦字模型：洞裡畫灰點（真模型在平滑的底上會自己畫出灰點）。記下交給它幾個像素。"""
+    def __init__(self):
+        self.px = 0
+
+    def run(self, rgb, mask):
+        self.px += int(mask.sum())
+        out = rgb.copy()
+        out[mask] = (90, 90, 90)
+        return out
+
+
+def case_oval_corner():
+    """橢圓泡、字框很寬：字框四角與量底色的長方形圈都落在泡外的天空，框線反鋸齒在泡外留下幾個 1～2px 的雜點（不是字）。"""
+    H, W = 300, 420
+    base = np.full((H, W, 3), (190, 235, 255), np.uint8)
+    inside = np.zeros((H, W), np.uint8)
+    cv2.ellipse(inside, (210, 150), (170, 86), 0, 0, 360, 1, -1)
+    cv2.ellipse(base, (210, 150), (170, 86), 0, 0, 360, (255, 255, 255), -1)
+    cv2.ellipse(base, (210, 150), (170, 86), 0, 0, 360, (0, 0, 0), 3, cv2.LINE_AA)
+    for x, y in ((84, 86), (90, 92), (330, 86), (326, 92), (84, 212), (330, 212)):
+        base[y, x:x + 2] = (150, 185, 200)
+    img = base.copy()
+    for s, org in (('ABCD', (150, 105)), ('EFGHIJKLM', (72, 160)), ('NOPQ', (150, 215))):
+        text(img, s, org, (0, 0, 0))
+    diff = np.any(img != base, axis=2)
+    b = dict(block(1, ink_box(diff), 'bubble', 26), bubble=[38, 53, 383, 248])
+    p = E.probe(img, b, [])
+    out, st = E.erase(img, [p], SpotInpainter())
+    return dict(summary(p, img.shape, diff), outsideChanged=int((np.any(out != img, axis=2) & (inside == 0)).sum()),
+                left=int((np.abs(out.astype(int) - base).max(axis=2) > 12)[inside > 0].sum()))
+
+
+def case_smooth(kind):
+    """要交給模型的塊，筆畫周圍其實是平滑的底（白底有幾條線、漸層）→ 照周圍的顏色補，不給模型；網點底照舊給模型。"""
+    H, W = 260, 460
+    if kind == 'tone':
+        base = tone_page(H, W)
+    elif kind == 'grad':
+        base = np.repeat(np.linspace(120, 230, W).round().astype(np.uint8)[None, :, None], H, 0).repeat(3, 2)
+    else:
+        base = np.full((H, W, 3), 255, np.uint8)
+        cv2.line(base, (20, 92), (440, 86), (0, 0, 0), 3, cv2.LINE_AA)
+    base = base.copy()
+    img, diff = with_text(base, 'ABCDEF', (90, 150), (0, 0, 0), scale=2, th=5)
+    p = E.probe(img, block(1, ink_box(diff), 'free', 45), [])
+    inp = SpotInpainter()
+    out, st = E.erase(img, [p], inp)
+    M = mask_full(img.shape, p)
+    return dict(summary(p, img.shape, diff), modelPx=inp.px, worst=int(np.abs(out.astype(int) - base).max(axis=2)[M].max()),
+                outsideChanged=int((np.any(out != img, axis=2) & ~M).sum()))
+
+
+def sparse_dots(H, W, per, r):
+    """白底、交錯排的小黑點（週期 per、半徑 r px，反鋸齒）。"""
+    big = np.full((H * 8, W * 8), 255, np.uint8)
+    for j, y in enumerate(np.arange(per / 2, H, per)):
+        for x in np.arange(per / 2 + (per / 2 if j % 2 else 0), W, per):
+            cv2.circle(big, (int(x * 8), int(y * 8)), int(round(r * 8)), 0, -1)
+    return cv2.resize(big, (W, H), interpolation=cv2.INTER_AREA)[..., None].repeat(3, 2)
+
+
+def case_sparse(per, r, q, word='ABCDEF'):
+    """per＝0：同樣的字壓在平滑的漸層上（對照）。q＝JPEG 品質（None＝不壓）。回遮罩有幾成交給模型。"""
+    H, W = 260, 460
+    base = sparse_dots(H, W, per, r) if per else np.repeat(np.linspace(120, 230, W).round().astype(np.uint8)[None, :, None], H, 0).repeat(3, 2)
+    img, diff = with_text(base, word, (90, 150), (0, 0, 0), scale=2, th=5)
+    if q:
+        img = cv2.imdecode(cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, q])[1], cv2.IMREAD_COLOR)
+    p = E.probe(img, block(1, ink_box(diff), 'free', 45), [])
+    inp = SpotInpainter()
+    E.erase(img, [p], inp)
+    return {'solid': bool(p['solid']), 'model': round(inp.px / max(1, int(p['mask'].sum())), 3)}
+
+
+def case_sparse_small():
+    """左半是週期 16 的小網點、右半純白，兩邊的底一樣白。big 壓在網點上；dot 在頁角，圈裡只有幾粒、自己判不出來；
+    plain 緊鄰 big、但四周全白。回每一片有幾成交給模型（together＝一起、alone＝只有自己）。"""
+    base = sparse_dots(200, 300, 16, 1.2)
+    base[:, 130:] = 255
+    boxes = {'big': (24, 24, 134, 64), 'dot': (2, 2, 8, 8), 'plain': (156, 24, 162, 30)}
+    mask = np.zeros(base.shape[:2], bool)
+    for x1, y1, x2, y2 in boxes.values():
+        mask[y1:y2, x1:x2] = True
+    _, rest = E.smooth_fill(base, mask)
+    alone = {}
+    for k, (x1, y1, x2, y2) in boxes.items():
+        one = np.zeros_like(mask)
+        one[y1:y2, x1:x2] = True
+        alone[k] = float(E.smooth_fill(base, one)[1][y1:y2, x1:x2].mean())
+    return {'together': {k: float(rest[y1:y2, x1:x2].mean()) for k, (x1, y1, x2, y2) in boxes.items()}, 'alone': alone}
+
+
+SPARSE = ([(per, r, q) for per in (10, 12, 14, 16) for r in (1.0, 1.4) for q in (None, 95, 85, 75) if (per, r) != (16, 1.4)]
+          + [(14, 1.2, 85, 'A.B:C.'), (16, 1.0, 75, 'A.B:C.')])
+
+
+def case_see_through():
+    """半透明泡：上半 254、下半 236，標準差不到門檻；整塊填一色會留下方塊。"""
+    H, W = 420, 260
+    base = np.full((H, W, 3), 200, np.uint8)
+    cv2.ellipse(base, (130, 210), (100, 180), 0, 0, 360, (254, 250, 249), -1)
+    low = base[210:]
+    low[(low == (254, 250, 249)).all(axis=2)] = (236, 236, 236)
+    cv2.ellipse(base, (130, 210), (100, 180), 0, 0, 360, (0, 0, 0), 2, cv2.LINE_AA)
+    img = base.copy()
+    for k, c in enumerate('ABCDEFG'):
+        text(img, c, (116, 110 + 36 * k), (0, 0, 0))
+    diff = np.any(img != base, axis=2)
+    b = dict(block(1, ink_box(diff), 'bubble', 28), bubble=[30, 30, 230, 390])
+    p = E.probe(img, b, [])
+    out, st = E.erase(img, [p], None)
+    return dict(summary(p, img.shape, diff), changedBg=int(((np.abs(out.astype(int) - base).max(axis=2) > 10) & ~E._dil(diff, 4)).sum()))
+
+
+def case_left_strokes(cover):
+    """補圖遮罩只抓到一部分字：cover='part' 只蓋左邊幾個字（右邊同色的字要補進遮罩）；'none' 遮罩落在別的地方（字幾乎沒蓋到 → missed）；
+    'art' 同 part，但整張圖都是同色、同大小的筆觸（右邊那些是畫，不是漏擦的字）。"""
+    H, W = 200, 460
+    base = np.repeat(np.linspace(150, 235, W).round().astype(np.uint8)[None, :, None], H, 0).repeat(3, 2).copy()
+    img, diff = with_text(base, 'ABCDEFGH', (60, 120), (0, 0, 0), scale=1.8, th=5)
+    box = ink_box(diff)
+    if cover == 'art':
+        for y in (72, 147):
+            for x in range(4, W - 20, 17):
+                text(img, 'K', (x, y), (0, 0, 0), scale=0.8, th=5)
+    real = E.ink2_mask
+
+    def part(rgb, b, f, *a, **kw):
+        M, win, info = real(rgb, b, f, *a, **kw)
+        cut = np.zeros(M.shape, bool)
+        if cover in ('part', 'art'):
+            cut[:, :int(M.shape[1] * 0.5)] = True
+            return M & cut, win, dict(info, core=info['core'] & cut)
+        cut[:14, :60] = True
+        return cut, win, dict(info, core=cut & ~info['core'])
+    E.ink2_mask = part
+    try:
+        p = E.probe(img, block(1, box, 'free', 40), [])
+    finally:
+        E.ink2_mask = real
+    return summary(p, img.shape, diff)
+
+
+# 筆畫分開的字（帶濁點的、三橫的、上面有短點的、右邊有小圈的）與比較矮、一體的字；每筆 (x1, y1, x2, y2)，字高 30
+BITS = (((0, 10, 18, 10), (9, 6, 4, 28), (18, 10, 16, 28), (23, 0, 24, 3), (30, 0, 31, 3)), ((3, 2, 25, 2), (6, 14, 22, 14), (0, 27, 28, 27)),
+        ((8, 0, 18, 1), (2, 11, 24, 11), (24, 11, 4, 28), (13, 20, 26, 28)), ((2, 9, 3, 26), (3, 26, 18, 27), (12, 0, 16, 2)))
+WHOLE = ((2, 8, 2, 28), (2, 8, 20, 8), (2, 18, 18, 18), (2, 28, 20, 28))
+
+
+def with_bits(base, x, y):
+    """從 (x, y) 起畫一行筆畫分開的字（第四個帶半濁點的小圈），最後一個是一體的字。"""
+    img = base.copy()
+    cv2.circle(img, (x + 42 * 3 + 28, y + 15), 4, (0, 0, 0), 3, cv2.LINE_AA)
+    for k, g in enumerate(BITS + (WHOLE,)):
+        for x1, y1, x2, y2 in g:
+            cv2.line(img, (x + 42 * k + x1, y + y1), (x + 42 * k + x2, y + y2), (0, 0, 0), 4, cv2.LINE_AA)
+    return img, np.any(img != base, axis=2)
+
+
+def case_left_line(art, vertical=False, same_line=False, bits=False, dash=False):
+    """一塊兩行字，補圖遮罩只抓到第一行，第二行整行漏掉。art='tail' 第二行最後一個字連著下方伸出字框的格線（分不出來、補不完）；
+    'crease' 一條細摺線、'cross' 一條和筆畫一樣粗的直線、'bow' 一樣粗的折線、'x' 兩條交叉的線從第二行的字縫穿過，沒碰到字（照樣補得完）；'' 沒有畫。
+    bits：第二行改成筆畫分開的字（濁點、短橫、小碎片）。same_line：遮罩改成只抓到左半邊（漏的字和抓到的在同一行）。
+    dash：第一行最後多一個短橫，遮罩沒抓到它（回傳的 dash＝它被蓋到的比例）。
+    vertical：整張轉置成直排的兩欄。回兩行（two 不含連著格線的那個字，那個字是 last）各自被遮罩蓋到的比例。"""
+    H, W = 220, 460
+    base = np.repeat(np.linspace(150, 235, W).round().astype(np.uint8)[None, :, None], H, 0).repeat(3, 2).copy()
+    first, one = with_text(base, 'ABCDEF', (110, 90), (0, 0, 0), scale=1.4, th=5)
+    short = np.zeros(one.shape, bool)
+    if dash:
+        a = first.copy()
+        cv2.line(first, (300, 84), (318, 84), (0, 0, 0), 5)
+        short = np.any(first != a, axis=2)
+    wide = art in ('bow', 'x')        # 折線、交叉的線比較寬，字縫留大一點
+    img, two = with_bits(first, 112, 110) if bits else with_text(first, 'HKL    PE' if wide else 'HKL NPE', (110, 140), (0, 0, 0), scale=1.4, th=5)
+    box = ink_box(one | two | short)
+    xs = np.nonzero(two.any(axis=0))[0]
+    before, last = img.copy(), np.zeros(two.shape, bool)
+    if art == 'tail':
+        cv2.line(img, (0, 145), (W - 1, 145), (0, 0, 0), 3)
+        cv2.rectangle(img, (int(xs.max()) - 18, 138), (int(xs.max()) - 2, 145), (0, 0, 0), -1)     # 最後一個字的底和格線黏在一起
+        last[:, xs.max() - 24:] = two[:, xs.max() - 24:]
+        two &= ~last
+    elif art:
+        r = 15 if wide else 4
+        gap = next(x for x in range(int(xs.min()) + 20, int(xs.max())) if not two[:, x - r:x + r + 1].any())
+        if art == 'x':
+            for q in (-12, 12):
+                cv2.polylines(img, [np.array([[gap - q, 0], [gap - q, 106], [gap + q, 144], [gap + q, H]])], False, (0, 0, 0), 4)
+        elif art == 'bow':
+            cv2.polylines(img, [np.array([[gap - 12, 0], [gap - 12, 106], [gap + 12, 125], [gap - 12, 144], [gap - 12, H]])], False, (0, 0, 0), 4)
+        else:
+            cv2.line(img, (gap, 0), (gap, H - 1), (0, 0, 0), 1 if art == 'crease' else 4)
+    line = np.any(img != before, axis=2)
+    if vertical:
+        img, one, two, last, line, short = np.ascontiguousarray(img.transpose(1, 0, 2)), one.T, two.T, last.T, line.T, short.T
+        box = [box[1], box[0], box[3], box[2]]
+    real = E.ink2_mask
+
+    def part(rgb, b, f, *a, **kw):
+        M, win, info = real(rgb, b, f, *a, **kw)
+        cut = np.zeros(M.shape, bool)
+        if same_line != vertical:
+            cut[:, :M.shape[1] // 2] = True
+        else:
+            cut[:M.shape[0] // 2] = True
+        cut &= ~E._dil(short, 6)[win[1]:win[3], win[0]:win[2]]
+        return M & cut, win, dict(info, core=info['core'] & cut)
+    E.ink2_mask = part
+    try:
+        p = E.probe(img, dict(block(1, box, 'free', 40), dir='v' if vertical else 'h'), [])
+    finally:
+        E.ink2_mask = real
+    m = mask_full(img.shape, p)
+    return {'solid': p['solid'], 'missed': p['missed'], 'one': round(float(m[one].mean()), 4), 'two': round(float(m[two].mean()), 4),
+            'last': round(float(m[last & ~line].mean()), 4) if last.any() else None, 'dash': round(float(m[short].mean()), 4) if dash else None}
+
+
+def case_halo_row(vertical=False, ink=True):
+    """深色漸層底上帶白邊的細黑字（筆畫和底差不多黑，只有白邊分得出來），同一行相鄰的字白邊連成一長條；補圖遮罩只抓到第一行，第二行整行漏掉。
+    ink=False：第二行只有細的白色筆觸、裡面沒有黑色筆畫（白色的畫，不是字的白邊）。回兩行各自被遮罩蓋到的比例。"""
+    H, W = 200, 460
+    base = np.stack([np.repeat(np.linspace(*r, W).round().astype(np.uint8)[None], H, 0) for r in ((20, 30), (25, 40), (70, 110))], axis=2)
+    img, rows = base.copy(), []
+    for y, inner in ((50, True), (110, ink)):
+        a = img.copy()
+        for color, th in (((255, 255, 255), 10), ((25, 25, 40), 4)):
+            for x, (x1, y1, x2, y2) in ((110 + 27 * k, g) for k in range(8) for g in WHOLE):
+                if inner or th == 10:
+                    cv2.line(img, (x + x1, y + y1), (x + x2, y + y2), color, th if inner else 5, cv2.LINE_AA)
+        rows.append(np.any(img != a, axis=2))
+    box = ink_box(rows[0] | rows[1])
+    if vertical:
+        img, rows, box = np.ascontiguousarray(img.transpose(1, 0, 2)), [r.T for r in rows], [box[1], box[0], box[3], box[2]]
+    real = E.ink2_mask
+
+    def part(rgb, b, f, *a, **kw):
+        M, win, info = real(rgb, b, f, *a, **kw)
+        cut = np.zeros(M.shape, bool)
+        turn = cut.T if vertical else cut
+        turn[:turn.shape[0] // 2] = True
+        return M & cut, win, dict(info, core=info['core'] & cut)
+    E.ink2_mask = part
+    try:
+        p = E.probe(img, dict(block(1, box, 'free', 34), dir='v' if vertical else 'h'), [])
+    finally:
+        E.ink2_mask = real
+    m = mask_full(img.shape, p)
+    return {'solid': p['solid'], 'missed': p['missed'], 'one': round(float(m[rows[0]].mean()), 4), 'two': round(float(m[rows[1]].mean()), 4)}
+
+
+def case_line_dots(vertical=False):
+    """兩行小字，補圖遮罩只抓到第一行；第二行壓在網點上，字和碰到的點連成一塊，但沒有伸到字框外（不是和畫的線連著）→ 照舊補。回第二行被遮罩蓋到的比例。"""
+    H, W = 160, 460
+    base = np.repeat(np.linspace(150, 235, W).round().astype(np.uint8)[None, :, None], H, 0).repeat(3, 2).copy()
+    first, one = with_text(base, 'ABCDEFGHKL', (110, 60), (0, 0, 0), scale=0.5, th=1)
+    _, two = with_text(first, 'HKL NPE BRSH', (110, 77), (0, 0, 0), scale=0.5, th=1)
+    img, box = first.copy(), ink_box(one | two)
+    for y in range(63, 81, 6):
+        for x in range(3 + (y // 6 % 2) * 3, W, 6):
+            cv2.circle(img, (x, y), 1, (0, 0, 0), -1, cv2.LINE_AA)
+    text(img, 'HKL NPE BRSH', (110, 77), (0, 0, 0), scale=0.5, th=1)
+    if vertical:
+        img, two, box = np.ascontiguousarray(img.transpose(1, 0, 2)), two.T, [box[1], box[0], box[3], box[2]]
+    real = E.ink2_mask
+
+    def part(rgb, b, f, *a, **kw):
+        M, win, info = real(rgb, b, f, *a, **kw)
+        cut = np.zeros(M.shape, bool)
+        (cut.T if vertical else cut)[:63 - win[0 if vertical else 1]] = True
+        return M & cut, win, dict(info, core=info['core'] & cut)
+    E.ink2_mask = part
+    try:
+        p = E.probe(img, dict(block(1, box, 'free', 15), dir='v' if vertical else 'h'), [])
+    finally:
+        E.ink2_mask = real
+    return {'solid': p['solid'], 'two': round(float(mask_full(img.shape, p)[two].mean()), 4)}
+
+
+def case_rim_line(cut=12, art=False, at=(236, 240)):
+    """橢圓對話框，最後一行帶白邊、伸到框外的天空上，字框右邊少框了 cut px（最後那個字只框到一部分）；右上角有顏色不同的畫伸進字框。
+    art：伸進來的畫上有和字一樣黑的線條。at：最後一行的位置，靠右時對話框的框線也會被遮罩蓋到。"""
+    img = np.full((330, 460, 3), (175, 238, 250), np.uint8)
+    img = np.clip(img.astype(int) + (np.arange(330) // 8 - 20)[:, None, None], 0, 255).astype(np.uint8)
+    cv2.ellipse(img, (200, 140), (150, 110), 0, 0, 360, (255, 255, 255), -1, cv2.LINE_AA)
+    cv2.ellipse(img, (200, 140), (150, 110), 0, 0, 360, (15, 15, 15), 3, cv2.LINE_AA)
+    cv2.circle(img, (330, 90), 40, (235, 190, 160), -1, cv2.LINE_AA)
+    if art:
+        for k in range(12):
+            cv2.line(img, (292 + 6 * k, 66), (300 + 6 * k, 116), (20, 20, 20), 2, cv2.LINE_AA)
+    word = 'HEFAEH'
+    seed = np.zeros(img.shape, np.uint8)
+    text(seed, word, at, (255, 255, 255), 0.9, 2)
+    img[E._dil(seed[:, :, 0] > 60, 6)] = 255
+    base = img.copy()
+    for s, y in (('ABCDEF', 110), ('GHKLMN', 150), ('PQRSTU', 190)):
+        text(img, s, (120, y), (20, 20, 20), 0.9, 2)
+    text(img, word, at, (20, 20, 20), 0.9, 2)
+    diff = np.abs(img.astype(int) - base).max(axis=2) > 60
+    x1, y1, x2, y2 = ink_box(diff)
+    b = dict(block(1, [x1, y1, x2 - cut, y2], font=24), bubble=[48, 28, x2 + 4, 252])
+    p = E.probe(img, b, [])
+    m = mask_full(img.shape, p)
+    out, _ = E.erase(img, [p], None)
+    return {'solid': p['solid'], 'bg': p['bg'], 'missed': p['missed'], 'covered': round(float(m[diff].mean()), 4),
+            'far': int((m & ~E._dil(diff, 5)).sum()), 'worst': int(np.abs(out.astype(int) - base)[E._dil(diff, 3)].max()),
+            'art': int((m & (base.max(axis=2) < 60)).sum())}
+
+
 def main():
     cases = {}
     for name, fn in (('noTorch', case_no_torch), ('whiteBubble', case_white_bubble), ('rubyOutline', case_ruby_outline),
@@ -862,6 +1172,20 @@ def main():
                      *((f'ring-{k}-{z}', lambda k=k, z=z, t=t: case_ring_glyph(k, z, t))
                        for k in ('kou', 'hui', 'guo', 'tuan', 'line') for z, t in ((30, 3), (110, 12))),
                      *((f'sliver-{s}', lambda s=s: case_edge_sliver(s)) for s in ('left', 'top', 'right', 'bottom')),
+                     ('ovalCorner', case_oval_corner), ('seeThrough', case_see_through),
+                     *((f'smooth-{k}', lambda k=k: case_smooth(k)) for k in ('white', 'grad', 'tone')),
+                     ('sparse', lambda: [dict(case_sparse(*a), at=a) for a in SPARSE]),
+                     ('sparseSmall', case_sparse_small),
+                     ('sparseSmooth', lambda: [dict(case_sparse(0, 0, q), at=q) for q in (None, 95, 85, 75, 50)]),
+                     *((f'left-{k}', lambda k=k: case_left_strokes(k)) for k in ('part', 'none', 'art')),
+                     *((f'line-{k or "plain"}-{"v" if v else "h"}', lambda k=k, v=v: case_left_line(k, v)) for k in ('tail', 'crease', '') for v in (False, True)),
+                     *((f'line-{k}-{"v" if v else "h"}', lambda a=a, b=b, v=v: case_left_line(a, v, bits=b))
+                       for k, a, b in (('cross', 'cross', False), ('bow', 'bow', False), ('x', 'x', False), ('bits', '', True), ('bitsCross', 'cross', True), ('bitsTail', 'tail', True)) for v in (False, True)),
+                     *((f'line-dash-{"v" if v else "h"}', lambda v=v: case_left_line('tail', v, dash=True)) for v in (False, True)),
+                     *((f'line-same-{"v" if v else "h"}', lambda v=v: case_left_line('tail', v, True)) for v in (False, True)),
+                     *((f'halo-{k}-{"v" if v else "h"}', lambda k=k, v=v: case_halo_row(v, k == 'text')) for k in ('text', 'art') for v in (False, True)),
+                     ('line-dots-h', case_line_dots), ('line-dots-v', lambda: case_line_dots(True)),
+                     ('rimLine', case_rim_line), ('rimWhole', lambda: case_rim_line(0)), ('rimArt', lambda: case_rim_line(art=True)), ('rimFrame', lambda: case_rim_line(at=(260, 232))),
                      ('featherPaste', case_feather_paste), ('crops', case_crops), ('padReflect', case_pad_reflect)):
         try:
             cases[name] = fn()

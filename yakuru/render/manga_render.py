@@ -1269,9 +1269,10 @@ def exif_orientation(im):
         return 1
 
 
-def open_image(raw, W, H):
+def open_image(raw, W, H, max_height=MAX_SIDE):
     """回 (格式, 原圖 RGB, alpha 或 None, 偵測用的 RGB)。偵測用的圖和 manga_detect.open_image 走同一條路
-    （manga_detect.to_rgb_array：帶透明的先合成白底），編號才會和偵測行程給語言模型的一樣。"""
+    （manga_detect.to_rgb_array：帶透明的先合成白底），編號才會和偵測行程給語言模型的一樣。
+    max_height：高的上限；只有本機漫畫 worker 會放寬（plans/yakuru-webtoon.md）。"""
     Image.MAX_IMAGE_PIXELS = MAX_PIXELS
     try:
         im = Image.open(io.BytesIO(raw))   # 只讀標頭，不解碼
@@ -1280,7 +1281,7 @@ def open_image(raw, W, H):
     if im.format not in SUPPORTED_FORMATS:
         raise RenderError('IMAGE_UNSUPPORTED', 'format')
     w, h = im.size
-    if w > MAX_SIDE or h > MAX_SIDE or w * h > MAX_PIXELS:
+    if w > MAX_SIDE or h > max_height or w * h > MAX_PIXELS:
         raise RenderError('IMAGE_TOO_LARGE', 'dims')
     if (w, h) != (W, H):
         raise RenderError('RENDER_FAILED', 'size-mismatch')

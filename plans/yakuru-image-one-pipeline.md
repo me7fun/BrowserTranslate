@@ -60,7 +60,7 @@
   - 條件：本機元件裝了、不在維護中、這個伺服器能啟動 worker；而且腳本交件時帶 `fallbackNotice:true`（會顯示提示）。少一個就照舊回沒登入或找不到 Claude Code。
   - 做到一半 Claude 才回沒登入：同一個請求改走 Google 一次。
   - 不切：逾時、額度用完、自檢沒過、狀態還沒確認。選 `google`／`plamo` 的照選的走。
-  - 長圖（Claude 會切段讀的那種）只有 Claude 收：暫時改用時回沒登入，不說「圖片太大」；這期間 Claude 恢復了就改回 Claude 重做一次。
+  - 長圖（Claude 會切段讀的那種）暫時改用時也走本機、不叫 Claude；本機元件沒裝就照舊回沒登入或找不到 Claude Code。超過長圖上限回「圖片太大」；做到一半 Claude 恢復的，這一次照樣用 Google 做完（plans/yakuru-webtoon.md〈走哪條路〉）。
 
 ### 2. Claude 只收文字
 

@@ -2879,9 +2879,9 @@ test('找不到 Claude Code 時的文案（plans/yakuru-google-all-tasks.md 步�
   assert.match(I18N['zh-TW']['claude.needLive'], /PLaMo 3（本機）或 Google 翻譯。$/);
   // 頂端提示另外寫明：直播字幕不能用 GPT、Gemini；寫作輔助不能用本機模型
   const limits = {
-    'zh-TW': [/直播字幕不能用 GPT、Gemini/, /本機模型（[^）]*寫作輔助不行）/, /圖片翻譯裝了「漫畫本機翻譯」會暫時改用 Google 翻譯（只送文字；很長的圖除外）/],
-    en: [/no GPT or Gemini for live captions/, /local model \([^)]*not for writing\)/, /With "Local manga translation" installed, images switch to Google Translate for now \(text only; not very long images\)/],
-    ja: [/ライブ字幕は GPT・Gemini 不可/, /ローカルモデルも可（[^）]*文章作成は不可）/, /画像翻訳は「漫画のローカル翻訳」があれば一時的に Google 翻訳を使います（文字だけ送信。とても長い画像は対象外）/],
+    'zh-TW': [/直播字幕不能用 GPT、Gemini/, /本機模型（[^）]*寫作輔助不行）/, /圖片翻譯裝了「漫畫本機翻譯」會暫時改用 Google 翻譯（只送文字）/],
+    en: [/no GPT or Gemini for live captions/, /local model \([^)]*not for writing\)/, /With "Local manga translation" installed, images switch to Google Translate for now \(text only\)/],
+    ja: [/ライブ字幕は GPT・Gemini 不可/, /ローカルモデルも可（[^）]*文章作成は不可）/, /画像翻訳は「漫画のローカル翻訳」があれば一時的に Google 翻訳を使います（文字だけ送信）/],
   };
   const after = { 'zh-TW': /裝好 Claude Code 後/, en: /After installing Claude Code,/, ja: /Claude Code の導入後は/ };
   for (const lang of LANGS) for (const k of ['claude.envNotice', 'claude.envNoticeRecheck']) {
@@ -3288,11 +3288,10 @@ test('圖片翻譯：字典三語都有新鍵；每個 image.* 都有 field.* �
     assert.ok(KEYS.includes(`err.${code}`), code);
     for (const lang of LANGS) assert.ok(typeof I18N[lang][`err.${code}`] === 'string' && I18N[lang][`err.${code}`].trim(), `${lang} 缺 err.${code}`);
   }
-  // 沒有 Python 環境時：錯誤說明與分頁說明都寫清楚要什麼、在哪裡（之後在別台電腦遇到時知道原因）
+  // 沒有 Python 環境時：錯誤說明寫清楚要什麼、在哪裡；分頁說明只點名要裝的兩個元件（名稱和「環境」分頁一致）
   for (const lang of LANGS) {
-    for (const k of ['err.IMAGE_RENDER_UNAVAILABLE', 'img.desc']) {
-      for (const s of ['Python', '%LOCALAPPDATA%\\Yakuru\\whisper-venv', 'opencv', 'pillow']) assert.ok(I18N[lang][k].includes(s), `${lang} ${k} 缺 ${s}`);
-    }
+    for (const s of ['Python', '%LOCALAPPDATA%\\Yakuru\\whisper-venv', 'opencv', 'pillow']) assert.ok(I18N[lang]['err.IMAGE_RENDER_UNAVAILABLE'].includes(s), `${lang} 缺 ${s}`);
+    for (const k of ['comp.namePython', 'comp.nameImage', 'nav.env']) assert.ok(I18N[lang]['img.desc'].includes(I18N[lang][k]), `${lang} img.desc 缺 ${k}`);
   }
   assert.equal(I18N['zh-TW']['err.MANGA_LOCAL_NOT_INSTALLED'], '缺「漫畫本機翻譯」元件，請到設定頁安裝，或把圖片翻譯改成 Claude');
   for (const [lang, name] of [['zh-TW', '漫畫本機翻譯'], ['en', 'Local manga translation'], ['ja', '漫画のローカル翻訳']]) {
@@ -3300,7 +3299,7 @@ test('圖片翻譯：字典三語都有新鍵；每個 image.* 都有 field.* �
     assert.ok(I18N[lang]['comp.nameMangaLocal'].startsWith(name), lang);
   }
   // 說明改成「伺服器產生譯圖、換上去」（不再是半透明框疊在原文上）
-  for (const [lang, re] of [['zh-TW', /一樣大的譯圖換上去/], ['en', /swaps in a translated copy of the same size/], ['ja', /同じ大きさの翻訳画像に差し替えます/]]) {
+  for (const [lang, re] of [['zh-TW', /換成一樣大的譯圖/], ['en', /swaps in a translated copy of the same size/], ['ja', /同じ大きさの翻訳画像に差し替えます/]]) {
     assert.match(I18N[lang]['img.desc'], re, lang);
     assert.doesNotMatch(I18N[lang]['img.desc'], /半透明|semi-transparent/, lang);
   }
@@ -3312,9 +3311,9 @@ test('圖片翻譯：字典三語都有新鍵；每個 image.* 都有 field.* �
 
 test('圖片翻譯：分頁開頭寫明「按了的那張由本機伺服器下載、交給選的翻譯引擎；沒按的不送」（修訂 9）；思考開關提醒 Haiku 很慢；模型說明不再寫圖片翻譯還沒上線；不寫技術名詞', () => {
   const want = {
-    'zh-TW': [/按了「譯」的那張圖片/, /本機伺服器/, /用下面選的翻譯引擎/, /沒按的圖片不會送出/],
-    en: [/press "T" on an image/, /local server downloads that image/, /the engine you choose below/, /images you don't press are never sent/],
-    ja: [/「訳」を押した画像/, /ローカルサーバー/, /下で選んだ翻訳エンジン/, /押していない画像は送信されません/],
+    'zh-TW': [/按了「譯」的圖片/, /本機伺服器/, /用下面選的翻譯引擎/, /沒按的圖片不會送出，但裝了「漫畫本機翻譯」時，上下緊貼的圖也可能一起處理/],
+    en: [/press "T" on an image/, /local server downloads it/, /the engine you choose below/, /Images you don't press aren't sent, but with "Local manga translation" installed, images directly above or below may be processed too/],
+    ja: [/「訳」を押した画像/, /ローカルサーバー/, /下で選んだ翻訳エンジン/, /押していない画像は送信されませんが、「漫画のローカル翻訳」があると、すぐ上や下の画像も処理することがあります/],
   };
   const slow = { 'zh-TW': /模型選 Haiku 又開思考會很慢，常要 10–30 秒/, en: /Choosing Haiku with thinking on is very slow, often 10–30 seconds/, ja: /Haiku を選んで思考をオンにするとかなり遅く、10～30 秒ほど/ };
   for (const lang of LANGS) {
@@ -3333,11 +3332,11 @@ test('圖片翻譯：分頁開頭寫明「按了的那張由本機伺服器下�
   }
 });
 
-test('圖片翻譯：說明寫明漫畫閱讀器按 Alt+P 翻畫面上的頁面、這時是瀏覽器把畫面內容交給本機伺服器（不是伺服器下載）；用法寫選單與面板的名稱和腳本一致、讀不到時會提示', () => {
+test('圖片翻譯：說明寫明漫畫閱讀器按 Alt+P 翻畫面上的頁面、這時是瀏覽器把畫面內容交給本機伺服器；用法寫選單與面板的名稱和腳本一致、讀不到時會提示', () => {
   const want = {
-    'zh-TW': { desc: [/漫畫閱讀器/, /Alt\+P/, /瀏覽器把畫面上的內容交給本機伺服器（不是伺服器去下載）/], how: [/按 Alt\+P，畫面上看得到的頁面一起翻/, /「翻譯畫面上的圖」/, /再按一次 Alt\+P 換回原圖/, /讀不到內容/] },
-    en: { desc: [/comic readers/, /Alt\+P/, /the browser hand what's on screen to the local server \(the server doesn't download anything\)/], how: [/press Alt\+P to translate the pages you can see at once/, /"Translate images on screen"/, /press Alt\+P again to switch back/, /can't be read/] },
-    ja: { desc: [/漫画ビューアー/, /Alt\+P/, /ブラウザーが画面の内容をローカルサーバーに渡します（サーバーはダウンロードしません）/], how: [/Alt\+P を押すと、見えているページをまとめて翻訳します/, /「画面の画像を翻訳」/, /もう一度 Alt\+P を押すと元に戻ります/, /読み取れない/] },
+    'zh-TW': { desc: [/漫畫閱讀器/, /Alt\+P/, /瀏覽器把畫面上的內容交給本機伺服器/], how: [/按 Alt\+P，畫面上看得到的頁面一起翻/, /「翻譯畫面上的圖」/, /再按一次 Alt\+P 換回原圖/, /讀不到內容/] },
+    en: { desc: [/comic readers/, /Alt\+P/, /the browser hands what's on screen to the local server/], how: [/press Alt\+P to translate the pages you can see at once/, /"Translate images on screen"/, /press Alt\+P again to switch back/, /can't be read/] },
+    ja: { desc: [/漫画ビューアー/, /Alt\+P/, /ブラウザーが画面の内容をローカルサーバーに渡します/], how: [/Alt\+P を押すと、見えているページをまとめて翻訳します/, /「画面の画像を翻訳」/, /もう一度 Alt\+P を押すと元に戻ります/, /読み取れない/] },
   };
   for (const lang of LANGS) {
     for (const re of want[lang].desc) assert.match(I18N[lang]['img.desc'], re, `${lang} img.desc`);
@@ -3532,7 +3531,7 @@ test('圖片翻譯的卡片只有一個「翻譯引擎」下拉（總開關下�
 
 test('翻譯引擎的文字：三語都說清楚送出什麼、試用、元件名稱一致；不用術語，也不寫「本機模式」', () => {
   const want = {
-    'zh-TW': [/只送出讀到的文字，不送圖片/, /不會用到 Claude/, /試用，翻譯可能不準/, /一般圖片會把圖片交給 Claude/],
+    'zh-TW': [/只送出讀到的文字，不送圖片/, /不會用到 Claude/, /試用，翻譯可能不準/, /選 Claude 會把圖片交給 Claude/],
     en: [/only the text that was read is sent, not the image/, /Neither uses Claude/, /experimental, so translations may be inaccurate/, /the image itself goes to Claude/],
     ja: [/文字だけを送り、画像は送りません/, /Claude は使わず/, /試験提供中で、翻訳が正確でない/, /画像を Claude に渡します/],
   };
@@ -3645,18 +3644,18 @@ test('圖片翻譯：Claude 沒裝或沒登入而暫時改用 Google（plans/yak
   for (const [lang, words] of [['zh-TW', ['Google', '不送圖片']], ['en', ['Google', 'not the image']], ['ja', ['Google', '画像は送りません']]]) {
     for (const w of words) assert.ok(I18N[lang]['img.claudeFallback'].includes(w) && I18N[lang]['img.needClaude'].includes(w), `${lang} ${w}`);
     assert.ok(/沒裝或沒登入|isn't installed or signed in|ログインしていない/.test(I18N[lang]['img.translatorDesc']), lang);
+    // 暫時改用 Google 時長圖也翻得了：plans/yakuru-webtoon.md〈走哪條路〉
+    for (const [k, v] of Object.entries(I18N[lang])) assert.doesNotMatch(v, /很長的圖除外|很長的圖要等|not very long images|very long images (are not covered|have to wait)|とても長い画像(は|を除く)/i, `${lang} ${k}`);
   }
 });
 
-test('翻譯引擎的文字：三語都寫明很長的圖、本機讀字失敗時，選 Claude 會把圖片交給 Claude', () => {
+test('翻譯引擎的文字：三語都寫明選 Claude 會送圖片、裝了元件時漫畫與部分條漫通常只送文字；選 Google、PLaMo 與暫時改用 Google 都要這個元件', () => {
   const want = {
-    'zh-TW': /一般圖片會把圖片交給 Claude[^。]*很長的圖[^。]*讀字失敗[^。]*。/,
-    en: /the image itself goes to Claude[^.]*very long images[^.]*reading the text on this computer fails/,
-    ja: /とても長い画像[^。]*読み取りに失敗[^。]*画像を Claude に渡します/,
+    'zh-TW': [/選 Claude 會把圖片交給 Claude；有這個元件時，漫畫與部分條漫通常只送文字。/, /兩個都要裝「漫畫本機翻譯」/, /日文條漫可用，韓文還不穩/, /沒裝或沒登入時，有元件就暫時改用 Google 翻譯/],
+    en: [/the image itself goes to Claude; with that component installed, usually only the text is sent for comics and some webtoons\./, /both need "Local manga translation"/, /Korean is still unreliable/, /isn't installed or signed in, Google Translate is used for the time being if you have the component/],
+    ja: [/画像を Claude に渡します。このコンポーネントがあれば、漫画と一部の縦読み漫画は通常、文字だけを渡します。/, /どちらも「漫画のローカル翻訳」が必要/, /韓国語はまだ不安定/, /ログインしていない間は、コンポーネントがあれば一時的に Google 翻訳を使います/],
   };
-  for (const lang of LANGS) assert.match(I18N[lang]['img.translatorDesc'], want[lang], lang);
-  const installed = { 'zh-TW': /裝了「漫畫本機翻譯」元件時，漫畫在這台電腦讀字/, en: /with the "Local manga translation" component installed, comic text is read/, ja: /「漫画のローカル翻訳」コンポーネントがあれば、漫画はこのパソコンで/ };
-  for (const lang of LANGS) assert.match(I18N[lang]['img.translatorDesc'], installed[lang], `${lang} 讀字在本機要裝元件`);
+  for (const lang of LANGS) for (const re of want[lang]) assert.match(I18N[lang]['img.translatorDesc'], re, lang);
 });
 
 test('翻譯引擎的選項過得了伺服器驗證（config.js）、和伺服器的清單一樣；亂填被拒；預設 Claude', () => {
@@ -6020,6 +6019,8 @@ test('確認框（漫畫本機翻譯）：按下安裝前多一行說明（內�
     assert.doesNotMatch(d['comp.cfNoteMangaOcrVl'], /比內建的讀字模型準|more accurately than the built-in|より漫画の文字を正確に/, `${lang} 不說比內建的準`);
     assert.match(d['comp.cfNoteMangaOcrVl'], { 'zh-TW': /差不多準.*不在對話框裡的字、橫排字/, en: /about as accurate.*outside speech bubbles and horizontal text/, ja: /ほぼ同じ.*吹き出しの外の文字や横書きの文字/ }[lang], lang);
     assert.ok(d['comp.cfNoteMangaOcrVl'].includes('4.6 GB'), `${lang} 寫出約 4.6 GB`);
+    // 內建讀字模型讀不了韓文：plans/yakuru-webtoon.md〈韓文〉
+    assert.match(d['comp.cfNoteMangaOcrVl'], { 'zh-TW': /韓文要靠它才讀得了/, en: /Korean can only be read with it/, ja: /韓国語を読むにはこのモデルが必要/ }[lang], `${lang} 寫出韓文限制`);
   }
 });
 

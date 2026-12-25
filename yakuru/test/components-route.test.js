@@ -377,7 +377,8 @@ test('漫畫本機 HTTP 交件：translator=google → 假 worker analyze → Go
   const s = await startLocalServer(t);
   const res = await s.imageResult('page1');
   assert.equal(res.status, 'done', JSON.stringify(res));
-  assert.deepEqual(Object.keys(res.result).sort(), ['blocks', 'height', 'rendered', 'width']);
+  assert.deepEqual(Object.keys(res.result).sort(), ['blocks', 'height', 'missedOther', 'rendered', 'seam', 'width']);
+  assert.deepEqual([res.result.seam, res.result.missedOther], [{ top: { edge: 0, bubble: true }, font: 12 }, 0], '假 worker 的對話框貼著圖的上緣');
   assert.equal(res.result.width, 1200);
   assert.equal(res.result.height, 800);
   assert.deepEqual(res.result.blocks.map((b) => [b.src, b.dst]), [['原文1', 'G:原文1'], ['原文2', 'G:原文2'], ['原文3', 'G:原文3']]);

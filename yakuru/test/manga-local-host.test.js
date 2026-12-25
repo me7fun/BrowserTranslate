@@ -8,7 +8,7 @@ const path = require('node:path');
 const { spawn: realSpawn } = require('node:child_process');
 
 const hostMod = require('../manga-local-host');
-const { createMangaLocalHost, resolveSetup, readTestJson, defaultWorkerCommand, WORKER_SCRIPT, DEFAULT_LIMITS } = hostMod;
+const { createMangaLocalHost, resolveSetup, readTestJson, defaultWorkerCommand, WORKER_SCRIPT, DEFAULT_LIMITS, cudaTimeoutMs } = hostMod;
 
 const FAKE = path.join(__dirname, '..', 'test-fixtures', 'fake-manga-local.js');
 let root;
@@ -70,6 +70,17 @@ test('懶啟動：建立時不啟動；第一件才啟動並先 hello；之後�
   assert.equal(t.pids().length, 1);
   assert.deepEqual(t.host.status(), { state: 'ready', device: 'cuda', reader: 'manga-ocr', busy: false, queued: 0 });
   assert.deepEqual(t.reqs()[1], { pid: t.pids()[0], cmd: 'analyze', rid: t.reqs()[1].rid, width: 1200, height: 800, imageBytes: 7 });
+});
+
+test('接縫的兩個指令走同一個 worker、同一條隊伍，內容原樣送、期限和一般大小的圖相同（plans/yakuru-webtoon-join.md 第 5、8 節）', async () => {
+  const t = makeHost();
+  const side = { ...IMG, width: 600, height: 9000 };
+  const a = await t.host.joinAnalyze({ above: side, below: side });
+  assert.deepEqual([a.ok, a.joined, a.canvas], [true, true, { width: 600, height: 1200, seam: 600 }]);
+  const r = await t.host.joinRender({ above: side, below: side, targetLang: 'zh-TW', blocks: a.blocks, items: [{ id: 1, dst: 'x' }] });
+  assert.deepEqual([r.drawnIds, r.patches.above.box], [[1], [5, 8970, 45, 9000]]);
+  assert.deepEqual(t.reqs().map((x) => x.cmd), ['hello', 'join-analyze', 'join-render']);
+  for (const cmd of ['join-analyze', 'join-render']) assert.equal(cudaTimeoutMs(cmd, { above: side, below: side }), DEFAULT_LIMITS.commandTimeoutMs);
 });
 
 test('啟動參數：cwd 暫存資料夾、不經 shell、隱藏視窗；環境帶離線與 USE_HUB_KERNELS=NO；childMarker → 命令列多帶 --imt-instance=；marker 是空值 → 不啟動、IMAGE_RENDER_UNAVAILABLE', async () => {
@@ -177,6 +188,36 @@ test('hello 回 cpu → 每件的期限用 cpuCommandTimeoutMs（比一般的長
   const a = await t.host.analyze(IMG);
   assert.equal(a.ok, true);
   assert.equal(t.host.status().device, 'cpu');
+});
+
+test('needs：worker 啟動後才知道的讀字器、裝置不合 → IMAGE_RENDER_FAILED（wrong-worker）、不送；合就照送，沒帶 needs 的不受影響（plans/yakuru-webtoon-join.md〈設計二〉）', async () => {
+  const needs = { reader: 'paddle', device: 'cuda' };
+  const gate = { ...IMG, comicGate: 0.2 };
+  for (const env of [{ FAKE_ML_DEVICE: 'cpu' }, { FAKE_ML_READER: 'manga-ocr' }]) {
+    const t = makeHost({ vlComplete: true, env });
+    await rejectsCode(t.host.analyze(gate, { needs }), 'IMAGE_RENDER_FAILED', 'wrong-worker');
+    assert.deepEqual(t.reqs().map((r) => r.cmd), ['hello']);
+    assert.equal((await t.host.analyze(IMG)).ok, true);
+    assert.equal(t.spawns.length, 1, '不當成崩潰、不重啟');
+  }
+  const ok = makeHost({ vlComplete: true });
+  assert.deepEqual((await ok.host.analyze(gate, { needs })).comic, { area: 0.5, text: 0.5 });
+  assert.equal(ok.reqs()[1].comicGate, 0.2);
+});
+
+test('期限：高過 4096 的長圖，找字讀字照像素放寬；同一張圖的兩步加起來留時間給翻譯，不超過腳本等的 150 秒；一般大小不變（plans/yakuru-webtoon.md）', async () => {
+  const both = (width, height) => ['analyze', 'render'].map((cmd) => cudaTimeoutMs(cmd, { width, height }));
+  for (const [w, h] of [[1200, 800], [2900, 4096], [4096, 2900]]) assert.deepEqual(both(w, h), [60000, 60000], `${w}x${h}`);
+  assert.deepEqual(both(600, 4200), [60000, 60000], '不會比一般的短');
+  assert.ok(both(690, 10085)[0] >= 1.5 * 44000, '實測 44 秒');
+  assert.ok(both(690, 13000)[0] >= 1.5 * 57000, '推估 57 秒');
+  for (const [w, h] of [[690, 10085], [690, 13000], [923, 13000], [1456, 8241]]) {
+    const [a, r] = both(w, h);
+    assert.ok(a + r <= 135000 && r >= 45000, `${w}x${h} ${a} ${r}`);
+  }
+  const t = makeHost({ env: { FAKE_ML_MODE: 'analyze-hang', FAKE_ML_HANG_MS: '500' }, limits: { commandTimeoutMs: 200, longMsPerMegapixel: 600 } });
+  assert.equal((await t.host.analyze({ ...IMG, width: 690, height: 10085 })).ok, true);
+  await rejectsCode(t.host.analyze(IMG), 'IMAGE_RENDER_FAILED', 'timeout');
 });
 
 test('崩潰：同一件重啟一次再送一次（第二次成功就回成功）；一直崩潰 → 第二次就放棄（IMAGE_RENDER_FAILED crashed），不無限重啟', async () => {

@@ -121,6 +121,18 @@ test('(b) render：不畫的塊（不在 items、排不下、skip）字框是硬
   assert.equal(c.tooLong.tooLong, 1, '第 2 塊是排版後才知道排不下');
 });
 
+test('(b) render：旁邊的塊排不下而重算擦字範圍後，這塊變成擦不掉（missed）或遮罩幾乎沒了 → 也不畫、算 missed；疊著它的塊再重算', { skip: SKIP }, async () => {
+  const c = get(await cases(), 'renderRedo');
+  for (const k of ['missed', 'empty']) {
+    assert.deepEqual(c[k].drawnIds, [3], `${k}：譯文不能畫在沒擦的原文上`);
+    assert.equal(c[k].inB1, 0, `${k}：第 1 塊原圖不動`);
+    assert.ok(c[k].in3 > 500, `${k}：第 3 塊照樣擦、照樣畫`);
+    assert.deepEqual(c[k].stats, { items: 3, planned: 1, drawn: 1, missed: 2, tooLong: 1, unrenderable: 1 });
+  }
+  assert.deepEqual(c.fine.drawnIds, [1, 3], '重算後沒事的照畫');
+  assert.equal(c.fine.stats.unrenderable, 0);
+});
+
 test('(b) render：透明 PNG 的擦字範圍與譯文變不透明，其餘 alpha 照原樣', { skip: SKIP }, async () => {
   const c = get(await cases(), 'renderAlpha');
   assert.equal(c.mode, 'RGBA');

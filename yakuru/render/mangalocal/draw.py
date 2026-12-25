@@ -56,9 +56,12 @@
 #      譯文先整理（tidy_text）：中日文裡連續的「...」「。。。」「・・・」換成「…」（逐字直排會變成分開的「。。。」）、
 #      直排時「！ ？」這種全形標點之間的空白拿掉（不然「!?」不會擠成一格、多佔一格）。
 #   5. 字色＝probe['ink']（黑底白字時就是淺色）；描邊：probe['solid'] 為 False，而且是 kind 'free' 或字色和底太近
-#      （low_contrast：原圖字框裡、擦除範圍以外的底）→ 反差色描邊（字深→白邊、字淺→黑邊），寬 max(OUTLINE_MIN, round(字級/OUTLINE_DIV))，描邊寬算進字塊大小；其餘不描邊。
+#      （low_contrast：原圖字框裡、擦除範圍以外的底）→ 反差色描邊（見 outline_color：字深→白邊、字淺→黑邊、淺底上的彩色字→白邊），
+#      白邊寬 max(OUTLINE_MIN, round(字級/OUTLINE_DIV))、黑邊較細（字級/OUTLINE_DARK_DIV），描邊寬算進字塊大小；其餘不描邊。
 #      對話框加了描邊就排不下時退回不描邊。
 #      probe['missed']（原文擦不掉）的塊不排、不畫，算 unrenderable：原文留著，不把譯文疊上去。
+#   6. 橫排多行（place_cols，換掉私有那份 manga_render 的 place_cols）：整塊長方形放不下時，各行仍在同一條中線或同一條左緣上，
+#      放不下就縮字；縮到排不下、或錯開能大很多（LOOSE_GAIN）才各行錯開。直排照舊。
 #      字型照 manga_render 的字型表（粗體優先；Windows 字型，不隨 repo 散佈）。
 #
 # 只用 numpy、cv2、PIL；不連網、不寫檔（只讀系統字型）；沒有 torch 也能 import。
@@ -86,6 +89,11 @@ HOME_MIN = 0.5          # 框內空白的排法要有一半以上疊在原文框
 STAGGER_MAX = 1.0       # 同上：欄數比第一級多、起點又高低差到一個字的不收（框內空白被畫切開，拆成一堆高低不齊的短欄）；同一批欄數變多的：要擋的 2.0、其餘 ≤ 0.7
 OUTLINE_DIV = 8         # 反差描邊寬＝字級/8，至少 2px（plans/yakuru-manga-local.md 第 4 節）
 OUTLINE_MIN = 2
+OUTLINE_DARK_DIV = 12   # 黑描邊比白描邊細：字級/12、至少 1px（黑邊疊在小字上，筆畫的空隙會糊掉）
+OUTLINE_PALE_INK = 155  # 字色的灰階 128～155（亮藍、綠）、周圍的底 ≥ OUTLINE_PALE_BG＝淺底上的彩色字，描白邊；更亮的（金、黃）配白邊看不清，照舊黑邊
+OUTLINE_PALE_BG = 150
+ROW_ALIGN = 0.15        # 橫排各行的中線差 ≤ 0.15 字（至少 2px）算對齊
+LOOSE_GAIN = 1.25       # 各行對齊得縮字、錯開排卻能大 1.25 倍以上，就照舊錯開（實際的頁：有差的 6 塊都在 1.18 倍以內，全部維持整齊）
 CONTRAST_MIN = 90       # 對話框裡非單色的底：和字色的灰階差 < 90 的底佔 CONTRAST_FRAC 以上＝看不清，要描邊
 CONTRAST_FRAC = 0.1
 CONTRAST_BLUR = 4       #   底先模糊（σ 4px）再比：網點看的是整體灰度，不是一顆顆黑點
@@ -139,9 +147,67 @@ def _m():
         if not getattr(mod, '_IMPORT_OK', False):
             raise DrawError('RENDER_UNAVAILABLE', 'renderer')
         mod._yakuru_v_cells_orig = mod.v_cells
+        mod._yakuru_place_cols_orig = mod.place_cols
+        mod.place_cols = place_cols  # 橫排各行對齊（規則 6）
         mod.v_cells = v_cells        # layout_one 用模組全域的 v_cells 切格：換成下面補過規則的版本
         _mr.append(mod)
     return _mr[0]
+
+
+# ---------------------------------------------------------------------------
+# 橫排的放法：各行對齊（規則 6）
+# ---------------------------------------------------------------------------
+_loose = [False]        # True＝照 manga_render 原本的放法，各行可以錯開（對齊排不下、縮太多時的退路，見 _plan_rows）
+_aligned = [False]      # 這次排版有沒有哪一級因為要對齊而改了位置或放不下（沒有的話，錯開也不會比較大）
+
+
+def place_cols(U, Ls, size, pitch, vertical, pref, stroke):
+    """manga_render.place_cols 的橫排版本：直排照舊；橫排各行要在同一條中線上，不行就同一條左緣，都放不下回 None
+    （外面會縮字再試）。各行各自找位置的話，繞開旁邊的東西時會排成一行比一行偏的樓梯。"""
+    m = _m()
+    r = m._yakuru_place_cols_orig(U, Ls, size, pitch, vertical, pref, stroke)
+    if r is None or vertical or _loose[0] or len(Ls) < 2:
+        return r
+    mids = [x + L / 2.0 for (x, _), L in zip(r[0], Ls)]
+    if max(mids) - min(mids) <= max(2.0, ROW_ALIGN * size):
+        return r
+    _aligned[0] = True
+    Hu, Wu = U.shape
+    sw = int(math.ceil(size + 2 * stroke))
+    Lp = [int(math.ceil(L + 2 * stroke)) for L in Ls]
+    dy = [int(round(k * pitch)) for k in range(len(Ls))]
+    rows = Hu - dy[-1] - sw + 1
+    if rows < 1 or max(Lp) > Wu:
+        return None
+    # fits[k][y, x]＝第 k 行（含描邊）左上角放在 (x, y) 時整條在 U 裡
+    fits = []
+    for L in Lp:
+        b = cv2.erode(U.astype(np.uint8), np.ones((sw, L), np.uint8), anchor=(0, 0),
+                      borderType=cv2.BORDER_CONSTANT, borderValue=0).astype(bool)
+        b[:, Wu - L + 1:] = False
+        fits.append(b)
+    if pref is None:
+        ys, xs = np.nonzero(U)
+        px, py = float(xs.mean()), float(ys.mean())
+    else:
+        px, py = float(pref[0]), float(pref[1])
+    for centered in (True, False):
+        ok = np.ones((rows, Wu), bool)          # ok[y, c]：第一行在 y、共同的中線（或左緣）在 c
+        for b, L, d in zip(fits, Lp, dy):
+            part = b[d:d + rows]
+            if centered:
+                h = L // 2
+                q = np.zeros_like(ok)
+                q[:, h:] = part[:, :Wu - h]
+                part = q
+            ok &= part
+        ys, cs = np.nonzero(ok)
+        if len(ys):
+            mid = cs if centered else cs + max(Lp) / 2.0
+            i = int(np.argmin((mid - px) ** 2 + (ys + (dy[-1] + sw) / 2.0 - py) ** 2))
+            y, c = int(ys[i]), int(cs[i])
+            return [((c - L // 2 if centered else c) + stroke, y + d + stroke) for L, d in zip(Lp, dy)], len(ys)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -727,7 +793,24 @@ def low_contrast(rgb, box, probe):
     return float((near & (keep > 0)).sum()) >= CONTRAST_FRAC * float(keep.sum())
 
 
-def outline_width(size):
+def outline_color(rgb, box, probe):
+    """反差描邊的顏色：深字白邊、淺字黑邊；不太亮的彩色字看周圍的底，淺底用白邊（黑邊會把字色吃掉）。"""
+    ink = _lum(probe.get('ink') or (0, 0, 0))
+    if ink < 128:
+        return (255, 255, 255)
+    if ink < OUTLINE_PALE_INK:
+        x1, y1, x2, y2 = box
+        p = max(3, (y2 - y1) // 10)
+        g = cv2.cvtColor(np.ascontiguousarray(rgb[max(0, y1 - p):y2 + p, max(0, x1 - p):x2 + p]), cv2.COLOR_RGB2GRAY)
+        ring = np.concatenate([g[:p].ravel(), g[-p:].ravel(), g[:, :p].ravel(), g[:, -p:].ravel()])
+        if float(np.median(ring)) >= OUTLINE_PALE_BG:
+            return (255, 255, 255)
+    return (0, 0, 0)
+
+
+def outline_width(size, color=(255, 255, 255)):
+    if color[0] == 0:
+        return max(1, int(round(size / float(OUTLINE_DARK_DIV))))
     return max(OUTLINE_MIN, int(round(size / float(OUTLINE_DIV))))
 
 
@@ -768,12 +851,13 @@ def _plan_one(m, rgb, blk, probe, text, brk, fs, lang, other_parts, joined, plai
         ref = ((by2 - by1) if vertical else (bx2 - bx1), ((bx1 + bx2) / 2.0 - wx1, (by1 + by2) / 2.0 - wy1))
     outline = not probe.get('solid') and (
         blk.get('kind') == 'free' or (not plain and low_contrast(rgb, rng.box, probe)))
+    ocolor = outline_color(rgb, rng.box, probe) if outline else None
     cache = {}
     room = blk.get('kind') == 'bubble' and bool(blk.get('bubble'))      # 框內空白可以用；其他塊的第二級會蓋到畫
     broken = set()       # 排出來在段的中間換欄的級
 
     def stroke_of(s):
-        return m.stroke_for(fs, s) + (outline_width(s) if outline else 0)
+        return m.stroke_for(fs, s) + (outline_width(s, ocolor) if outline else 0)
 
     def try_at(level, s, seg=None):
         key = (level, s, None if seg is None else seg[1:])
@@ -840,7 +924,7 @@ def _plan_one(m, rgb, blk, probe, text, brk, fs, lang, other_parts, joined, plai
     fit, level = got
     size = fit['size']
     bold = m.stroke_for(fs, size)
-    ol = outline_width(size) if outline else 0
+    ol = outline_width(size, ocolor) if outline else 0
     cx, cy, cx2, cy2 = fit['crop']
     cw, ch = cx2 - cx, cy2 - cy
     # 先畫在覆蓋圖上（crop 座標）：字本身（同色仿粗 bold）與描邊外形（bold＋ol）
@@ -863,14 +947,33 @@ def _plan_one(m, rgb, blk, probe, text, brk, fs, lang, other_parts, joined, plai
         AO[cy:cy2, cx:cx2] = np.asarray(covo, np.float32) / 255.0
         AO[~U] = 0.0
     ink = tuple(int(v) for v in (probe.get('ink') or (0, 0, 0)))
-    ocolor = None
-    if ol:
-        ocolor = (255, 255, 255) if _lum(ink) < 128 else (0, 0, 0)
     rx, ry = wx1 + cx + int(ox), wy1 + cy + int(oy)
     return {'id': blk['id'], 'win': list(rng.win), 'alpha': A, 'oalpha': AO, 'color': ink, 'ocolor': ocolor,
             'mode': fit['mode'], 'size': size, 'orig': S, 'level': level, 'stroke': ol, 'lines': texts,
             'kind': blk.get('kind'),
             'rect': [rx, ry, rx + int(math.ceil(fit['w'])), ry + int(math.ceil(fit['h']))]}, S
+
+
+def _plan_rows(m, rgb, blk, probe, text, brk, fs, lang, others, joined, plain=False):
+    """_plan_one，橫排先要求各行對齊；為了對齊排不下、或縮了字而錯開能大很多（LOOSE_GAIN；只算到原字大小），才照舊讓各行錯開。"""
+    before = dict(fs.counts)
+    _aligned[0] = False
+    res, S = _plan_one(m, rgb, blk, probe, text, brk, fs, lang, others, joined, plain)
+    if blk.get('dir') == 'v' and lang in m.VERT_LANGS:
+        return res                  # 直排沒有這條規則
+    if not _aligned[0] or not (res == 'tooLong' or (isinstance(res, dict) and res['size'] < S)):
+        return res
+    kept = dict(fs.counts)
+    fs.counts.update(before)
+    _loose[0] = True
+    try:
+        alt, _ = _plan_one(m, rgb, blk, probe, text, brk, fs, lang, others, joined, plain)
+    finally:
+        _loose[0] = False
+    if isinstance(alt, dict) and (res == 'tooLong' or min(alt['size'], S) >= LOOSE_GAIN * res['size']):
+        return alt
+    fs.counts.update(kept)          # 沒採用的那次不算進缺字／退回字型的數
+    return res
 
 
 def _bubbles_meet(a, b):
@@ -915,10 +1018,10 @@ def plan(rgb, blocks, items, lang, probes, report=None):
             continue
         others = [p for b in blocks if b['id'] != i for p in (b.get('parts') or [b['box']])]
         joined = [p for b in blocks if b['id'] != i and _bubbles_meet(b, blk) for p in (b.get('parts') or [b['box']])]
-        res, _ = _plan_one(m, rgb, blk, probe, text, brk, fs, lang, others, joined)
+        res = _plan_rows(m, rgb, blk, probe, text, brk, fs, lang, others, joined)
         if res == 'tooLong' and blk.get('kind') != 'free' and not probe.get('solid'):
             # 小對話框加了描邊才排不下：不描邊再排一次（看不太清楚也好過整塊沒翻）
-            res, _ = _plan_one(m, rgb, blk, probe, text, brk, fs, lang, others, joined, plain=True)
+            res = _plan_rows(m, rgb, blk, probe, text, brk, fs, lang, others, joined, plain=True)
         if isinstance(res, str):
             fail(i, res)
             continue

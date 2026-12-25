@@ -316,6 +316,43 @@ def blocks_same_bubble():
             'dir': out[0]['dir'], 'font': out[0]['font'], 'score': out[0]['score'], 'id': out[0]['id']}
 
 
+def blocks_same_bubble_grounds():
+    # 同一個對話框裡上下兩段橫排：標題的底色和內文不同。底色差很多、兩邊都均勻才分開；差一點的、其中一邊壓在漸層上的照併
+    # partial：左半平的深色、右半漸亮，白字分得出來——只有「底色不均」擋得住，不是因為量不到墨跡
+    def go(title, body=(255, 255, 255), mess=False, partial=False):
+        img = canvas(500, 400)
+        img[100:300, 80:420] = body
+        img[100:160, 80:420] = title
+        if mess:
+            img[100:160, 80:420] = np.linspace(0, 255, 340).astype(np.uint8)[None, :, None]
+        if partial:
+            img[100:160, 80:420] = np.linspace(-102, 170, 340).clip(20).astype(np.uint8)[None, :, None]
+        a = htext(img, 110, 118, 1, 8, 24, color=(255, 255, 255) if sum(title) < 380 else (0, 0, 0))
+        b = htext(img, 110, 170, 1, 8, 24)
+        d = {'page': [det(pad(a, 3)), det(pad(b, 3))], 'tiles': [], 'bubbles': [{'box': [78.0, 98.0, 422.0, 302.0], 'score': 0.9}]}
+        out = B.build_blocks(img, d)
+        return [[len(x['parts']) for x in out], [x['neighbors'] for x in out], [x['bubble'] for x in out]]
+    return {'title': go((30, 60, 160)), 'tint': go((255, 225, 170)), 'same': go((255, 255, 255)), 'uneven': go((0, 0, 0), mess=True),
+            'partial': go((0, 0, 0), partial=True)}
+
+
+def nested_own_bubble():
+    # 兩個相交的對話框各有一行字，大的字框被框線撐到壓住小的一半以上：小的有自己的框 → 大的讓開、兩塊都留；
+    # 同一個框、或讓開會切掉大的那塊自己的字 → 照舊當套疊
+    def go(second=True, own=False):
+        img = canvas(500, 400)
+        htext(img, 120, 100, 2, 8, 24)
+        htext(img, 230, 200, 1, 6, 24)
+        cv2.line(img, (110, 224), (300, 130), (0, 0, 0), 2)
+        if own:
+            glyph(img, 192, 197, 22)
+        big, small = [112, 94, 360, 224], [226, 190, 394, 234]
+        bubbles = [{'box': [90.0, 80.0, 380.0, 240.0], 'score': 0.9}] + ([{'box': [220.0, 188.0, 400.0, 238.0], 'score': 0.5}] if second else [])
+        out = B.build_blocks(img, {'page': [det(big), det(small, score=0.6)], 'tiles': [], 'bubbles': bubbles})
+        return [[x['box'], x['bubble']] for x in out]
+    return {'own': go(), 'shared': go(second=False), 'cuts': go(own=True)}
+
+
 def blocks_neighbors():
     # 兩個相連的對話框（bubble 框相交）→ 兩塊、互記 neighbors；第三個離很遠的不記
     img = canvas(900, 500)
@@ -721,6 +758,8 @@ CASES = {
     'dirfont_unsplit': dirfont_unsplit,
     'dirfont_ruby_column': dirfont_ruby_column,
     'blocks_same_bubble': blocks_same_bubble,
+    'blocks_same_bubble_grounds': blocks_same_bubble_grounds,
+    'nested_own_bubble': nested_own_bubble,
     'blocks_neighbors': blocks_neighbors,
     'blocks_free_merge': blocks_free_merge,
     'blocks_free_inflated': blocks_free_inflated,

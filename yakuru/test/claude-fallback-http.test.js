@@ -481,6 +481,20 @@ for (const [label, body] of IMAGE_SUBMITS) {
   });
 }
 
+test('接縫：選 Claude 但沒登入 → 和單張一樣暫時改用 Google、帶 fallback；沒宣告會顯示提示的照舊回錯誤；做到一半才沒登入的改走一次（plans/yakuru-webtoon-join.md 第 3 節）', async (t) => {
+  const side = { imageBase64: IMG.toString('base64'), mediaType: 'image/png' };
+  const body = { join: { above: side, below: side }, targetLang: 'zh-TW', fallbackNotice: true };
+  const s = await startServer(t, { auth: 'not-logged-in', mangaLocal: LOCAL_WORKER, settings: CLAUDE_IMAGE });
+  const out = await submitImage(s, body);
+  assert.deepEqual([out.status, out.fallback, out.result && out.result.joined], ['done', 'google', true], JSON.stringify(out).slice(0, 300));
+  assert.equal(s.claudeRuns().length, 0);
+  assert.equal((await submitImage(s, { ...body, fallbackNotice: false })).error.code, 'CLAUDE_NOT_LOGGED_IN');
+  const mid = await startServer(t, { auth: 'ok', mangaLocal: LOCAL_WORKER, settings: CLAUDE_IMAGE });
+  mid.setAuth('not-logged-in');
+  const again = await submitImage(mid, body);
+  assert.deepEqual([again.fallback, again.result && again.result.joined, mid.claudeRuns().length], ['google', true, 1], JSON.stringify(again).slice(0, 300));
+});
+
 test('圖片暫時改用 Google：只送讀出來的文字（沒有網址、網頁來源、圖片內容）；/api/status 看得到；快取命中同樣帶 fallback；登入後回到 Claude、不拿 Google 的快取', async (t) => {
   const s = await startServer(t, { auth: 'not-logged-in', mangaLocal: LOCAL_WORKER, settings: CLAUDE_IMAGE });
   assert.equal((await s.status()).claude.fallback.image, 'google');
@@ -557,15 +571,33 @@ const sizedImage = (width, height) => async (url) => {
   buffer.writeUInt32BE(height, 20);
   return { buffer, mediaType: 'image/png', width, height, bytes: buffer.length, host: new URL(url).hostname };
 };
-for (const [label, translator, size, code] of [
-  ['暫時改用 Google 時，Claude 收得下的長圖 → 沒登入（登入就能翻）', 'claude', [800, 5000], 'CLAUDE_NOT_LOGGED_IN'],
+// 長圖選 Google／PLaMo、或沒登入而暫時改用 Google 時走本機：plans/yakuru-webtoon.md〈走哪條路〉
+for (const [label, translator, fallback, dst] of [
+  ['選 Claude 而沒登入 → 暫時改用 Google、帶 fallback', 'claude', 'google', 'G:原文1'],
+  ['使用者自己選 Google', 'google', undefined, 'G:原文1'],
+  ['使用者自己選 PLaMo', 'plamo', undefined, null],
+]) {
+  test(`長圖走本機、不叫 Claude、不回圖片太大：${label}`, async (t) => {
+    const s = await startServer(t, { auth: 'not-logged-in', plamo: translator === 'plamo', mangaLocal: LOCAL_WORKER, settings: { image: { translator } }, fetchImage: sizedImage(800, 5000) });
+    const out = await submitImage(s, DECLARED);
+    assert.deepEqual([out.status, out.fallback], ['done', fallback], JSON.stringify(out));
+    assert.deepEqual([out.result.width, out.result.height], [800, 5000]);
+    assert.ok(out.result.blocks.length > 0 && out.result.rendered, '有畫出譯圖');
+    if (dst) assert.equal(out.result.blocks[0].dst, dst);
+    assert.equal(s.google.calls.length > 0, translator !== 'plamo');
+    assert.equal(s.claudeRuns().length, 0);
+  });
+}
+
+for (const [label, translator, size, code, mangaLocal = LOCAL_WORKER] of [
+  ['選 Claude、沒登入又沒裝本機元件（不能改用 Google） → 沒登入', 'claude', [800, 5000], 'CLAUDE_NOT_LOGGED_IN', { resolve: () => ({ complete: false }) }],
   ['暫時改用 Google 時，連 Claude 也收不下的長圖 → 圖片太大', 'claude', [800, 14000], 'IMAGE_TOO_LARGE'],
   ['暫時改用 Google 時，太寬的長圖 → 圖片太大', 'claude', [2000, 5000], 'IMAGE_TOO_LARGE'],
-  ['使用者自己選 Google 的長圖 → 圖片太大', 'google', [800, 5000], 'IMAGE_TOO_LARGE'],
-  ['使用者自己選 PLaMo 的長圖 → 圖片太大', 'plamo', [800, 5000], 'IMAGE_TOO_LARGE'],
+  ['使用者自己選 Google、超過長圖上限 → 圖片太大', 'google', [800, 14000], 'IMAGE_TOO_LARGE'],
+  ['使用者自己選 PLaMo、超過長圖上限 → 圖片太大', 'plamo', [800, 14000], 'IMAGE_TOO_LARGE'],
 ]) {
   test(`長圖：${label}`, async (t) => {
-    const s = await startServer(t, { auth: 'not-logged-in', mangaLocal: LOCAL_WORKER, settings: { image: { translator } }, fetchImage: sizedImage(...size) });
+    const s = await startServer(t, { auth: 'not-logged-in', mangaLocal, settings: { image: { translator } }, fetchImage: sizedImage(...size) });
     const out = await submitImage(s, DECLARED);
     assert.equal(out.error && out.error.code, code, JSON.stringify(out));
     assert.equal(s.google.calls.length, 0);
@@ -573,19 +605,19 @@ for (const [label, translator, size, code] of [
   });
 }
 
-test('長圖：暫時改用 Google 而下載期間 Claude 恢復了 → 同一個請求改回 Claude 重做一次、不帶 fallback', async (t) => {
+test('長圖：暫時改用 Google 而下載期間 Claude 恢復了 → 這個請求照樣用 Google 做完、不重抓圖；下一次才換回 Claude', async (t) => {
   let s = null;
   let fetched = 0;
   const fetchImage = async (url) => {
     fetched += 1;
-    if (fetched > 1) return fakeImage(url);
     s.setAuth('ok');
     await s.recheck();
     return sizedImage(800, 5000)(url);
   };
   s = await startServer(t, { auth: 'not-logged-in', mangaLocal: LOCAL_WORKER, settings: CLAUDE_IMAGE, fetchImage });
   const out = await submitImage(s, DECLARED);
-  assert.deepEqual([out.status, out.fallback, fetched], ['done', undefined, 2], JSON.stringify(out));
-  assert.equal(out.result.blocks[0].dst, '譯:原文1');
-  assert.equal(s.google.calls.length, 0);
+  assert.deepEqual([out.status, out.fallback, fetched], ['done', 'google', 1], JSON.stringify(out));
+  assert.equal(out.result.blocks[0].dst, 'G:原文1');
+  assert.equal(s.claudeRuns().length, 0);
+  assert.equal((await s.status()).claude.fallback.image, null);
 });

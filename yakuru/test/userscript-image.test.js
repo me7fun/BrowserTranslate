@@ -361,6 +361,7 @@ function makeDom() {
           clearRect: (...a) => { c.ops.push(['clear', ...a]); },
           drawImage: (b, ...a) => {
             if (ctl.drawThrows) throw new Error('context lost');
+            if (b && b.closed === true) throw Object.assign(new Error('The image source is detached'), { name: 'InvalidStateError' });
             if (b && b.tagName === 'VIDEO') {
               c.drawn = b;
               c.ops.push(['video', c.width, c.height, ...a]);
@@ -371,6 +372,7 @@ function makeDom() {
             c.drawn = b;
             c.ops.push(['draw', c.width, c.height, ...a]);
             c.content = b.content === undefined ? 'img' : b.content;
+            (c.layers = c.layers || []).push(c.content);
             if (b.tainted) c.tainted = true;
           },
           fillRect: () => {},
@@ -386,8 +388,9 @@ function makeDom() {
       if (this.tainted) throw securityError();
       const size = ctl.jpegSize(q, this);
       const bytes = Uint8Array.from(Buffer.from(`JPEG:${this.content}:${q}`));
-      ctl.toBlobs.push({ canvas: this, type, q, w: this.width, h: this.height, size });
-      Promise.resolve().then(() => cb({ size, type, arrayBuffer: () => Promise.resolve(bytes.buffer.slice(0)) }));
+      const text = (this.layers || []).join('+');
+      ctl.toBlobs.push({ canvas: this, type, q, w: this.width, h: this.height, size, text });
+      Promise.resolve().then(() => cb({ size, type, text, arrayBuffer: () => Promise.resolve(type === 'image/png' ? Uint8Array.from(Buffer.from(text)).buffer : bytes.buffer.slice(0)) }));
     }
     get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
     get previousElementSibling() {
@@ -520,10 +523,10 @@ function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = 
     disconnect() { this.on = false; }
     takeRecords() { return []; }
   }
-  const blobs = { created: [], revoked: [], types: [] };
-  class FakeBlob { constructor(parts, opts) { this.size = parts.reduce((n, p) => n + p.length, 0); this.type = (opts && opts.type) || ''; } }
+  const blobs = { created: [], revoked: [], types: [], objs: [] };
+  class FakeBlob { constructor(parts, opts) { this.size = parts.reduce((n, p) => n + p.length, 0); this.type = (opts && opts.type) || ''; this.text = Buffer.from(parts[0] || '').toString(); } }
   class FakeURL extends URL {
-    static createObjectURL(b) { const u = `blob:https://example.com/${blobs.created.length + 1}`; blobs.created.push(u); blobs.types.push(b.type); return u; }
+    static createObjectURL(b) { const u = `blob:https://example.com/${blobs.created.length + 1}`; blobs.created.push(u); blobs.types.push(b.type); blobs.objs.push(b); return u; }
     static revokeObjectURL(u) { blobs.revoked.push(u); }
   }
   class IO { observe() {} unobserve() {} disconnect() {} }
@@ -1560,6 +1563,8 @@ test('圖片翻譯回沒登入／找不到 Claude Code：圖中央顯示圖片�
     const text = status(env).textContent;
     assert.equal(text, us.MESSAGES[lang][key], `${lang} ${code}`);
     for (const w of ['Claude Code', 'Google', NAMES[lang]]) assert.ok(text.includes(w), `${lang} ${code} ${w}`);
+    // 暫時改用 Google 時長圖也翻得了：plans/yakuru-webtoon.md〈走哪條路〉
+    assert.doesNotMatch(text, /很長的圖|very long images|とても長い画像/, `${lang} ${code}`);
     env.clock.runTimers(7000);
     assert.equal(status(env), null);
     assert.equal(img.getAttribute('src'), src);
@@ -8026,4 +8031,1710 @@ test('燈箱避讓：四個角先後都被擋過之後，只剩預設角被擋 �
     assert.deepEqual(spot(env), TR, '四角一直被擋');
   }
   noErr(env);
+});
+
+// 條漫接圖（plans/yakuru-webtoon-join.md〈設計一〉第 1、2、3、6、7、8 節〈測試方式〉）：相鄰判斷、接縫交件、補丁合成、還原
+
+test('接縫的純函式：相鄰（左緣、寬各差 2、距離 −2～8）、靠縫的那條、單張的 seam 欄位、接縫結果的檢查', () => {
+  const b = (l, t, w, h) => ({ left: l, top: t, right: l + w, bottom: t + h });
+  const up = b(100, 0, 600, 800);
+  for (const [want, low] of [[true, b(100, 800, 600, 500)], [true, b(102, 805, 598, 500)], [true, b(100, 798, 600, 500)], [true, b(100, 808, 600, 500)],
+    [false, b(100, 809, 600, 500)], [false, b(100, 832, 600, 500)], [false, b(100, 797, 600, 500)], [false, b(103, 800, 600, 500)], [false, b(100, 800, 603, 500)], [false, b(700, 0, 600, 800)]]) {
+    assert.equal(us.joinAdjacent(up, low), want, JSON.stringify(low));
+  }
+  assert.deepEqual(us.joinStrip(720, 947, true), { w: 720, h: 720, y: 227, pageH: 947 });
+  assert.deepEqual(us.joinStrip(720, 947, false), { w: 720, h: 720, y: 0, pageH: 947 });
+  assert.deepEqual(us.joinStrip(720, 300, true), { w: 720, h: 300, y: 0, pageH: 300 });
+  const base = { width: 10, height: 10, blocks: [] };
+  assert.deepEqual(Object.keys(us.validateImageResult(base)).sort(), ['blocks', 'height', 'rendered', 'width'], '沒有 seam：和以前一樣');
+  assert.deepEqual(Object.keys(us.validateImageResult({ ...base, seam: {}, missedOther: 3 })).sort(), ['blocks', 'height', 'rendered', 'width']);
+  const v = us.validateImageResult({ ...base, seam: { top: { edge: 1, bubble: true, x: 1 }, bottom: 'no' }, missedOther: 2 });
+  assert.deepEqual([v.seam, v.missedOther], [{ top: { edge: 1, bubble: true } }, 2]);
+  const p = { box: [0, 1, 4, 5], width: 10, height: 10, mediaType: 'image/png', base64: 'AAAA' };
+  const orig = { above: { ...p, base64: 'CCCC' }, below: null };
+  const ok = us.validateJoinResult({ joined: true, patches: { above: p, below: null }, originals: orig, bases: { below: { mediaType: 'image/webp', base64: 'BBBB' } }, left: 1 });
+  assert.deepEqual(ok, { joined: true, above: p, below: null, originals: orig, bases: { below: { mediaType: 'image/webp', base64: 'BBBB' } }, left: 1 });
+  assert.deepEqual(us.validateJoinResult({ joined: true, patches: { above: p, below: null } }).originals, { above: null, below: null }, '舊伺服器沒有 originals');
+  for (const originals of [null, [], { above: null, below: null }, { above: p, below: p }, { above: { ...p, box: [0, 1, 4, 6] }, below: null }, { above: { ...p, base64: '' }, below: null }]) {
+    assert.equal(us.validateJoinResult({ joined: true, patches: { above: p, below: null }, originals }), null, JSON.stringify(originals));
+  }
+  assert.deepEqual(us.validateJoinResult({ joined: false, why: 'rows' }), { joined: false, why: 'rows' });
+  for (const bad of [null, {}, { joined: true }, { joined: true, patches: { above: null, below: null } }, { joined: true, patches: { above: { ...p, box: [0, 0, 11, 5] } } },
+    { joined: true, patches: { above: { ...p, mediaType: 'image/svg+xml' } } }, { joined: true, patches: { above: { ...p, base64: '<x>' } } }]) assert.equal(us.validateJoinResult(bad), null, JSON.stringify(bad));
+});
+
+const JOIN_ON = (patch) => ({ ...SETTINGS(patch), meta: { imageContent: true, imageJoin: true } });
+const JOIN_NOFOLLOW = () => JOIN_ON({ image: { follow: false } });
+const b64 = (v) => Buffer.from(v).toString('base64');
+const EDGE = { edge: 1, bubble: true };
+const TOP = { top: EDGE };
+const BOTTOM = { bottom: EDGE };
+const isJoin = (r) => !!r.body.join;
+const joinSubs = (env) => env.requests.filter((r) => r.path === SUBMIT && isJoin(r));
+const joinLive = (env) => live(env, SUBMIT).filter(isJoin);
+const oneSubs = (env) => env.requests.filter((r) => r.path === SUBMIT && !isJoin(r));
+
+function joinEnv(opts = {}) {
+  const env = pageEnv(opts);
+  env.sizes = {};
+  env.makeBitmap = (blob) => {
+    const made = env.dom.ctl.toBlobs.find((t) => t.text === blob.text || `JPEG:${t.canvas.content}:${t.q}` === blob.text);
+    const [w, h] = env.sizes[blob.text] || (made ? [made.w, made.h] : [600, 800]);
+    const bmp = fakeBitmap(env, w, h);
+    bmp.content = blob.text;
+    return Promise.resolve(bmp);
+  };
+  return env;
+}
+function comic(env, name, top, { w = 600, h = 800, left = 100, wrap = false, parent = env.dom.body, ...rest } = {}) {
+  let box = parent;
+  if (wrap) { box = env.dom.document.createElement('figure'); box.rect = rectAt(left, top, w, h); parent.appendChild(box); }
+  const img = addImg(env, { url: `https://img.example.org/${name}.jpg`, rect: rectAt(left, top, w, h), nw: w, nh: h, parent: box, ...rest });
+  Object.defineProperty(img, 'currentSrc', { get() { return this.attrs.src; } });
+  return img;
+}
+function strip(env, name, top, { w = 720, h = 947, left = 200, wrap = true, parent = env.dom.body, ...rest } = {}) {
+  let box = parent;
+  if (wrap) { box = env.dom.document.createElement('div'); box.rect = rectAt(left, top, w, h); parent.appendChild(box); }
+  return addCanvas(env, { rect: rectAt(left, top, w, h), w, h, content: name, parent: box, ...rest });
+}
+function btnOf(env, el) {
+  const left = `${Math.min(el.rect.right, 1200) - 32}px`;
+  const top = `${Math.max(el.rect.top, 0) + 6}px`;
+  return part(env, 'btn').find((b) => shown(b) && b.style.props.left === left && b.style.props.top === top) || null;
+}
+async function spin(env, n = 3, ms = 600) {
+  for (let i = 0; i < n; i++) { step(env, ms); await settle(env, 10); }
+}
+async function press(env, el, settings = JOIN_ON()) {
+  hover(env, el);
+  const b = btnOf(env, el);
+  for (const t of ['pointerdown', 'mousedown', 'click']) dispatch(env, b, t);
+  for (const r of live(env, '/api/settings')) reply(r, 200, settings);
+  await settle(env, 8);
+}
+async function pressPage(env, cv, settings = JOIN_NOFOLLOW()) {
+  env.gmStore.settingsCache = NOFOLLOW_CACHE();
+  stack(env, [cv]);
+  await pageGo(env, settings);
+}
+const nameOf = (r) => (r.body.url ? r.body.url.replace(/^.*\/(.+)\.jpg$/, '$1') : jpegOf(r.body.imageBase64).split(':')[1]);
+async function answer(env, name, { seam, partial = !!seam, missedOther = 0, empty = false, size = [600, 800] } = {}, settings = JOIN_ON()) {
+  for (const r of live(env, '/api/settings')) reply(r, 200, settings);
+  await settle(env, 8);
+  const rec = live(env, SUBMIT).find((r) => !isJoin(r) && nameOf(r) === name);
+  assert.ok(rec, `單張 ${name} 有送出`);
+  const [width, height] = size;
+  env.sizes[`${name}!`] = size;
+  const result = { width, height, blocks: empty ? [] : [{ box: [1, 1, 50, 50], dir: 'h', src: 'x', dst: 'y' }], rendered: empty ? null : { mediaType: 'image/png', base64: b64(`${name}!`) } };
+  if (partial) result.partial = true;
+  if (seam) Object.assign(result, { seam, missedOther });
+  reply(rec, 200, { status: 'done', result }, '');
+  await settle(env, 10);
+  await spin(env);
+}
+const patchOf = (text, { w = 600, h = 800, box = [100, 700, 300, 800] } = {}) => ({ box, width: w, height: h, mediaType: 'image/png', base64: b64(text) });
+const originalsOf = (ps) => Object.fromEntries(Object.entries(ps).map(([k, p]) => [k, p && { ...p, base64: b64(`${Buffer.from(p.base64, 'base64')}o`) }]));
+async function answerJoin(env, tag, extra = {}, rec = joinLive(env)[0]) {
+  assert.ok(rec, `接縫 ${tag} 有送出`);
+  const patches = { above: patchOf(`${tag}^`), below: patchOf(`${tag}v`, { box: [100, 0, 300, 90] }), ...extra.patches };
+  reply(rec, 200, { status: 'done', result: { joined: true, originals: originalsOf(patches), left: 0, ...extra, patches } }, '');
+  await settle(env, 10);
+  await spin(env);
+}
+async function refuseJoin(env, why = 'rows') {
+  reply(joinLive(env)[0], 200, { status: 'done', result: { joined: false, why } }, '');
+  await settle(env, 10);
+  await spin(env);
+}
+function looks(env, el) {
+  if (el.tagName === 'IMG' && el.attrs.src.startsWith('blob:https://example.com/')) return env.blobs.objs[Number(el.attrs.src.split('/').pop()) - 1].text;
+  if (el.tagName === 'IMG' && el.attrs.src.startsWith('data:')) return Buffer.from(el.attrs.src.split(',')[1], 'base64').toString();
+  const ov = part(env, 'ov').find((c) => shown(c) && c.style.props.top === `${Math.max(el.rect.top, 0)}px`);
+  if (ov) return ov.drawn.layers ? ov.drawn.layers.join('+') : ov.drawn.content;
+  return 'original';
+}
+const clean = (env) => assert.deepEqual(env.by('img-error'), []);
+const spinning = (env, el) => { const b = btnOf(env, el); return !!b && shown(b) && b.classList.contains('ld'); };
+const tipsOn = (env) => part(env, 'st').map((s) => s.textContent);
+const PARTLY = us.MESSAGES.en.imgPartial;
+
+async function pulledPair(env, opts = {}) {
+  const a = comic(env, 'A', -200, opts);
+  const b = comic(env, 'B', 600, opts);
+  await press(env, a);
+  await answer(env, 'A', { seam: BOTTOM });
+  await answerJoin(env, 'ab');
+  await answer(env, 'B', { seam: TOP });
+  return { a, b };
+}
+
+test('接縫：按一張、對話框跨到下一張 → 先照舊顯示、角落轉圈、不提示；接成後才翻鄰圖；兩張都好時同時貼上兩片補丁；不再提示漏翻', async () => {
+  const env = joinEnv();
+  const a = comic(env, 'A', -200, { wrap: true });
+  const b = comic(env, 'B', 600, { wrap: true });
+  await press(env, a);
+  await answer(env, 'A', { seam: BOTTOM });
+  assert.equal(looks(env, a), 'A!', '單張先照舊顯示');
+  assert.deepEqual(tipsOn(env), [], '等接縫時不提示、圖中央不蓋字');
+  assert.ok(spinning(env, a), '角落按鈕轉圈');
+  const [rec] = joinSubs(env);
+  assert.deepEqual(rec.body, { join: { above: { url: 'https://img.example.org/A.jpg' }, below: { url: 'https://img.example.org/B.jpg' } }, targetLang: 'zh-TW', pageOrigin: 'https://example.com', fallbackNotice: true });
+  assert.equal(oneSubs(env).length, 1, '還沒確認接成：不翻鄰圖');
+  await answerJoin(env, 'ab');
+  assert.equal(looks(env, a), 'A!', '鄰圖還沒翻好：不先換半句');
+  assert.equal(looks(env, b), 'original');
+  const before = { a: a.attrs.src, n: 0 };
+  const seen = [];
+  for (const el of [a, b]) { const set = el.setAttribute; el.setAttribute = function setAttribute(k, v) { if (k === 'src') seen.push([el === a ? 'a' : 'b', env.t, before.n]); return set.call(this, k, v); }; }
+  await answer(env, 'B', { seam: TOP });
+  assert.equal(looks(env, a), 'A!+ab^');
+  assert.equal(looks(env, b), 'B!+abv');
+  const lastA = seen.filter((x) => x[0] === 'a').pop();
+  const lastB = seen.filter((x) => x[0] === 'b').pop();
+  assert.equal(lastA[1], lastB[1], '同一格換上');
+  assert.deepEqual(tipsOn(env), []);
+  assert.ok(!spinning(env, a));
+  assert.equal(joinSubs(env).length, 1);
+  await spin(env, 6);
+  assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, 3, '兩張＋一條縫，之後不再送');
+  assert.deepEqual(env.by('img-clear'), [], '重換圖沒有被當成網站換圖');
+  clean(env);
+});
+
+test('接縫：還原其中一張 → 另一張仍是譯圖、同一個同步區塊裡跨縫那塊回到原文；不會又自動翻回來；網址全部收回、屬性還原', async () => {
+  for (const pick of ['a', 'b']) {
+    const env = joinEnv();
+    const p = await pulledPair(env);
+    const [one, two] = pick === 'a' ? [p.a, p.b] : [p.b, p.a];
+    hover(env, one);
+    dispatch(env, btnOf(env, one), 'click');
+    assert.equal(looks(env, one), 'original');
+    assert.equal(looks(env, two), pick === 'a' ? 'B!+abvo' : 'A!+ab^o', '不等下一格');
+    await spin(env, 6);
+    assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, 3, '還原之後不會自己又翻');
+    assert.equal(looks(env, two), pick === 'a' ? 'B!+abvo' : 'A!+ab^o');
+    assert.deepEqual(tipsOn(env), [PARTLY], '跨縫那塊回到原文：照沒接成提示');
+    hover(env, two);
+    dispatch(env, btnOf(env, two), 'click');
+    leave(env);
+    assert.deepEqual([p.a.attrs, p.b.attrs], [{ src: 'https://img.example.org/A.jpg' }, { src: 'https://img.example.org/B.jpg' }]);
+    assert.deepEqual([...new Set(env.blobs.revoked)].sort(), [...env.blobs.created].sort(), '網址都收回');
+    assert.ok(env.bitmaps.every((x) => x.closed), 'bitmap 都收掉');
+    clean(env);
+  }
+});
+
+test('接縫：還原再按一次 → 兩張都已翻好，不必等對方重翻就重新接上', async () => {
+  const env = joinEnv();
+  const { a, b } = await pulledPair(env);
+  hover(env, b);
+  dispatch(env, btnOf(env, b), 'click');
+  assert.equal(looks(env, a), 'A!+ab^o');
+  await press(env, b);
+  await answer(env, 'B', {});
+  await answerJoin(env, 'xy');
+  assert.equal(looks(env, a), 'A!+xy^');
+  assert.equal(new Set(env.blobs.created.filter((x) => !env.blobs.revoked.includes(x))).size, 6, '兩張各留底圖、接好的、換回原文的；上一次的都收掉');
+  assert.equal(looks(env, b), 'B!+xyv');
+  clean(env);
+});
+
+test('接縫：三張兩縫都接上；還原任一張，另一條縫不受影響', async () => {
+  for (const [i, want] of [[0, ['original', 'B!+abvo+bc^', 'C!+bcv']], [1, ['A!+ab^o', 'original', 'C!+bcvo']], [2, ['A!+ab^', 'B!+abv+bc^o', 'original']]]) {
+    const env = joinEnv();
+    const els = [comic(env, 'A', -700), comic(env, 'B', 100), comic(env, 'C', 900)];
+    await press(env, els[0]);
+    await answer(env, 'A', { seam: BOTTOM });
+    await answerJoin(env, 'ab');
+    await answer(env, 'B', { seam: { ...TOP, ...BOTTOM } });
+    assert.equal(looks(env, els[1]), 'B!+abv');
+    assert.equal(joinSubs(env).length, 1, '自動翻的鄰圖不再往下連鎖');
+    env.at = () => [];
+    for (const e of els) Object.assign(e, { rect: rectAt(100, e.rect.top - 200, 600, 800) });
+    await press(env, els[2]);
+    await answer(env, 'C', { seam: TOP });
+    await answerJoin(env, 'bc');
+    assert.deepEqual(els.map((e) => looks(env, e)), ['A!+ab^', 'B!+abv+bc^', 'C!+bcv']);
+    hover(env, els[i]);
+    if (i === 0) els[0].remove();
+    else dispatch(env, btnOf(env, els[i]), 'click');
+    frame(env);
+    const now = els.map((e, k) => (k === 0 && i === 0 ? 'original' : looks(env, e)));
+    assert.deepEqual(now, want, `動第 ${i} 張`);
+    clean(env);
+  }
+});
+
+test('接縫：自動翻的鄰圖下面還有一條縫 → 不送、不連鎖，照舊提示那一塊', async () => {
+  const env = joinEnv();
+  comic(env, 'A', -700);
+  comic(env, 'B', 100);
+  const c = comic(env, 'C', 900);
+  await press(env, env.dom.body.children.find((e) => e.attrs.src.includes('/A.')));
+  await answer(env, 'A', { seam: BOTTOM });
+  await answerJoin(env, 'ab');
+  await answer(env, 'B', { seam: { ...TOP, ...BOTTOM } });
+  assert.deepEqual(tipsOn(env), [PARTLY], '下面那條沒接：提示');
+  await spin(env, 6);
+  assert.equal(joinSubs(env).length, 1);
+  assert.equal(oneSubs(env).length, 2);
+  assert.equal(looks(env, c), 'original');
+  clean(env);
+});
+
+test('接縫：舊伺服器沒有 imageJoin → 有 seam 也不送，提示、顯示和以前一樣；有 imageJoin 但沒有 seam → 也不送', async () => {
+  for (const [settings, seam] of [[CONTENT_SETTINGS(), BOTTOM], [JOIN_ON(), undefined]]) {
+    const env = joinEnv();
+    const a = comic(env, 'A', -200);
+    comic(env, 'B', 600);
+    await press(env, a, settings);
+    await answer(env, 'A', { seam, partial: true });
+    assert.equal(looks(env, a), 'A!');
+    assert.deepEqual(tipsOn(env), [PARTLY]);
+    await spin(env, 6);
+    assert.equal(env.requests.filter((r) => r.path === SUBMIT).length, 1);
+    assert.ok(env.requests.every((r) => !r.body || !r.body.join));
+    clean(env);
+  }
+});
+
+test('接縫：舊伺服器回「只有跨縫塊」→ 照舊提示、不停在等待', async () => {
+  const env = joinEnv();
+  const a = comic(env, 'A', -200);
+  comic(env, 'B', 600);
+  await press(env, a, CONTENT_SETTINGS());
+  await answer(env, 'A', { seam: BOTTOM, empty: true });
+  assert.deepEqual(tipsOn(env), [PARTLY]);
+  assert.equal(looks(env, a), 'original');
+  assert.equal(joinSubs(env).length, 0);
+});
+
+test('相鄰判斷：每個條件一正一反——父層不同、間距 0／5／32、內距、左緣、寬度、輪播、裁切、object-fit、變形、中間夾圖、疊兩張、看不見', async () => {
+  const cases = [
+    ['同父層、間距 0', true, (env) => comic(env, 'B', 600)],
+    ['父層不同', true, (env) => comic(env, 'B', 600, { wrap: true })],
+    ['行內圖的空隙 5', true, (env) => comic(env, 'B', 605)],
+    ['段落間距 32', false, (env) => comic(env, 'B', 632)],
+    ['重疊 3', false, (env) => comic(env, 'B', 597)],
+    ['左緣差 2', true, (env) => comic(env, 'B', 600, { left: 102 })],
+    ['左緣差 3', false, (env) => comic(env, 'B', 600, { left: 103 })],
+    ['寬差 3', false, (env) => comic(env, 'B', 600, { w: 603 })],
+    ['左右滑的輪播', false, (env) => comic(env, 'B', -200, { left: 700 })],
+    ['下一張上面有 5 的內距', true, (env) => comic(env, 'B', 600, { h: 805, nh: 800, css: { paddingTop: '5px' } })],
+    ['上張比等比高多 9（下內距）', false, (env, a) => { Object.assign(a, { rect: rectAt(100, -209, 600, 809), css: { paddingBottom: '9px' } }); return comic(env, 'B', 600); }],
+    ['上張比等比高多 9（contain 留白）', false, (env, a) => { Object.assign(a, { rect: rectAt(100, -209, 600, 818), css: { objectFit: 'contain' } }); return comic(env, 'B', 609); }],
+    ['contain、比例剛好', true, (env, a) => { a.css = { objectFit: 'contain' }; return comic(env, 'B', 600, { css: { objectFit: 'contain' } }); }],
+    ['cover 裁掉', false, (env) => comic(env, 'B', 600, { nh: 1200, css: { objectFit: 'cover' } })],
+    ['拉長變形', false, (env) => comic(env, 'B', 600, { nh: 700 })],
+    ['在捲動框裡、捲出去一半', true, (env, a, box) => { Object.assign(box, { rect: rectAt(0, 0, 1200, 800), css: { overflowY: 'scroll' } }); return comic(env, 'B', 600, { parent: box }); }],
+    ['被外框裁掉', false, (env, a, box) => { Object.assign(box, { rect: rectAt(0, -300, 1200, 1000), css: { overflowX: 'hidden', overflowY: 'hidden' } }); return comic(env, 'B', 600, { parent: box }); }],
+    ['中間夾一條分隔圖', false, (env) => { comic(env, 'line', 600, { h: 6 }); return comic(env, 'B', 606); }],
+    ['中間的追蹤小圖不算', true, (env) => { comic(env, 'dot', 601, { w: 1, h: 1 }); return comic(env, 'B', 605); }],
+    ['同一處疊了兩張', false, (env) => { comic(env, 'B2', 600); return comic(env, 'B', 600); }],
+    ['疊的那張看不見', true, (env) => { comic(env, 'B2', 600, { css: { display: 'none' } }); return comic(env, 'B', 600); }],
+    ['看不見', false, (env) => comic(env, 'B', 600, { css: { visibility: 'hidden' } })],
+    ['不是能翻的網址', false, (env) => comic(env, 'B', 600, { url: 'data:image/png;base64,AAAA' })],
+    ['下一張太小', false, (env) => comic(env, 'B', 600, { h: 40 })],
+  ];
+  for (const [label, want, build] of cases) {
+    const env = joinEnv();
+    const box = env.dom.document.createElement('div');
+    env.dom.body.appendChild(box);
+    const a = comic(env, 'A', -200, { parent: box });
+    build(env, a, box);
+    await press(env, a);
+    await answer(env, 'A', { seam: BOTTOM });
+    assert.equal(joinSubs(env).length, want ? 1 : 0, label);
+    assert.deepEqual(tipsOn(env), want ? [] : [PARTLY], label);
+    clean(env);
+  }
+});
+
+test('單張交件的 stacked：版面上有緊貼的鄰圖就帶，鄰圖還沒載入、還沒畫、不是能翻的網址也算；其餘位置條件和接縫一樣；沒有就不帶（plans/yakuru-webtoon-join.md〈設計二〉）', async () => {
+  const cases = [
+    ['只有一張', false, () => {}],
+    ['下面緊貼', true, (env) => comic(env, 'B', 600)],
+    ['上面緊貼', true, (env) => comic(env, 'B', -1000)],
+    ['父層不同、空隙 5', true, (env) => comic(env, 'B', 605, { wrap: true })],
+    ['還沒載入', true, (env) => comic(env, 'B', 600, { nw: 0, nh: 0, complete: false })],
+    ['還沒載入、還沒撐開高度，下面還有幾張也是', true, (env) => { for (const n of ['B', 'C']) comic(env, n, 600, { h: 0, nw: 0, nh: 0, complete: false }); }],
+    ['佔位小圖撐開、還是透明的', true, (env) => comic(env, 'B', 600, { nw: 1, nh: 1, url: 'data:image/gif;base64,AAAA', css: { opacity: '0' } })],
+    ['還沒畫的 canvas', true, (env) => strip(env, 'blank', 600, { left: 100, w: 600, h: 800 })],
+    ['間距 32', false, (env) => comic(env, 'B', 632)],
+    ['左緣差 3', false, (env) => comic(env, 'B', 600, { left: 103 })],
+    ['寬差 3', false, (env) => comic(env, 'B', 600, { w: 603 })],
+    ['左右滑的輪播', false, (env) => comic(env, 'B', -200, { left: 700 })],
+    ['被外框裁掉', false, (env, a, box) => { Object.assign(box, { rect: rectAt(0, -300, 1200, 1000), css: { overflowX: 'hidden', overflowY: 'hidden' } }); return comic(env, 'B', 600, { parent: box }); }],
+    ['中間夾一條分隔圖', false, (env) => { comic(env, 'line', 600, { h: 6 }); return comic(env, 'B', 606); }],
+    ['同一處疊了兩張', false, (env) => { comic(env, 'B2', 600); return comic(env, 'B', 600); }],
+    ['藏起來的', false, (env) => comic(env, 'B', 600, { css: { display: 'none' } })],
+    ['自己被裁成縮圖', false, (env, a) => { Object.assign(a, { naturalHeight: 1600, css: { objectFit: 'cover' } }); return comic(env, 'B', 600); }],
+  ];
+  for (const [label, want, build] of cases) {
+    const env = joinEnv();
+    const box = env.dom.document.createElement('div');
+    env.dom.body.appendChild(box);
+    const a = comic(env, 'A', -200, { parent: box });
+    build(env, a, box);
+    await press(env, a);
+    assert.equal(oneSubs(env).length, 1, label);
+    assert.equal(oneSubs(env)[0].body.stacked, want ? true : undefined, label);
+    clean(env);
+  }
+});
+
+test('單張交件的 stacked：canvas 站也帶；伺服器沒宣告 imageJoin 就不帶；接縫的交件不帶；只在交件時量一次、不是每格', async () => {
+  const cv = joinEnv();
+  const top = strip(cv, 'A', -347);
+  strip(cv, 'B', 600);
+  await pressPage(cv, top);
+  assert.equal(oneSubs(cv)[0].body.stacked, true);
+
+  const old = joinEnv();
+  const o = comic(old, 'A', -200);
+  comic(old, 'B', 600);
+  await press(old, o, SETTINGS());
+  assert.equal('stacked' in oneSubs(old)[0].body, false);
+
+  const env = joinEnv();
+  const a = comic(env, 'A', -200);
+  comic(env, 'B', 600);
+  const far = Array.from({ length: 300 }, (_, i) => comic(env, `far${i}`, 5000 + i * 900, { left: 700 }));
+  let styled = 0;
+  for (const f of far) Object.defineProperty(f, 'css', { get() { styled += 1; return {}; } });
+  let listed = 0;
+  const { querySelectorAll } = env.dom.document;
+  env.dom.document.querySelectorAll = (sel) => { if (sel === 'img, canvas') listed += 1; return querySelectorAll(sel); };
+  await press(env, a);
+  assert.deepEqual([oneSubs(env)[0].body.stacked, listed, styled], [true, 1, 0], '全頁只量一次位置，遠處的圖不算樣式');
+  await spin(env);
+  assert.equal(listed, 1);
+  await answer(env, 'A', { seam: BOTTOM });
+  assert.equal('stacked' in joinSubs(env)[0].body, false);
+  clean(env);
+});
+
+test('接縫：往上找也一樣（按的是下張）；上緣沒說被切就不找', async () => {
+  const env = joinEnv();
+  const a = comic(env, 'A', -600);
+  const b = comic(env, 'B', 200);
+  await press(env, b);
+  await answer(env, 'B', { seam: TOP });
+  assert.deepEqual(joinSubs(env)[0].body.join, { above: { url: 'https://img.example.org/A.jpg' }, below: { url: 'https://img.example.org/B.jpg' } });
+  await answerJoin(env, 'ab');
+  await answer(env, 'A', { seam: BOTTOM });
+  assert.deepEqual([looks(env, a), looks(env, b)], ['A!+ab^', 'B!+abv']);
+  const e2 = joinEnv();
+  comic(e2, 'A', -600);
+  await press(e2, comic(e2, 'B', 200));
+  await answer(e2, 'B', { seam: BOTTOM });
+  assert.equal(joinSubs(e2).length, 0);
+});
+
+test('接縫：任一邊說可能跨縫就送（〈設計一〉第 9 節）——上張沒標、只有下張標，或反過來，都接得好；都沒標就不送', async () => {
+  for (const [up, low, n] of [[BOTTOM, undefined, 1], [undefined, TOP, 1], [undefined, undefined, 0], [TOP, BOTTOM, 0]]) {
+    const env = joinEnv({ gmStore: paired({ settingsCache: NOFOLLOW_CACHE() }) });
+    const [a, b] = [comic(env, 'A', -400), comic(env, 'B', 400)];
+    stack(env, [a, b]);
+    await pageGo(env, JOIN_NOFOLLOW());
+    await answer(env, 'A', { seam: up });
+    await answer(env, 'B', { seam: low });
+    assert.equal(joinSubs(env).length, n);
+    if (n) await answerJoin(env, 'ab');
+    assert.deepEqual([looks(env, a), looks(env, b)], n ? ['A!+ab^', 'B!+abv'] : ['A!', 'B!']);
+    assert.equal(oneSubs(env).length, 2);
+    clean(env);
+  }
+});
+
+async function holdJoin(env) {
+  reply(joinLive(env)[0], 202, { status: 'pending', ticket: TICKET, pollWaitMs: 1000 });
+  await settle(env);
+}
+// 取件還沒好：空手回，讓後面排隊的交件送出去（plans/yakuru-webtoon-join.md〈設計一〉第 5 節）
+async function passPolls(env, until) {
+  for (let i = 0; i < 8 && !until(); i++) { for (const r of live(env, POLL)) reply(r, 200, { results: [] }); await settle(env); step(env, 16); }
+  assert.ok(until());
+}
+const pollNow = async (env) => { for (let i = 0; i < 8 && !live(env, POLL).length; i++) { step(env, 16); await settle(env); } return live(env, POLL)[0]; };
+const MAYBE = { edge: 0, bubble: true };
+test('接縫：多送的那件沒接成（joined:false、失敗）→ 不多出提示、停止轉圈、不翻鄰圖、不再試；原本就要提示的只提示一次', async () => {
+  for (const fail of [refuseJoin, async (env) => { reply(joinLive(env)[0], 500, { error: { code: 'INTERNAL' } }); await settle(env); await spin(env); }]) {
+    for (const both of [false, true]) {
+      for (const partial of [false, true]) {
+        const env = joinEnv();
+        const [a, b] = [comic(env, 'A', -200), comic(env, 'B', 600)];
+        if (both) { await press(env, b); await answer(env, 'B', {}); }
+        await press(env, a);
+        await answer(env, 'A', { seam: { bottom: MAYBE }, partial });
+        assert.deepEqual(tipsOn(env), []);
+        assert.ok(spinning(env, a));
+        const had = part(env, 'st').length;
+        await fail(env);
+        assert.equal(had, 0);
+        assert.deepEqual(tipsOn(env), partial ? [PARTLY] : [], String([both, partial]));
+        assert.deepEqual([looks(env, a), looks(env, b)], ['A!', both ? 'B!' : 'original']);
+        hover(env, b);
+        assert.ok(!spinning(env, a) && !spinning(env, b));
+        await spin(env, 6);
+        assert.deepEqual([joinSubs(env).length, oneSubs(env).length], [1, both ? 2 : 1]);
+        clean(env);
+      }
+    }
+  }
+});
+
+test('接縫：一次好幾條縫 → 有一條做完就換下一條，不必各自等滿 2 秒', async () => {
+  const env = joinEnv({ gmStore: paired({ settingsCache: NOFOLLOW_CACHE() }) });
+  const els = ['A', 'B', 'C', 'D'].map((x, i) => comic(env, x, 10 + 190 * i, { h: 190, nw: 600, nh: 190 }));
+  stack(env, els);
+  await pageGo(env, JOIN_NOFOLLOW());
+  for (const x of 'ABCD') await answer(env, x, { seam: x === 'D' ? undefined : { bottom: MAYBE }, partial: false, size: [600, 190] });
+  const no = { joined: false, why: 'rows' };
+  await holdJoin(env);
+  for (const n of [2, 3]) {
+    await passPolls(env, () => joinSubs(env).length === n);
+    reply(joinLive(env)[0], 503, { error: { code: 'JOIN_BUSY' } });
+    await settle(env);
+  }
+  const t0 = env.t;
+  reply(await pollNow(env), 200, { results: [{ ticket: TICKET, status: 'done', result: no }] });
+  await settle(env);
+  for (const n of [4, 5]) {
+    step(env, 16);
+    await settle(env);
+    assert.deepEqual([joinSubs(env).length, joinLive(env).length], [n, 1], '一次叫一條');
+    reply(joinLive(env)[0], 200, { status: 'done', result: no }, '');
+    await settle(env);
+  }
+  assert.ok(env.t - t0 < 100);
+  await spin(env, 6);
+  assert.equal(joinSubs(env).length, 5);
+  assert.deepEqual(tipsOn(env), []);
+  clean(env);
+});
+
+test('接縫：鄰圖後載入 → 先照舊提示、不轉圈；每 0.5 秒看一次、不每格做；載入後才送；佔位圖換成真圖也行', async () => {
+  const env = joinEnv();
+  const a = comic(env, 'A', -200);
+  const b = comic(env, 'B', 600, { complete: false, nw: 0, nh: 0 });
+  await press(env, a);
+  await answer(env, 'A', { seam: BOTTOM });
+  assert.deepEqual(tipsOn(env), [PARTLY]);
+  assert.ok(!spinning(env, a));
+  let n = 0;
+  const find = env.dom.document.querySelectorAll;
+  env.dom.document.querySelectorAll = (sel) => { if (/canvas/.test(sel) && /img/.test(sel)) n++; return find(sel); };
+  for (let i = 0; i < 60; i++) step(env, 16);
+  assert.ok(n >= 1 && n <= 3, `約 1 秒 60 格只找 ${n} 次`);
+  assert.equal(joinSubs(env).length, 0);
+  Object.assign(b, { complete: true, naturalWidth: 600, naturalHeight: 800 });
+  await spin(env, 2);
+  assert.equal(joinSubs(env).length, 1);
+  assert.ok(spinning(env, a));
+  await answerJoin(env, 'ab');
+  await answer(env, 'B', { seam: TOP });
+  assert.deepEqual([looks(env, a), looks(env, b)], ['A!+ab^', 'B!+abv']);
+  assert.deepEqual(tipsOn(env), [], '接成了：把還在的提示收掉');
+  clean(env);
+});
+
+test('接縫失敗（像素接不起來、伺服器錯、逾時、內容不合格）→ 單張照舊、提示、不翻鄰圖、同一條縫不再試；鄰圖換了來源可以再試', async () => {
+  const fails = [
+    (env) => refuseJoin(env, 'rows'),
+    async (env) => { reply(joinLive(env)[0], 500, { error: { code: 'INTERNAL' } }); await settle(env); await spin(env); },
+    async (env) => { joinLive(env)[0].opts.ontimeout(); await settle(env); await spin(env); },
+    (env) => answerJoin(env, 'ab', { patches: { above: null, below: null } }),
+  ];
+  for (const [i, fail] of fails.entries()) {
+    const env = joinEnv();
+    const a = comic(env, 'A', -200);
+    const b = comic(env, 'B', 600);
+    await press(env, a);
+    await answer(env, 'A', { seam: BOTTOM });
+    await fail(env);
+    assert.equal(looks(env, a), 'A!', String(i));
+    assert.deepEqual(tipsOn(env), [PARTLY]);
+    assert.ok(!spinning(env, a), String(i));
+    await spin(env, 8);
+    assert.equal(joinSubs(env).length, 1, `${i}：不再試`);
+    assert.equal(oneSubs(env).length, 1);
+    b.setAttribute('src', 'https://img.example.org/B9.jpg');
+    await spin(env, 2);
+    assert.equal(joinSubs(env).length, 2, `${i}：來源不同是另一條縫`);
+    clean(env);
+  }
+});
+
+test('接縫：JOIN_BUSY → 不出聲、每 2 秒再試，到單張的期限為止', async () => {
+  const env = joinEnv();
+  const a = comic(env, 'A', -200);
+  comic(env, 'B', 600);
+  await press(env, a);
+  await answer(env, 'A', { seam: BOTTOM });
+  const busy = async () => { reply(joinLive(env)[0], 503, { error: { code: 'JOIN_BUSY' } }); await settle(env); };
+  await busy();
+  await spin(env, 3, 500);
+  assert.equal(joinSubs(env).length, 1, '不到 2 秒');
+  assert.ok(spinning(env, a));
+  assert.deepEqual(tipsOn(env), []);
+  await spin(env, 2, 500);
+  assert.equal(joinSubs(env).length, 2);
+  assert.deepEqual(joinSubs(env)[1].body, joinSubs(env)[0].body);
+  for (let i = 0; i < 100 && joinLive(env).length; i++) { await busy(); await spin(env, 1, 2100); }
+  const n = joinSubs(env).length;
+  assert.ok(n > 60 && n <= 76, `150 秒內 ${n} 次`);
+  await spin(env, 6);
+  assert.equal(joinSubs(env).length, n);
+  assert.equal(looks(env, a), 'A!');
+  assert.ok(!spinning(env, a));
+  clean(env);
+});
+
+test('接縫：送出後任一張換了來源 → 結果丟掉、不翻鄰圖；新的來源另外送', async () => {
+  const env = joinEnv();
+  const a = comic(env, 'A', -200);
+  const b = comic(env, 'B', 600);
+  await press(env, a);
+  await answer(env, 'A', { seam: BOTTOM });
+  b.setAttribute('src', 'https://img.example.org/B2.jpg');
+  await answerJoin(env, 'ab');
+  assert.equal(looks(env, a), 'A!');
+  assert.equal(oneSubs(env).length, 1);
+  assert.equal(joinSubs(env).length, 2);
+  assert.match(joinSubs(env)[1].body.join.below.url, /B2/);
+  a.setAttribute('src', 'https://img.example.org/A2.jpg');
+  frame(env);
+  assert.deepEqual(env.by('img-clear').map((d) => d.why), ['site']);
+  await settle(env);
+  await spin(env, 4);
+  assert.equal(oneSubs(env).length, 1);
+  clean(env);
+});
+
+test('接縫：貼上之後網站換掉其中一張 → 另一張同一格撤掉補丁', async () => {
+  const env = joinEnv();
+  const { a, b } = await pulledPair(env);
+  b.setAttribute('src', 'https://img.example.org/B2.jpg');
+  frame(env);
+  assert.equal(looks(env, a), 'A!+ab^o');
+  assert.equal(b.attrs.src, 'https://img.example.org/B2.jpg', '不蓋掉網站換的圖');
+  b.remove();
+  await spin(env, 3);
+  assert.equal(looks(env, a), 'A!+ab^o');
+  clean(env);
+});
+
+test('接縫：自動翻的鄰圖翻不成 → 單張照舊、補提示、不重試', async () => {
+  const env = joinEnv();
+  const a = comic(env, 'A', -200);
+  const b = comic(env, 'B', 600);
+  await press(env, a);
+  await answer(env, 'A', { seam: BOTTOM });
+  await answerJoin(env, 'ab');
+  for (const r of live(env, '/api/settings')) reply(r, 200, JOIN_ON());
+  await settle(env, 8);
+  reply(last(env, SUBMIT), 502, { error: { code: 'IMAGE_FETCH_FAILED' } });
+  await settle(env, 8);
+  await spin(env, 6);
+  assert.deepEqual([looks(env, a), looks(env, b)], ['A!', 'original']);
+  assert.ok(tipsOn(env).includes(PARTLY));
+  assert.equal(joinSubs(env).length, 1);
+  assert.equal(oneSubs(env).length, 2);
+  clean(env);
+});
+
+test('接縫：接成但還有別的漏翻、或跨縫有沒畫成的 → 照樣提示；另一邊沒有要改的（null）也換得上', async () => {
+  for (const [missedOther, left, want] of [[0, 0, []], [2, 0, [PARTLY]], [0, 1, [PARTLY, PARTLY]]]) {
+    const env = joinEnv();
+    const a = comic(env, 'A', -200);
+    const b = comic(env, 'B', 600);
+    await press(env, a);
+    await answer(env, 'A', { seam: BOTTOM, missedOther });
+    await answerJoin(env, 'ab', { left, patches: { above: patchOf('ab^'), below: null } });
+    await answer(env, 'B', { seam: TOP });
+    assert.deepEqual([looks(env, a), looks(env, b)], ['A!+ab^', 'B!']);
+    assert.deepEqual(tipsOn(env), want);
+    clean(env);
+  }
+});
+
+test('只有跨縫塊的圖：保持等待（轉圈、圖中央不蓋字）；接成 → 原圖當底貼補丁、進「翻好」；還原另一張 → 它回到原圖；接不成 → 照舊提示', async () => {
+  const start = async () => {
+    const env = joinEnv();
+    const a = comic(env, 'A', -200);
+    const b = comic(env, 'B', 600);
+    env.sizes['rawA'] = [600, 800];
+    await press(env, a);
+    await answer(env, 'A', { seam: BOTTOM, empty: true });
+    return { env, a, b };
+  };
+  const { env, a, b } = await start();
+  assert.ok(spinning(env, a));
+  assert.deepEqual(tipsOn(env), []);
+  assert.equal(looks(env, a), 'original');
+  assert.deepEqual(joinSubs(env)[0].body.needBase, ['above']);
+  await answerJoin(env, 'ab', { bases: { above: { mediaType: 'image/jpeg', base64: b64('rawA') } } });
+  assert.equal(looks(env, a), 'original', '鄰圖還沒好');
+  await answer(env, 'B', { seam: TOP });
+  assert.deepEqual([looks(env, a), looks(env, b)], ['rawA+ab^', 'B!+abv']);
+  assert.deepEqual(tipsOn(env), []);
+  await spin(env, 3);
+  assert.equal(looks(env, a), 'rawA+ab^', '沒有被當成網站換圖');
+  hover(env, b);
+  dispatch(env, btnOf(env, b), 'click');
+  assert.deepEqual([looks(env, a), looks(env, b)], ['original', 'original']);
+  leave(env);
+  assert.deepEqual([...new Set(env.blobs.revoked)].sort(), [...env.blobs.created].sort());
+  clean(env);
+  const no = await start();
+  await refuseJoin(no.env);
+  assert.deepEqual(tipsOn(no.env), [PARTLY]);
+  assert.ok(!spinning(no.env, no.a));
+  assert.equal(looks(no.env, no.a), 'original');
+  clean(no.env);
+});
+
+test('只有跨縫塊的是自動翻的那張 → 再向伺服器要一次底圖（同一條縫、有快取），兩張一起換上', async () => {
+  const env = joinEnv();
+  const a = comic(env, 'A', -200);
+  const b = comic(env, 'B', 600);
+  await press(env, a);
+  await answer(env, 'A', { seam: BOTTOM });
+  assert.equal(joinSubs(env)[0].body.needBase, undefined);
+  await answerJoin(env, 'ab');
+  await answer(env, 'B', { seam: TOP, empty: true });
+  assert.equal(looks(env, a), 'A!');
+  assert.deepEqual(joinLive(env)[0].body.needBase, ['below']);
+  await answerJoin(env, 'ab', { bases: { below: { mediaType: 'image/webp', base64: b64('rawB') } } });
+  assert.deepEqual([looks(env, a), looks(env, b)], ['A!+ab^', 'rawB+abv']);
+  clean(env);
+});
+
+test('接縫：blob: 被 CSP 擋、data: 可以 → 補丁也走 data:；兩個都擋 → canvas 疊層照樣貼、還原照樣撤；原圖屬性不動', async () => {
+  for (const mode of ['data', 'canvas']) {
+    const env = joinEnv();
+    env.dom.ctl.decode = (el) => (mode === 'data' && /^data:/.test(el.getAttribute('src')) ? Promise.resolve() : Promise.reject(new Error('csp')));
+    const { a, b } = await pulledPair(env);
+    assert.deepEqual([looks(env, a), looks(env, b)], ['A!+ab^', 'B!+abv'], mode);
+    if (mode === 'data') assert.match(a.attrs.src, /^data:image\/png/);
+    else assert.equal(a.attrs.src, 'https://img.example.org/A.jpg');
+    hover(env, b);
+    dispatch(env, btnOf(env, b), 'click');
+    frame(env);
+    assert.deepEqual([looks(env, a), looks(env, b)], ['A!+ab^o', 'original'], mode);
+    leave(env);
+    hover(env, a);
+    dispatch(env, btnOf(env, a), 'click');
+    leave(env);
+    assert.deepEqual([...new Set(env.blobs.revoked)].sort(), [...env.blobs.created].sort());
+    assert.ok(env.bitmaps.every((x) => x.closed), mode);
+    assert.equal(part(env, 'ov').length, 0);
+    clean(env);
+  }
+});
+
+test('接縫：高解析的圖（srcset 2x）重換時密度相同、舊屬性原樣還原', async () => {
+  const env = joinEnv();
+  const a = comic(env, 'A', -200);
+  const b = comic(env, 'B', 600);
+  a.setAttribute('srcset', 'x 1x');
+  await press(env, a);
+  await answer(env, 'A', { seam: BOTTOM, size: [1200, 1600] });
+  assert.match(a.attrs.srcset, / 2x$/);
+  await answerJoin(env, 'ab', { patches: { above: patchOf('ab^', { w: 1200, h: 1600, box: [200, 1400, 600, 1600] }), below: patchOf('abv') } });
+  await answer(env, 'B', { seam: TOP });
+  assert.equal(a.attrs.srcset, `${a.attrs.src} 2x`);
+  assert.equal(looks(env, a), 'A!+ab^');
+  assert.deepEqual(env.dom.ctl.toBlobs.map((t) => [t.w, t.h]).sort((x, y) => y[0] - x[0]), [[1200, 1600], [1200, 1600], [600, 800], [600, 800]], '接好的與換回原文的都先備好');
+  await spin(env);
+  hover(env, a);
+  dispatch(env, btnOf(env, a), 'click');
+  assert.deepEqual(a.attrs, { src: 'https://img.example.org/A.jpg', srcset: 'x 1x' });
+  assert.equal(looks(env, b), 'B!+abvo');
+});
+
+function comicWalker(env, names, top = -500) {
+  const roll = env.dom.document.createElement('div');
+  Object.assign(roll, { rect: rectAt(0, 0, 1185, 800), css: { overflowX: 'hidden', overflowY: 'scroll', position: 'relative' } });
+  const shell = env.dom.document.createElement('div');
+  Object.assign(shell, { rect: rectAt(0, 0, 1200, 800), css: { overflowX: 'hidden', overflowY: 'hidden' } });
+  const track = env.dom.document.createElement('div');
+  Object.assign(track, { rect: rectAt(200, top, 720, 947 * names.length), css: { overflowX: 'hidden', overflowY: 'auto' } });
+  env.dom.body.appendChild(shell);
+  shell.appendChild(roll);
+  roll.appendChild(track);
+  return names.map((n, i) => {
+    const item = env.dom.document.createElement('div');
+    item.rect = rectAt(200, top + 947 * i, 720, 947);
+    track.appendChild(item);
+    return strip(env, n, top + 947 * i, { parent: item });
+  });
+}
+const crop = (tag, box) => patchOf(tag, { w: 720, h: 720, box });
+
+test('canvas 站（一塊一個 canvas、各自包好幾層、裡面的框在捲）：只送靠縫那條（高＝寬）；補丁位置加回裁掉的高度；兩塊疊層同時換', async () => {
+  const env = joinEnv();
+  const [c1, c2, c3] = comicWalker(env, ['p1', 'p2', 'blank']);
+  await pressPage(env, c1);
+  await answer(env, 'p1', { seam: BOTTOM, size: [720, 947] });
+  const body = joinSubs(env)[0].body;
+  assert.deepEqual(Object.keys(body.join.above).sort(), ['imageBase64', 'mediaType']);
+  assert.equal(body.join.above.mediaType, 'image/jpeg');
+  assert.match(jpegOf(body.join.above.imageBase64), /p1/);
+  assert.match(jpegOf(body.join.below.imageBase64), /p2/);
+  const cuts = env.dom.ctl.toBlobs.slice(1);
+  assert.deepEqual(cuts.map((t) => [t.w, t.h]), [[720, 720], [720, 720]]);
+  const srcOf = (t) => t.canvas.ops.filter((o) => o[0] === 'draw').pop().slice(3);
+  const at = cuts.map(srcOf).sort((x, y) => y[1] - x[1]);
+  assert.deepEqual(at, [[0, 227, 720, 720, 0, 0, 720, 720], [0, 0, 720, 720, 0, 0, 720, 720]], '上張取最下面、下張取最上面');
+  await answerJoin(env, 'q', { patches: { above: crop('q^', [10, 600, 200, 720]), below: crop('qv', [10, 0, 200, 80]) } });
+  assert.equal(looks(env, c1), 'p1!');
+  await answer(env, 'p2', { seam: { ...TOP, ...BOTTOM }, size: [720, 947] });
+  assert.deepEqual([looks(env, c1), looks(env, c2)], ['p1!+q^', 'p2!+qv']);
+  const ov = part(env, 'ov').map((c) => c.drawn.ops.filter((o) => o[0] === 'draw').pop().slice(3));
+  assert.deepEqual(ov, [[10, 827, 190, 120], [10, 0, 190, 80]], '上張的補丁加回 227');
+  await spin(env, 4);
+  assert.equal(joinSubs(env).length, 1, '下一塊還是空白：當成還沒載入（而且自動翻的不連鎖）');
+  assert.equal(looks(env, c3), 'original');
+  c1.content = 'p1-next';
+  step(env, 600);
+  assert.deepEqual([looks(env, c1), looks(env, c2)], ['original', 'p2!+qvo'], '網站重畫其中一塊：另一塊換回原文那片');
+  const back = part(env, 'ov').filter(shown).map((c) => c.drawn.ops.filter((o) => o[0] === 'draw').pop().slice(3));
+  assert.deepEqual(back, [[10, 0, 190, 80]]);
+  assert.deepEqual(pageCanvases(env), [], '不對網頁的 canvas 呼叫 getContext');
+  clean(env);
+});
+
+test('canvas：下一塊畫好才送；送出後內容又變了 → 丟掉、不翻鄰圖', async () => {
+  const env = joinEnv();
+  const [c1, c2] = comicWalker(env, ['p1', 'blank']);
+  await pressPage(env, c1);
+  await answer(env, 'p1', { seam: BOTTOM, size: [720, 947] });
+  assert.equal(joinSubs(env).length, 0);
+  assert.deepEqual(tipsOn(env), [PARTLY]);
+  c2.content = 'p2';
+  await spin(env, 2);
+  assert.equal(joinSubs(env).length, 1);
+  c2.content = 'other';
+  await answerJoin(env, 'q', { patches: { above: crop('q^', [0, 0, 9, 9]), below: crop('qv', [0, 0, 9, 9]) } });
+  assert.equal(looks(env, c1), 'p1!');
+  assert.equal(oneSubs(env).length, 1, '沒有翻鄰圖');
+  assert.equal(joinSubs(env).length, 2, '換過的內容是另一條縫');
+  assert.match(jpegOf(joinSubs(env)[1].body.join.below.imageBase64), /other/);
+  clean(env);
+});
+
+test('canvas：鄰塊讀不到像素（被汙染）→ 不送、照舊提示；只有跨縫塊的 canvas 用自己的畫面當底', async () => {
+  const env = joinEnv();
+  const [c1, c2] = comicWalker(env, ['p1', 'p2']);
+  c2.tainted = true;
+  await pressPage(env, c1);
+  await answer(env, 'p1', { seam: BOTTOM, size: [720, 947] });
+  assert.equal(joinSubs(env).length, 0);
+  assert.deepEqual(tipsOn(env), [PARTLY]);
+  clean(env);
+  const e2 = joinEnv();
+  const [d1, d2] = comicWalker(e2, ['p1', 'p2']);
+  await pressPage(e2, d1);
+  await answer(e2, 'p1', { seam: BOTTOM, size: [720, 947], empty: true });
+  assert.equal(joinSubs(e2)[0].body.needBase, undefined, 'canvas 的底圖自己有');
+  await answerJoin(e2, 'q', { patches: { above: crop('q^', [0, 0, 9, 9]), below: crop('qv', [0, 0, 9, 9]) } });
+  await answer(e2, 'p2', { seam: TOP, size: [720, 947] });
+  assert.deepEqual([looks(e2, d1), looks(e2, d2)], ['JPEG:p1:0.92+q^', 'p2!+qv']);
+  clean(e2);
+});
+
+test('blob: 圖：譯圖換上之後，接縫送的仍是原本的畫面；和 canvas 相鄰也接', async () => {
+  const env = joinEnv();
+  const img = comic(env, 'x', -200, { url: BLOB_URL });
+  img.content = 'orig';
+  const cv = strip(env, 'p2', 600, { left: 100, w: 600, h: 800 });
+  await press(env, img);
+  await answer(env, 'orig', { seam: BOTTOM });
+  img.content = 'translated';
+  await spin(env);
+  assert.match(jpegOf(joinSubs(env)[0].body.join.above.imageBase64), /orig/);
+  await answerJoin(env, 'm', { patches: { above: patchOf('m^', { h: 600, box: [0, 500, 90, 600] }), below: patchOf('mv', { h: 600, box: [0, 0, 90, 90] }) } });
+  await answer(env, 'p2', { seam: TOP });
+  assert.deepEqual([looks(env, img), looks(env, cv)], ['orig!+m^', 'p2!+mv']);
+  hover(env, img);
+  dispatch(env, btnOf(env, img), 'click');
+  frame(env);
+  assert.equal(img.attrs.src, BLOB_URL);
+  assert.equal(looks(env, cv), 'p2!+mvo');
+  clean(env);
+});
+
+test('Alt+P：跟讀關著 → 接成後自動翻緊鄰那張；跟讀開著 → 不自動翻也不先送，跟讀翻到它才接；重換後跟讀不重翻', async () => {
+  const build = (env) => {
+    const a = comic(env, 'A', 0);
+    const b = comic(env, 'B', 800);
+    stack(env, [a, b]);
+    return { a, b };
+  };
+  const off = joinEnv({ gmStore: paired({ settingsCache: NOFOLLOW_CACHE() }) });
+  const o = build(off);
+  await pageGo(off, JOIN_NOFOLLOW());
+  await answer(off, 'A', { seam: BOTTOM });
+  await answerJoin(off, 'ab');
+  await answer(off, 'B', { seam: TOP }, JOIN_NOFOLLOW());
+  assert.deepEqual([looks(off, o.a), looks(off, o.b)], ['A!+ab^', 'B!+abv']);
+  clean(off);
+  const on = joinEnv();
+  const p = build(on);
+  await pageGo(on, JOIN_ON());
+  await answer(on, 'A', { seam: BOTTOM });
+  await spin(on, 4);
+  assert.equal(joinSubs(on).length, 0);
+  assert.deepEqual(tipsOn(on), [PARTLY], '照舊提示');
+  Object.assign(p.a, { rect: rectAt(100, -700, 600, 800) });
+  Object.assign(p.b, { rect: rectAt(100, 100, 600, 800) });
+  await spin(on, 4);
+  await answer(on, 'B', { seam: TOP });
+  await answerJoin(on, 'ab');
+  assert.deepEqual([looks(on, p.a), looks(on, p.b)], ['A!+ab^', 'B!+abv']);
+  const n = on.requests.length;
+  await spin(on, 12);
+  assert.equal(on.requests.length, n, '重換之後跟讀不重翻');
+  assert.deepEqual(on.by('img-clear'), []);
+  clean(on);
+});
+
+test('Alt+P：畫面上只有自動翻的那張 → 和自己按「譯」翻好的一樣，第一次按就還原、不開始跟讀；網站擋 blob: 走 data: 時也是（〈設計一〉第 9 節）', async () => {
+  for (const data of [false, true]) {
+    const env = joinEnv();
+    if (data) env.dom.ctl.decode = (el) => (/^data:/.test(el.getAttribute('src')) ? Promise.resolve() : Promise.reject(new Error('csp')));
+    const { a, b } = await pulledPair(env);
+    Object.assign(a, { rect: rectAt(100, -900, 600, 800) });
+    Object.assign(b, { rect: rectAt(100, -100, 600, 800) });
+    stack(env, [a, b]);
+    frame(env);
+    const n = env.requests.length;
+    pageKey(env);
+    assert.deepEqual([looks(env, a), looks(env, b)], ['A!+ab^o', 'original'], '同一個同步區塊');
+    assert.deepEqual(env.by('img-page').map((d) => d.action), ['restore']);
+    assert.deepEqual(env.by('img-follow'), []);
+    await spin(env, 6);
+    assert.equal(env.requests.length, n, '不會自己又翻');
+    clean(env);
+  }
+});
+
+test('跟讀開著、自己按「譯」帶出自動翻的鄰圖 → 跟讀不停、不重翻；再按一次 Alt+P 全部還原', async () => {
+  const env = joinEnv();
+  const [a, b, c] = [comic(env, 'A', 0, { h: 700, nh: 700 }), comic(env, 'B', 1500), comic(env, 'C', 2300)];
+  stack(env, [a, b, c]);
+  await pageGo(env, JOIN_ON());
+  await answer(env, 'A', { size: [600, 700] });
+  const turns = () => env.by('img-follow').filter((d) => 'on' in d).map((d) => d.on);
+  assert.deepEqual(turns(), [true]);
+  for (const [el, y] of [[a, -1500], [b, -700], [c, 100]]) el.rect = rectAt(100, y, 600, el.rect.height);
+  await spin(env, 4);
+  await answer(env, 'C', { seam: TOP });
+  assert.equal(joinSubs(env).length, 0, '跟讀翻的不自動帶鄰圖');
+  await press(env, b);
+  await answer(env, 'B', { seam: BOTTOM });
+  await answerJoin(env, 'bc');
+  assert.deepEqual([looks(env, b), looks(env, c)], ['B!+bc^', 'C!+bcv']);
+  const n = env.requests.length;
+  await spin(env, 10);
+  assert.equal(env.requests.length, n);
+  assert.deepEqual(turns(), [true], '跟讀還開著');
+  pageKey(env);
+  assert.deepEqual([looks(env, a), looks(env, b), looks(env, c)], ['original', 'original', 'original']);
+  assert.deepEqual(turns(), [true, false]);
+  clean(env);
+});
+
+test('接縫：等待中還原、換頁 → 請求作廢、沒有殘留', async () => {
+  const env = joinEnv();
+  const a = comic(env, 'A', -200);
+  comic(env, 'B', 600);
+  await press(env, a);
+  await answer(env, 'A', { seam: BOTTOM });
+  const [rec] = joinLive(env);
+  dispatch(env, btnOf(env, a), 'click');
+  leave(env);
+  reply(rec, 200, { status: 'done', result: { joined: true, patches: { above: patchOf('ab^'), below: patchOf('abv') }, left: 0 } }, '');
+  await settle(env, 10);
+  await spin(env);
+  assert.equal(oneSubs(env).length, 1);
+  assert.deepEqual(kids(env).map((k) => k.tagName), ['STYLE']);
+  const e2 = joinEnv();
+  const p = await pulledPair(e2);
+  e2.loc.pathname = '/next';
+  frame(e2);
+  assert.deepEqual([looks(e2, p.a), looks(e2, p.b)], ['original', 'original']);
+  leave(e2);
+  assert.deepEqual([...new Set(e2.blobs.revoked)].sort(), [...e2.blobs.created].sort());
+  clean(env);
+  clean(e2);
+});
+
+test('接縫：等結果時游標滑過還沒翻的鄰圖再移開 → 不影響這條縫', async () => {
+  const env = joinEnv();
+  const a = comic(env, 'A', -200);
+  const b = comic(env, 'B', 600);
+  await press(env, a);
+  await answer(env, 'A', { seam: BOTTOM });
+  hover(env, b);
+  leave(env);
+  await spin(env);
+  await answerJoin(env, 'ab');
+  await answer(env, 'B', { seam: TOP });
+  assert.deepEqual([looks(env, a), looks(env, b)], ['A!+ab^', 'B!+abv']);
+  assert.equal(joinSubs(env).length, 1);
+  clean(env);
+});
+
+test('接縫：中間那張的兩條縫同時回來 → 排隊重組、兩條都在；正在重組時還原其中一張 → 舊的結果丟掉、不留半句', async () => {
+  for (const cut of [false, true]) {
+    const env = joinEnv();
+    const [a, b, c] = [comic(env, 'A', -700), comic(env, 'B', 100), comic(env, 'C', 900)];
+    stack(env, [b]);
+    await press(env, b);
+    await answer(env, 'B', { seam: { ...TOP, ...BOTTOM } });
+    const [ab, bc] = joinLive(env);
+    assert.match(ab.body.join.above.url, /A\.jpg/);
+    await answerJoin(env, 'ab', {}, ab);
+    await answerJoin(env, 'bc', {}, bc || joinLive(env)[0]);
+    const waits = [];
+    const decode = env.dom.ctl.decode;
+    for (const r of live(env, '/api/settings')) reply(r, 200, JOIN_ON());
+    await settle(env, 8);
+    await answer(env, 'A', { seam: BOTTOM });
+    assert.deepEqual([looks(env, a), looks(env, b)], ['A!+ab^', 'B!+abv']);
+    if (cut) env.dom.ctl.decode = (el) => (env.blobs.objs[Number(el.getAttribute('src').split('/').pop()) - 1].text.includes('bc') ? new Promise((ok) => { waits.push(ok); }) : decode(el));
+    await answer(env, 'C', { seam: TOP });
+    if (!cut) {
+      assert.deepEqual([looks(env, a), looks(env, b), looks(env, c)], ['A!+ab^', 'B!+abv+bc^', 'C!+bcv']);
+      clean(env);
+      continue;
+    }
+    assert.ok(waits.length > 0, '正在重組');
+    assert.deepEqual([looks(env, b), looks(env, c)], ['B!+abv', 'C!'], '還沒備好：兩張都不換');
+    a.remove();
+    frame(env);
+    assert.deepEqual([looks(env, b), looks(env, c)], ['B!+abvo', 'C!']);
+    for (let i = 0; i < 6; i++) { for (const ok of waits.splice(0)) ok(); await settle(env, 6); }
+    await spin(env);
+    assert.deepEqual([looks(env, b), looks(env, c)], ['B!+abvo+bc^', 'C!+bcv'], '用現在的狀態重組');
+    env.at = () => [];
+    c.remove();
+    frame(env);
+    assert.equal(looks(env, b), 'B!+abvo+bc^o');
+    b.remove();
+    frame(env);
+    assert.deepEqual([...new Set(env.blobs.revoked)].sort(), [...env.blobs.created].sort());
+    clean(env);
+  }
+});
+
+test('跟讀開著、只有跨縫塊的圖：先問接不接得起來但不自動翻鄰圖；跟讀翻到鄰圖才一起換上；等到期限還沒有 → 照舊提示', async () => {
+  for (const reach of [true, false]) {
+    const env = joinEnv();
+    const a = comic(env, 'A', 0);
+    const b = comic(env, 'B', 800);
+    stack(env, [a, b]);
+    await pageGo(env, JOIN_ON());
+    await answer(env, 'A', { seam: BOTTOM, empty: true });
+    await answerJoin(env, 'ab', { bases: { above: { mediaType: 'image/jpeg', base64: b64('rawA') } } });
+    assert.equal(oneSubs(env).length, 1, '不自動翻');
+    assert.ok(spinning(env, a));
+    if (reach) {
+      Object.assign(a, { rect: rectAt(100, -700, 600, 800) });
+      Object.assign(b, { rect: rectAt(100, 100, 600, 800) });
+      await spin(env, 4);
+      await answer(env, 'B', { seam: TOP });
+      assert.deepEqual([looks(env, a), looks(env, b)], ['rawA+ab^', 'B!+abv']);
+    } else {
+      await spin(env, 2, 80000);
+      assert.deepEqual(tipsOn(env), [PARTLY]);
+      assert.equal(looks(env, a), 'original');
+      await spin(env, 6);
+      assert.equal(oneSubs(env).length, 1);
+    }
+    clean(env);
+  }
+});
+
+test('canvas 站開著跟讀：捲到下一塊由跟讀翻，翻好才接；換上之後跟讀不重翻、不被當成換頁', async () => {
+  const env = joinEnv();
+  const cvs = comicWalker(env, ['p1', 'p2'], -100);
+  stack(env, cvs);
+  await pageGo(env, JOIN_ON());
+  await answer(env, 'p1', { seam: BOTTOM, size: [720, 947] });
+  assert.equal(joinSubs(env).length, 0);
+  for (const el of [...cvs, ...cvs.map((c) => c.parentNode), cvs[0].parentNode.parentNode]) el.rect = rectAt(200, el.rect.top - 600, 720, el.rect.height);
+  await spin(env, 4);
+  await answer(env, 'p2', { seam: TOP, size: [720, 947] });
+  await answerJoin(env, 'q', { patches: { above: crop('q^', [0, 0, 9, 9]), below: crop('qv', [0, 0, 9, 9]) } });
+  assert.deepEqual(cvs.map((c) => looks(env, c)), ['p1!+q^', 'p2!+qv']);
+  const n = env.requests.length;
+  await spin(env, 10);
+  assert.equal(env.requests.length, n);
+  assert.deepEqual(env.by('img-clear'), []);
+  clean(env);
+});
+
+test('只有跨縫塊的圖：換上的那一刻疊層建不起來 → 停止轉圈、提示、不留半句、不再試；先換上的那張也收回並提示', async () => {
+  for (const both of [false, true]) {
+    const env = joinEnv();
+    env.dom.ctl.decode = () => Promise.reject(new Error('csp'));
+    const proto = env.dom.document.createElement('canvas').constructor.prototype;
+    const real = proto.getContext;
+    const ovs = [];
+    proto.getContext = function getContext(...args) {
+      if (this.classList.contains('ov') && !ovs.includes(this)) ovs.push(this);
+      return ovs.indexOf(this) === 1 ? null : real.apply(this, args);
+    };
+    const a = comic(env, 'A', -200);
+    const b = comic(env, 'B', 600);
+    env.sizes.rawA = env.sizes.rawB = [600, 800];
+    await press(env, a);
+    await answer(env, 'A', { seam: BOTTOM, empty: true });
+    await answerJoin(env, 'ab', { bases: { above: { mediaType: 'image/jpeg', base64: b64('rawA') } } });
+    await answer(env, 'B', { seam: TOP, empty: both });
+    if (both) await answerJoin(env, 'ab', { bases: { below: { mediaType: 'image/jpeg', base64: b64('rawB') } } });
+    await spin(env);
+    assert.equal(ovs.length, 2, '第二張疊層建不起來');
+    assert.deepEqual([looks(env, a), looks(env, b)], ['original', both ? 'original' : 'B!+abvo']);
+    assert.ok(!spinning(env, a) && !spinning(env, b), `${both}：不再轉圈`);
+    assert.deepEqual(tipsOn(env), [PARTLY, PARTLY], `${both}：兩張都提示`);
+    const n = env.requests.length;
+    await spin(env, 6);
+    assert.equal(env.requests.length, n, '不再試');
+    assert.ok(env.bitmaps.filter((x) => !x.closed).length <= (both ? 0 : 2), 'bitmap 都收掉');
+    clean(env);
+  }
+});
+
+test('接縫：相鄰的 canvas 內容一直在變 → 同一對送滿 5 件就停、維持提示；使用者重新按過才重新算', async () => {
+  const env = joinEnv();
+  const [c1, c2] = comicWalker(env, ['p1', 'p2']);
+  await pressPage(env, c1);
+  await answer(env, 'p1', { seam: BOTTOM, size: [720, 947] });
+  let v = 0;
+  const churn = async () => {
+    for (let i = 0; i < 12 && joinLive(env).length; i++) {
+      c2.content = `other-${++v}`;
+      await answerJoin(env, 'q', { patches: { above: crop('q^', [0, 0, 9, 9]), below: crop('qv', [0, 0, 9, 9]) } });
+    }
+  };
+  await churn();
+  assert.equal(joinSubs(env).length, 5);
+  assert.deepEqual(tipsOn(env), [PARTLY]);
+  assert.ok(!spinning(env, c1));
+  assert.equal(looks(env, c1), 'p1!');
+  for (let i = 0; i < 6; i++) { c2.content = `other-${++v}`; await spin(env, 2); }
+  assert.equal(joinSubs(env).length, 5, '內容再變也不送');
+  assert.equal(oneSubs(env).length, 1);
+  pageKey(env);
+  assert.equal(looks(env, c1), 'original');
+  await pressPage(env, c1);
+  await answer(env, 'p1', { seam: BOTTOM, size: [720, 947] });
+  await churn();
+  assert.equal(joinSubs(env).length, 10, '重新按過：重新算');
+  clean(env);
+});
+
+test('接縫的字級：用內容交件的那一邊帶單張的 font、像素比例不同就換算；網址的、沒翻過的、沒有或不合格的都不帶', async () => {
+  const base = { width: 10, height: 10, blocks: [] };
+  const seamOf = (font) => us.validateImageResult({ ...base, seam: { ...TOP, font } }).seam;
+  assert.deepEqual(seamOf(31.5), { ...TOP, font: 31.5 });
+  for (const bad of [0, -1, NaN, Infinity, '31', null, undefined]) assert.deepEqual(seamOf(bad), TOP, String(bad));
+  assert.equal(us.validateImageResult({ ...base, seam: { font: 20 } }).seam, undefined, '只有字級不算有縫');
+  for (const [font, size, want] of [[31.5, null, 31.5], [31.5, [360, 474], 15.75], [undefined, null, undefined], [-3, null, undefined]]) {
+    const env = joinEnv();
+    const [c1] = comicWalker(env, ['p1', 'p2']);
+    if (size) env.sizes['JPEG:p1:0.92'] = size;
+    await pressPage(env, c1);
+    await answer(env, 'p1', { seam: { ...BOTTOM, font }, size: [720, 947] });
+    const { above, below } = joinSubs(env)[0].body.join;
+    assert.equal(above.font, want);
+    assert.equal('font' in above, want !== undefined);
+    assert.ok(!('font' in below), '還沒翻過的那張不知道字級');
+    clean(env);
+  }
+  const env = joinEnv();
+  const a = comic(env, 'A', -200);
+  comic(env, 'B', 600);
+  await press(env, a);
+  await answer(env, 'A', { seam: { ...BOTTOM, font: 30 } });
+  assert.deepEqual(joinSubs(env)[0].body.join, { above: { url: 'https://img.example.org/A.jpg' }, below: { url: 'https://img.example.org/B.jpg' } });
+  clean(env);
+});
+
+const againB = async (env, b, opt = {}) => { await press(env, b); await answer(env, 'B', opt); };
+test('接縫：還原一張後再翻、但這次沒接成 → 另一張不停在「原文那片」，兩張都回到單張的譯圖（不會一邊半句中文一邊原文）', async () => {
+  for (const mode of ['img', 'canvas']) {
+    const env = joinEnv();
+    if (mode === 'canvas') env.dom.ctl.decode = () => Promise.reject(new Error('csp'));
+    const { a, b } = await pulledPair(env);
+    hover(env, b);
+    dispatch(env, btnOf(env, b), 'click');
+    assert.equal(looks(env, a), 'A!+ab^o');
+    await againB(env, b, { seam: TOP });
+    assert.equal(looks(env, a), 'A!+ab^o', '接縫還在做：先維持');
+    await refuseJoin(env);
+    assert.deepEqual([looks(env, a), looks(env, b)], ['A!', 'B!'], mode);
+    leave(env);
+    hover(env, b);
+    dispatch(env, btnOf(env, b), 'click');
+    assert.deepEqual([looks(env, a), looks(env, b)], ['A!+ab^o', 'original'], '再還原：同一個同步區塊又回到原文那片');
+    await againB(env, b, { seam: TOP });
+    await answerJoin(env, 'cd');
+    assert.deepEqual([looks(env, a), looks(env, b)], ['A!+cd^', 'B!+cdv'], '之後還是接得起來');
+    leave(env);
+    for (const el of [a, b]) { hover(env, el); dispatch(env, btnOf(env, el), 'click'); leave(env); }
+    assert.deepEqual([...new Set(env.blobs.revoked)].sort(), [...env.blobs.created].sort());
+    assert.ok(env.bitmaps.every((x) => x.closed));
+    clean(env);
+  }
+});
+
+test('接縫：中間那張一條縫換成原文、另一條還接著，原文那條再翻卻沒接成 → 補備那個組合後換上，另一條不動', async () => {
+  const env = joinEnv();
+  const [a, b, c] = [comic(env, 'A', -700), comic(env, 'B', 100), comic(env, 'C', 900)];
+  stack(env, [b]);
+  await press(env, b);
+  await answer(env, 'B', { seam: { ...TOP, ...BOTTOM } });
+  const [ab, bc] = joinLive(env);
+  await answerJoin(env, 'ab', {}, ab);
+  await answerJoin(env, 'bc', {}, bc);
+  await answer(env, 'A', { seam: BOTTOM });
+  await answer(env, 'C', { seam: TOP });
+  assert.deepEqual([looks(env, a), looks(env, b), looks(env, c)], ['A!+ab^', 'B!+abv+bc^', 'C!+bcv']);
+  a.rect = rectAt(100, -690, 600, 790);
+  Object.assign(a, { naturalHeight: 790 });
+  hover(env, a);
+  dispatch(env, btnOf(env, a), 'click');
+  assert.equal(looks(env, b), 'B!+abvo+bc^');
+  await press(env, a);
+  await answer(env, 'A', { seam: BOTTOM });
+  assert.equal(joinLive(env).length, 1);
+  await refuseJoin(env);
+  assert.deepEqual([looks(env, a), looks(env, b), looks(env, c)], ['A!', 'B!+bc^', 'C!+bcv']);
+  assert.deepEqual(env.by('img-clear'), []);
+  for (const el of [a, b, c]) el.remove();
+  frame(env);
+  assert.deepEqual([...new Set(env.blobs.revoked)].sort(), [...env.blobs.created].sort());
+  clean(env);
+});
+
+test('接縫：沒有 originals 的舊伺服器 → 還原時照以前的只撤補丁；originals 壞掉、不同框 → 當成沒接成', async () => {
+  const env = joinEnv();
+  const a = comic(env, 'A', -200);
+  const b = comic(env, 'B', 600);
+  await press(env, a);
+  await answer(env, 'A', { seam: BOTTOM });
+  await answerJoin(env, 'ab', { originals: undefined });
+  await answer(env, 'B', { seam: TOP });
+  assert.deepEqual([looks(env, a), looks(env, b)], ['A!+ab^', 'B!+abv']);
+  hover(env, b);
+  dispatch(env, btnOf(env, b), 'click');
+  assert.deepEqual([looks(env, a), looks(env, b)], ['A!', 'original']);
+  clean(env);
+  for (const originals of [{ above: null, below: null }, { above: patchOf('o'), below: patchOf('o') }, 'x']) {
+    const e2 = joinEnv();
+    const c = comic(e2, 'A', -200);
+    comic(e2, 'B', 600);
+    await press(e2, c);
+    await answer(e2, 'A', { seam: BOTTOM });
+    await answerJoin(e2, 'ab', { originals });
+    assert.equal(oneSubs(e2).length, 1);
+    assert.deepEqual(tipsOn(e2), [PARTLY]);
+    clean(e2);
+  }
+});
+
+test('blob: 圖：沒標可能跨縫的那張先翻好、另一張標了 → 送的是它原本的畫面，不是譯圖', async () => {
+  const env = joinEnv();
+  const x = comic(env, 'x', -200, { url: BLOB_URL });
+  x.content = 'orig';
+  const b = comic(env, 'B', 600);
+  await press(env, x);
+  await answer(env, 'orig', {});
+  x.content = 'translated';
+  await press(env, b);
+  await answer(env, 'B', { seam: TOP });
+  assert.match(jpegOf(joinSubs(env)[0].body.join.above.imageBase64), /orig/);
+  await answerJoin(env, 'm', { patches: { above: patchOf('m^', { h: 600, box: [0, 500, 90, 600] }), below: patchOf('mv') } });
+  assert.deepEqual([looks(env, x), looks(env, b)], ['orig!+m^', 'B!+mv']);
+  clean(env);
+});
+
+test('接縫：兩張都是自己按的，等接縫時還原其中一張 → 不會又把它翻回來', async () => {
+  const env = joinEnv();
+  const a = comic(env, 'A', -200);
+  const b = comic(env, 'B', 600);
+  await press(env, a);
+  await answer(env, 'A', { seam: BOTTOM });
+  await holdJoin(env);
+  await press(env, b);
+  await passPolls(env, () => oneSubs(env).length === 2);
+  await answer(env, 'B', { seam: TOP });
+  const patches = { above: patchOf('ab^'), below: patchOf('abv', { box: [100, 0, 300, 90] }) };
+  reply(await pollNow(env), 200, { results: [{ ticket: TICKET, status: 'done', result: { joined: true, patches, originals: originalsOf(patches), left: 0 } }] });
+  await settle(env, 10);
+  await spin(env);
+  assert.deepEqual([looks(env, a), looks(env, b)], ['A!+ab^', 'B!+abv']);
+  hover(env, a);
+  dispatch(env, btnOf(env, a), 'click');
+  leave(env);
+  const n = env.requests.length;
+  await spin(env, 6);
+  assert.equal(env.requests.length, n);
+  assert.deepEqual([looks(env, a), looks(env, b)], ['original', 'B!+abvo']);
+  assert.deepEqual(tipsOn(env), [PARTLY], '跨縫那塊回到原文：提示');
+  clean(env);
+});
+
+test('跟讀開著、中間那張只有跨縫塊：上面那條接好就停止轉圈，下面那條等跟讀翻到下一張再接上', async () => {
+  const env = joinEnv();
+  const [a, b, c] = [comic(env, 'A', 0), comic(env, 'B', 800), comic(env, 'C', 1600)];
+  stack(env, [a, b, c]);
+  const scroll = async (y) => { [a, b, c].forEach((el, i) => { el.rect = rectAt(100, 800 * i - y, 600, 800); }); await spin(env, 4); };
+  await pageGo(env, JOIN_ON());
+  await answer(env, 'A', { seam: BOTTOM });
+  await scroll(750);
+  await answer(env, 'B', { seam: { ...TOP, ...BOTTOM }, empty: true });
+  const bases = (k) => ({ bases: { [k]: { mediaType: 'image/jpeg', base64: b64('rawB') } } });
+  await answerJoin(env, 'ab', bases('below'), joinLive(env).find((r) => /A\.jpg/.test(r.body.join.above.url)));
+  await answerJoin(env, 'bc', bases('above'));
+  await spin(env, 4);
+  assert.deepEqual([looks(env, a), looks(env, b), looks(env, c)], ['A!+ab^', 'rawB+abv', 'original']);
+  assert.ok(!spinning(env, b));
+  await scroll(1500);
+  await answer(env, 'C', { seam: TOP });
+  assert.deepEqual([looks(env, a), looks(env, b), looks(env, c)], ['A!+ab^', 'rawB+abv+bc^', 'C!+bcv']);
+  clean(env);
+});
+
+const press3 = async (env) => {
+  const els = [comic(env, 'A', -700), comic(env, 'B', 100), comic(env, 'C', 900)];
+  stack(env, [els[1]]);
+  await press(env, els[1]);
+  await answer(env, 'B', { seam: { ...TOP, ...BOTTOM } });
+  return [...els, ...joinLive(env)];
+};
+const clickOf = (env, el) => { hover(env, el); dispatch(env, btnOf(env, el), 'click'); leave(env); };
+const allBack = (env, els) => {
+  for (const el of els) el.remove();
+  frame(env);
+  assert.deepEqual([...new Set(env.blobs.revoked)].sort(), [...env.blobs.created].sort(), '網址都收回');
+  assert.ok(env.bitmaps.every((x) => x.closed), 'bitmap 都收掉');
+  clean(env);
+};
+test('接縫：三張兩縫，下面那條正在備圖時還原或移除最上面那張 → 不管停在哪一步，下面那條照樣接上、不記失敗（plans/yakuru-webtoon-join.md〈設計一〉第 6 節）', async () => {
+  for (const old of [false, true]) for (const how of ['click', 'remove']) for (let stop = 0, more = true; more; stop++) {
+    const tag = `${old ? '沒有 originals ' : ''}${how} ${stop}`;
+    const env = joinEnv();
+    const make = env.makeBitmap;
+    const waits = [];
+    let slow = false;
+    env.makeBitmap = (x) => (slow ? new Promise((ok) => { waits.push(() => make(x).then(ok)); }) : make(x));
+    const [a, b, c, ab, bc] = await press3(env);
+    const extra = old ? { originals: undefined } : {};
+    await answerJoin(env, 'ab', extra, ab);
+    await answerJoin(env, 'bc', extra, bc);
+    await answer(env, 'A', { seam: BOTTOM });
+    slow = true;
+    await answer(env, 'C', { seam: TOP });
+    const go = async (ms) => { for (const w of waits.splice(0)) w(); await settle(env, 4); step(env, ms); await settle(env, 2); };
+    for (let i = 0; i < stop; i++) await go(16);
+    more = !looks(env, b).includes('bc');
+    assert.ok(stop < 30, tag);
+    if (how === 'click') {
+      Object.assign(a, { rect: rectAt(100, -690, 600, 790), naturalHeight: 790 });
+      clickOf(env, a);
+    } else { a.remove(); frame(env); }
+    for (let i = 0; i < 20; i++) await go(600);
+    assert.deepEqual([looks(env, b), looks(env, c)], [old ? 'B!+bc^' : 'B!+abvo+bc^', 'C!+bcv'], tag);
+    assert.ok(!env.by('img-join').some((d) => d.ok === false), tag);
+    allBack(env, [a, b, c]);
+  }
+});
+
+test('接縫：還原後那張被網站重建成新的元素，再翻卻沒接成 → 照來源認得是同一張，兩張都回到單張的譯圖；再還原又疊回原文（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）', async () => {
+  for (const kind of ['img', 'canvas']) {
+    const env = joinEnv();
+    const make = () => (kind === 'img' ? comic(env, 'A', -200) : strip(env, 'A', -200, { w: 600, h: 800, left: 100, wrap: false }));
+    const old = make();
+    const b = comic(env, 'B', 600);
+    await press(env, b);
+    await answer(env, 'B', { seam: TOP });
+    const patches = kind === 'img' ? {} : { patches: { above: patchOf('ab^', { h: 600, box: [100, 500, 300, 600] }) } };
+    await answerJoin(env, 'ab', patches);
+    await answer(env, 'A', { seam: BOTTOM });
+    assert.equal(looks(env, b), 'B!+abv', kind);
+    old.remove();
+    const a = make();
+    frame(env);
+    assert.equal(looks(env, b), 'B!+abvo', kind);
+    if (kind === 'img') {
+      await press(env, a);
+      await answer(env, 'A', { seam: BOTTOM });
+      await refuseJoin(env);
+    } else {
+      // canvas 只能用 Alt+P 翻：先把 b 捲出畫面，不然是還原（plans/yakuru-webtoon-join.md〈設計一〉第 6 節）
+      await spin(env);
+      await refuseJoin(env);
+      a.rect = rectAt(100, 100, 600, 800);
+      b.rect = rectAt(100, 900, 600, 800);
+      await pressPage(env, a);
+      await answer(env, 'A', { seam: BOTTOM }, JOIN_NOFOLLOW());
+      await refuseJoin(env);
+    }
+    assert.deepEqual([looks(env, a), looks(env, b)], ['A!', 'B!'], kind);
+    clickOf(env, a);
+    assert.deepEqual([looks(env, a), looks(env, b)], ['original', 'B!+abvo'], kind);
+    allBack(env, [a, b]);
+  }
+});
+
+const HALF = { partial: false };
+test('接縫：還原自己按的那張 → 因它而自動翻、還沒翻好的鄰圖一起取消，不提示、不留半句（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）', async () => {
+  for (const at of ['settings', 'sent']) {
+    const env = joinEnv();
+    const a = comic(env, 'A', -200);
+    const b = comic(env, 'B', 600);
+    await press(env, a);
+    await answer(env, 'A', { seam: { bottom: MAYBE }, ...HALF });
+    await answerJoin(env, 'ab');
+    if (at === 'sent') { for (const r of live(env, '/api/settings')) reply(r, 200, JOIN_ON()); await settle(env, 8); }
+    assert.ok(spinning(env, b), at);
+    clickOf(env, a);
+    assert.ok(!spinning(env, b), at);
+    assert.equal(live(env, '/api/settings').length, 0, '請求作廢');
+    // 已送出的交件收不回來，晚到的結果要丟掉（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）
+    for (const x of live(env, SUBMIT)) reply(x, 200, { status: 'done', result: { width: 600, height: 800, blocks: [{ box: [1, 1, 50, 50], dir: 'h', src: 'x', dst: 'y' }], rendered: { mediaType: 'image/png', base64: b64('B!') } } }, '');
+    await settle(env, 10);
+    const n = env.requests.length;
+    await spin(env, 8);
+    assert.deepEqual([looks(env, a), looks(env, b), tipsOn(env), env.requests.length], ['original', 'original', [], n], at);
+    await press(env, a);
+    await answer(env, 'A', { seam: { bottom: MAYBE }, ...HALF });
+    await answerJoin(env, 'cd');
+    await answer(env, 'B', { seam: { top: MAYBE }, ...HALF });
+    assert.deepEqual([looks(env, a), looks(env, b)], ['A!+cd^', 'B!+cdv'], '再按一次照常');
+    allBack(env, [a, b]);
+  }
+});
+
+test('接縫：還原時，自己按過「譯」的鄰圖不取消，翻完提示；另一張也在等的自動翻鄰圖不取消（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）', async () => {
+  const env = joinEnv();
+  const a = comic(env, 'A', -200);
+  const b = comic(env, 'B', 600);
+  await press(env, a);
+  await answer(env, 'A', { seam: { bottom: MAYBE }, ...HALF });
+  await holdJoin(env);
+  await press(env, b);
+  await passPolls(env, () => oneSubs(env).length === 2);
+  clickOf(env, a);
+  await answer(env, 'B', { seam: { top: MAYBE }, ...HALF });
+  assert.deepEqual([looks(env, a), looks(env, b), tipsOn(env)], ['original', 'B!', [PARTLY]]);
+  assert.equal(joinSubs(env).length, 1);
+  clean(env);
+  for (const first of [true, false]) {
+    const e2 = joinEnv();
+    const [x, y, z] = [comic(e2, 'A', 0, { h: 200, nw: 600, nh: 200 }), comic(e2, 'B', 200, { h: 200, nw: 600, nh: 200 }), comic(e2, 'C', 400, { h: 200, nw: 600, nh: 200 })];
+    const size = [600, 200];
+    const box = { patches: { above: patchOf('q^', { h: 200, box: [1, 90, 60, 200] }), below: patchOf('qv', { h: 200, box: [1, 0, 60, 60] }) } };
+    const until = (n) => passPolls(e2, () => live(e2, SUBMIT).some((q) => !isJoin(q) && nameOf(q) === n));
+    if (first) { await press(e2, z); await answer(e2, 'C', { seam: TOP, size }); await holdJoin(e2); }
+    await press(e2, x);
+    if (first) await until('A');
+    await answer(e2, 'A', { seam: BOTTOM, size });
+    if (first) await passPolls(e2, () => joinLive(e2).length > 0);
+    await answerJoin(e2, 'q', box);
+    for (const q of live(e2, '/api/settings')) reply(q, 200, JOIN_ON());
+    await settle(e2, 8);
+    const seam = { ...TOP, ...BOTTOM };
+    const late = async (result) => { reply(await pollNow(e2), 200, { results: [{ ticket: TICKET, status: 'done', result }] }); await settle(e2, 10); await spin(e2); };
+    if (first) {
+      await until('B');
+      clickOf(e2, x);
+      await answer(e2, 'B', { seam, size });
+      await late({ joined: true, ...box, originals: originalsOf(box.patches), left: 0 });
+    } else {
+      reply(live(e2, SUBMIT).find((q) => nameOf(q) === 'B'), 202, { status: 'pending', ticket: TICKET, pollWaitMs: 1000 });
+      await settle(e2);
+      await press(e2, z);
+      await until('C');
+      await answer(e2, 'C', { seam: TOP, size });
+      clickOf(e2, x);
+      e2.sizes['B!'] = size;
+      await late({ width: 600, height: 200, blocks: [{ box: [1, 1, 50, 50], dir: 'h', src: 'x', dst: 'y' }], rendered: { mediaType: 'image/png', base64: b64('B!') }, partial: true, seam, missedOther: 0 });
+      await answerJoin(e2, 'q', box);
+    }
+    assert.deepEqual([looks(e2, x), looks(e2, y), looks(e2, z)], ['original', 'B!+q^', 'C!+qv'], `${first}`);
+    allBack(e2, [x, y, z]);
+  }
+});
+
+test('接縫：兩張都翻好、接縫還沒回來時還原其中一張 → 另一張標了可能跨縫就提示；沒標、或只是被網站移除的不提示（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）', async () => {
+  for (const [how, marked, tips] of [['click', true, [PARTLY]], ['click', false, []], ['remove', true, []]]) {
+    const env = joinEnv();
+    const a = comic(env, 'A', -200);
+    const b = comic(env, 'B', 600);
+    await press(env, a);
+    await answer(env, 'A', { seam: { bottom: MAYBE }, ...HALF });
+    await holdJoin(env);
+    await press(env, b);
+    await passPolls(env, () => oneSubs(env).length === 2);
+    await answer(env, 'B', marked ? { seam: { top: MAYBE }, ...HALF } : {});
+    assert.deepEqual(tipsOn(env), []);
+    if (how === 'click') clickOf(env, a); else { a.remove(); frame(env); }
+    await spin(env);
+    assert.deepEqual([looks(env, b), tipsOn(env)], ['B!', tips], `${how} ${marked}`);
+    assert.ok(!spinning(env, b));
+    clean(env);
+  }
+});
+
+const [TA, TB] = ['a', 'b'].map((x) => x.repeat(24));
+const pend = async (env, rec, ticket) => { reply(rec, 202, { status: 'pending', ticket, pollWaitMs: 1000 }); await settle(env); };
+const pollDone = async (env, ticket, result) => { reply(await pollNow(env), 200, { results: [{ ticket, status: 'done', result }] }); await settle(env, 10); await spin(env, 1); };
+const oneOf = (env, name, extra, [width, height] = [600, 800]) => {
+  env.sizes[`${name}!`] = [width, height];
+  return { width, height, blocks: [{ box: [1, 1, 50, 50], dir: 'h', src: 'x', dst: 'y' }], rendered: { mediaType: 'image/png', base64: b64(`${name}!`) }, ...extra };
+};
+// A、B 都自己按過，A 翻好、B 還在翻：接縫還沒送（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）
+async function halfPair(env, seam) {
+  const [a, b] = [comic(env, 'A', -200), comic(env, 'B', 600)];
+  await press(env, a);
+  await pend(env, live(env, SUBMIT)[0], TA);
+  await press(env, b);
+  await passPolls(env, () => oneSubs(env).length === 2);
+  await pend(env, live(env, SUBMIT)[0], TB);
+  await pollDone(env, TA, oneOf(env, 'A', seam ? { seam: { bottom: MAYBE }, missedOther: 0 } : {}));
+  assert.equal(looks(env, a), 'A!');
+  assert.equal(joinSubs(env).length, 0);
+  return [a, b];
+}
+test('接縫：接縫還沒送出就還原的圖，鄰圖翻好後不自動翻回來、鄰圖照沒接成提示；網站重建過元素也一樣；重新按它才照常接（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）', async () => {
+  for (const how of ['button', 'key', 'rebuilt']) for (const marked of [true, false]) {
+    const tag = `${how} ${marked}`;
+    const env = joinEnv();
+    let [a, b] = await halfPair(env, marked);
+    if (how === 'key') {
+      // 鄰圖在畫面外，Alt+P 只還原看得到的（plans/yakuru-webtoon-join.md〈設計一〉第 6 節）
+      [a.rect, b.rect] = [rectAt(100, 0, 600, 800), rectAt(100, 800, 600, 800)];
+      env.gmStore.settingsCache = NOFOLLOW_CACHE();
+      stack(env, [a]);
+      pageKey(env);
+      env.at = () => [];
+      [a.rect, b.rect] = [rectAt(100, -200, 600, 800), rectAt(100, 600, 600, 800)];
+    } else clickOf(env, a);
+    if (how === 'rebuilt') { a.remove(); frame(env); a = comic(env, 'A', -200); }
+    assert.equal(looks(env, a), 'original', tag);
+    await pollDone(env, TB, oneOf(env, 'B', { seam: { top: MAYBE }, missedOther: 0 }));
+    if (joinLive(env).length) await answerJoin(env, 'ab');
+    await spin(env, 4);
+    assert.equal(live(env, '/api/settings').length, 0, `${tag}：不自動翻`);
+    assert.deepEqual([looks(env, a), looks(env, b), tipsOn(env), oneSubs(env).length], ['original', 'B!', [PARTLY], 2], tag);
+    assert.ok(!spinning(env, b), tag);
+    await press(env, a);
+    await answer(env, 'A', { seam: { bottom: MAYBE }, ...HALF });
+    await answerJoin(env, 'cd');
+    assert.deepEqual([looks(env, a), looks(env, b)], ['A!+cd^', 'B!+cdv'], `${tag}：重新按過照常接`);
+    // 重新按過就不算還原過：網站拿掉它之後，再按鄰圖照樣自動翻（plans/yakuru-webtoon-join.md〈設計一〉第 6 節）
+    clickOf(env, b);
+    a.remove();
+    frame(env);
+    a = comic(env, 'A', -200);
+    await press(env, b);
+    await answer(env, 'B', { seam: { top: MAYBE }, ...HALF });
+    await answerJoin(env, 'ef');
+    await answer(env, 'A', { seam: { bottom: MAYBE }, ...HALF });
+    assert.deepEqual([looks(env, a), looks(env, b)], ['A!+ef^', 'B!+efv'], tag);
+    allBack(env, [a, b]);
+  }
+});
+
+test('接縫：接縫送出後使用者才按鄰圖、還沒翻好又還原 → 接縫回來也不翻它，停止轉圈並提示（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）', async () => {
+  const env = joinEnv({ gmStore: paired({ settingsCache: NOFOLLOW_CACHE() }) });
+  const [a, b] = [comic(env, 'A', -200), comic(env, 'B', 600)];
+  await press(env, a, JOIN_NOFOLLOW());
+  await answer(env, 'A', { seam: { bottom: MAYBE }, ...HALF }, JOIN_NOFOLLOW());
+  const [rec] = joinLive(env);
+  [a.rect, b.rect] = [rectAt(100, -800, 600, 800), rectAt(100, 0, 600, 800)];
+  stack(env, [b]);
+  pageKey(env);
+  pageKey(env);
+  assert.ok(live(env, SUBMIT).includes(rec), '接縫還在做');
+  await answerJoin(env, 'ab', {}, rec);
+  await spin(env, 4);
+  assert.equal(live(env, '/api/settings').length, 0, '不自動翻');
+  assert.deepEqual([looks(env, a), looks(env, b), tipsOn(env)], ['A!', 'original', [PARTLY]]);
+  assert.ok(!spinning(env, a));
+  allBack(env, [a, b]);
+});
+
+test('接縫：還原過的 canvas 被網站重建 → 內容相同就不自動翻，內容不同是另一張、照常翻（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）', async () => {
+  for (const next of ['A', 'Z']) {
+    const env = joinEnv();
+    const make = (name) => strip(env, name, 0, { w: 600, h: 800, left: 100, wrap: false });
+    let a = make('A');
+    const b = comic(env, 'B', 800);
+    await pressPage(env, a);
+    await answer(env, 'A', {}, JOIN_NOFOLLOW());
+    assert.equal(looks(env, a), 'A!', next);
+    pageKey(env);
+    assert.equal(looks(env, a), 'original', next);
+    env.at = () => [];
+    a.remove();
+    frame(env);
+    a = make(next);
+    b.rect = rectAt(100, 700, 600, 800);
+    a.rect = rectAt(100, -100, 600, 800);
+    await press(env, b, JOIN_NOFOLLOW());
+    await answer(env, 'B', { seam: { top: MAYBE }, ...HALF }, JOIN_NOFOLLOW());
+    assert.equal(joinLive(env).length, next === 'A' ? 0 : 1, next);
+    assert.deepEqual(tipsOn(env), next === 'A' ? [PARTLY] : [], next);
+    allBack(env, [a, b]);
+  }
+});
+
+// plans/yakuru-webtoon-join.md〈設計一〉第 9 節
+test('接縫：換頁（網址變）後清掉「使用者還原過」的記錄，鄰圖的接縫可以再自動翻它', async () => {
+  for (const nav of [false, true]) {
+    const env = joinEnv();
+    const [a, b] = [comic(env, 'A', -200), comic(env, 'B', 600)];
+    await press(env, a);
+    await answer(env, 'A');
+    clickOf(env, a);
+    if (nav) navTo(env, '/next');
+    await press(env, b);
+    await answer(env, 'B', { seam: { top: MAYBE }, ...HALF });
+    assert.equal(joinSubs(env).length, nav ? 1 : 0, `${nav}`);
+    if (nav) {
+      await answerJoin(env, 'ab');
+      await answer(env, 'A', { seam: { bottom: MAYBE }, ...HALF });
+    }
+    assert.deepEqual([looks(env, a), looks(env, b)], nav ? ['A!+ab^', 'B!+abv'] : ['original', 'B!'], `${nav}`);
+    allBack(env, [a, b]);
+  }
+});
+
+test('接縫：等接縫時還原一張、提示過之後再按它而且接成 → 另一張的提示收掉、不再算漏翻（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）', async () => {
+  const env = joinEnv();
+  const [a, b] = await halfPair(env, true);
+  await pollDone(env, TB, oneOf(env, 'B', { seam: { top: MAYBE }, missedOther: 0 }));
+  await holdJoin(env);
+  clickOf(env, a);
+  await spin(env);
+  assert.deepEqual(tipsOn(env), [PARTLY]);
+  await press(env, a);
+  await passPolls(env, () => oneSubs(env).length === 3);
+  await answer(env, 'A', { seam: { bottom: MAYBE }, ...HALF });
+  await answerJoin(env, 'cd');
+  assert.deepEqual([looks(env, a), looks(env, b), tipsOn(env)], ['A!+cd^', 'B!+cdv', []]);
+  allBack(env, [a, b]);
+});
+
+test('接縫：備圖途中另一條縫換成原文 → 缺的組合當場補備；之後那條沒再接成，底圖解不開也換得回單張（plans/yakuru-webtoon-join.md〈設計一〉第 6 節）', async () => {
+  const env = joinEnv();
+  const [a, b, c, ab, bc] = await press3(env);
+  await answerJoin(env, 'ab', {}, ab);
+  await answerJoin(env, 'bc', {}, bc);
+  await answer(env, 'A', { seam: BOTTOM });
+  const make = env.makeBitmap;
+  const waits = [];
+  env.makeBitmap = (x) => new Promise((ok) => { waits.push(() => make(x).then(ok)); });
+  await answer(env, 'C', { seam: TOP });
+  assert.ok(waits.length > 0, '正在備圖');
+  Object.assign(a, { rect: rectAt(100, -690, 600, 790), naturalHeight: 790 });
+  // 走到 b 的組合已經列好才還原（plans/yakuru-webtoon-join.md〈設計一〉第 6 節）
+  while (!env.bitmaps.some((x) => !x.closed && x.content === 'bc^o')) { for (const w of waits.splice(0)) w(); await settle(env, 4); }
+  assert.equal(looks(env, b), 'B!+abv');
+  clickOf(env, a);
+  for (let i = 0; i < 20; i++) { for (const w of waits.splice(0)) w(); await settle(env, 4); step(env, 16); }
+  assert.deepEqual([looks(env, b), looks(env, c)], ['B!+abvo+bc^', 'C!+bcv']);
+  env.makeBitmap = () => Promise.reject(new Error('decode'));
+  await press(env, a);
+  await answer(env, 'A', { seam: BOTTOM });
+  await refuseJoin(env);
+  assert.deepEqual([looks(env, a), looks(env, b), looks(env, c)], ['A!', 'B!+bc^', 'C!+bcv'], '不停在半句譯文、半句原文');
+  allBack(env, [a, b, c]);
+});
+
+test('接縫：對面換成大小相同、內容不同的 canvas → 不當成同一張，跨縫那塊留在原文（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）', async () => {
+  const env = joinEnv();
+  const make = (name) => strip(env, name, -200, { w: 600, h: 800, left: 100, wrap: false });
+  const old = make('A');
+  const b = comic(env, 'B', 600);
+  await press(env, b);
+  await answer(env, 'B', { seam: TOP });
+  await answerJoin(env, 'ab', { patches: { above: patchOf('ab^', { h: 600, box: [100, 500, 300, 600] }) } });
+  await answer(env, 'A', { seam: BOTTOM });
+  old.remove();
+  const z = make('Z');
+  frame(env);
+  await spin(env);
+  await refuseJoin(env);
+  [z.rect, b.rect] = [rectAt(100, 0, 600, 800), rectAt(100, 800, 600, 800)];
+  await pressPage(env, z);
+  await answer(env, 'Z', { seam: BOTTOM }, JOIN_NOFOLLOW());
+  if (joinLive(env).length) await refuseJoin(env);
+  assert.deepEqual([looks(env, z), looks(env, b)], ['Z!', 'B!+abvo']);
+  allBack(env, [z, b]);
+});
+
+test('接縫：備圖時一邊解不開 → 等另一邊做完才收補丁的 bitmap、才算失敗；之後兩張都提示、全部收乾淨（plans/yakuru-webtoon-join.md〈設計一〉第 6 節）', async () => {
+  const env = joinEnv();
+  const [a, b] = [comic(env, 'A', -200), comic(env, 'B', 600)];
+  await press(env, a);
+  await answer(env, 'A', { seam: BOTTOM });
+  await answerJoin(env, 'ab');
+  const make = env.makeBitmap;
+  const waits = [];
+  env.makeBitmap = (x) => {
+    if (x.text === 'B!') return Promise.reject(new Error('decode'));
+    return x.text === 'A!' ? new Promise((ok) => { waits.push(() => make(x).then(ok)); }) : make(x);
+  };
+  await answer(env, 'B', { seam: TOP });
+  assert.equal(waits.length, 1, '上張還在備');
+  assert.deepEqual(env.bitmaps.filter((x) => x.content.startsWith('ab') && x.closed), [], '還可能用到：不收');
+  assert.deepEqual(env.by('img-join').filter((d) => d.ok === false), []);
+  for (let i = 0; i < 20; i++) { for (const w of waits.splice(0)) w(); await settle(env, 4); }
+  await spin(env);
+  assert.deepEqual([looks(env, a), looks(env, b), tipsOn(env)], ['A!', 'B!', [PARTLY, PARTLY]]);
+  assert.ok(env.bitmaps.every((x) => x.closed), 'bitmap 都收掉');
+  allBack(env, [a, b]);
+});
+
+test('接縫：只有跨縫塊的 canvas 備圖途中，另一條縫撤掉 → 重備底圖時先關掉上一份（plans/yakuru-webtoon-join.md〈設計一〉第 6 節）', async () => {
+  for (let stop = 0, more = true; more; stop++) {
+    assert.ok(stop < 30);
+    const env = joinEnv();
+    const [a, b] = [comic(env, 'A', -700), comic(env, 'B', 100)];
+    const c = strip(env, 'C', 900, { w: 600, h: 800, left: 100, wrap: false });
+    stack(env, [b]);
+    await press(env, b);
+    await answer(env, 'B', { seam: { ...TOP, ...BOTTOM } });
+    const [ab, bc] = joinLive(env);
+    await answerJoin(env, 'ab', {}, ab);
+    await answerJoin(env, 'bc', { patches: { below: patchOf('bcv', { h: 600, box: [100, 0, 300, 90] }) } }, bc);
+    await answer(env, 'A', { seam: BOTTOM });
+    const make = env.makeBitmap;
+    const waits = [];
+    env.makeBitmap = (x) => new Promise((ok) => { waits.push(() => make(x).then(ok)); });
+    await answer(env, 'C', { seam: TOP, empty: true });
+    const go = async (ms) => { for (const w of waits.splice(0)) w(); await settle(env, 4); step(env, ms); await settle(env, 2); };
+    for (let i = 0; i < stop; i++) await go(16);
+    more = !looks(env, b).includes('bc');
+    a.remove();
+    frame(env);
+    for (let i = 0; i < 20; i++) await go(600);
+    // 疊層只在畫面內才顯示，捲上來再看（plans/yakuru-webtoon-join.md〈設計一〉第 6 節）
+    c.rect = rectAt(100, 100, 600, 800);
+    stack(env, [c]);
+    await spin(env, 1);
+    assert.deepEqual([looks(env, b), looks(env, c)], ['B!+abvo+bc^', 'JPEG:C:0.92+bcv'], `${stop}`);
+    allBack(env, [b, c]);
+  }
 });

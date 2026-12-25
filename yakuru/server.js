@@ -763,7 +763,7 @@ async function createServer(options = {}) {
   //   - 自檢：deps.ensureIsolation 換成 gatedIsolation
   //   - Claude 路線回 CLAUDE_NOT_LOGGED_IN（狀態已由 onNotLoggedIn 改好）：腳本認得、而且現在有替代引擎 → 同一個請求改走備援一次；
   //     腳本認得但沒有替代引擎 → 原樣丟出；舊腳本 → 換成 ISOLATION_CHECK_FAILED
-  //     已經在用備援、而 Claude 這時恢復了 → 改回 Claude 一次（圖片的長圖只有 Claude 收，plans/yakuru-image-one-pipeline.md 第 1 節）
+  //     已經在用備援、而 Claude 這時恢復了 → 改回 Claude 一次。長圖暫時改用時走本機、不回這兩種錯（plans/yakuru-webtoon.md〈走哪條路〉），所以圖片目前走不到這裡
   // 沒換引擎、也沒出這兩種錯誤時，結果與錯誤和以前逐字相同
   //   - opts.tagEngine（只有影片字幕傳）：成功值多一個 engine＝這次實際交給模組的引擎（設定值，或暫時改用的那個）；
   //     要不要放進回應由各端點看請求的腳本版本決定（engineOf）。其他功能的成功值不變
@@ -1471,6 +1471,8 @@ async function createServer(options = {}) {
         // 圖片交件可以直接帶圖片內容（imageBase64＋mediaType；漫畫閱讀器的 canvas／blob 圖）：腳本看到才提供「翻譯畫面這一頁」與 blob 圖的按鈕
         // （舊伺服器沒有這個鍵 → 腳本只走網址，既有行為不變）
         imageContent: true,
+        // 收接縫的交件（join；plans/yakuru-webtoon-join.md 第 3 節）：本機元件裝好才有這個鍵，腳本看到才送
+        ...(mangaLocalHost.available() ? { imageJoin: true } : {}),
         // 程式版本（readCurrentVersion()；不明是 null）與伺服器附的腳本版本（@version；橘色落後提示與各功能的腳本門檻用它）各自獨立
         appVersion,
         userscriptVersion,

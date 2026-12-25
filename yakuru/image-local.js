@@ -5,16 +5,35 @@
    元件維護中要開新工作時也走一段式：只拿得到它的譯圖快取，沒有的話 image.js 丟 COMPONENT_MAINTENANCE、不叫 Claude。退不退回看哪一段失敗（找字、貼字），不看錯誤碼；
    取消、關機、做到一半才開始的元件維護、Claude 那段的錯誤一律不退回，免得同一張圖再叫一次 Claude。
  - 選 claude 時一段式的譯圖快取不先查：記著「一般圖片」、元件沒裝、元件維護中、或這次本機失敗，回 false 之後才由 image.js 查；先查的話，走過一次一段式的漫畫頁就永遠回不到本機。
-   同內容的一段式正在做時直接接上（oneStageRunning 用 image.js 的譯圖快取鍵查；image.js 載入本檔，所以用到時才 require）。
+   同內容的一段式正在做時直接接上（image.js 把那把譯圖快取鍵 oneStageKey 傳進來，長圖的帶切段版本）。
  - COMIC_RULE_VERSION：isComicPage 變寬（多收一些圖）一定要換，舊的「一般圖片」紀錄才會失效；變窄時舊的「一般圖片」紀錄仍可用。
-   v1 加上顏色與對話框條件是變窄、當時還沒有「是漫畫」的紀錄，所以沒換；現在兩種都記，之後變窄也要換，不然舊的「是漫畫」紀錄會留著。
+   兩種都記，變窄也要換，不然舊的「是漫畫」紀錄會留著。
+ - stacked（版面上有上下緊貼的鄰圖）與沒帶的判斷可能不同，路線紀錄、進行中的工作都分開；做好的譯圖共用（plans/yakuru-webtoon-join.md〈設計二〉）。
+ - 韓文切片（isKoreanSlice，同計畫〈設計二〉「高 4096 以內的橫排切片」）：結論跟讀字器有關，所以 stacked 的路線紀錄把 PaddleOCR-VL 與其他讀字器分開；
+   這次實際用的讀字器和要求的不同時，判定不是漫畫也不記，不然顯示卡一時不夠用，那張圖就一直由 Claude 讀圖。
+ - 高過 4096、選 claude 的圖（long）：讀字器是 PaddleOCR-VL 才先叫 worker 判斷是不是條漫（canJudgeLong），其餘條件由 host 在真正送出時看（needs）。
+   規則只看 worker 回的 comic，不看 stacked、直排。這一步有期限：從收件算到圖片時限的四分之一還沒有結果，就當下改由 Claude 讀圖；
+   沒有這個期限，冷啟動或前面排著幾張時，加上切段讀圖會超過腳本等的時間（4 張同時翻時，一半就會超過）。退處理器、讀字器不符、回應不合也一樣改讀圖、不記。
+   到期時已經交給 worker 的那件不中止（state.late，最多一件）：先放掉名額，晚到的結果合格就只補記路線，給別的語言用。
+   這張圖取消、關機、或別件要用 worker 時就放棄，免得別張排在它後面。
+   切段讀圖那份已經做好（oneStageKey 的譯圖快取合格）就直接用，不管有沒有路線紀錄：不然判斷較慢的電腦每次再按都要等到期。
+   文字快取看不出長圖是不是條漫，沒有路線紀錄就重新判斷。
  - 選 claude 時，本機的譯圖與文字快取要先確定這張是漫畫才用（comicFromCache）：看路線紀錄，沒有紀錄才看文字快取的塊；都看不出來就重跑找字，
    結果蓋掉舊快取。元件沒裝、維護中沒辦法重跑，看不出來的照舊給譯圖快取。
- - 等 render 名額（state.render）才叫 worker，和既有的譯圖行程共用；翻譯時不佔名額。
- - 沒有要翻的字（找不到字、全是 skip、譯文都等於原文）→ 不叫 render，回 blocks:[]、rendered:null、不標 partial，快取照寫；
+ - 等 render 名額（state.render）才叫 worker，和既有的譯圖行程共用；翻譯時不佔名額。例外：高過 4096 的長圖選 Google、PLaMo 時找字到貼字之間不放，
+   不然一次翻多張時，第一張的貼字要等其他張都找完字，會超過腳本等的時間。握著時別的圖（含 Claude 路線的畫圖與切段）都在等，
+   所以結束（不管成敗）與中止時一定要放（plans/yakuru-webtoon.md〈切段只用在找字〉）。選 Claude 時照放：文字呼叫可能要幾十秒。
+ - 沒有要翻的字（找不到字、全是 skip、譯文都等於原文而且留著沒關係）→ 不叫 render，回 blocks:[]、rendered:null、不標 partial，快取照寫；
    腳本據此顯示「這張圖沒有需要翻譯的文字」。
  - 有塊沒翻成而且沒有任何一塊可畫 → 整件失敗、不寫快取（PLaMo：最後一個錯誤的對外代碼；Google 回 null：GOOGLE_BAD_RESPONSE；Claude：SCHEMA_MISMATCH）。
  - partial 分兩種：該翻沒翻（單塊失敗、譯文過長）→ 快取都不寫，下次重試；排版放不下、畫不出 → 譯圖快取照寫（重試結果一樣）。
+ - 貼邊的塊（skip 是 edge）、有字但讀不出來的塊（skip 是 unread）與超過 MAX_BLOCKS 截掉的塊算進 missed：快取照寫、回應標 partial，網頁才會提示；整張只有這種塊時也不會顯示「沒有文字」（plans/yakuru-webtoon.md 第 2 節）。
+ - 譯文照抄原文的塊不畫。照抄後仍留著目標語言讀者看不懂的假名、諺文（keptForeign）也算進 missed，快取照寫：多半是讀錯或不成字，提示詞本來就要 Claude 照抄，
+   重試多半一樣，不寫快取會讓每次再按都多叫一次翻譯。數字、英文、符號、漢字不算；對話框外單獨成塊的短名字也不算，因為提示詞准許署名照抄，
+   代價是框外很短的沒翻字也不提示。只看塊與譯文，所以只剩文字快取時結果相同（plans/yakuru-webtoon-join.md）。
+ - seam：哪一邊可能被切在兩張圖中間（seamOf，plans/yakuru-webtoon-join.md 第 2 節）；bubble＝有東西可能延續過去：對話框碰到邊，或框外字離邊不到一個字級（同計畫〈設計一〉第 9 節；
+   只看要翻的與讀不出來的，頁碼、擬聲、邊欄不算，不然一般漫畫幾乎每頁都會多送一件接縫）；舊的譯圖快取照原本的值給；有 seam 才一起回 missedOther＝貼邊以外的漏翻數，沒翻成的塊也算在內。接縫本身在 image-join.js。
+   seam.font＝這張台詞字級的中位數（talkFont，和接縫從文字快取算的同一個；同計畫〈設計一〉第 8 節）；算不出來、或舊的譯圖快取沒有就不放。
  - worker 回 degraded（改用 CPU）或實際用的讀字器和要求的不同 → 這次不寫快取。
  - translateBlocks 的 claude：給函式（{ prompt, systemPrompt, validate } → { data, retried }）就用它呼叫；沒給就照 settings 直接叫 Claude（比較工具用，不排隊）。
  - PLaMo 整頁一次翻：一行一塊，整行分組（每組最多 PLAMO_GROUP_CHARS 字），後一組帶前一組當前文。
@@ -25,7 +44,7 @@
  - PLaMo 逐塊時的前文最多 3 塊：相連的對話框優先、取最近的，其餘照 id 由近到遠，排成由舊到新。
  - 錯誤在這裡記 log 與紀錄並結算，不丟回 runImageJob；取消、關機不記；Claude 那段的失敗由 image.js 的 enqueueClaude 記，這裡不重複記。log 不印圖、原文、譯文。
  - 要一起改的值：MAX_BLOCKS、MAX_SRC_CHARS、MAX_DST_CHARS、MAX_TOTAL_CHARS 同 image.js；MAX_BLOCKS、MAX_PARTS、MAX_NEIGHBORS 同 worker；
-   LOCAL_STAT_KEYS 同 render/mangalocal/draw.py 的 STAT_KEYS 加上擦字與 worker 的計數、計時。
+   GOOD_SCORE、GOOD_WIDTH 與 WORD_CHARS（Python 的 \w）同 worker 的 in_good_bubble、comic_text；LOCAL_STAT_KEYS 同 render/mangalocal/draw.py 的 STAT_KEYS 加上擦字與 worker 的計數、計時。
  */
 
 const { makeKey } = require('./cache');
@@ -37,10 +56,17 @@ const { isFatal, publicCode, glossaryFingerprint, plamoGlossaryOf, checkCachedPl
 
 const { renderError } = imageRender;
 
-const LOCAL_VERSION = 'manga-local-v4';
-const LOCAL_RENDER_VERSION = 'manga-local-render-v6';
+const LOCAL_VERSION = 'manga-local-v6';
+const LOCAL_RENDER_VERSION = 'manga-local-render-v9';
 const LOCAL_MODEL = 'local';
-const COMIC_RULE_VERSION = 'comic-rule-v1';
+const COMIC_RULE_VERSION = 'comic-rule-v4';
+const LONG_COMIC_AREA = 0.2;
+const COMIC_TEXT = 0.3;
+const GOOD_SCORE = 0.85;
+const GOOD_WIDTH = 0.8;
+const LONG_JUDGE_SHARE = 0.25;
+const VL_READER = 'paddle';
+const LONG_NEEDS = Object.freeze({ reader: VL_READER, device: 'cuda' });
 const MAX_GRAY_COLOR = 0.05;
 const MIN_VERTICAL_BUBBLES = 2;
 const PLAMO_MODE = 'page-v1';
@@ -50,7 +76,7 @@ const NO_FALLBACK = new Set(['CANCELLED', 'SHUTTING_DOWN', 'COMPONENT_MAINTENANC
 const READERS = new Set(['manga-ocr', 'paddle']);
 const DEVICES = new Set(['cuda', 'cpu']);
 const KINDS = new Set(['bubble', 'free']);
-const SKIPS = new Set([null, 'empty', 'runaway', 'pageno', 'margin', 'sfx']);
+const SKIPS = new Set([null, 'empty', 'runaway', 'pageno', 'margin', 'sfx', 'edge', 'unread']);
 const MAX_BLOCKS = 200;
 const MAX_SRC_CHARS = 1000;
 const MAX_DST_CHARS = 2000;
@@ -59,8 +85,11 @@ const MAX_PARTS = 64;
 const MAX_NEIGHBORS = 16;
 const MAX_HISTORY = 3;
 const MAX_WHY = 40;
+const SEAM_BUBBLE_PX = 2;
+const SEAM_PART_PX = 6;
 const BLOCK_KEYS = new Set(['id', 'box', 'parts', 'kind', 'bubble', 'dir', 'font', 'score', 'neighbors', 'src', 'conf', 'hitLimit', 'skip']);
-const ANALYZE_KEYS = new Set(['ok', 'rid', 'version', 'why', 'reader', 'device', 'color', 'blocks', 'ms', 'degraded']);
+const ANALYZE_KEYS = new Set(['ok', 'rid', 'version', 'why', 'reader', 'device', 'color', 'blocks', 'ms', 'degraded', 'edge', 'unread', 'overLimit']);
+const GATE_KEYS = new Set([...ANALYZE_KEYS, 'comic', 'gated']);
 const LOCAL_STAT_KEYS = [
   'items', 'planned', 'drawn', 'missed', 'unmatched', 'tooLong', 'unrenderable', 'vertical', 'shrunk', 'enlarged', 'free', 'stroked',
   'level2', 'glyphFallback', 'missingGlyphs', 'filled', 'inpainted', 'fallback', 'msFill', 'msLama', 'msPlan', 'msErase', 'msPaint', 'msTotal',
@@ -81,7 +110,7 @@ function checkBox(b, { width, height }) {
 }
 const unit = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1;
 
-function checkBlocks(blocks, wh) {
+function checkBlocks(blocks, wh, skips = SKIPS) {
   if (!Array.isArray(blocks) || blocks.length > MAX_BLOCKS) throw bad('bad-blocks');
   const n = blocks.length;
   return blocks.map((b, i) => {
@@ -91,7 +120,7 @@ function checkBlocks(blocks, wh) {
     if (!box) throw bad('bad-box');
     if (!Array.isArray(b.parts) || b.parts.length === 0 || b.parts.length > MAX_PARTS) throw bad('bad-parts');
     const parts = b.parts.map((p) => { const q = checkBox(p, wh); if (!q) throw bad('bad-parts'); return q; });
-    if (!KINDS.has(b.kind) || (b.dir !== 'v' && b.dir !== 'h') || !SKIPS.has(b.skip)) throw bad('bad-enum');
+    if (!KINDS.has(b.kind) || (b.dir !== 'v' && b.dir !== 'h') || !skips.has(b.skip)) throw bad('bad-enum');
     let bubble = null;
     if (b.bubble !== null) { bubble = checkBox(b.bubble, wh); if (!bubble) throw bad('bad-bubble'); }
     if (!isInt(b.font) || b.font < 1 || b.font > Math.max(wh.width, wh.height)) throw bad('bad-font');
@@ -106,27 +135,113 @@ function checkBlocks(blocks, wh) {
   });
 }
 
-function checkAnalyzeOutput(res, wh) {
-  if (!isPlainObject(res) || !Object.keys(res).every((k) => ANALYZE_KEYS.has(k))) throw bad('bad-output');
+const skipCount = (blocks, why) => blocks.filter((b) => b.skip === why).length;
+const validOverLimit = (n, blocks) => n === undefined || (isInt(n) && n > 0 && blocks.length === MAX_BLOCKS);
+
+function cleanMs(raw) {
+  const m = isPlainObject(raw) ? raw : {};
+  return Object.fromEntries(['detect', 'ocr', 'total'].map((k) => [k, isInt(m[k]) && m[k] >= 0 ? m[k] : 0]));
+}
+
+function checkDrawnIds(ids, itemIds) {
+  if (!Array.isArray(ids) || ids.length > itemIds.size) throw bad('bad-drawn');
+  const drawn = new Set();
+  for (const id of ids) {
+    if (!isInt(id) || !itemIds.has(id) || drawn.has(id)) throw bad('bad-drawn');
+    drawn.add(id);
+  }
+  return drawn;
+}
+
+function seamOf(blocks, { height }) {
+  const sides = { top: { edge: 0, bubble: false }, bottom: { edge: 0, bubble: false } };
+  for (const { bubble, parts, skip, font } of blocks) {
+    const top = Math.min(...parts.map((p) => p[1]));
+    const bottom = height - Math.max(...parts.map((p) => p[3]));
+    const loose = !bubble && (skip === null || skip === 'unread');
+    if (bubble ? bubble[1] <= SEAM_BUBBLE_PX : loose && top < font) sides.top.bubble = true;
+    if (bubble ? height - bubble[3] <= SEAM_BUBBLE_PX : loose && bottom < font) sides.bottom.bubble = true;
+    if (skip !== 'edge') continue;
+    const near = Math.max(SEAM_PART_PX, Math.min(top, bottom));
+    if (top <= near) sides.top.edge += 1;
+    if (bottom <= near) sides.bottom.edge += 1;
+  }
+  const seam = Object.fromEntries(Object.entries(sides).filter(([, s]) => s.edge > 0 || s.bubble));
+  return Object.keys(seam).length ? seam : undefined;
+}
+
+function talkFont(blocks) {
+  const live = blocks.filter((b) => b.skip === null);
+  const talk = live.filter((b) => b.kind === 'bubble' && b.bubble);
+  const sizes = (talk.length ? talk : live).map((b) => b.font).sort((a, b) => a - b);
+  if (!sizes.length) return undefined;
+  const mid = sizes.length >> 1;
+  return sizes.length % 2 ? sizes[mid] : (sizes[mid - 1] + sizes[mid]) / 2;
+}
+
+const FOREIGN_KANA = /[\u3041-\u3062\u3064-\u3094\u30a1-\u30c2\u30c4-\u30f4\u30f7-\u30fa\uff66-\uff6e\uff71-\uff9d]/;
+const FOREIGN_HANGUL = /[\uac00-\ud7a3]/;
+const NAME_GAP = /[\s・·•:：/／&＆=＝]+/;
+const HANGUL_NAME = /^[\uac00-\ud7a3]{2,4}$/;
+const KANA_NAME = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー々ﾞﾟ]+$/u;
+const MAX_KANA_NAME = 10;
+function keptForeign({ src, kind }, targetLang) {
+  const kana = targetLang !== 'ja' && FOREIGN_KANA.test(src);
+  const hangul = targetLang !== 'ko' && FOREIGN_HANGUL.test(src);
+  if (!kana && !hangul) return false;
+  if (kind !== 'free') return true;
+  const words = src.split(NAME_GAP).filter((w) => FOREIGN_KANA.test(w) || FOREIGN_HANGUL.test(w));
+  if (hangul) return words.length > 1 || !HANGUL_NAME.test(words[0]);
+  return words.length > 2 || !words.every((w) => KANA_NAME.test(w)) || words.join('').length > MAX_KANA_NAME;
+}
+const countKept = (blocks, items, targetLang) => {
+  const done = new Set(items.map((it) => it.id));
+  return blocks.filter((b) => b.skip === null && !done.has(b.id) && keptForeign(b, targetLang)).length;
+};
+
+const validFont = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
+
+function cachedSeam({ seam, missedOther }) {
+  if (!isPlainObject(seam) || !isInt(missedOther) || missedOther < 0) return {};
+  const { font, ...sides } = seam;
+  const names = Object.keys(sides);
+  const ok = names.length > 0 && names.every((k) => (k === 'top' || k === 'bottom') && isPlainObject(sides[k])
+    && isInt(sides[k].edge) && sides[k].edge >= 0 && typeof sides[k].bubble === 'boolean');
+  if (!ok) return {};
+  const out = Object.fromEntries(names.map((k) => [k, { edge: sides[k].edge, bubble: sides[k].bubble }]));
+  if (validFont(font)) out.font = font;
+  return { seam: out, missedOther };
+}
+
+function checkComic({ comic, gated }, blocks) {
+  if (!isPlainObject(comic) || Object.keys(comic).length !== 2 || !unit(comic.area)) throw bad('bad-comic');
+  if (gated !== undefined && typeof gated !== 'boolean') throw bad('bad-comic');
+  if (gated ? blocks.length > 0 || comic.text !== null : !unit(comic.text)) throw bad('bad-comic');
+  return { area: comic.area, text: comic.text, gated: gated === true };
+}
+
+function checkAnalyzeOutput(res, wh, { gate = false } = {}) {
+  const allowed = gate ? GATE_KEYS : ANALYZE_KEYS;
+  if (!isPlainObject(res) || !Object.keys(res).every((k) => allowed.has(k))) throw bad('bad-output');
   if (res.version !== LOCAL_VERSION) throw bad('worker-version');
   const why = typeof res.why === 'string' && /^[\w-]{1,40}$/.test(res.why) ? res.why.slice(0, MAX_WHY) : null;
   if (!READERS.has(res.reader) || !DEVICES.has(res.device)) throw bad('bad-output');
   if (!unit(res.color)) throw bad('bad-color');
   const blocks = checkBlocks(res.blocks, wh);
-  const m = isPlainObject(res.ms) ? res.ms : {};
-  const ms = {};
-  for (const k of ['detect', 'ocr', 'total']) ms[k] = isInt(m[k]) && m[k] >= 0 ? m[k] : 0;
-  return { why, reader: res.reader, device: res.device, degraded: res.degraded === true, color: res.color, blocks, ms };
+  const edge = skipCount(blocks, 'edge');
+  const unread = skipCount(blocks, 'unread');
+  if ((res.edge === undefined ? 0 : res.edge) !== edge || (res.unread === undefined ? 0 : res.unread) !== unread
+    || !validOverLimit(res.overLimit, blocks)) throw bad('bad-missed');
+  const ms = cleanMs(res.ms);
+  return {
+    why, reader: res.reader, device: res.device, degraded: res.degraded === true, color: res.color, blocks, ms, edge, unread, overLimit: res.overLimit || 0,
+    ...(gate ? { comic: checkComic(res, blocks) } : {}),
+  };
 }
 
 function checkRenderOutput(res, { width, height, itemIds }) {
   const img = imageRender.checkOutputImage(res, { width, height });
-  if (!Array.isArray(res.drawnIds) || res.drawnIds.length > itemIds.size) throw bad('bad-drawn');
-  const drawn = new Set();
-  for (const id of res.drawnIds) {
-    if (!isInt(id) || !itemIds.has(id) || drawn.has(id)) throw bad('bad-drawn');
-    drawn.add(id);
-  }
+  const drawn = checkDrawnIds(res.drawnIds, itemIds);
   return {
     mediaType: img.mediaType, base64: img.base64, stats: imageRender.cleanStats(res.stats, LOCAL_STAT_KEYS),
     drawnIds: drawn, degraded: res.degraded === true, device: DEVICES.has(res.device) ? res.device : null,
@@ -136,13 +251,27 @@ function checkRenderOutput(res, { width, height, itemIds }) {
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 
-function isComicPage({ blocks, color }) {
-  const vertical = blocks.filter((b) => b.dir === 'v');
-  if (vertical.length === 0 || vertical.length * 2 < blocks.length) return false;
-  return color < MAX_GRAY_COLOR || vertical.filter((b) => b.kind === 'bubble').length >= MIN_VERTICAL_BUBBLES;
+const HANGUL_CHARS = /[\uac00-\ud7a3]/gu;
+const LETTER_CHARS = /[\p{L}\p{Nl}\p{No}]/gu;
+const WORD_CHARS = /[\p{L}\p{N}_]/gu;
+function isKoreanSlice({ blocks, reader, width }) {
+  if (reader !== VL_READER) return false;
+  const read = blocks.filter((b) => b.skip !== 'empty' && b.skip !== 'runaway');
+  const count = (rows, chars) => rows.reduce((n, b) => n + (b.src.match(chars) || []).length, 0);
+  if (count(read, HANGUL_CHARS) * 2 <= count(read, LETTER_CHARS)) return false;
+  const good = read.filter((b) => b.bubble && b.score >= GOOD_SCORE && b.bubble[2] - b.bubble[0] <= GOOD_WIDTH * width);
+  return count(good, WORD_CHARS) / count(read, WORD_CHARS) >= COMIC_TEXT;
 }
-function comicRouteKey(imageHash) {
-  return makeKey({ task: 'image-route', model: LOCAL_MODEL, promptVersion: COMIC_RULE_VERSION, input: { imageHash, detector: LOCAL_VERSION } });
+function isComicPage({ blocks, color, reader, width }, { stacked = false } = {}) {
+  const vertical = blocks.filter((b) => b.dir === 'v');
+  const bubbles = vertical.filter((b) => b.kind === 'bubble').length;
+  if (vertical.length > 0 && vertical.length * 2 >= blocks.length && (color < MAX_GRAY_COLOR || bubbles >= (stacked ? 1 : MIN_VERTICAL_BUBBLES))) return true;
+  return stacked && isKoreanSlice({ blocks, reader, width });
+}
+const isLongComic = ({ gated, text }) => !gated && text >= COMIC_TEXT;
+function comicRouteKey(imageHash, { stacked, reader } = {}) {
+  const input = { imageHash, detector: LOCAL_VERSION, stacked: stacked || undefined, reader: stacked && reader === VL_READER ? reader : undefined };
+  return makeKey({ task: 'image-route', model: LOCAL_MODEL, promptVersion: COMIC_RULE_VERSION, input });
 }
 function comicRouteEntry(comic) {
   return { task: 'image-route', model: LOCAL_MODEL, promptVersion: COMIC_RULE_VERSION, data: { comic } };
@@ -255,7 +384,11 @@ async function translateBlocks(blocks, { translator, google, plamo, claude, targ
     const dst = strip(raw);
     const same = translator === 'claude' ? dst.replace(/\s+/g, '') === b.src.replace(/\s+/g, '')
       : dst === strip(b.src) || (translator === 'plamo' && dst === oneLine(b.src));
-    if (dst === '' || same) { out.same += 1; return null; }
+    if (dst === '' || same) {
+      out.same += 1;
+      if (keptForeign(b, targetLang)) out.kept = (out.kept || 0) + 1;
+      return null;
+    }
     if (dst.length > MAX_DST_CHARS) { out.failed += 1; return null; }
     out.items.push({ id: b.id, dst });
     return dst;
@@ -334,10 +467,10 @@ async function cacheSet(cache, key, entry, log) {
   }
 }
 
-function parseCachedText(data, wh) {
+function parseCachedText(data, wh, skips = SKIPS) {
   if (!isPlainObject(data) || data.route !== 'local' || data.width !== wh.width || data.height !== wh.height || !Array.isArray(data.items)) return null;
   try {
-    const blocks = checkBlocks(data.blocks, wh);
+    const blocks = checkBlocks(data.blocks, wh, skips);
     const ids = new Set(blocks.map((b) => b.id));
     const seen = new Set();
     const items = data.items.map((e) => {
@@ -347,7 +480,8 @@ function parseCachedText(data, wh) {
       seen.add(id);
       return { id, dst };
     });
-    return { blocks, items };
+    if (!validOverLimit(data.overLimit, blocks)) return null;
+    return { blocks, items, overLimit: data.overLimit || 0 };
   } catch {
     return null;
   }
@@ -356,24 +490,20 @@ function parseCachedText(data, wh) {
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 
-function oneStageRunning({ state, req, model, thinking }, imageHash) {
-  const { imageRenderCacheKey } = require('./image');
-  return state.claude.has(imageRenderCacheKey({ imageHash, targetLang: req.targetLang, model, thinking }));
-}
-
 const installed = (local) => Boolean(local.host && local.host.available());
+const canJudgeLong = (local) => installed(local) && local.reader === LONG_NEEDS.reader;
 
-async function comicFromCache({ cache, log }, { imageHash, textKey, header, hooks }) {
-  const routeKey = comicRouteKey(imageHash);
+async function comicFromCache({ cache, log, local }, { routeKey, textKey, header, stacked, long, hooks }) {
   const known = await hooks.readCacheData(cache, routeKey, log);
   if (known && typeof known.comic === 'boolean') return known.comic;
+  if (long) return null;
   const text = parseCachedText(await hooks.readCacheData(cache, textKey, log), header);
-  if (!text || !isComicPage({ blocks: text.blocks, color: 1 })) return null;
+  if (!text || !isComicPage({ blocks: text.blocks, color: 1, reader: local.reader, width: header.width }, { stacked })) return null;
   await cacheSet(cache, routeKey, comicRouteEntry(true), log);
   return true;
 }
 
-async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downloadMs, hooks }) {
+async function runLocalRoute(entry, ctx, { buffer, header, imageHash, long, oneStageKey, t0, downloadMs, hooks }) {
   const { state, cache, log, local, req, history } = ctx;
   const byClaude = local.translator === 'claude';
   const d = entry.desc;
@@ -381,6 +511,9 @@ async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downlo
   const keyArgs = { imageHash, targetLang: req.targetLang, translator: local.translator, reader: local.reader, plamo: local.plamoFp, model: local.model, thinking: local.thinking };
   const renderKey = localRenderCacheKey(keyArgs);
   const textKey = localTextCacheKey(keyArgs);
+  const stacked = Boolean(req.stacked) && !long;
+  const routeKey = comicRouteKey(imageHash, { stacked, reader: local.reader });
+  const recKey = stacked ? `${renderKey}|stacked` : renderKey;
   const goOneStage = (reason, detail, route = 'one-stage') => {
     delete d.route;
     entry.stage = 'start';
@@ -389,7 +522,7 @@ async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downlo
     return entry.settled;
   };
   try {
-    const comic = byClaude ? await comicFromCache(ctx, { imageHash, textKey, header, hooks }) : true;
+    const comic = byClaude ? await comicFromCache(ctx, { routeKey, textKey, header, stacked, long, hooks }) : true;
     if (entry.settled) return true;
     if (comic === false) return goOneStage('route-cached');
     const maintained = () => Boolean(ctx.maintenance && ctx.maintenance());
@@ -406,9 +539,14 @@ async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downlo
     }
     if (byClaude) {
       if (!installed(local)) return goOneStage('not-installed', null, 'builtin');
-      if (oneStageRunning(ctx, imageHash)) return goOneStage('one-stage-running');
+      if (long) {
+        const read = await hooks.readCachedResult(cache, oneStageKey, log, true);
+        if (entry.settled) return true;
+        if (read && hooks.renderedFrom(read)) return goOneStage('one-stage-cached');
+      }
+      if (state.claude.has(oneStageKey)) return goOneStage('one-stage-running');
     }
-    let rec = state.claude.get(renderKey);
+    let rec = state.claude.get(recKey);
     if (!rec) {
       if (maintained()) {
         if (byClaude) return goOneStage('maintenance');
@@ -417,10 +555,10 @@ async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downlo
       if (!installed(local)) throw renderError('MANGA_LOCAL_NOT_INSTALLED', 'not-installed');
       const cachedText = comic ? parseCachedText(await hooks.readCacheData(cache, textKey, log), header) : null;
       if (entry.settled) return true;
-      rec = state.claude.get(renderKey);
+      rec = state.claude.get(recKey);
       if (!rec) {
         rec = startLocal(ctx, {
-          keys: { render: renderKey, text: textKey }, cachedText, buffer, header, desc: { ...d, route: 'local' }, routeKey: comicRouteKey(imageHash), hooks,
+          keys: { rec: recKey, render: renderKey, text: textKey, route: routeKey }, cachedText, buffer, header, desc: { ...d, route: 'local' }, stacked, long, t0, hooks,
         });
       }
     }
@@ -430,6 +568,10 @@ async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downlo
     d.route = 'local';
     const value = await rec.promise;
     if (entry.settled) return true;
+    if (value.late) {
+      value.late.users += 1;
+      entry.late = value.late;
+    }
     if (value.fallback) return goOneStage(value.fallback, value.detail);
     const tm = value.timing || {};
     const r = value.result;
@@ -452,12 +594,12 @@ async function runLocalRoute(entry, ctx, { buffer, header, imageHash, t0, downlo
   return true;
 }
 
-function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, routeKey, hooks }) {
+function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, stacked, long, t0, hooks }) {
   const { req, cache, history, log, state, local, timeoutMs } = ctx;
   let buffer = buf;
   const byClaude = local.translator === 'claude';
   const { width, height, mediaType } = header;
-  const rec = { key: keys.render, count: 0, phase: 'wait-render', job: null, ctl: new AbortController(), renderWait: null, promise: null };
+  const rec = { key: keys.rec, count: 0, phase: 'wait-render', job: null, ctl: new AbortController(), renderWait: null, promise: null };
   const stopped = () => codeError(state.closed ? 'SHUTTING_DOWN' : 'CANCELLED');
   const timing = { analyzeMs: 0, translateMs: 0, renderMs: 0 };
   const tag = `task=image route=local model=${local.model} translator=${local.translator} urlHost=${desc.host} dims=${desc.dims}`;
@@ -477,20 +619,73 @@ function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, routeKey
   };
   const image = () => ({ imageBase64: buffer.toString('base64'), mediaType, width, height });
 
-  async function slot(phase, run) {
-    rec.phase = 'wait-render';
-    rec.renderWait = state.render.acquire();
-    let release;
-    try { release = await rec.renderWait.promise; } finally { rec.renderWait = null; }
+  const keepSlot = height > imageRender.MAX_RENDER_SIDE && !byClaude;
+  let release = null;
+  const releaseSlot = () => { if (release) { release(); release = null; } };
+  // 翻譯不一定會馬上停，中止當下就放（plans/yakuru-webtoon.md）
+  rec.ctl.signal.addEventListener('abort', releaseSlot, { once: true });
+
+  async function slot(phase, run, signal = rec.ctl.signal) {
+    if (signal.aborted) throw stopped();
+    if (!release) {
+      rec.phase = 'wait-render';
+      const wait = state.render.acquire();
+      const leave = () => wait.cancel(stopped());
+      rec.renderWait = wait;
+      signal.addEventListener('abort', leave, { once: true });
+      try { release = await wait.promise; } finally { rec.renderWait = null; signal.removeEventListener('abort', leave); }
+    }
     try {
-      if (rec.ctl.signal.aborted) throw stopped();
+      if (signal.aborted) throw stopped();
       rec.phase = phase;
-      return await run(rec.ctl.signal);
+      if (state.late) state.late.ctl.abort();
+      return await run(signal);
     } catch (err) {
-      if (rec.ctl.signal.aborted) throw stopped();
+      if (signal.aborted) throw stopped();
       throw err;
     } finally {
-      release();
+      if (!keepSlot || phase === 'rendering') releaseSlot();
+    }
+  }
+
+  const analyze = (signal) => localStep('analyze', async () => {
+    const a = checkAnalyzeOutput(
+      await slot('analyzing', (s) => local.host.analyze(long ? { ...image(), comicGate: LONG_COMIC_AREA } : image(), { signal: s, blocked, ...(long ? { needs: LONG_NEEDS } : {}) }), signal),
+      { width, height }, { gate: long },
+    );
+    if (long && (a.degraded || a.reader !== LONG_NEEDS.reader || a.device !== LONG_NEEDS.device)) throw bad('wrong-worker');
+    return a;
+  });
+
+  function noteRouteLate(work, ctl) {
+    const late = { ctl, users: 0 };
+    state.late = late;
+    work.then(async (a) => {
+      if (ctl.signal.aborted) return;
+      const comic = isLongComic(a.comic);
+      log.info(`[yakuru] ${ts()} 漫畫本機找字 ${tag} result=late comic=${comic}`);
+      await cacheSet(cache, keys.route, comicRouteEntry(comic), log);
+    }).catch(() => {}).finally(() => { if (state.late === late) state.late = null; });
+    return late;
+  }
+
+  async function analyzeInTime() {
+    const ctl = new AbortController();
+    const stop = () => ctl.abort();
+    let timer = null;
+    const due = new Promise((resolve) => { timer = setTimeout(() => resolve(null), Math.max(0, t0 + timeoutMs * LONG_JUDGE_SHARE - Date.now())); });
+    rec.ctl.signal.addEventListener('abort', stop, { once: true });
+    try {
+      const work = analyze(ctl.signal);
+      const a = await Promise.race([work, due]);
+      if (a) return a;
+      if (rec.ctl.signal.aborted) throw stopped();
+      const sent = rec.phase === 'analyzing';
+      if (!sent) stop();
+      throw Object.assign(oneStage('gate-timeout'), sent ? { late: noteRouteLate(work, ctl) } : {});
+    } finally {
+      clearTimeout(timer);
+      rec.ctl.signal.removeEventListener('abort', stop);
     }
   }
 
@@ -500,27 +695,30 @@ function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, routeKey
       let blocks;
       let items;
       let noCache = false;
+      let overLimit = 0;
       let failed = 0;
+      let kept = 0;
       let retried = false;
       let device = null;
       if (cachedText) {
-        ({ blocks, items } = cachedText);
+        ({ blocks, items, overLimit } = cachedText);
+        kept = countKept(blocks, items, req.targetLang);
       } else {
         const t1 = Date.now();
-        const a = await localStep('analyze', async () => checkAnalyzeOutput(
-          await slot('analyzing', (signal) => local.host.analyze(image(), { signal, blocked })), { width, height },
-        ));
+        const a = await (long ? analyzeInTime() : analyze());
         timing.analyzeMs = Date.now() - t1;
-        ({ blocks } = a);
+        ({ blocks, overLimit } = a);
         device = a.device;
         const skipped = blocks.filter((b) => b.skip !== null).length;
         log.info(`[yakuru] ${ts()} 漫畫本機找字 ${tag} durationMs=${timing.analyzeMs} result=ok${a.why ? ` why=${a.why}` : ''} color=${a.color} blocks=${blocks.length} skipped=${skipped} `
-          + `reader=${a.reader} device=${a.device}${a.degraded ? ' degraded=true' : ''} detectMs=${a.ms.detect} ocrMs=${a.ms.ocr}`);
+          + `reader=${a.reader} device=${a.device}${a.degraded ? ' degraded=true' : ''} detectMs=${a.ms.detect} ocrMs=${a.ms.ocr}${a.edge ? ` edge=${a.edge}` : ''}${a.unread ? ` unread=${a.unread}` : ''}${a.overLimit ? ` overLimit=${a.overLimit}` : ''}`
+          + `${a.comic ? ` comicArea=${a.comic.area} comicText=${a.comic.text} gated=${a.comic.gated}` : ''}${stacked ? ' stacked=true' : ''}`);
         if (a.degraded || a.reader !== local.reader) noCache = true;
         if (rec.ctl.signal.aborted) throw stopped();
         if (byClaude) {
-          const comic = isComicPage(a);
-          if (!a.degraded) await cacheSet(cache, routeKey, comicRouteEntry(comic), log);
+          const comic = long ? isLongComic(a.comic) : isComicPage({ ...a, width }, { stacked });
+          const sure = !a.degraded && (comic || !stacked || a.reader === local.reader);
+          if (sure) await cacheSet(cache, keys.route, comicRouteEntry(comic), log);
           if (!comic) throw oneStage('not-comic');
           if (rec.ctl.signal.aborted) throw stopped();
         }
@@ -533,13 +731,13 @@ function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, routeKey
         timing.translateMs = Date.now() - t2;
         if (rec.ctl.signal.aborted) throw stopped();
         ({ items } = tr);
-        failed = tr.failed;
+        ({ failed, kept = 0 } = tr);
         retried = tr.retried === true;
-        log.info(`[yakuru] ${ts()} 漫畫本機翻譯 ${tag} durationMs=${timing.translateMs} todo=${tr.todo} items=${items.length} same=${tr.same} failed=${tr.failed}${tr.joinFallback === undefined ? '' : ` joinFallback=${tr.joinFallback}`}`);
+        log.info(`[yakuru] ${ts()} 漫畫本機翻譯 ${tag} durationMs=${timing.translateMs} todo=${tr.todo} items=${items.length} same=${tr.same}${kept ? ` kept=${kept}` : ''} failed=${tr.failed}${tr.joinFallback === undefined ? '' : ` joinFallback=${tr.joinFallback}`}`);
         if (failed === 0 && !noCache) {
           await cacheSet(cache, keys.text, {
             task: 'image', model: local.model, promptVersion: LOCAL_VERSION,
-            data: { route: 'local', width, height, blocks, items: items.map((it) => [it.id, it.dst]) },
+            data: { route: 'local', width, height, blocks, items: items.map((it) => [it.id, it.dst]), ...(overLimit ? { overLimit } : {}) },
           }, log);
         }
       }
@@ -563,8 +761,14 @@ function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, routeKey
       buffer = null;
       const rb = resultBlocks(blocks, items, drawnIds);
       const result = { width, height, blocks: rb.blocks, keep: [], rendered: rb.blocks.length ? rendered : null };
-      const missed = items.length - drawnIds.size + rb.over;
+      const missedOther = items.length - drawnIds.size + rb.over + skipCount(blocks, 'unread') + overLimit + kept;
+      const missed = missedOther + skipCount(blocks, 'edge');
       if (missed > 0) result.missed = missed;
+      const seam = seamOf(blocks, header);
+      if (seam) {
+        const font = talkFont(blocks);
+        Object.assign(result, { seam: font === undefined ? seam : { ...seam, font }, missedOther: missedOther + failed });
+      }
       if (failed > 0) result.partial = true;
       if (failed === 0 && !noCache) {
         await cacheSet(cache, keys.render, { task: 'image', model: local.model, promptVersion: LOCAL_VERSION, data: result }, log);
@@ -574,7 +778,7 @@ function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, routeKey
       return { result, cached: Boolean(cachedText), retried, durationMs, timing: { ...timing }, device };
     } catch (err) {
       buffer = null;
-      if (err && err.oneStage && !rec.ctl.signal.aborted) return { fallback: err.oneStage, detail: err.detail };
+      if (err && err.oneStage && !rec.ctl.signal.aborted) return { fallback: err.oneStage, detail: err.detail, late: err.late };
       const pub = hooks.publicError(rec.ctl.signal.aborted ? stopped() : err, log);
       if (pub.code !== 'CANCELLED' && pub.code !== 'SHUTTING_DOWN') {
         log.info(`[yakuru] ${ts()} 漫畫本機 ${tag} phase=${rec.phase} durationMs=${Date.now() - start} result=${pub.code}${pub.detail ? ` detail=${pub.detail}` : ''}`);
@@ -584,6 +788,8 @@ function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, routeKey
         }
       }
       throw pub;
+    } finally {
+      releaseSlot();
     }
   })();
   return hooks.registerRec(state, rec);
@@ -615,6 +821,22 @@ module.exports = {
   LOCAL_MODEL,
   COMIC_RULE_VERSION,
   LOCAL_STAT_KEYS,
+  SKIPS,
+  READERS,
+  DEVICES,
+  isPlainObject,
+  codeError,
+  checkBox,
+  cleanMs,
+  checkDrawnIds,
+  validFont,
+  talkFont,
+  keptForeign,
+  countKept,
+  seamOf,
+  cachedSeam,
+  localInput,
+  cacheSet,
   checkBlocks,
   checkAnalyzeOutput,
   checkRenderOutput,
@@ -629,5 +851,6 @@ module.exports = {
   comicRouteKey,
   localContext,
   installed,
+  canJudgeLong,
   runLocalRoute,
 };

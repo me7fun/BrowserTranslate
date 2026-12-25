@@ -349,3 +349,121 @@ test('pad_reflect：往右下 reflect（不含邊界像素）；邊長比補的�
   assert.deepEqual(c.colA, [0, 5, 10, 5, 0]);
   assert.deepEqual(c.shapeB, [8, 8]);
 });
+
+test('橢圓對話框：字框四角與量底色的圈落在框外時，只看框裡面的底色 → 照單色填；框外一個像素都不動', { skip: SKIP }, async () => {
+  const c = get(await cases(), 'ovalCorner');
+  assert.equal(c.solid, true);
+  assert.deepEqual(c.bg, [255, 255, 255]);
+  assert.equal(c.textCovered, 1);
+  assert.equal(c.outsideChanged, 0, '泡外的天空與線條不能被塗白');
+  assert.equal(c.left, 0, '泡裡擦乾淨');
+});
+
+test('交給擦字模型的塊：筆畫周圍是平滑的底（白底、漸層）就照周圍的顏色補，不讓模型畫出灰點；網點底照舊交給模型', { skip: SKIP }, async () => {
+  const o = await cases();
+  for (const k of ['white', 'grad']) {
+    const c = get(o, `smooth-${k}`);
+    assert.equal(c.modelPx, 0, `${k}：不用模型`);
+    assert.ok(c.worst <= 6, `${k}：補的顏色和原本的底最多差 ${c.worst}`);
+    assert.equal(c.outsideChanged, 0);
+  }
+  assert.ok(get(o, 'smooth-tone').modelPx > 1000, '網點底交給模型');
+});
+
+test('稀疏的小網點底（週期 10～16、半徑 1～1.4，不壓縮與 JPEG）整塊交給模型；帶 JPEG 雜訊的平滑底照舊補平', { skip: SKIP }, async () => {
+  const o = await cases();
+  for (const c of get(o, 'sparse')) {
+    assert.equal(c.solid, false, `案例要走到補圖那條：${JSON.stringify(c)}`);
+    assert.equal(c.model, 1, `網點底不能補平：${JSON.stringify(c)}`);
+  }
+  for (const c of get(o, 'sparseSmooth')) {
+    assert.equal(c.solid, false);
+    assert.equal(c.model, 0, `平滑底不用模型：${JSON.stringify(c)}`);
+  }
+});
+
+test('圈裡只有幾粒點、自己判不出來的小片：旁邊的片判成網點就跟著交給模型；緊鄰、但四周全白的片照舊補平', { skip: SKIP }, async () => {
+  const c = get(await cases(), 'sparseSmall');
+  assert.equal(c.alone.dot, 0, '案例要重現得到：只有自己時判不出來');
+  assert.deepEqual(c.together, { big: 1, dot: 1, plain: 0 });
+});
+
+test('半透明泡（上下兩截底色不同、標準差不到門檻）不整塊填一色：字以外的底不變', { skip: SKIP }, async () => {
+  const c = get(await cases(), 'seeThrough');
+  assert.equal(c.solid, false);
+  assert.equal(c.textCovered, 1);
+  assert.equal(c.changedBg, 0);
+});
+
+test('走補圖的塊也檢查漏擦：同色的字沒蓋到就補進遮罩；補了還是大半沒蓋到 → missed（留原文）', { skip: SKIP }, async () => {
+  const o = await cases();
+  const p = get(o, 'left-part');
+  assert.equal(p.solid, false);
+  assert.ok(p.textCovered > 0.98, `補進遮罩後蓋住 ${p.textCovered}`);
+  assert.equal(p.missed, false);
+  assert.equal(get(o, 'left-none').missed, true);
+  const a = get(o, 'left-art');
+  assert.ok(a.textCovered < 0.8, `字框外也到處是同色的筆觸＝畫，不補進遮罩：${a.textCovered}`);
+});
+
+test('漏擦的字自成一行（橫排、直排）：有字連著畫的線、補不完就整行不補，不留下半行；補得完的、和抓到的字同一行的照舊補', { skip: SKIP }, async () => {
+  const o = await cases();
+  for (const d of ['h', 'v']) {
+    const t = get(o, `line-tail-${d}`);
+    assert.equal(t.solid, false);
+    assert.equal(t.missed, false);
+    assert.equal(t.one, 1, `${d}：抓到的那行照舊擦`);
+    assert.equal(t.two, 0, `${d}：補不完的那行一點都不可以擦`);
+    for (const k of ['plain', 'crease', 'cross', 'bow', 'x']) {
+      const c = get(o, `line-${k}-${d}`);
+      assert.ok(c.two > 0.98, `${d} ${k}：補得完的那行要補，只蓋到 ${c.two}`);
+    }
+    const g = get(o, `line-dots-${d}`);
+    assert.ok(g.two > 0.9, `${d}：字只和網點連著、沒伸到字框外，照舊補，只蓋到 ${g.two}`);
+    const n = get(o, `line-dash-${d}`);
+    assert.equal(n.two, 0, `${d}：補不完的那行一點都不可以擦`);
+    assert.ok(n.dash > 0.98, `${d}：抓到的那行漏掉的短橫不算下一行的，照舊補，只蓋到 ${n.dash}`);
+    const s = get(o, `line-same-${d}`);
+    assert.ok(s.one > 0.98, `${d}：和抓到的字同一行的漏字照舊補，只蓋到 ${s.one}`);
+    assert.ok(s.two > 0.98, `${d}：第二行有一半抓到了，剩的照舊補，只蓋到 ${s.two}`);
+  }
+});
+
+// plans/yakuru-webtoon-join.md〈設計三：韓文〉
+test('帶白邊的字漏了一行、白邊連成一長條（橫排、直排）：補進遮罩；裡面沒有深色筆畫的白色筆觸是畫，不補', { skip: SKIP }, async () => {
+  const o = await cases();
+  for (const d of ['h', 'v']) {
+    const t = get(o, `halo-text-${d}`);
+    assert.deepEqual([t.solid, t.missed], [false, false], d);
+    assert.ok(t.one > 0.98, `${d}：抓到的那行照舊擦，蓋到 ${t.one}`);
+    assert.ok(t.two > 0.98, `${d}：漏掉的那行要補，只蓋到 ${t.two}`);
+    const a = get(o, `halo-art-${d}`);
+    assert.ok(a.two < 0.05, `${d}：白色的畫不擦，蓋到 ${a.two}`);
+  }
+});
+
+test('筆畫分開的字（濁點、短橫、小碎片）自成一行（橫排、直排）：沒有字連著畫的照舊補，有線從字縫穿過也補；有字連著畫的整行一點都不擦', { skip: SKIP }, async () => {
+  const o = await cases();
+  for (const d of ['h', 'v']) {
+    for (const k of ['bits', 'bitsCross']) {
+      const c = get(o, `line-${k}-${d}`);
+      assert.equal(c.solid, false);
+      assert.ok(c.two > 0.9, `${d} ${k}：碎片、沒碰到字的線不算補不完，只蓋到 ${c.two}`);
+    }
+    const t = get(o, `line-bitsTail-${d}`);
+    assert.equal(t.one, 1, `${d}：抓到的那行照舊擦`);
+    assert.equal(t.two, 0, `${d}：矮的筆畫也算這一行，不可以單獨擦掉`);
+  }
+});
+
+// 帶白邊、伸到對話框外的那一行：plans/yakuru-webtoon.md 第 1 節
+test('走補圖的框內字只擦到一截、四周都是同一個底色：改成照筆畫填色，天空、框線、旁邊的畫都不動；整個字都蓋到、或遮罩碰到框線的照舊', { skip: SKIP }, async () => {
+  const o = await cases();
+  for (const k of ['rimLine', 'rimArt']) {
+    const c = get(o, k);
+    assert.deepEqual([c.solid, c.bg, c.missed], [true, [255, 255, 255], false], k);
+    assert.deepEqual([c.covered, c.far, c.art], [1, 0, 0], k);
+    assert.ok(c.worst <= 6, `${k}：擦完和原本的底最多差 ${c.worst}`);
+  }
+  for (const k of ['rimWhole', 'rimFrame']) assert.equal(get(o, k).solid, false, k);
+});

@@ -2178,8 +2178,8 @@ const MESSAGES = Object.freeze({
     imgWorking: '翻譯中…',
     imgSlow: '圖片字多，翻譯中…（已等 {sec} 秒）',
     imgPartial: '部分文字未翻譯',
-    imgClaudeLogin: 'Claude Code 還沒登入：在終端機執行 claude 登入後就能翻。沒登入時，裝了「漫畫本機翻譯」元件（在設定頁安裝）就會改用 Google 翻譯，很長的圖除外',
-    imgClaudeMissing: '找不到 Claude Code，請看設定頁的安裝說明。沒有它時，裝了「漫畫本機翻譯」元件（在設定頁安裝）就會改用 Google 翻譯，很長的圖除外',
+    imgClaudeLogin: 'Claude Code 還沒登入：在終端機執行 claude 登入後就能翻。沒登入時，裝了「漫畫本機翻譯」元件（在設定頁安裝）就會改用 Google 翻譯',
+    imgClaudeMissing: '找不到 Claude Code，請看設定頁的安裝說明。沒有它時，裝了「漫畫本機翻譯」元件（在設定頁安裝）就會改用 Google 翻譯',
     imgBlocked: '這個網站不允許顯示譯圖',
     imgRenderOff: '無法產生譯圖：伺服器那台電腦需要 Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv，含 opencv 與 pillow）',
     imgRenderFail: '產生譯圖失敗',
@@ -2400,8 +2400,8 @@ const MESSAGES = Object.freeze({
     imgWorking: 'Translating…',
     imgSlow: 'Lots of text in this image, still translating… ({sec}s)',
     imgPartial: "Some text wasn't translated",
-    imgClaudeLogin: 'Claude Code is not signed in. Run claude in a terminal to sign in. Until then, Google Translate is used if the "Local manga translation" component is installed (settings page), except for very long images.',
-    imgClaudeMissing: 'Claude Code was not found. See the setup instructions on the settings page. Without it, Google Translate is used if the "Local manga translation" component is installed (settings page), except for very long images.',
+    imgClaudeLogin: 'Claude Code is not signed in. Run claude in a terminal to sign in. Until then, Google Translate is used if the "Local manga translation" component is installed (settings page).',
+    imgClaudeMissing: 'Claude Code was not found. See the setup instructions on the settings page. Without it, Google Translate is used if the "Local manga translation" component is installed (settings page).',
     imgBlocked: "This site doesn't allow showing the translated image",
     imgRenderOff: "Can't make translated images: the server's computer needs the Python environment (%LOCALAPPDATA%\\Yakuru\\whisper-venv, with opencv and pillow)",
     imgRenderFail: "Couldn't make the translated image",
@@ -2622,8 +2622,8 @@ const MESSAGES = Object.freeze({
     imgWorking: '翻訳中…',
     imgSlow: '文字が多い画像です。翻訳中…（{sec} 秒経過）',
     imgPartial: '一部の文字は翻訳していません',
-    imgClaudeLogin: 'Claude Code にログインしていません。ターミナルで claude を実行してログインしてください。未ログインの間は、「漫画のローカル翻訳」コンポーネント（設定ページ）があれば Google 翻訳を使います（とても長い画像を除く）',
-    imgClaudeMissing: 'Claude Code が見つかりません。設定ページのインストール手順を確認してください。ない間は、「漫画のローカル翻訳」コンポーネント（設定ページ）があれば Google 翻訳を使います（とても長い画像を除く）',
+    imgClaudeLogin: 'Claude Code にログインしていません。ターミナルで claude を実行してログインしてください。未ログインの間は、「漫画のローカル翻訳」コンポーネント（設定ページ）があれば Google 翻訳を使います',
+    imgClaudeMissing: 'Claude Code が見つかりません。設定ページのインストール手順を確認してください。ない間は、「漫画のローカル翻訳」コンポーネント（設定ページ）があれば Google 翻訳を使います',
     imgBlocked: 'このサイトでは翻訳した画像を表示できません',
     imgRenderOff: '翻訳画像を作れません：サーバーのパソコンに Python 環境（%LOCALAPPDATA%\\Yakuru\\whisper-venv、opencv と pillow 入り）が必要です',
     imgRenderFail: '翻訳画像を作れませんでした',
@@ -5072,7 +5072,76 @@ function validateImageResult(r) {
     && typeof g.base64 === 'string' && g.base64.length > 0 && g.base64.length <= IMAGE_RENDERED_MAX && /^[A-Za-z0-9+/]+={0,2}$/.test(g.base64))) return null;
   const out = { width: W, height: H, blocks, rendered: isObj(g) ? { mediaType: g.mediaType, base64: g.base64 } : null };
   if (r.partial === true) out.partial = true;
+  const seam = imageSeamOf(r.seam);
+  if (seam) Object.assign(out, { seam, missedOther: Math.max(0, finiteOr(r.missedOther, 0)) });
   return out;
+}
+
+// ---- 條漫接圖（純邏輯；plans/yakuru-webtoon-join.md〈設計一〉第 1、2、8 節）----
+const JOIN_TOL_PX = 2;
+const JOIN_GAP_PX = 8;
+const JOIN_RATIO_TOL = 0.01;
+const JOIN_LOOK_MS = 500;
+const JOIN_BUSY_MS = 2000;
+const JOIN_MAX_BYTES = 2 * 1024 * 1024;
+const JOIN_BASE_MAX = 32 * 1024 * 1024;
+// 同一對元素送過這麼多件＝內容一直在變（動畫、輪播、元素被網站輪流重用）：正常載入頂多換兩三次。到了就停，等使用者重新按（plans/yakuru-webtoon-join.md〈設計一〉第 7 節）
+const JOIN_PAIR_MAX = 5;
+
+function imageSeamOf(x) {
+  if (!isObj(x)) return null;
+  const out = {};
+  for (const k of ['top', 'bottom']) {
+    if (isObj(x[k])) out[k] = { edge: Math.max(0, finiteOr(x[k].edge, 0)), bubble: x[k].bubble === true };
+  }
+  if (!out.top && !out.bottom) return null;
+  if (Number.isFinite(x.font) && x.font > 0) out.font = x.font;
+  return out;
+}
+
+function joinAdjacent(upper, lower) {
+  if (!upper || !lower) return false;
+  const gap = lower.top - upper.bottom;
+  return Math.abs(upper.left - lower.left) <= JOIN_TOL_PX
+    && Math.abs((upper.right - upper.left) - (lower.right - lower.left)) <= JOIN_TOL_PX
+    && gap >= -JOIN_TOL_PX && gap <= JOIN_GAP_PX;
+}
+
+function joinStrip(w, h, above) {
+  const size = Math.min(w, h);
+  return { w, h: size, y: above ? h - size : 0, pageH: h };
+}
+
+function base64Ok(v, max) {
+  return typeof v === 'string' && v.length > 0 && v.length <= max && /^[A-Za-z0-9+/]+={0,2}$/.test(v);
+}
+
+function validateJoinResult(r) {
+  if (!isObj(r)) return null;
+  if (r.joined !== true) return r.joined === false ? { joined: false, why: /^[a-z-]{1,24}$/.test(r.why) ? r.why : '' } : null;
+  if (!isObj(r.patches) || (r.originals !== undefined && !isObj(r.originals))) return null;
+  const pieceOf = (p) => {
+    if (p === null || p === undefined) return null;
+    const x = isObj(p) && Array.isArray(p.box) && p.box.length === 4 && p.box.every(Number.isFinite) ? p.box : null;
+    if (!x || p.mediaType !== 'image/png' || !base64Ok(p.base64, IMAGE_RENDERED_MAX) || !(p.width > 0 && p.height > 0)
+      || !(x[0] >= 0 && x[1] >= 0 && x[0] < x[2] && x[1] < x[3] && x[2] <= p.width && x[3] <= p.height)) return undefined;
+    return { box: x.slice(), width: p.width, height: p.height, mediaType: p.mediaType, base64: p.base64 };
+  };
+  const out = { joined: true, above: null, below: null, originals: { above: null, below: null }, bases: {}, left: Math.max(0, finiteOr(r.left, 0)) };
+  for (const k of ['above', 'below']) {
+    const p = pieceOf(r.patches[k]);
+    if (p === undefined) return null;
+    out[k] = p;
+    // 舊伺服器沒有 originals：還原時就只撤補丁（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）
+    if (r.originals !== undefined) {
+      const o = pieceOf(r.originals[k]);
+      if (o === undefined || !o !== !p || (p && (o.width !== p.width || o.height !== p.height || o.box.some((v, i) => v !== p.box[i])))) return null;
+      out.originals[k] = o;
+    }
+    const b = isObj(r.bases) ? r.bases[k] : null;
+    if (isObj(b) && /^image\/(?:png|jpeg|webp|gif)$/.test(b.mediaType) && base64Ok(b.base64, JOIN_BASE_MAX)) out.bases[k] = { mediaType: b.mediaType, base64: b.base64 };
+  }
+  return out.above || out.below ? out : null;
 }
 
 function imageDensity(fileW, naturalW) {
@@ -5131,7 +5200,7 @@ function objectPosAxes(pos) {
   return x && y ? [x, y] : null;
 }
 
-function imageCanvasLayout(content, clip, viewW, viewH, natW, natH, fit, pos, kx, ky) {
+function imageDrawnBox(content, natW, natH, fit, pos, kx, ky) {
   const [x, y] = [scaleOr(kx), scaleOr(ky)];
   const cw = content.right - content.left;
   const ch = content.bottom - content.top;
@@ -5149,6 +5218,13 @@ function imageCanvasLayout(content, clip, viewW, viewH, natW, natH, fit, pos, kx
   const [px, py] = parseObjectPos(pos);
   const dl = content.left + ((cw - dw) * px.pct) / 100 + px.px * x;
   const dt = content.top + ((ch - dh) * py.pct) / 100 + py.px * y;
+  return { dl, dt, dw, dh };
+}
+
+function imageCanvasLayout(content, clip, viewW, viewH, natW, natH, fit, pos, kx, ky) {
+  const drawn = imageDrawnBox(content, natW, natH, fit, pos, kx, ky);
+  if (!drawn) return null;
+  const { dl, dt, dw, dh } = drawn;
   const left = Math.max(content.left, clip.left, 0, dl);
   const top = Math.max(content.top, clip.top, 0, dt);
   const right = Math.min(content.right, clip.right, finiteOr(viewW, 0), dl + dw);
@@ -6447,6 +6523,11 @@ const pure = {
   sameImageFile,
   validateImageResult,
   imageOutcome,
+  imageSeamOf,
+  joinAdjacent,
+  joinStrip,
+  validateJoinResult,
+  imageDrawnBox,
   imageDensity,
   cssUrlOf,
   imageContentBox,
@@ -12221,6 +12302,18 @@ function startImage(diag, loaderHost) {
   let followPend = null;
   let blindAsk = null;
   let tipFn = null;
+  // 接縫（plans/yakuru-webtoon-join.md〈設計一〉）：joins＝進行中與已畫上的；joinRecs＝試過的每一對來源；joinTurns＝每個元素這一輪和下面那張送過幾件
+  let joinOn = false;
+  let joinSeq = 0;
+  let joinNextAt = 0;
+  let joinPainting = false;
+  let joinTrash = [];
+  let joinRecs = [];
+  let joinTurns = new WeakMap();
+  // 使用者還原過的圖：重新按它、或跟讀翻到它之前，不因鄰圖的接縫自動翻回來（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）
+  let joinShuns = [];
+  const joins = new Set();
+  const joinTainted = new WeakSet();
   const home = createDialogHome({ doc, computed, host: () => host, diag, name: 'img', topLayerOnly: true });
   const spotOfBox = new WeakMap();
 
@@ -12305,7 +12398,7 @@ function startImage(diag, loaderHost) {
     if (!host) return;
     if (tab || tabAsk) { home.back(); return; }
     const cur = hovered ? ents.get(hovered) : null;
-    const needs = (e) => e === cur || e === onBtn || e.phase === 'loading' || !!e.st || !!e.ov;
+    const needs = (e) => e === cur || e === onBtn || e.phase === 'loading' || !!e.joining || !!e.st || !!e.ov;
     if (!home.isLive() || ![...ents.values()].some((e) => needs(e) && home.holds(e.img))) home.back();
     if (cur && !home.holds(cur.img) && home.boxOf(cur.img)) {
       home.homeFor(cur.img);
@@ -12445,8 +12538,9 @@ function startImage(diag, loaderHost) {
     ent.btn.addEventListener('click', g((e) => {
       stop(e);
       if (e.isTrusted !== true || ents.get(img) !== ent || ent.phase === 'loading') return;
-      if (ent.phase === 'done') restore(ent);
-      else activate(ent);
+      if (ent.phase === 'done') return void restore(ent);
+      ent.from = 'click';
+      activate(ent);
     }, 'img-click'));
     ent.btn.addEventListener('pointerenter', g(() => { onBtn = ent; cancelHide(); }, 'img-enter'));
     ent.btn.addEventListener('pointerleave', g(() => { onBtn = null; }, 'img-leave'));
@@ -12494,7 +12588,7 @@ function startImage(diag, loaderHost) {
     const lang = uiLang();
     const done = ent.phase === 'done';
     ent.btn.textContent = done ? (lang === 'en' ? '↺' : '原') : (lang === 'en' ? 'T' : (lang === 'ja' ? '訳' : '譯'));
-    ent.btn.classList[ent.phase === 'loading' ? 'add' : 'remove']('ld');
+    ent.btn.classList[ent.phase === 'loading' || ent.joining ? 'add' : 'remove']('ld');
     ent.btn.setAttribute('title', t(done ? 'imgOriginal' : 'imgTranslate', lang));
   }
 
@@ -12508,6 +12602,7 @@ function startImage(diag, loaderHost) {
     ent.my = -1;
     for (const h of [ent.req, ent.handle]) if (h && typeof h.abort === 'function') h.abort();
     undoSwap(ent);
+    if (!ents.size) joinRecs = [];
     clearTimeout(ent.stTimer);
     ent.img.removeEventListener('load', ent.onLoad);
     for (const el of [ent.btn, ent.st]) if (el) el.remove();
@@ -12529,7 +12624,7 @@ function startImage(diag, loaderHost) {
     if (ent.img.isConnected === false) return drop(ent, 'removed');
     const page = ent.kind === 'canvas' || ent.kind === 'bg' || ent.kind === 'tab';
     if (ent.phase === 'done' ? swapChanged(ent) : srcChanged(ent)) return drop(ent, ent.phase === 'done' && !page ? 'site' : 'swapped');
-    if (ent.phase !== 'done' || ent.ov || hovered === ent.img || ent.st || onBtn === ent) place(ent);
+    if (ent.phase !== 'done' || ent.ov || ent.joining || hovered === ent.img || ent.st || onBtn === ent) place(ent);
   }
 
   function wake() {
@@ -12541,6 +12636,7 @@ function startImage(diag, loaderHost) {
     if (navCheck()) return;
     homeSync();
     for (const ent of [...ents.values()]) check(ent);
+    joinTick();
     if (!ents.size) homeSync();
     watchTab();
     if (tab && tab.lim) limRound(tab, frameNow(ts));
@@ -12554,6 +12650,8 @@ function startImage(diag, loaderHost) {
     page = k;
     followPend = null;
     blindAsk = null;
+    joinTurns = new WeakMap();
+    joinShuns = [];
     clearAll('nav');
     if (follow) {
       if (!followHere()) followEnd('nav');
@@ -12591,7 +12689,7 @@ function startImage(diag, loaderHost) {
     const vis = rr > l && bb > t && rr > 0 && bb > 0 && l < vw && t < vh;
     const within = home.holds(img);
     const under = home.inside() && !within;
-    const on = vis && (!under || hovered === img) && (ent.phase === 'loading' || hovered === img || !!ent.st);
+    const on = vis && (!under || hovered === img) && (ent.phase === 'loading' || !!ent.joining || hovered === img || !!ent.st);
     const [bl, bt] = spotAt(within && on ? freeSpot(ent, l, t, rr, bb, vw, vh) : 0, l, t, rr, bb, vw, vh);
     show(ent.btn, on);
     px(ent.btn, 'left', bl);
@@ -12816,13 +12914,19 @@ function startImage(diag, loaderHost) {
 
   function restore(ent) {
     diag('img-toggle', { to: 'original' });
-    idle(ent);
+    joinShun(ent, true);
+    joinLeave(ent, () => idle(ent));
   }
 
   function activate(ent) {
     const my = ++seq;
     ent.my = my;
     ent.phase = 'loading';
+    if (ent.from !== 'join') {
+      joinRetry(ent);
+      joinShun(ent, false);
+    }
+    if (ent.from === 'click' || ent.from === 'page') joinTurns.delete(ent.img);
     if (ent.kind === 'tab') {
       refDrop(ent);
       Object.assign(ent, { crop: null, sent: false, held: false, peeking: false, shownAt: 0, peekN: 0, limOkAt: 0, limOkSince: 0, keptAt: 0, limChanged: false });
@@ -12846,6 +12950,7 @@ function startImage(diag, loaderHost) {
       try { putStored(SETTINGS_CACHE_KEY, toJson(settingsCacheFrom(settings))); } catch (_) { }
       try { const ui = uiLangToStore(settings, readStored('uiLang', '')); if (ui) putStored('uiLang', ui); } catch (_) { }
       const can = noteContent(r.json.meta);
+      joinOn = isObj(r.json.meta) && r.json.meta.imageJoin === true;
       followSettings(ent);
       if (!view.known) return idle(ent, 'serverOutdated');
       if (view.enabled === false) return idle(ent, 'imgOff');
@@ -12860,7 +12965,7 @@ function startImage(diag, loaderHost) {
     });
   }
 
-  function send(ent, my) {
+  function ticketSend(body, opts) {
     if (!transport) {
       transport = createTicketTransport({
         request: (path, body, timeoutMs, cb) => imgRequest('POST', path, body, timeoutMs, cb),
@@ -12875,6 +12980,10 @@ function startImage(diag, loaderHost) {
         flushDrops: true,
       });
     }
+    return transport.send(body, opts);
+  }
+
+  function send(ent, my) {
     const live = () => ent.my === my && ents.get(ent.img) === ent && !navCheck();
     const body = noProto();
     body.targetLang = view.targetLang;
@@ -12897,6 +13006,7 @@ function startImage(diag, loaderHost) {
       }
       if (ent.kind === 'canvas') { ent.sig = cap.sig; ent.sigAt = performance.now(); }
       if (ent.kind === 'bg') { ent.nw = cap.nw; ent.nh = cap.nh; }
+      if (joinable(ent)) ent.cap = { mediaType: 'image/jpeg', base64: cap.b64, w: cap.w };
       if (ent.kind === 'tab') {
         const lim = cap.via === 'lim';
         Object.assign(ent, { sig: cap.sig, crop: cap.crop, at: cap.at, nw: cap.w, nh: cap.h, bw: cap.at.width, bh: cap.at.height, cw: cap.cw, ch: cap.ch,
@@ -12918,8 +13028,9 @@ function startImage(diag, loaderHost) {
 
   function post(ent, body, live) {
     const t0 = performance.now();
+    if (joinStacked(ent)) body.stacked = true;
     if (ent.kind === 'tab') ent.sent = true;
-    ent.handle = transport.send(body, { urgent: true, deadlineMs: view.timeoutMs });
+    ent.handle = ticketSend(body, { urgent: true, deadlineMs: view.timeoutMs });
     const slow = (delay, sec) => {
       ent.stTimer = setTimeout(g(() => {
         if (!live() || ent.phase !== 'loading') return;
@@ -12939,7 +13050,15 @@ function startImage(diag, loaderHost) {
       diag('img-result', { ok: !!res, ms: Math.round(performance.now() - t0), blocks: res ? res.blocks.length : null, cached: v.cached === true, partial, ...(v.fallback ? { fallback: v.fallback } : {}) });
       if (!res) return idle(ent, 'selFailed');
       const borrowed = [fallbackNoteKey(v.fallback)].filter(Boolean);
-      if (!res.blocks.length) return idle(ent, [partial ? 'imgPartial' : 'imgNoText', ...borrowed]);
+      if (joinable(ent)) {
+        Object.assign(ent, { seam: res.seam || null, partial, missedOther: finiteOr(res.missedOther, 0), borrowed, pull: ent.from === 'click' || (ent.from === 'page' && !follow) });
+        // blob 圖換上譯圖就讀不到原本的畫面，鄰圖標了可能跨縫時還要送它，留著（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）
+        if (!ent.seam && ent.kind !== 'blob' && !joinsOf(ent).length) ent.cap = null;
+      }
+      if (!res.blocks.length) {
+        const tip = [partial ? 'imgPartial' : 'imgNoText', ...borrowed];
+        return joinable(ent) && (ent.seam || joinsOf(ent).length) ? joinWait(ent, tip) : idle(ent, tip);
+      }
       if (!res.rendered) return idle(ent, 'serverOutdated');
       ent.handle = null;
       swapIn(ent, res, live, [...(partial ? ['imgPartial'] : []), ...borrowed]);
@@ -12983,7 +13102,7 @@ function startImage(diag, loaderHost) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      cb(ok);
+      cb(ok, im);
     }, 'img-probe');
     timer = setTimeout(() => finish(false), IMG_PROBE_MS);
     im.setAttribute('src', u);
@@ -12996,6 +13115,7 @@ function startImage(diag, loaderHost) {
 
   function swapIn(ent, res, live, notes) {
     const blob = blobOf(res.rendered);
+    if (joinable(ent)) ent.base = blob;
     const t0 = performance.now();
     if (ent.kind === 'canvas' || ent.kind === 'bg' || ent.kind === 'tab') {
       if (makeBitmap && blob) return swapCanvas(ent, res, blob, live, t0, 0, notes);
@@ -13010,13 +13130,13 @@ function startImage(diag, loaderHost) {
         return idle(ent, 'imgBlocked');
       }
       const c = list[i];
-      probe(c.url, (ok) => {
+      probe(c.url, (ok, im) => {
         const alive = live();
         if (c.blob && (!ok || !alive)) revoke(c.url);
         if (!alive) { for (const rest of list.slice(i + 1)) if (rest.blob) revoke(rest.url); return; }
         if (!ok) return next(i + 1);
         for (const rest of list.slice(i + 1)) if (rest.blob) revoke(rest.url);
-        applySwap(ent, c, res.width, notes);
+        applySwap(ent, { ...c, im }, res.width, notes);
         diag('img-swap', { ok: true, kind: c.blob ? 'blob' : 'data', ms: Math.round(performance.now() - t0) });
       });
     };
@@ -13094,12 +13214,14 @@ function startImage(diag, loaderHost) {
       const pic = img.parentNode && tagOf(img.parentNode) === 'PICTURE' ? img.parentNode : null;
       if (pic) for (const s of [...pic.children]) if (tagOf(s) === 'SOURCE') setAttr(s, 'srcset', null);
       const d = imageDensity(fileW, img.naturalWidth);
+      ent.density = d;
       setAttr(img, 'srcset', d === 1 ? null : `${c.url} ${d}x`);
       setAttr(img, 'sizes', null);
       setAttr(img, 'src', c.url);
     }
     ent.swap = items;
     ent.blob = c.blob ? c.url : null;
+    if (joinable(ent) && !ent.faces) ent.faces = new Map([['', c]]);
     finishDone(ent, notes);
   }
 
@@ -13182,12 +13304,16 @@ function startImage(diag, loaderHost) {
   function finishDone(ent, notes) {
     ent.phase = 'done';
     setStatus(ent, null);
-    if (notes.length) {
-      setStatus(ent, notes, false);
-      ent.stTimer = setTimeout(g(() => { setStatus(ent, null); place(ent); }, 'img-partial'), tipMs(ent, notes, IMG_PARTIAL_MS));
-    }
+    showNotes(ent, joinable(ent) ? joinNotes(ent, notes) : notes);
     label(ent);
     place(ent);
+  }
+
+  function showNotes(ent, notes) {
+    ent.notes = notes.join();
+    if (!notes.length) return;
+    setStatus(ent, notes, false);
+    ent.stTimer = setTimeout(g(() => { setStatus(ent, null); place(ent); }, 'img-partial'), tipMs(ent, notes, IMG_PARTIAL_MS));
   }
 
   const currentOf = (it) => (it.prop ? it.el.style.getPropertyValue(it.prop) : it.el.getAttribute(it.name));
@@ -13204,6 +13330,7 @@ function startImage(diag, loaderHost) {
       ent.ov = null;
       try { ov.canvas.remove(); } catch (_) { }
       closeBitmap(ov.bitmap);
+      if (ov.base && ov.base !== ov.bitmap) { closeBitmap(ov.base); release(ov.bitmap); }
       watchOcc();
     }
     const items = ent.swap || [];
@@ -13218,7 +13345,738 @@ function startImage(diag, loaderHost) {
       else it.el.removeAttribute(it.name);
     }
     if (ent.blob) revoke(ent.blob);
+    if (ent.faces) for (const f of ent.faces.values()) if (f.blob && f.url !== ent.blob) revoke(f.url);
     ent.blob = null;
+    joinDrop(ent);
+  }
+
+  // ---- 條漫接圖（plans/yakuru-webtoon-join.md〈設計一〉）：單張翻完後，跨縫的對話框另開一件「接縫」，兩片補丁同時貼上 ----
+  function joinable(ent) { return joinOn && !!makeBitmap && (ent.kind === 'img' || ent.kind === 'blob' || ent.kind === 'canvas') && !ent.sib; }
+  function joinReady(ent) { return !!ent && (ent.phase === 'done' || ent.wait === true); }
+  function joinSides(j) { return [j.above, j.below]; }
+  function joinsOf(ent) { return [...joins].filter((j) => j.above.ent === ent || j.below.ent === ent); }
+  // 接得起來、但鄰圖要等跟讀或使用者自己翻的：已經翻好的這張不轉圈，只有跨縫那塊的才繼續等（plans/yakuru-webtoon-join.md〈設計一〉第 6 節）
+  function joinPending(ent) {
+    return !!ent.waitNb || joinsOf(ent).some((j) => j.state !== 'on' && !(j.state === 'hold' && !j.pull && !ent.wait && joinSides(j).some((s) => !s.ent)));
+  }
+  function joinSoon() { joinNextAt = 0; }
+
+  // 疊在底圖上的圖層，上緣、下緣各最多一片：接好的疊補丁；接好過、對面那張後來不是譯圖了的疊原文那片（ent.olds，底圖可能含單張照翻的半句；plans/yakuru-webtoon-join.md〈設計一〉第 9 節）。
+  // now＝現在該疊的；all＝之後可能要換成的，組合都先備好，還原時才能在同一個同步區塊換上（plans/yakuru-webtoon-join.md〈設計一〉第 6 節）
+  function joinOldOf(ent, side) { return (ent.olds && ent.olds[side]) || null; }
+  function joinLayers(ent, extra) {
+    return ['top', 'bottom'].map((side) => {
+      const j = joinsOf(ent).find((x) => (x.state === 'on' || x === extra) && (side === 'top' ? x.below : x.above).ent === ent);
+      const old = joinOldOf(ent, side);
+      if (!j) return { now: old && !old.off ? old : null, all: old ? [old, null] : [null] };
+      const s = side === 'top' ? j.below : j.above;
+      const now = s.patch ? { id: String(j.id), at: s.patch, bmp: s.bmp } : null;
+      return { now, all: now ? [now, s.obmp ? joinOrigOf(j, s) : null] : [null] };
+    });
+  }
+  function joinSets(ent, extra) {
+    const [top, bottom] = joinLayers(ent, extra);
+    return top.all.flatMap((a) => bottom.all.map((b) => [a, b].filter(Boolean)));
+  }
+  function joinOrigOf(j, s) { return { id: `${j.id}o`, at: s.patch, bmp: s.obmp, mate: joinDescOf(joinMate(j, s)) }; }
+  function joinDescOf({ el, kind, src, sig, cw, ch }) { return { el, kind, src, sig, cw, ch }; }
+  function joinMate(j, s) { return s === j.above ? j.below : j.above; }
+  function joinParts(ent) { return joinLayers(ent).map((x) => x.now).filter(Boolean); }
+  function joinKey(parts) { return parts.map((p) => p.id).join('+'); }
+
+  // 備圖中的組合可能還要用這張 → 等備完再關，提早關會讓另一條縫跟著失敗（plans/yakuru-webtoon-join.md〈設計一〉第 6 節）
+  function joinClose(bmp) {
+    if (bmp && joinPainting) joinTrash.push(bmp);
+    else closeBitmap(bmp);
+  }
+  function joinOver() {
+    joinPainting = false;
+    for (const bmp of joinTrash.splice(0)) closeBitmap(bmp);
+    joinSoon();
+  }
+
+  function joinForget(ent, side) {
+    const old = joinOldOf(ent, side);
+    if (!old) return false;
+    joinClose(old.bmp);
+    ent.olds[side] = null;
+    return true;
+  }
+
+  function joinTrim(ent) {
+    const ids = new Set(['', ...['top', 'bottom'].map((side) => (joinOldOf(ent, side) || { id: '' }).id), ...joinsOf(ent).flatMap((j) => [String(j.id), `${j.id}o`])]);
+    for (const [key, f] of ent.faces ? [...ent.faces] : []) {
+      if (f === ent.face || key.split('+').every((id) => ids.has(id))) continue;
+      ent.faces.delete(key);
+      if (f.blob) revoke(f.url);
+      if (ent.blob === f.url) ent.blob = null;
+    }
+  }
+
+  function joinSigOf(el) {
+    if (joinTainted.has(el)) return null;
+    try { return sigOf(el); } catch (e) {
+      if (isSecurityError(e)) joinTainted.add(el);
+      return null;
+    }
+  }
+
+  function joinDesc(el) {
+    const ent = ents.get(el);
+    const act = ent && ent.phase !== 'idle' ? ent : null;
+    if (act && !joinable(act)) return null;
+    const kind = act ? act.kind : pageKindOf(el);
+    if (kind === 'canvas') {
+      const sig = (act && act.sig) || joinSigOf(el);
+      return sig && !pageSigFlat(sig) ? { el, kind, src: '', sig, cw: el.width, ch: el.height } : null;
+    }
+    return kind === 'img' || kind === 'blob' ? { el, kind, src: act ? act.src : srcKeyOf(el, kind), sig: null } : null;
+  }
+
+  function joinSame(a, b) {
+    if (a.kind !== 'canvas' && b.kind !== 'canvas') return a.src === b.src;
+    return a.el === b.el && a.kind === b.kind && a.cw === b.cw && a.ch === b.ch && !pageSigChanged(a.sig, b.sig);
+  }
+
+  // 網站重建過的元素不是同一個了，照來源認（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）
+  function joinIs(d, ent) { return d.el === ent.img || joinAlike(d, ent); }
+  function joinAlike(a, b) {
+    if (a.kind !== 'canvas' || b.kind !== 'canvas') return a.kind === b.kind && !!a.src && a.src === b.src;
+    return !!a.sig && !!b.sig && a.cw === b.cw && a.ch === b.ch && !pageSigChanged(a.sig, b.sig);
+  }
+
+  function joinShunned(d) { return !!d && joinShuns.some((o) => joinAlike(o, d)); }
+  function joinShun(ent, on) {
+    if (!on && !joinShuns.length) return;
+    const { img: el, kind, src } = ent;
+    const d = { kind, src, sig: kind === 'canvas' ? joinSigOf(el) : null, cw: el.width, ch: el.height };
+    joinShuns = joinShuns.filter((o) => !joinAlike(o, d));
+    if (on) joinShuns.push(d);
+    if (joinShuns.length > 200) joinShuns.shift();
+  }
+
+  function joinStill(s) {
+    const { el, ent } = s;
+    if (el.isConnected === false) return false;
+    if (s.kind === 'canvas') {
+      if (el.width !== s.cw || el.height !== s.ch) return false;
+      const sig = joinSigOf(el);
+      return !!sig && !pageSigChanged(sig, s.sig);
+    }
+    if (ent && ent.phase === 'done') return ent.src === s.src && !swapChanged(ent);
+    return srcKeyOf(el, s.kind) === s.src;
+  }
+
+  function joinRec(a, b) {
+    let r = joinRecs.find((x) => joinSame(x.a, a) && joinSame(x.b, b));
+    if (!r) {
+      r = { a, b, fail: false, usedBy: new Set() };
+      joinRecs.push(r);
+      if (joinRecs.length > 200) joinRecs.shift();
+    }
+    return r;
+  }
+
+  function joinRetry(ent) {
+    for (const r of joinRecs) {
+      if (r.a.el !== ent.img && r.b.el !== ent.img) continue;
+      r.fail = false;
+      r.usedBy.delete(ent.img);
+    }
+  }
+
+  function joinTurn(el) {
+    if (!joinTurns.has(el)) joinTurns.set(el, { sent: new WeakMap() });
+    return joinTurns.get(el);
+  }
+
+  // 捲動框（auto／scroll）捲得到，不算裁切；它外層的 hidden 裁的是捲動框，不是圖（plans/yakuru-webtoon-join.md〈設計一〉第 1 節）
+  function joinClipped(el, box, cs) {
+    let pos = cs.position;
+    let fx = true;
+    let fy = true;
+    for (let n = el.parentNode, d = 0; n && n.nodeType === 1 && n !== doc.body && d < 64 && (fx || fy); d++, n = n.parentNode) {
+      const s = computed(n) || {};
+      const cb = pageContainingBlock(s);
+      const np = s.position || 'static';
+      if (pos === 'fixed' ? !cb : (pos === 'absolute' && np === 'static' && !cb)) continue;
+      pos = np;
+      const cut = /^(hidden|clip)$/;
+      const roll = /^(auto|scroll)$/;
+      if (roll.test(s.overflowX)) fx = false;
+      if (roll.test(s.overflowY)) fy = false;
+      const hx = fx && cut.test(s.overflowX);
+      const hy = fy && cut.test(s.overflowY);
+      if (!hx && !hy) continue;
+      const a = n.getBoundingClientRect();
+      if (hx && (a.left > box.left + JOIN_TOL_PX || a.right < box.right - JOIN_TOL_PX)) return true;
+      if (hy && (a.top > box.top + JOIN_TOL_PX || a.bottom < box.bottom - JOIN_TOL_PX)) return true;
+    }
+    return false;
+  }
+
+  function joinSeen(cs) {
+    return !!cs && cs.display !== 'none' && cs.visibility !== 'hidden' && !(parseFloat(cs.opacity) === 0);
+  }
+
+  // loose＝只看位置：還沒載入的鄰圖沒有原始尺寸、淡入前是透明的（plans/yakuru-webtoon-join.md〈設計二〉）
+  function joinBox(el, loose) {
+    const cs = computed(el);
+    if (!joinSeen(loose && cs ? { display: cs.display, visibility: cs.visibility } : cs) || (cs.clipPath && cs.clipPath !== 'none')) return null;
+    const r = el.getBoundingClientRect();
+    const { kx, ky } = boxScale(el, r);
+    const box = imageContentBox(r, cs, kx, ky);
+    if (loose) return joinClipped(el, box, cs) ? null : box;
+    const cv = tagOf(el) === 'CANVAS';
+    const nw = cv ? el.width : el.naturalWidth;
+    const nh = cv ? el.height : el.naturalHeight;
+    const d = imageDrawnBox(box, nw, nh, cs.objectFit, cs.objectPosition, kx, ky);
+    if (!d || Math.abs((d.dw * nh) / (d.dh * nw) - 1) > JOIN_RATIO_TOL) return null;
+    const out = { left: d.dl, top: d.dt, right: d.dl + d.dw, bottom: d.dt + d.dh };
+    if (out.left < box.left - JOIN_TOL_PX || out.top < box.top - JOIN_TOL_PX || out.right > box.right + JOIN_TOL_PX || out.bottom > box.bottom + JOIN_TOL_PX) return null;
+    return joinClipped(el, out, cs) ? null : out;
+  }
+
+  function joinList(el, seen) {
+    let root = null;
+    try { root = typeof el.getRootNode === 'function' ? el.getRootNode() : null; } catch (_) { root = null; }
+    if (!root || typeof root.querySelectorAll !== 'function') root = doc;
+    if (seen && seen.has(root)) return seen.get(root);
+    let list = [];
+    try { list = root.querySelectorAll('img, canvas') || []; } catch (_) { list = []; }
+    const out = Array.from(list, (e) => ({ el: e, r: e.getBoundingClientRect() }));
+    if (seen) seen.set(root, out);
+    return out;
+  }
+
+  function joinFind(el, side, list, loose) {
+    const me = joinBox(el);
+    if (!me) return null;
+    const down = side === 'bottom';
+    const near = list.filter(({ el: e, r }) => e !== el && r.width > 0 && (loose || r.height > 0) && r.right > me.left && r.left < me.right
+      && (down ? r.top <= me.bottom + JOIN_GAP_PX && r.bottom > me.bottom - JOIN_TOL_PX : r.bottom >= me.top - JOIN_GAP_PX && r.top < me.top + JOIN_TOL_PX));
+    const hits = [];
+    for (const { el: e } of near) {
+      const box = joinBox(e, loose);
+      if (box && (down ? joinAdjacent(me, box) : joinAdjacent(box, me))) hits.push({ el: e, box });
+    }
+    const flat = hits.find(({ box }) => box.bottom <= box.top);
+    if (flat) return flat.el;
+    if (hits.length !== 1) return null;
+    const hit = hits[0];
+    const lo = (down ? me.bottom : hit.box.bottom) - JOIN_TOL_PX;
+    const hi = (down ? hit.box.top : me.top) + JOIN_TOL_PX;
+    return near.some(({ el: e, r }) => e !== hit.el && r.width >= 8 && r.top >= lo && r.bottom <= hi && joinSeen(computed(e))) ? null : hit.el;
+  }
+
+  // 版面上有緊貼的鄰圖：伺服器選 Claude 時靠它認條漫切片。交件時量一次，不等鄰圖載入（plans/yakuru-webtoon-join.md〈設計二〉）
+  function joinStacked(ent) {
+    if (!joinable(ent) || !joinBox(ent.img)) return false;
+    const list = joinList(ent.img);
+    return !!(joinFind(ent.img, 'bottom', list, true) || joinFind(ent.img, 'top', list, true));
+  }
+
+  function joinScan(ent, seen) {
+    ent.waitNb = null;
+    if (!ent.seam || !joinable(ent) || !joinReady(ent)) return;
+    let list = null;
+    for (const side of ['top', 'bottom']) {
+      const down = side === 'bottom';
+      if (!ent.seam[side] || [...joins].some((j) => (down ? j.above : j.below).el === ent.img)) continue;
+      const alone = ent.pull || (ent.wait && !!follow);
+      if (!alone && ![...ents.values()].some((e) => e !== ent && e.phase !== 'idle')) continue;
+      if (!list) list = joinList(ent.img, seen);
+      const el = joinFind(ent.img, side, list);
+      if (!el || joinFind(el, down ? 'top' : 'bottom', list) !== ent.img) continue;
+      const oe = ents.get(el);
+      const act = !!oe && oe.phase !== 'idle';
+      if (!act && !alone) continue;
+      const mine = joinDesc(ent.img);
+      const other = joinDesc(el);
+      if (!mine || !other) continue;
+      const rec = down ? joinRec(mine, other) : joinRec(other, mine);
+      const used = rec.usedBy.has(ent.img);
+      if (act) rec.usedBy.add(ent.img);
+      const { sent } = joinTurn(down ? ent.img : el);
+      const turn = joinTurn(down ? el : ent.img);
+      const n = sent.get(turn) || 0;
+      if (rec.fail || n >= JOIN_PAIR_MAX) continue;
+      if (act && !joinReady(oe)) { (ent.waitNb = ent.waitNb || []).push(el); continue; }
+      if (!act && ent.pull && joinShunned(other)) {
+        if (!ent.cut || !ent.cut[side]) Object.assign(ent, { cut: { ...ent.cut, [side]: true }, owes: true });
+        continue;
+      }
+      if (!act && ent.pull && used) continue;
+      rec.usedBy.add(ent.img);
+      sent.set(turn, n + 1);
+      if (act) { ent.cut = { ...ent.cut, [side]: false }; oe.cut = { ...oe.cut, [down ? 'top' : 'bottom']: false }; }
+      const a = { ...mine, ent, patch: null, orig: null, base: null, crop: null, bmp: null, obmp: null, first: null };
+      const b = { ...other, ent: act ? oe : null, patch: null, orig: null, base: null, crop: null, bmp: null, obmp: null, first: null };
+      joinStart({ id: ++joinSeq, above: down ? a : b, below: down ? b : a, rec, pull: ent.pull, state: 'cut', until: 0, nextAt: 0, handle: null, asked: new Set(), left: 0, sides: null });
+    }
+  }
+
+  function joinStart(j) {
+    joins.add(j);
+    Promise.all([joinPack(j.above, true), joinPack(j.below, false)]).then(g(([above, below]) => {
+      if (!joins.has(j)) return;
+      j.sides = { above, below };
+      joinSend(j);
+    }, 'img-join'), g(() => joinFail(j, 'unreadable'), 'img-join'));
+  }
+
+  function joinPack(s, above) {
+    if (s.kind === 'img') return Promise.resolve({ url: imageRequestUrl(s.src) });
+    const cap = s.ent ? s.ent.cap : null;
+    if (!cap && s.ent && s.kind === 'blob') return Promise.reject(new Error('swapped'));
+    const cut = (src, nw, nh) => {
+      const d = pageScaleDims(nw, nh);
+      if (!d) throw new Error('empty');
+      const at = joinStrip(d.w, d.h, above);
+      const { c, x } = scratch(at.w, at.h);
+      const k = nh / d.h;
+      try { x.drawImage(src, 0, at.y * k, nw, at.h * k, 0, 0, at.w, at.h); } catch (e) { release(c); throw e; }
+      return encode(c, 0, JOIN_MAX_BYTES).then((out) => {
+        release(c);
+        if (out.issue) throw new Error(out.issue);
+        s.crop = at;
+        const side = { imageBase64: out.b64, mediaType: 'image/jpeg' };
+        // 單張的字級是單張交件那張圖的像素，換成這一條的（plans/yakuru-webtoon-join.md〈設計一〉第 8 節）
+        const font = cap && s.ent && s.ent.seam ? (s.ent.seam.font * at.w) / cap.w : 0;
+        if (Number.isFinite(font) && font > 0) side.font = font;
+        return side;
+      });
+    };
+    const cv = s.kind === 'canvas';
+    if (!cap) return Promise.resolve().then(() => cut(s.el, cv ? s.el.width : s.el.naturalWidth, cv ? s.el.height : s.el.naturalHeight));
+    return makeBitmap(blobOf(cap)).then((bmp) => cut(bmp, bmp.width, bmp.height).then((r) => { closeBitmap(bmp); return r; }, (e) => { closeBitmap(bmp); throw e; }));
+  }
+
+  function joinLacksBase(s) { return !!s.ent && s.ent.wait === true && s.kind === 'img' && !s.base; }
+
+  function joinSend(j) {
+    const t0 = performance.now();
+    const body = noProto();
+    body.join = j.sides;
+    const need = ['above', 'below'].filter((k) => joinLacksBase(j[k]));
+    if (need.length) body.needBase = need;
+    for (const k of need) j.asked.add(k);
+    body.targetLang = view.targetLang;
+    body.pageOrigin = location.origin;
+    body.fallbackNotice = true;
+    if (!j.until) j.until = t0 + view.timeoutMs;
+    j.state = 'sent';
+    const handle = ticketSend(body, { deadlineMs: Math.max(1, j.until - t0) });
+    j.handle = handle;
+    const mine = () => joins.has(j) && j.handle === handle;
+    // 伺服器一次只做一條：這條做完就叫下一條，不等它自己的 2 秒（plans/yakuru-webtoon-join.md〈設計一〉第 5 節）
+    const callNext = () => {
+      const next = [...joins].find((x) => x.state === 'busy');
+      if (next) { next.nextAt = 0; joinSoon(); }
+    };
+    handle.promise.then(g((v) => {
+      if (!mine()) return;
+      j.handle = null;
+      callNext();
+      const r = validateJoinResult(v.result);
+      diag('img-join', { ok: !!r && r.joined, why: r ? r.why : 'bad', left: r ? r.left : undefined, cached: v.cached === true, ms: Math.round(performance.now() - t0) });
+      if (navCheck()) return;
+      if (!r || !r.joined) { joinFail(j); return; }
+      if (!joinTake(j, r)) { joinFail(j, 'bad'); return; }
+      j.left = r.left;
+      j.note = fallbackNoteKey(v.fallback) || '';
+      j.state = 'hold';
+      joinStep(j);
+    }, 'img-join'), g((err) => {
+      if (!mine()) return;
+      j.handle = null;
+      const e = isObj(err) ? err : {};
+      const now = performance.now();
+      if (e.code === 'JOIN_BUSY' && now + JOIN_BUSY_MS < j.until) { j.state = 'busy'; j.nextAt = now + JOIN_BUSY_MS; return; }
+      callNext();
+      diag('img-join', { ok: false, kind: e.kind || null, status: e.status || 0, code: e.code || null, ms: Math.round(now - t0) });
+      joinFail(j);
+    }, 'img-join'));
+  }
+
+  function joinTake(j, r) {
+    for (const k of ['above', 'below']) {
+      const s = j[k];
+      const p = r[k];
+      const c = s.crop;
+      if (p && c && (p.width !== c.w || p.height !== c.h)) return false;
+      const dy = c ? c.y : 0;
+      s.patch = p ? { x: p.box[0], y: p.box[1] + dy, w: p.box[2] - p.box[0], h: p.box[3] - p.box[1], pageW: p.width, pageH: c ? c.pageH : p.height, blob: blobOf(p) } : null;
+      const o = r.originals[k];
+      s.orig = o ? blobOf(o) : null;
+      if ((s.patch && !s.patch.blob) || (o && !s.orig)) return false;
+      if (r.bases[k]) s.base = blobOf(r.bases[k]);
+    }
+    return true;
+  }
+
+  function joinStep(j) {
+    for (const s of joinSides(j)) {
+      const e = ents.get(s.el);
+      if (!s.ent && e && e.phase !== 'idle') s.ent = e;
+    }
+    if (j.state === 'busy') { if (performance.now() >= j.nextAt) joinSend(j); return; }
+    if (j.state !== 'hold') return;
+    if (!joinSides(j).every((s) => (!s.ent || joinable(s.ent)) && joinStill(s))) { joinEnd(j); return; }
+    const other = joinSides(j).find((s) => !s.ent);
+    if (other) {
+      // 送出後使用者才按了它又還原：收掉，由 joinScan 提示（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）
+      if (j.pull && joinShunned(joinDesc(other.el))) { joinEnd(j); return; }
+      if (j.pull && ensureHost()) joinPull(j, other);
+      return;
+    }
+    if (joinPainting || !joinSides(j).every((s) => joinReady(s.ent))) return;
+    const lacks = ['above', 'below'].filter((k) => joinLacksBase(j[k]));
+    if (lacks.length) {
+      if (lacks.some((k) => j.asked.has(k))) { joinFail(j, 'base'); return; }
+      j.until = 0;
+      joinSend(j);
+      return;
+    }
+    joinPaint(j);
+  }
+
+  function joinPull(j, s) {
+    const old = ents.get(s.el);
+    if (old && old.kind !== s.kind) drop(old);
+    const ent = ents.get(s.el) || addEnt(s.el, s.kind);
+    ent.from = 'join';
+    ent.by = joinMate(j, s).ent;
+    s.ent = ent;
+    diag('img-join', { action: 'pull', kind: s.kind });
+    activate(ent);
+  }
+
+  function joinPaint(j) {
+    j.state = 'paint';
+    joinPainting = true;
+    const t0 = performance.now();
+    // 一邊失敗也等另一邊做完才算備完，它可能還在用那些 bitmap（plans/yakuru-webtoon-join.md〈設計一〉第 6 節）
+    let bad = false;
+    Promise.all(joinSides(j).map((s) => joinPrepare(j, s).catch(() => { bad = true; }))).then(g(() => {
+      joinOver();
+      if (!joins.has(j)) return;
+      if (bad) { joinFail(j, 'paint'); return; }
+      if (!joinSides(j).every((s) => joinReady(s.ent) && joinStill(s))) { joinEnd(j); return; }
+      // 備圖途中另一條縫撤掉或換成原文：缺的組合補備一次（plans/yakuru-webtoon-join.md〈設計一〉第 6 節）
+      if (!joinSides(j).every((s) => s.first || joinMade(s.ent, j))) { joinPaint(j); return; }
+      j.state = 'on';
+      joinForget(j.above.ent, 'bottom');
+      joinForget(j.below.ent, 'top');
+      for (const s of joinSides(j)) {
+        if (!joins.has(j)) break;
+        const waiting = s.ent.wait;
+        let shown = false;
+        try { shown = waiting ? joinShow(s) : joinDress(s.ent); } catch (_) { }
+        if (shown) continue;
+        // 沒換上就還是在等：交給 joinMark 收尾、提示（plans/yakuru-webtoon-join.md〈設計一〉第 6 節）
+        if (waiting && s.ent.phase === 'loading') s.ent.wait = true;
+        joinFail(j, 'paint');
+        break;
+      }
+      const ok = joins.has(j);
+      diag('img-join', { action: 'paint', ok, ms: Math.round(performance.now() - t0) });
+      if (ok) for (const s of joinSides(j)) joinMark(s.ent);
+    }, 'img-join'));
+  }
+
+  function joinDraw(bmp, parts) {
+    const c = doc.createElement('canvas');
+    c.width = bmp.width;
+    c.height = bmp.height;
+    const x = c.getContext('2d');
+    if (!x) throw new Error('no 2d context');
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(bmp, 0, 0, c.width, c.height);
+    for (const { at: p, bmp: piece } of parts) {
+      const kx = c.width / p.pageW;
+      const ky = c.height / p.pageH;
+      x.drawImage(piece, p.x * kx, p.y * ky, p.w * kx, p.h * ky);
+    }
+    return c;
+  }
+
+  function joinPrepare(j, s) {
+    const ent = s.ent;
+    const alive = () => { if (!joins.has(j)) throw new Error('stale'); };
+    const load = (blob, name) => (s[name] ? Promise.resolve() : Promise.resolve(blob ? makeBitmap(blob) : null)).then((bmp) => {
+      if (!bmp) return alive();
+      if (!joins.has(j)) closeBitmap(bmp);
+      alive();
+      s[name] = bmp;
+      return undefined;
+    });
+    // 只有跨縫那塊的圖（bare）底圖就是原圖，不必疊原文（plans/yakuru-webtoon-join.md〈設計一〉第 6、9 節）
+    return load(s.patch && s.patch.blob, 'bmp').then(() => load(ent.bare ? null : s.orig, 'obmp')).then(() => {
+      if (ent.ov) return undefined;
+      if (!ent.base) ent.base = s.base || (ent.cap ? blobOf(ent.cap) : null);
+      if (!ent.base) throw new Error('no base');
+      const layer = () => makeBitmap(ent.base).then((b) => {
+        if (!joins.has(j)) closeBitmap(b);
+        alive();
+        closeBitmap(s.first);
+        s.first = b;
+      });
+      if (ent.wait && ent.kind === 'canvas') return layer();
+      return joinFaces(() => joins.has(j), ent, j).catch((e) => {
+        if (!ent.wait || !joins.has(j)) throw e;
+        return layer();
+      });
+    });
+  }
+
+  function joinMade(ent, extra) { return !!ent.ov || joinSets(ent, extra).every((parts) => ent.faces && ent.faces.has(joinKey(parts))); }
+  function joinFaces(alive, ent, extra) {
+    return joinSets(ent, extra).reduce((p, parts) => p.then(() => joinFace(alive, ent, parts)), Promise.resolve());
+  }
+
+  function joinFace(alive, ent, parts) {
+    const key = joinKey(parts);
+    if (ent.faces && ent.faces.has(key)) return undefined;
+    const via = ent.faces ? [[...ent.faces.values()][0].blob] : [true, false];
+    let width = 0;
+    return makeBitmap(ent.base).then((bmp) => {
+      width = bmp.width;
+      let c = null;
+      try { c = joinDraw(bmp, parts); } finally { closeBitmap(bmp); }
+      return new Promise((ok) => { c.toBlob((b) => ok(b || null), 'image/png'); }).then((b) => { release(c); return b; }, (e) => { release(c); throw e; });
+    }).then((out) => {
+      if (!out) throw new Error('encode');
+      const next = (i) => {
+        if (i >= via.length) throw new Error('blocked');
+        const link = via[i] ? Promise.resolve(URL.createObjectURL(out))
+          : out.arrayBuffer().then((buf) => `data:image/png;base64,${bytesToBase64(new Uint8Array(buf))}`);
+        return link.then((u) => new Promise((ok) => { probe(u, (good, im) => ok(good ? im : null)); }).then((im) => {
+          const keep = !!im && alive();
+          if (via[i] && !keep) revoke(u);
+          if (!alive()) throw new Error('stale');
+          if (!im) return next(i + 1);
+          if (!ent.faces) ent.faces = new Map();
+          ent.faces.set(key, { url: u, blob: via[i], im, width });
+          return undefined;
+        }));
+      };
+      return next(0);
+    });
+  }
+
+  function joinShow(s) {
+    const ent = s.ent;
+    ent.wait = false;
+    ent.owes = true;
+    if (!s.first) {
+      const face = ent.faces && ent.faces.get(joinKey(joinParts(ent)));
+      if (!face) return false;
+      ent.face = face;
+      applySwap(ent, face, face.width, ent.borrowed);
+      return true;
+    }
+    const canvas = mk('canvas', 'ov');
+    const ctx = ensureHost() ? canvas.getContext('2d') : null;
+    if (!ctx) return false;
+    const bmp = s.first;
+    s.first = null;
+    applyCanvas(ent, canvas, ctx, bmp, ent.borrowed);
+    return joinDress(ent);
+  }
+
+  // 有效的補丁變了就換一次圖：同一個同步區塊更新 wrote，had、old 不動（plans/yakuru-webtoon-join.md〈設計一〉第 6 節）
+  function joinDress(ent) {
+    const parts = joinParts(ent);
+    if (ent.ov) {
+      const ov = ent.ov;
+      const old = ov.bitmap;
+      if (!ov.base) ov.base = old;
+      let ok = true;
+      ov.bitmap = ov.base;
+      if (parts.length) { try { ov.bitmap = joinDraw(ov.base, parts); } catch (_) { ok = false; } }
+      if (old !== ov.base) release(old);
+      ov.key = '';
+      place(ent);
+      return ok;
+    }
+    if (swapChanged(ent)) return false;
+    const face = ent.faces && ent.faces.get(joinKey(parts));
+    if (!face) return false;
+    for (const it of ent.swap) {
+      if (it.el !== ent.img || it.wrote === null) continue;
+      it.el.setAttribute(it.name, it.name === 'srcset' ? `${face.url} ${ent.density}x` : face.url);
+      it.wrote = it.el.getAttribute(it.name);
+    }
+    ent.face = face;
+    joinTrim(ent);
+    return true;
+  }
+
+  // 少見：再接一次沒接成，而另一條縫還在，那個組合沒備過 → 備好再由 joinSettle 換（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）
+  function joinMend(ent) {
+    const { my } = ent;
+    const alive = () => ents.get(ent.img) === ent && ent.my === my && ent.phase === 'done';
+    joinPainting = true;
+    joinFaces(alive, ent).then(g(joinOver, 'img-join'), g(() => { joinOver(); if (alive()) ent.unmade = true; }, 'img-join'));
+  }
+
+  // 對面又是單張的譯圖、這條縫卻沒再接上 → 先不疊原文那片，不然一邊半句譯文、一邊原文；對面再還原時由 joinDrop 疊回來（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）
+  function joinSettle(ent) {
+    if (joinPainting || ent.phase !== 'done' || ent.unmade) return;
+    const mates = {};
+    const off = ['top', 'bottom'].filter((side) => {
+      const old = joinOldOf(ent, side);
+      const mate = old && !old.off ? [...ents.values()].find((e) => e !== ent && e.phase === 'done' && !e.bare && joinIs(old.mate, e)) : null;
+      mates[side] = mate;
+      return !!mate && ![...joins].some((j) => (side === 'top' ? j.below : j.above).el === ent.img);
+    });
+    if (!off.length) return;
+    if (!joinMade(ent)) { joinMend(ent); return; }
+    for (const side of off) Object.assign(ent.olds[side], { off: true, by: mates[side] });
+    joinDress(ent);
+  }
+
+  function joinFail(j, why) {
+    if (!joins.has(j)) return;
+    if (why) diag('img-join', { ok: false, why });
+    j.rec.fail = true;
+    j.failed = true;
+    joinEnd(j);
+  }
+
+  function joinEnd(j, gone) {
+    if (!joins.delete(j)) return;
+    if (j.handle) { const h = j.handle; j.handle = null; h.abort(); }
+    if (gone) for (const s of joinSides(j)) j.rec.usedBy.add(s.el);
+    for (const s of joinSides(j)) {
+      const { ent } = s;
+      joinClose(s.bmp);
+      joinClose(s.first);
+      const live = !!ent && ent !== gone && ents.get(ent.img) === ent && ent.phase !== 'idle';
+      // 還沒貼上就少了對面那張：單張可能照翻了半句，要提示（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）
+      const left = ents.get(s.el);
+      if (left && left !== gone && left.phase !== 'idle' && gone && j.state !== 'on' && (gone.quit || j.state === 'hold' || j.state === 'paint')) {
+        left.cut = { ...left.cut, [s === j.above ? 'bottom' : 'top']: true };
+        left.owes = true;
+      }
+      const back = live && j.state === 'on' && ent.phase === 'done' && !!s.obmp;
+      if (back) {
+        const side = s === j.above ? 'bottom' : 'top';
+        joinForget(ent, side);
+        ent.olds = { ...ent.olds, [side]: joinOrigOf(j, s) };
+      } else joinClose(s.obmp);
+      if (!live) continue;
+      if (j.state === 'on' && ent.phase === 'done') {
+        if (ent.bare && !joinsOf(ent).some((x) => x.state === 'on')) { idle(ent, j.failed ? ent.waitTip : null); continue; }
+        ent.owes = true;
+        joinDress(ent);
+      }
+      joinTrim(ent);
+    }
+    joinSoon();
+  }
+
+  // 使用者還原：因它而自動翻、還沒翻好的鄰圖一起取消；另一張使用者按的圖也在等的就留給那一張（plans/yakuru-webtoon-join.md〈設計一〉第 9 節）
+  function joinLeave(ent, undo) {
+    const pulled = [];
+    for (const e of ents.values()) {
+      if (e.from !== 'join' || e.phase !== 'loading' || e.by !== ent) continue;
+      const next = [...ents.values()].find((x) => x !== ent && x !== e && x.pull && joinReady(x)
+        && ((x.waitNb || []).includes(e.img) || [...joins].some((j) => joinSides(j).some((s) => s.ent === x) && joinSides(j).some((s) => s.el === e.img))));
+      if (next) e.by = next;
+      else pulled.push(e);
+    }
+    ent.quit = true;
+    undo();
+    ent.quit = false;
+    for (const e of pulled) if (ents.get(e.img) === e && e.phase === 'loading') stopEnt(e, true);
+  }
+
+  // 撤補丁只掛在 undoSwap：還原、換來源、被移除都走這裡（plans/yakuru-webtoon-join.md〈設計一〉第 6 節）
+  function joinDrop(ent) {
+    const list = joinsOf(ent);
+    for (const side of ['top', 'bottom']) joinForget(ent, side);
+    Object.assign(ent, { olds: null, face: null, cut: null, unmade: false, seam: null, base: null, cap: null, faces: null, wait: false, bare: false, waitNb: null, joining: false, owes: false, pull: false });
+    for (const j of list) joinEnd(j, ent);
+    for (const e of [...ents.values()]) {
+      const back = ['top', 'bottom'].map((side) => joinOldOf(e, side)).filter((o) => o && o.off && o.by === ent);
+      if (!back.length || e.phase !== 'done') continue;
+      for (const o of back) Object.assign(o, { off: false, by: null });
+      e.owes = true;
+      joinDress(e);
+    }
+    joinSoon();
+  }
+
+  function joinWait(ent, tip) {
+    ent.handle = null;
+    setStatus(ent, null);
+    Object.assign(ent, { wait: true, bare: true, waitTip: tip, waitUntil: performance.now() + view.timeoutMs });
+    joinScan(ent);
+    joinMark(ent);
+    joinSoon();
+  }
+
+  function joinNotes(ent, notes) {
+    joinScan(ent);
+    joinSoon();
+    ent.joining = joinPending(ent);
+    if (joinCut(ent) && !notes.includes('imgPartial')) ent.owes = true;
+    if (!ent.joining || !notes.includes('imgPartial')) return notes;
+    ent.owes = true;
+    return notes.filter((k) => k !== 'imgPartial');
+  }
+
+  function joinCut(ent) { return !!ent.cut && !!ent.seam && ['top', 'bottom'].some((side) => ent.cut[side] && ent.seam[side]); }
+  function joinMissed(ent) {
+    if (joinCut(ent)) return true;
+    if (['top', 'bottom'].some((side) => { const old = joinOldOf(ent, side); return !!old && !old.off; })) return true;
+    const on = joinsOf(ent).filter((j) => j.state === 'on');
+    if (!on.length) return ent.partial === true;
+    if (on.some((j) => j.left > 0)) return true;
+    if (!ent.seam) return ent.partial === true;
+    return ent.missedOther > 0 || (ent.seam.top && ent.seam.top.edge > 0 && !on.some((j) => j.below.ent === ent))
+      || (ent.seam.bottom && ent.seam.bottom.edge > 0 && !on.some((j) => j.above.ent === ent));
+  }
+
+  function joinMark(ent) {
+    if (ents.get(ent.img) !== ent) return;
+    const on = joinPending(ent);
+    if (ent.wait) {
+      if (!on || performance.now() >= ent.waitUntil) idle(ent, ent.waitTip);
+      return;
+    }
+    if (ent.phase !== 'done') return;
+    if (on !== !!ent.joining) {
+      ent.joining = on;
+      label(ent);
+      place(ent);
+    }
+    if (on) return;
+    const missed = joinMissed(ent);
+    const notes = missed && ent.owes ? ['imgPartial'] : [];
+    for (const j of joinsOf(ent)) if (j.note && !ent.borrowed.includes(j.note)) { ent.borrowed.push(j.note); notes.push(j.note); }
+    ent.owes = false;
+    if (notes.length) showNotes(ent, notes);
+    else if (!missed && ent.st && ent.notes === 'imgPartial') setStatus(ent, null);
+    else return;
+    place(ent);
+  }
+
+  function joinTick() {
+    if (!joinOn && !joins.size && ![...ents.values()].some((e) => e.wait)) return;
+    const now = performance.now();
+    if (now < joinNextAt) return;
+    joinNextAt = now + JOIN_LOOK_MS;
+    for (const j of [...joins]) if (joins.has(j)) joinStep(j);
+    const seen = new Map();
+    for (const ent of [...ents.values()]) {
+      if (ents.get(ent.img) !== ent || !joinReady(ent)) continue;
+      joinScan(ent, seen);
+      joinMark(ent);
+    }
+    for (const ent of [...ents.values()]) if (ents.get(ent.img) === ent) joinSettle(ent);
   }
 
   function setSitePlayerOpen(open) {
@@ -13300,12 +14158,12 @@ function startImage(diag, loaderHost) {
     });
   }
 
-  function encode(c, i) {
+  function encode(c, i, max = PAGE_MAX_BYTES) {
     return new Promise((resolve) => {
       try { c.toBlob((b) => resolve(b || null), 'image/jpeg', PAGE_JPEG_QUALITY[i]); } catch (_) { resolve(null); }
     }).then((b) => {
       if (!b) return { issue: 'imgPageUnreadable' };
-      if (b.size > PAGE_MAX_BYTES) return i + 1 < PAGE_JPEG_QUALITY.length ? encode(c, i + 1) : { issue: 'imgTooLarge' };
+      if (b.size > max) return i + 1 < PAGE_JPEG_QUALITY.length ? encode(c, i + 1, max) : { issue: 'imgTooLarge' };
       return b.arrayBuffer().then((buf) => ({ b64: bytesToBase64(new Uint8Array(buf)), bytes: b.size, q: PAGE_JPEG_QUALITY[i] }));
     });
   }
@@ -13397,12 +14255,13 @@ function startImage(diag, loaderHost) {
     return out;
   }
 
-  function stopEnt(ent) {
+  function stopEnt(ent, linked) {
     if (ent.phase === 'done') return restore(ent);
+    if (!linked) joinShun(ent, true);
     ent.my = ++seq;
     for (const h of [ent.req, ent.handle]) if (h && typeof h.abort === 'function') h.abort();
     diag('img-toggle', { to: 'original' });
-    return idle(ent);
+    return joinLeave(ent, () => idle(ent));
   }
 
   function pageActive(vw, vh) {
@@ -13461,6 +14320,7 @@ function startImage(diag, loaderHost) {
       if (keep && ents.get(p.el) && ents.get(p.el).phase !== 'idle') continue;
       const ent = ents.get(p.el) || addEnt(p.el, p.kind);
       ent.unhit = p.unhit === true;
+      ent.from = 'page';
       if (p.unreadable) idle(ent, 'imgPageUnreadable');
       else activate(ent);
     }
@@ -13713,6 +14573,7 @@ function startImage(diag, loaderHost) {
       ent.unhit = p.unhit === true;
       if (kind === 'tab') follow.tab = true;
       ent.auto = true;
+      ent.from = 'follow';
       activate(ent);
     }
     diag('img-follow', { auto: true, n: go.length });

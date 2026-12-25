@@ -60,7 +60,7 @@ test('translateBlocks（claude）：整頁一次送、不送要跳過與沒字�
   assert.equal(r.calls.length, 1);
   assert.deepEqual(Object.keys(r.calls[0]).sort(), ['prompt', 'systemPrompt', 'validate']);
   assert.deepEqual(inputOf(r.calls[0].prompt).items.map((x) => x.id), [1, 3, 5, 6]);
-  assert.deepEqual(out, { items: [{ id: 1, dst: '甲' }, { id: 6, dst: '己' }], todo: 4, failed: 1, same: 1, retried: false });
+  assert.deepEqual(out, { items: [{ id: 1, dst: '甲' }, { id: 6, dst: '己' }], todo: 4, failed: 1, same: 1, kept: 1, retried: false });
 });
 
 test('譯文和原文只差空白（半形、全形、多寡）：Claude 算照抄、不畫；Google 維持原本的判斷（照畫）', async () => {
@@ -105,11 +105,11 @@ test('沒給呼叫函式（比較工具）：照設定的模型直接叫 Claude�
   }
 });
 
-test('Google 的本機快取鍵逐位元不變（翻過的不用重翻）；PLaMo 改成整頁一次翻，逐塊時代的鍵不再命中', () => {
+test('Google 的本機快取鍵釘住現行版本的值（版本常數一改就要換釘值，舊快取不再命中）；PLaMo 改成整頁一次翻，逐塊時代的鍵不再命中', () => {
   const imageHash = 'a'.repeat(64);
   const pins = [
-    [{ imageHash, targetLang: 'zh-TW', translator: 'google', reader: 'manga-ocr' }, '00c413d47578157786f80c0626e92fb38434898fee231d4401d0a83d2fd20138', '0367ea523ba4ab03a4755f896a4b8e79aebf7d75a804ab8de9fb478a573ffa61'],
-    [{ imageHash, targetLang: 'ja', translator: 'google', reader: 'paddle' }, '0c90a46443fcd8a563eafa89e911e00a9da8c6b3ab750c798e8e0c364dc79b56', '605e8b98c6beac3ff3e7a0119e2352d0296bb6cba33182bf45067c658bcf2171'],
+    [{ imageHash, targetLang: 'zh-TW', translator: 'google', reader: 'manga-ocr' }, 'b6d2bf2268bf8d78715bddc05eda540a9559d7f56e744f6791bf06bfe7483ef8', '9b7a2f20e877818eb3fb414a9178e9ea9ce961fe765c0a12f927d06887fdbfaf'],
+    [{ imageHash, targetLang: 'ja', translator: 'google', reader: 'paddle' }, 'cdc29cc21603e929884c1f24e596de60bca9d7ef16b9cef54834b9bda481e1c9', 'd8be443d133b9ed65577efb9bc7a264900a3bb7347e29d6457520974249a02d9'],
   ];
   for (const [a, text, render] of pins) {
     assert.equal(localTextCacheKey(a), text);

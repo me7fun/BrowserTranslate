@@ -159,6 +159,26 @@ test('PaddleOCR-VL 前處理：短邊 <96 等比放大到 96、四周 8 px 白�
   assert.deepEqual(c.firstInk, [0, 0, 0]);
 });
 
+// plans/yakuru-webtoon-join.md〈設計三〉
+test('PaddleOCR-VL 讀字時爆顯存：只把那一批切小重試，讀過的不重讀、順序不變；最多重試 2 次、開始太久就不試，照舊丟給 worker', { skip: SKIP }, async (t) => {
+  const c = get(await cases(), 'paddleOom');
+  if (c.skipped) { t.skip(c.skipped); return; }
+  assert.deepEqual(c.none, { sent: [32, 8], got: true, freed: [] }, '沒爆：一般頁照舊');
+  assert.deepEqual(c.once, { sent: [32, 7, 7, 7, 7, 4, 7, 1], got: true, freed: [true] }, '爆一次：剩下的批也用切小後的上限；清顯存在 except 區塊外');
+  assert.equal(c.twice.got, true);
+  assert.deepEqual(c.twice.sent.slice(0, 3), [32, 7, 3]);
+  assert.equal(c.twice.freed.length, 2);
+  assert.deepEqual([c.never.sent, c.never.got], [[32, 7, 3], 'OutOfMemoryError'], '重試 2 次還是爆：丟出去');
+  assert.deepEqual([c.single.sent, c.single.got], [[1], 'OutOfMemoryError'], '只有一塊：沒得切');
+  assert.deepEqual([c.late.sent, c.late.got], [[32], 'OutOfMemoryError'], '已經花太久：不重試');
+  assert.equal(c.early.got, true, '才剛開始：會重試');
+  assert.deepEqual([c.other.sent, c.other.got], [[32], 'ValueError'], '別的錯不重試');
+  assert.equal(c.text.got, true, '一般 RuntimeError 寫 out of memory 也算');
+  assert.deepEqual([c.few.sent[0], c.few.got], [3, true]);
+  assert.ok(c.few.sent[1] < 3, '本來就很小的批：重試一定要比原來小');
+  assert.deepEqual(c.mixed, { sent: [10, 5, 5], got: true, freed: [true] }, '大小混雜：每塊都算成最大那塊的大小（送進模型時會補齊）');
+});
+
 test('manga-ocr 前處理：灰階再轉 RGB、224×224、(x/255−0.5)/0.5；和 ViTImageProcessorPil 的輸出逐位元相同（期望雜湊存在案例資料）', { skip: SKIP }, async (t) => {
   const c = get(await cases(), 'mangaocrPixels');
   if (c.skipped) { t.skip(c.skipped); return; }

@@ -316,6 +316,43 @@ def col_tops(changed, q):
     return [int(np.flatnonzero(m[:, a:b].any(axis=1))[0]) + y1 for a, b in runs(m.any(axis=0)) if b - a >= 0.4 * q['size']]
 
 
+def line_spans(changed, q):
+    """橫排：畫上去的每一行（一行高＝字級，行距裡沒有墨跡）的左右邊。"""
+    ys = np.flatnonzero(changed.any(axis=1))
+    out, y = [], None
+    for v in ys:
+        if y is None or v - y > 1.02 * q['size']:
+            y = v
+            xs = np.flatnonzero(changed[v:v + int(1.02 * q['size'])].any(axis=0))
+            out.append([int(xs[0]), int(xs[-1]) + 1])
+    return out
+
+
+def rows_case(name, blobs):
+    """橫排的框外字，兩個角被別塊佔住（blobs）：各行各自找位置就會一行偏左、一行偏右。"""
+    rgb = page()
+    box = [180, 240, 440, 372]
+    fake_glyphs(rgb, box, 30, False)
+    erased = erase_boxes(rgb, [box], (255, 255, 255))
+    blocks = [block(1, box, 'free', None, 'h', 30)] + [block(2 + k, b, 'free', None, 'h', 30, skip='x') for k, b in enumerate(blobs)]
+
+    def extra(res, out, changed, g1):
+        res['spans'] = line_spans(changed, res['info'][0]) if res['info'] else []
+    return measure(name, rgb, erased, blocks, [{'id': 1, 'dst': '今天天氣很好我們一起去公園散步吧'}], 'zh-TW', {1: probe(1, box=box)}, extra)
+
+
+def outline_case(name, bg, ink, f=24):
+    """框外小字、底不是單色（bg 上下差 24 階）：描邊的顏色與粗細。"""
+    rgb = page()
+    rgb[:] = np.clip(bg + np.linspace(-12, 12, H), 0, 255).astype(np.uint8)[:, None, None]
+    erased = rgb.copy()
+    box = [200, 280, 440, 340]
+    fake_glyphs(rgb, box, f, False, ink)
+    pr = dict(probe(1, solid=False, bg=(bg, bg, bg), ink=ink, light=bg < 128, box=box), mask=np.zeros((60, 240), bool))
+    pr['mask'][:] = (rgb[280:340, 200:440] != erased[280:340, 200:440]).any(axis=2)
+    return measure(name, rgb, erased, [block(1, box, 'free', None, 'h', f)], [{'id': 1, 'dst': '今天天氣很好'}], 'zh-TW', {1: pr})
+
+
 def ko_column_case(name, art_x=None):
     """原文一欄直排、譯成橫書韓文：大的白底對話框裡譯文一定比原文欄寬。art_x＝欄右邊貼著一塊畫，寬譯文只能整塊擺到左邊。"""
     rgb = page()
@@ -614,6 +651,15 @@ def main():
     cases.append(measure('eraseMissed', rgb, rgb.copy(), [block(1, VBOX, 'bubble', big, 'v', 24)], [{'id': 1, 'dst': '好啊'}],
                          'zh-TW', {1: dict(probe(1, box=VBOX), missed=True)}))
     # 規則 1：橫書譯文比直排原文欄寬，置中在原文上就算在原位；整塊擺到欄旁邊的仍不算
+    cases.append(rows_case('rowsClear', []))
+    cases.append(rows_case('rowsBlocked', [[170, 230, 226, 280], [394, 332, 450, 380]]))
+    # 對齊得縮字：錯開只大一點（26 對 30）的維持對齊；大很多（22 對 30）的錯開
+    cases.append(rows_case('rowsShrunk', [[170, 230, 280, 270], [340, 342, 450, 382]]))
+    cases.append(rows_case('rowsLoose', [[170, 230, 260, 300], [360, 312, 450, 382]]))
+    cases.append(outline_case('goldOnPale', 236, (232, 150, 30)))
+    cases.append(outline_case('blueOnPale', 236, (40, 160, 235)))
+    cases.append(outline_case('blueOnDark', 60, (40, 160, 235)))
+    cases.append(outline_case('whiteOnGray', 120, (255, 255, 255)))
     cases.append(ko_column_case('koColumn'))
     cases.append(ko_column_case('koBeside', art_x=342))
 

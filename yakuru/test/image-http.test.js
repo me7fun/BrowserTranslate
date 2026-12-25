@@ -421,6 +421,30 @@ test('選 Claude、元件裝了、漫畫頁：真的啟動 claude 行程只送�
   assert.equal(s.launches().length, 1);
 });
 
+const localParts = {
+  resolve: () => ({ complete: true, vlComplete: false, python: process.execPath, detectorDir: 'D', ocrDir: 'O', lamaCkpt: 'C', vlDir: null }),
+  workerCommand: (setup, { reader }) => ({ command: process.execPath, args: [path.join(__dirname, '..', 'test-fixtures', 'fake-manga-local.js'), '--reader', reader] }),
+};
+test('接縫走 HTTP：元件裝了 meta 才有 imageJoin；交件、取件拿到補丁與底圖；再交件命中快取；不合法 400（plans/yakuru-webtoon-join.md 第 8 節）', async (t) => {
+  const s = await startServer(t, { submitGraceMs: 0, mangaLocal: localParts });
+  assert.equal((await s.req({ path: '/api/settings', headers: s.auth() })).json.meta.imageJoin, true);
+  const body = { join: { above: { url: imgUrl('up') }, below: { imageBase64: SAMPLE.toString('base64'), mediaType: 'image/png' } }, needBase: ['above', 'below'], targetLang: 'zh-TW', pageOrigin: 'https://page.example', fallbackNotice: true };
+  const get = async () => { const r = await s.submit(body); return r.status === 202 ? s.pollUntilDone(r.json.ticket) : { ...r.json, cached: r.headers['x-cache'] === 'HIT' }; };
+  const done = await get();
+  assert.equal(done.status, 'done', JSON.stringify(done).slice(0, 300));
+  const { result } = done;
+  assert.deepEqual([result.joined, result.left, result.patches.above.box, result.patches.above.mediaType, result.patches.above.width, result.patches.above.height], [true, 0, [5, 770, 45, 800], 'image/png', 1200, 800]);
+  assert.deepEqual([result.originals.above.box, result.originals.above.mediaType, result.originals.above.width, result.originals.below.box], [[5, 770, 45, 800], 'image/png', 1200, [5, 0, 45, 30]]);
+  assert.deepEqual(result.bases, { above: { mediaType: 'image/png', base64: SAMPLE.toString('base64') } });
+  assert.deepEqual(s.launches().map((r) => r.task), ['image-text']);
+  assert.equal((await get()).cached, true);
+  assert.equal((await s.submit({ ...body, join: { above: body.join.above } })).status, 400);
+  assert.equal((await s.submit({ ...body, url: imgUrl('x') })).status, 400);
+  assert.ok(!/原文\d/.test(s.logs.join('\n')));
+  const off = await startServer(t, { mangaLocal: { resolve: () => ({ complete: false }) } });
+  assert.equal('imageJoin' in (await off.req({ path: '/api/settings', headers: off.auth() })).json.meta, false);
+});
+
 for (const translator of ['google', 'plamo']) {
   test(`翻譯引擎選 ${translator}、漫畫本機翻譯元件沒裝 → 503 MANGA_LOCAL_NOT_INSTALLED，固定訊息；不啟動 claude`, async (t) => {
     const s = await startServer(t, {

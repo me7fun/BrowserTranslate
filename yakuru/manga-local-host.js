@@ -8,6 +8,12 @@
  - 崩潰：同一件最多重啟一次再送一次，第二次還是崩潰 → IMAGE_RENDER_FAILED／crashed。直譯器啟動不了不算崩潰、不重啟。
  - 逾時、單行超過 maxLineBytes → 只殺自己開的那棵行程（claude.killTree），這件 IMAGE_RENDER_FAILED／timeout｜overflow。
    協定只用 ASCII，所以拿字元數當位元組數比。
+ - 期限：長圖（高過一般圖的上限 4096）用顯示卡時，analyze 照像素放寬，render 讓出多的部分；兩步合計不超過 longTotalMs，
+   剩下的 15 秒給翻譯（腳本照預設設定等 150 秒，從送出算起）。這是單張、沒排隊時的算法：前面排著別張、worker 要先載模型、
+   或設定頁把圖片時限調短的，仍可能是腳本先放棄。CPU 一律用 cpuCommandTimeoutMs。
+   數字的來源見 plans/yakuru-webtoon.md。
+ - needs（analyze 的選項，{ reader, device }）：真正要送出時，worker 的讀字器或裝置不是這個 → IMAGE_RENDER_FAILED／wrong-worker、不送。
+   worker 還沒啟動時不知道會用哪一種，所以要等 hello 之後才看（plans/yakuru-webtoon-join.md〈設計二〉）。
  - 取消已送出的件：呼叫端立刻收到 CANCELLED，worker 不殺，回覆丟掉後才處理下一件。
  - 啟動新行程前先等舊行程結束（最多 exitWaitMs），不讓兩個 worker 同時佔顯存；等的期間被取消或 close() 了就不再啟動。
  - stop(why)：排隊的件以 IMAGE_RENDER_UNAVAILABLE／stopped 結束，之後的請求可以重新啟動；close() 之後不再接受請求（closed）。
@@ -25,13 +31,16 @@ const path = require('node:path');
 
 const claude = require('./claude');
 const componentPaths = require('./component-paths');
-const { renderError, scriptFailure } = require('./image-render');
+const { renderError, scriptFailure, MAX_RENDER_SIDE } = require('./image-render');
 
 const WORKER_SCRIPT = path.join(__dirname, 'render', 'manga_local_worker.py');
 const DEFAULT_LIMITS = Object.freeze({
   helloTimeoutMs: 180000,
   commandTimeoutMs: 60000,
   cpuCommandTimeoutMs: 180000,
+  longMsPerMegapixel: 10000,
+  longAnalyzeMaxMs: 90000,
+  longTotalMs: 135000,
   idleMs: 5 * 60 * 1000,
   shutdownGraceMs: 5000,
   maxLineBytes: 32 * 1024 * 1024,
@@ -39,6 +48,13 @@ const DEFAULT_LIMITS = Object.freeze({
 });
 const READERS = new Set(['manga-ocr', 'paddle']);
 const DEVICES = new Set(['cuda', 'cpu']);
+
+function cudaTimeoutMs(cmd, { width, height } = {}, L = DEFAULT_LIMITS) {
+  if (!(height > MAX_RENDER_SIDE)) return L.commandTimeoutMs;
+  const scaled = Math.round((width * height * L.longMsPerMegapixel) / 1e6);
+  const analyze = Math.max(L.commandTimeoutMs, Math.min(L.longAnalyzeMaxMs, scaled));
+  return cmd === 'analyze' ? analyze : Math.min(L.commandTimeoutMs, L.longTotalMs - analyze);
+}
 
 const ts = () => new Date().toISOString();
 const defaultLog = { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
@@ -329,8 +345,9 @@ function createMangaLocalHost({
         if (typeof job.blocked === 'function' && job.blocked()) throw renderError('COMPONENT_MAINTENANCE', 'maintenance');
         const p = await ensureProc(job);
         if (job.settled) return;
+        if (job.needs && (p.reader !== job.needs.reader || p.device !== job.needs.device)) throw renderError('IMAGE_RENDER_FAILED', 'wrong-worker');
         const t0 = Date.now();
-        const res = await send(p, job.cmd, job.payload, p.device === 'cpu' ? L.cpuCommandTimeoutMs : L.commandTimeoutMs);
+        const res = await send(p, job.cmd, job.payload, p.device === 'cpu' ? L.cpuCommandTimeoutMs : cudaTimeoutMs(job.cmd, job.payload, L));
         if (job.settled) {
           info(`event=worker-result-dropped cmd=${job.cmd} ms=${Date.now() - t0}`);
           return;
@@ -360,13 +377,13 @@ function createMangaLocalHost({
     runJob(job).catch(() => {}).finally(() => release(job));
   }
 
-  function request(cmd, payload, { signal, blocked } = {}) {
+  function request(cmd, payload, { signal, blocked, needs } = {}) {
     if (signal && signal.aborted) return Promise.reject(renderError('CANCELLED', 'aborted'));
     if (typeof blocked === 'function' && blocked()) return Promise.reject(renderError('COMPONENT_MAINTENANCE', 'maintenance'));
     if (closed) return Promise.reject(renderError('IMAGE_RENDER_UNAVAILABLE', 'closed'));
     if (!available()) return Promise.reject(renderError('MANGA_LOCAL_NOT_INSTALLED', 'not-installed'));
     return new Promise((resolveP, rejectP) => {
-      const job = { cmd, payload, resolve: resolveP, reject: rejectP, settled: false, signal, blocked, onAbort: null };
+      const job = { cmd, payload, resolve: resolveP, reject: rejectP, settled: false, signal, blocked, needs, onAbort: null };
       if (signal) {
         job.onAbort = () => {
           const i = queue.indexOf(job);
@@ -413,6 +430,8 @@ function createMangaLocalHost({
     readerWanted,
     analyze: (payload, opts) => request('analyze', payload, opts),
     render: (payload, opts) => request('render', payload, opts),
+    joinAnalyze: (payload, opts) => request('join-analyze', payload, opts),
+    joinRender: (payload, opts) => request('join-render', payload, opts),
     inUse: () => Boolean(running) || queue.length > 0,
     aliveCount: () => alive.size,
     status,
@@ -424,6 +443,7 @@ function createMangaLocalHost({
 module.exports = {
   WORKER_SCRIPT,
   DEFAULT_LIMITS,
+  cudaTimeoutMs,
   readTestJson,
   resolveSetup,
   defaultWorkerCommand,

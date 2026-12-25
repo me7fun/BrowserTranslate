@@ -103,6 +103,19 @@ check('blocks_same_bubble', (r) => {
   assert.equal(r.n, 1); assert.equal(r.kind, 'bubble'); assert.deepEqual(r.bubble, [150, 80, 350, 400]);
   assert.equal(r.parts, 2); assert.equal(r.dir, 'v'); assert.ok(Math.abs(r.font - 20) <= 2); assert.equal(r.score, 0.9); assert.equal(r.id, 1);
 });
+check('blocks_same_bubble_grounds', (r) => {
+  const bubble = [78, 98, 422, 302];
+  assert.deepEqual(r.title, [[1, 1], [[2], [1]], [bubble, bubble]], '標題和內文底色差很多：兩塊，仍記成相連');
+  for (const k of ['tint', 'same', 'uneven', 'partial']) assert.deepEqual(r[k], [[2], [[]], [bubble]], k);
+});
+check('nested_own_bubble', (r) => {
+  assert.equal(r.own.length, 2, '小的有自己的對話框：兩塊都留');
+  const [[big, a], [small, b]] = r.own;
+  assert.notDeepEqual(a, b);
+  assert.ok(big[3] <= small[1], '大的讓開，不再壓到小的');
+  assert.ok(big[3] >= 160, '大的自己的兩行字都還在');
+  for (const k of ['shared', 'cuts']) assert.equal(r[k].length, 1, k);
+});
 check('blocks_neighbors', (r) => {
   assert.equal(r.n, 3);
   assert.deepEqual(r.ids, [1, 2, 3]);

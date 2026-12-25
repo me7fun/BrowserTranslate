@@ -29,6 +29,8 @@ try:
     import numpy as np
     from PIL import Image
 except Exception:
+    if __name__ != '__main__':      # 被 mangalocal/strips.py 匯入時交給匯入的那邊處理，不結束它的行程
+        raise
     fail('RENDER_UNAVAILABLE', 'import')
     sys.exit(0)
 

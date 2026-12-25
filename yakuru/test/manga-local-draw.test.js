@@ -302,6 +302,41 @@ test('規則 5：框外字在非單色底 → 反差色描邊（深字白邊、�
   assert.equal(b.stats.stroked, 0);
 });
 
+test('規則 5：小字的黑描邊不粗（字級/12）；淺底上的藍字描白邊、金字與深底上的描黑邊', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  const w = drawn(o.by.whiteOnGray);
+  assert.ok(w.stroke >= 1 && w.stroke <= Math.max(1, Math.round(w.size / 12)), `黑描邊寬：${w.stroke}（字級 ${w.size}）`);
+  assert.ok(o.by.whiteOnGray.newDark > 100, '白字在灰底上還是黑邊');
+  const p = drawn(o.by.blueOnPale);
+  assert.ok(p.stroke >= 2, `白描邊：${p.stroke}`);
+  assert.equal(o.by.blueOnPale.newDark, 0, '淺底上的藍字沒有黑邊');
+  drawn(o.by.blueOnDark);
+  assert.equal(o.by.blueOnDark.newWhite, 0, '深底上的藍字沒有白邊');
+  const g = drawn(o.by.goldOnPale);
+  assert.ok(g.stroke <= Math.max(1, Math.round(g.size / 12)) && o.by.goldOnPale.newDark > 100, '金字配白邊看不清：細黑邊');
+});
+
+test('規則 6：橫排多行——整塊長方形放不下時各行仍對齊（同一條中線或同一條左緣），不排成樓梯；對齊害字縮很多才錯開', { skip: SKIP, timeout: 300000 }, async (t) => {
+  const o = await load(t);
+  if (!o) return;
+  const range = (v) => Math.max(...v) - Math.min(...v);
+  const offOf = (c) => Math.min(range(c.spans.map((s) => (s[0] + s[1]) / 2)), range(c.spans.map((s) => s[0])));
+  for (const [name, size] of [['rowsClear', 34], ['rowsBlocked', 34], ['rowsShrunk', 26]]) {
+    const c = o.by[name];
+    const q = drawn(c);
+    assert.equal(q.mode, 'h');
+    assert.ok(c.spans.length >= 2 && c.spans.length === q.lines.length, `${name} 行數：${JSON.stringify(c.spans)} ${JSON.stringify(q.lines)}`);
+    const off = offOf(c);
+    assert.ok(off <= 0.2 * q.size, `${name} 各行差 ${off}px（字級 ${q.size}）：${JSON.stringify(c.spans)}`);
+    assert.ok(Math.abs(q.size - size) <= 1, `${name} 字級 ${q.size}，應該約 ${size}`);
+  }
+  // 對齊只排得下 22（原字 34 的六成五），錯開排得下 30：用錯開（plans/yakuru-webtoon.md）
+  const q = drawn(o.by.rowsLoose);
+  assert.ok(Math.abs(q.size - 30) <= 1, `錯開能大很多就錯開：字級 ${q.size}`);
+  assert.ok(offOf(o.by.rowsLoose) > 0.2 * q.size, `這一例要真的走到錯開：${JSON.stringify(o.by.rowsLoose.spans)}`);
+});
+
 test('規則 4：直排的縱中橫——「12」「AB」各佔一格、打橫（整欄 3 格長；中間那格的墨跡寬 > 高）', { skip: SKIP, timeout: 300000 }, async (t) => {
   const o = await load(t);
   if (!o) return;

@@ -6,6 +6,7 @@ const zlib = require('node:zlib');
 
 const { translateImage, imageStats, imageCacheKey, imageRenderCacheKey, PROMPT_VERSION } = require('../image');
 const imageLong = require('../image-long');
+const { LOCAL_VERSION } = require('../image-local');
 const imageRender = require('../image-render');
 const { ClaudeError } = require('../claude');
 const { makeKey } = require('../cache');
@@ -246,12 +247,17 @@ function recordingHost() {
   return { calls, host: { available: () => true, readerWanted: () => 'manga-ocr', analyze: record, render: record, inUse: () => false } };
 }
 
-test('選 Google 或 PLaMo 時長圖回圖片太大，不叫本機程式也不呼叫 Claude', async () => {
+test('選 Google 或 PLaMo 時長圖走本機程式，不切段給 Claude 讀；超過上限的照舊回太大、不叫本機程式（plans/yakuru-webtoon.md）', async () => {
+  const analyzed = () => ({ ok: true, version: LOCAL_VERSION, why: 'no-bubble', reader: 'manga-ocr', device: 'cpu', color: 0, blocks: [], ms: {} });
   for (const translator of ['google', 'plamo']) {
-    const { calls, host } = recordingHost();
-    const s = setup({ imageSettings: { translator }, extra: { mangaLocal: host, google: {}, plamo: {} } });
-    await failsWith(s.start().promise, 'IMAGE_TOO_LARGE');
-    assert.deepEqual([calls.length, s.split.calls.length, s.claude.calls.length, s.history().length], [0, 0, 0, 1], translator);
+    for (const [width, height, ok] of [[1000, 5000, true], [1457, 5000, false], [900, 13001, false], [1456, 13000, false]]) {
+      const { calls, host } = recordingHost();
+      host.analyze = async (payload) => { calls.push(payload); return analyzed(); };
+      const s = setup({ image: pngHeader(width, height), imageSettings: { translator }, extra: { mangaLocal: host, google: {}, plamo: {} } });
+      if (ok) assert.deepEqual((await s.start().promise).result, { width, height, blocks: [], rendered: null });
+      else await failsWith(s.start().promise, 'IMAGE_TOO_LARGE');
+      assert.deepEqual([calls.map((c) => c.height), s.split.calls.length, s.claude.calls.length], [ok ? [height] : [], 0, 0], `${translator} ${width}x${height}`);
+    }
   }
 });
 

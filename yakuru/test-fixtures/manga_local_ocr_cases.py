@@ -174,6 +174,48 @@ def case_paddle_prep():
             'edge': list(big.getpixel((7, 150))), 'firstInk': list(big.getpixel((8, 150)))}
 
 
+def case_paddle_oom():
+    """讀字時爆顯存：送模型那一步換成「補齊後超過 fit 像素就爆」，回送過的批與結果。"""
+    try:
+        from PIL import Image
+    except Exception:
+        return {'skipped': 'no PIL'}
+
+    class OutOfMemoryError(RuntimeError):
+        pass
+
+    def go(count, fit, size=(1000, 800), error=OutOfMemoryError('CUDA out of memory'), took=0, only=None, sizes=None):
+        reader = object.__new__(O.PaddleVLReader)
+        reader.min_pixels, reader.max_pixels = 112896, 1003520
+        sent, freed, now = [], [], [0.0]
+        reader._release = lambda: freed.append(sys.exc_info()[0] is None)
+        old, O._now = O._now, lambda: now[0]
+
+        def gen(imgs):
+            sent.append(len(imgs))
+            now[0] += took
+            if len(imgs) * max(im.width * im.height for im in imgs) > fit and (only is None or len(sent) <= only):
+                raise error
+            return [im.info['n'] for im in imgs]
+        reader._generate = gen
+        prep, O.paddle_prep = O.paddle_prep, lambda c: c
+        try:
+            crops = [Image.new('RGB', s) for s in sizes or [size] * count]
+            for i, c in enumerate(crops):
+                c.info['n'] = i
+            try:
+                got = reader.read_batch(crops)
+            except Exception as e:
+                got = type(e).__name__
+        finally:
+            O.paddle_prep, O._now = prep, old
+        return {'sent': sent, 'got': got if isinstance(got, str) else got == list(range(count)), 'freed': freed}
+    return {'none': go(40, 1e9), 'once': go(40, 6e6), 'twice': go(40, 3.3e6), 'never': go(40, 1e5), 'single': go(1, 1e5),
+            'late': go(40, 6e6, took=40), 'early': go(40, 6e6, took=2), 'other': go(40, 6e6, error=ValueError('bad')),
+            'text': go(40, 6e6, error=RuntimeError('CUDA error: out of memory')), 'few': go(3, 1e5, size=(300, 200), only=1),
+            'mixed': go(10, 4.5e6, sizes=[(1000, 800)] + [(400, 400)] * 9)}
+
+
 def case_mangaocr_pixels():
     try:
         import numpy as np
@@ -202,6 +244,7 @@ CASES = {
     'h2z': case_h2z, 'jaconv': case_jaconv, 'mangaocrPost': case_mangaocr_post, 'decode': case_decode,
     'vocab': case_vocab, 'paddleClean': case_paddle_clean, 'paddleRaw': case_paddle_raw, 'cutRepeat': case_cut_repeat,
     'geoMean': case_geo_mean, 'makeReaderErrors': case_make_reader_errors, 'paddlePrep': case_paddle_prep,
+    'paddleOom': case_paddle_oom,
     'mangaocrPixels': case_mangaocr_pixels,
 }
 

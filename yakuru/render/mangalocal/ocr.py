@@ -10,6 +10,8 @@
             classify.py 把它和別的條件併用：擬聲（字級、字數；門檻 0.6、兩個讀字器共用）、沒有字的地方讀出字
             （找字分數；兩個讀字器尺度不同，門檻分開）。單獨用信心會誤擋，所以不單獨拿來擋。
       hitLimit：生成到上限（沒有結束記號）；分類的 runaway 用。
+      spaced（只有 PaddleOCR-VL 讀出韓文時才有）：同 text，但空白與換行收成一個空白——韓文靠空白分詞。整張確定是韓文時
+            worker 才用它；日漫頁上零星讀成韓文的花紋照舊用 text（plans/yakuru-webtoon.md）。
     make_reader('paddle', …) 載不起來（沒有顯示卡、檔不齊、顯存不夠）一律丟例外，由 worker 退到 manga-ocr。
 
 規則：
@@ -18,7 +20,7 @@
   - transformers 5.27 載模型預設要 kernels 套件（Hub kernels，會連網抓運算核心）：匯入 transformers 前設
     USE_HUB_KERNELS=NO，from_pretrained 也明確給 use_kernels=False。產品 venv 不裝 kernels。
   - 不依賴 fugashi、unidic-lite、jaconv（unidic-lite 在 PyPI 只有原始碼包，元件安裝流程 --only-binary 裝不了）。
-  - 推論一律在 torch.inference_mode() 下；一頁的塊一批送（太多塊時每 MAX_BATCH 塊一批）。
+  - 推論一律在 torch.inference_mode() 下；一頁的塊一批送（太多塊時每 MAX_BATCH 塊一批；PaddleOCR-VL 爆顯存時切小重讀）。
 
 manga-ocr（kha-white/manga-ocr-base@aa6573b，Apache-2.0；做法照試驗 tools/manga-ocr-models/run_mangaocr.py，
   逐塊和試驗 run p33-mangaocr-best 相同，見 tools/manga-local-check/ocr_check.py）：
@@ -55,10 +57,12 @@ PaddleOCR-VL 1.5（PaddlePaddle/PaddleOCR-VL-1.5@c58f4eb0，Apache-2.0；做法�
     產品不做（＝試驗的 --no-ruby-dict）。生成到上限時尾端同一小段重複 ≥6 次只留 2 次。
   conf：generate(output_logits=True) 回的原始 logits（未經 logits processor）取 softmax。
 """
+import gc
 import json
 import math
 import os
 import re
+import time
 
 MAX_BATCH = 32          # 一批最多幾塊（56 頁樣本一頁最多 23 塊＝都是整頁一批；再多分批，免得顯存暴增）
 
@@ -198,6 +202,12 @@ PADDLE_PROMPT = 'OCR:'           # 官方元素級辨識的提示詞
 PADDLE_MAX_NEW = 128
 PADDLE_MIN_SIDE = 96             # 短邊小於這個就等比放大（試驗在參考框上選的）
 PADDLE_WHITE = 8                 # 四周白邊 px
+# 爆顯存就把那一批切小再讀：一般長圖一批 32 塊大字，顯存只有 6 GB 時會爆；不重讀的話整張會退到讀不了韓文的讀字器。
+# 成批時每塊都補到和最大的一樣長，所以大小看「塊數 × 最大那塊的像素」。一次讀字最多重試 2 次，而且只在開始後這麼多秒內重試：
+# 整個指令的期限是 60 秒（manga-local-host.js），找字與重讀也要時間（plans/yakuru-webtoon-join.md〈設計三〉）
+PADDLE_BATCH_PIXELS = 6000000    # 切小後的上限：6 GB 顯示卡（worker 啟用 PaddleOCR-VL 的門檻 MIN_FREE_VL）載完模型後跑得完的大小
+PADDLE_RETRIES = 2
+PADDLE_RETRY_WITHIN = 20
 # 影像處理器要和試驗相同的 torchvision 版：沒裝 torchvision 時 AutoProcessor 會悄悄換成 PIL 版
 # （PaddleOCRVLImageProcessorPil），56 頁 537 塊有 15 塊讀出的字不同（P3-5 包 C 實測）→ 直接丟例外，讓 worker 退 manga-ocr。
 PADDLE_IMAGE_PROCESSOR = 'PaddleOCRVLImageProcessor'
@@ -233,9 +243,13 @@ def paddle_raw(decoded):
     return re.sub(r'(?:<pad>)+$', '', s)
 
 
-def paddle_clean(raw, hit_limit=False):
+HANGUL = re.compile(r'[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7ff\uffa0-\uffdc]')
+
+
+def paddle_clean(raw, hit_limit=False, keep_spaces=False):
     """PaddleOCR-VL 的 raw → text。回 (字, 記錄 dict)。hit_limit（生成到上限）才截尾端重複。
-    順序照試驗 clean_text：特殊記號 → LaTeX 殼 → 括號振假名／rt → HTML 標籤 → Markdown → 所有空白 → 重複。"""
+    順序照試驗 clean_text：特殊記號 → LaTeX 殼 → 括號振假名／rt → HTML 標籤 → Markdown → 所有空白 → 重複。
+    keep_spaces：空白不刪、收成一個。"""
     log = {}
     s = RE_SPECIAL.sub('', raw)
     s2 = re.sub(r'\\text\{([^{}]*)\}', r'\1', s)
@@ -256,12 +270,19 @@ def paddle_clean(raw, hit_limit=False):
     if s2 != s:
         log['md'] = True
     s = s2
-    s = re.sub(r'\s+', '', s)
+    s = re.sub(r'\s+', ' ', s).strip() if keep_spaces else re.sub(r'\s+', '', s)
     if hit_limit:
         s, cut = cut_repeat(s)
         if cut:
             log['repeat'] = True
     return s, log
+
+
+def paddle_result(raw, conf, hit_limit):
+    res = {'text': paddle_clean(raw, hit_limit)[0], 'raw': raw, 'conf': conf, 'hitLimit': bool(hit_limit)}
+    if HANGUL.search(res['text']):
+        res['spaced'] = paddle_clean(raw, hit_limit, keep_spaces=True)[0]
+    return res
 
 
 def paddle_prep(crop):
@@ -272,6 +293,21 @@ def paddle_prep(crop):
         k = PADDLE_MIN_SIDE / min(img.size)
         img = img.resize((max(1, round(img.width * k)), max(1, round(img.height * k))), Image.LANCZOS)
     return ImageOps.expand(img, border=PADDLE_WHITE, fill=(255, 255, 255))
+
+
+def paddle_take(sizes, pixels):
+    """從頭起最多取幾塊，「塊數 × 最大那塊的像素」不超過上限；至少一塊。"""
+    for n in range(2, len(sizes) + 1):
+        if n * max(sizes[:n]) > pixels:
+            return n - 1
+    return len(sizes)
+
+
+def is_oom(e):
+    return type(e).__name__ == 'OutOfMemoryError' or (isinstance(e, RuntimeError) and 'out of memory' in str(e).lower())
+
+
+_now = time.monotonic            # 測試會換掉
 
 
 # ================================================================ 讀字器
@@ -416,15 +452,36 @@ class PaddleVLReader(Reader):
         for i, row in enumerate(rows):
             hit = len(row) >= PADDLE_MAX_NEW and row[-1] not in (self.eos, self.pad)
             raw = paddle_raw(self.processor.decode(gen[i], skip_special_tokens=False))
-            text, _ = paddle_clean(raw, hit_limit=hit)
-            res.append({'text': text, 'raw': raw, 'conf': confs[i], 'hitLimit': bool(hit)})
+            res.append(paddle_result(raw, confs[i], hit))
         return res
 
+    def _release(self):
+        gc.collect()
+        if self.device == 'cuda':
+            self.torch.cuda.empty_cache()
+
+    def _pixels(self, img):
+        return min(max(img.width * img.height, self.min_pixels), self.max_pixels)      # 處理器會補到、壓到這個範圍
+
     def read_batch(self, crops):
-        res = []
+        """每 MAX_BATCH 塊一批。爆顯存就把那一批切小重試，還是不行才丟出去。"""
+        out, start, retries, most = [], _now(), 0, math.inf      # most：爆過之後，這次讀字剩下的批都不超過它
         for part in _chunks(list(crops), MAX_BATCH):
-            res.extend(self._generate([paddle_prep(c) for c in part]))
-        return res
+            imgs = [paddle_prep(c) for c in part]
+            sizes = [self._pixels(im) for im in imgs]
+            while imgs:
+                n = paddle_take(sizes, most)
+                try:
+                    out += self._generate(imgs[:n])
+                    imgs, sizes = imgs[n:], sizes[n:]
+                    continue
+                except Exception as e:
+                    if not is_oom(e) or n == 1 or retries >= PADDLE_RETRIES or _now() - start > PADDLE_RETRY_WITHIN:
+                        raise
+                retries += 1
+                most = min(PADDLE_BATCH_PIXELS, n * max(sizes[:n]) / 2)
+                self._release()          # except 區塊外：區塊裡 traceback 還抓著顯存
+        return out
 
 
 def make_reader(name, model_dir, device):

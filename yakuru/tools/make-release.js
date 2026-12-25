@@ -50,7 +50,7 @@ const REQUIRED_FILES = Object.freeze([
     // 漫畫本機翻譯（plans/yakuru-manga-local.md）：常駐 worker 與它的套件（worker 把 render\ 加進匯入路徑再 import mangalocal.*）
     'render/manga_local_worker.py',
     // lama_net：擦字的網路定義，erase.py 延後匯入（改自 LaMa，Apache-2.0；授權全文在 THIRD-PARTY.md）
-    ...['__init__', 'detect', 'boxes', 'classify', 'ocr', 'erase', 'lama_net', 'draw', 'ruby'].map((m) => `render/mangalocal/${m}.py`),
+    ...['__init__', 'detect', 'boxes', 'classify', 'ocr', 'erase', 'lama_net', 'draw', 'ruby', 'strips', 'join'].map((m) => `render/mangalocal/${m}.py`),
     'install.ps1', 'uninstall.ps1', 'install.cmd', 'uninstall.cmd', 'launch.vbs', 'register.ps1', 'uninstall-entry.ps1', 'uninstall.vbs',
   ].map((f) => ({ to: f, from: `yakuru/${f}` })),
   ...DOCS_3C.map((f) => ({ to: f, from: f })),

@@ -11,6 +11,8 @@
 //   partial：有塊不合格被丟掉、超過 MAX_BLOCKS 被截斷、或舊腳本（沒宣告 maxBlocks）只拿到前 80 塊；
 //   前兩種不寫快取（下次重試）。純保護框（keep）只給 renderer、不送腳本。
 //
+// 交件帶 join（上下相鄰的兩張）是另一種工作「接縫」，整件在 image-join.js（plans/yakuru-webtoon-join.md〈設計一〉），名額也另計。
+//
 // 名額與生命週期：
 // - 還沒結算的圖片工作（等自檢／讀快取、等下載名額、下載中、等 claude、claude 執行中、等 render、render 中）
 //   最多 MAX_ACTIVE_JOBS 筆，滿了新的交件同步丟 QUEUE_FULL（503；server 會還回號碼牌位置，不佔號碼牌）。
@@ -41,6 +43,7 @@ const { LANG_NAMES, ts, formatUsage, settleEntry, normalizeTargetLang } = requir
 const { fetchImage: defaultFetchImage, parseImageHeader, normalizeOrigin, DEFAULT_MAX_BYTES } = require('./image-fetch');
 const imageRender = require('./image-render');
 const imageLocal = require('./image-local');
+const imageJoin = require('./image-join');
 const imageManga = require('./image-manga');
 const { runMangaRoute } = require('./image-manga-job');
 const { THINKING_OFF_ENV } = require('./image-text');
@@ -109,8 +112,16 @@ function decodeImageContent(s) {
 //   網址：回 { url（new URL 正規化後的 href）, targetLang, pageOrigin（來源字串或 null）}
 //   內容：回 { content（解好的 Buffer）, mediaType（image/png｜image/jpeg）, targetLang, pageOrigin }
 // pageOrigin 不合法或省略都視為 null（只影響 Referer；內容交件用不到，照樣正規化）。多出來的欄位一律忽略。錯誤訊息不帶網址與內容。
+// 帶 join 的（接縫，plans/yakuru-webtoon-join.md 第 3、8 節）：回 { join: { above, below }（每邊是上面兩種來源之一）, needBase, targetLang, pageOrigin }
 function validateImageRequest(body) {
   if (!isPlainObject(body)) throw badRequest('請求內容必須是 JSON 物件');
+  const source = body.join === undefined ? { ...validateSource(body), ...stackedOf(body) } : imageJoin.validateJoinRequest(body, {
+    badRequest, validateSource, maxContentChars: MAX_SUBMIT_BODY_BYTES, tooLarge: () => new HttpError(413, 'IMAGE_TOO_LARGE', '圖片太大，無法翻譯'),
+  });
+  return { ...source, targetLang: normalizeTargetLang(body.targetLang), pageOrigin: originOf(body) };
+}
+
+function validateSource(body) {
   const hasUrl = body.url !== undefined;
   const hasContent = body.imageBase64 !== undefined;
   if (hasUrl && hasContent) throw badRequest('url 與 imageBase64 只能帶一個');
@@ -118,8 +129,7 @@ function validateImageRequest(body) {
     const { mediaType } = body;
     if (typeof mediaType !== 'string' || !CONTENT_TYPES.has(mediaType)) throw badRequest('mediaType 只接受 image/jpeg 或 image/png');
     const content = decodeImageContent(body.imageBase64);
-    const targetLang = normalizeTargetLang(body.targetLang);
-    return { content, mediaType, targetLang, pageOrigin: originOf(body) };
+    return { content, mediaType };
   }
   const { url } = body;
   if (typeof url !== 'string' || url === '') throw badRequest('url 必須是非空字串');
@@ -128,8 +138,13 @@ function validateImageRequest(body) {
   try { u = new URL(url); } catch { throw badRequest('url 不是合法的網址'); }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') throw badRequest('url 只接受 http 或 https');
   if (u.username || u.password) throw badRequest('url 不可包含帳號密碼');
-  const targetLang = normalizeTargetLang(body.targetLang);
-  return { url: u.href, targetLang, pageOrigin: originOf(body) };
+  return { url: u.href };
+}
+
+// 腳本看版面說「上下有緊貼的鄰圖」（條漫切片）；只影響選 Claude 時分不分漫畫（plans/yakuru-webtoon-join.md〈設計二〉）
+function stackedOf({ stacked }) {
+  if (stacked !== undefined && typeof stacked !== 'boolean') throw badRequest('stacked 必須是布林');
+  return stacked ? { stacked } : {};
 }
 
 function originOf(body) {
@@ -319,6 +334,7 @@ const PUBLIC_ERRORS = Object.freeze({
   CANCELLED: [undefined, '排隊中的翻譯已取消（用戶端已中斷連線）'],
   FEATURE_DISABLED: [403, '圖片翻譯已在設定裡關閉'],
   QUEUE_FULL: [503, '進行中的圖片翻譯太多了，請稍後再試'],
+  JOIN_BUSY: [503, '正在接另一條縫，請稍後再試'],
   SHUTTING_DOWN: [503, '伺服器正在關閉，不再接受翻譯'],
   ISOLATION_CHECK_FAILED: [503, '隔離自檢不通過，暫停翻譯（原因請看設定頁的「伺服器」分頁）'],
   IMAGE_URL_BLOCKED: [400, '圖片網址不允許（只接受公開網路上的 http／https 圖片）'],
@@ -382,6 +398,12 @@ const copyResult = (r, limit = MAX_BLOCKS) => {
   };
   // render-v6：renderer 判定有塊沒畫上去（空框跳過、譯文畫不出，missed）也標 partial；回應不帶 missed 欄位
   if (r.partial === true || r.blocks.length > limit || r.missed > 0 || r.unboxed > 0 || r.cut > 0) out.partial = true;
+  // 哪一邊可能被切在兩張圖中間、和縫無關的漏翻數（plans/yakuru-webtoon-join.md 第 2 節）：只有本機路線、有值才有
+  const { seam, missedOther } = imageLocal.cachedSeam(r);
+  if (seam) {
+    out.seam = seam;
+    out.missedOther = missedOther + Math.max(0, r.blocks.length - limit);
+  }
   return out;
 };
 
@@ -427,14 +449,15 @@ function createSemaphore(max) {
 }
 
 // state = { jobs: Map<jobKey, entry>, claude: Map<譯圖快取鍵, rec>（同內容同設定共用的 claude＋render）,
-//           dl: semaphore, render: semaphore, closed }
+//           dl: semaphore, render: semaphore, closed, joins: Map（進行中的接縫）, recent: 單張剛下載的位元組（後兩個見 image-join.js）,
+//           late: 判斷到期後還在 worker 裡的長圖（見 image-local.js 檔頭、plans/yakuru-webtoon-join.md〈設計二〉）}
 const stateByQueue = new WeakMap();
 function getState(queue, signal) {
   let st = stateByQueue.get(queue);
   if (!st) {
     st = {
       jobs: new Map(), claude: new Map(), dl: createSemaphore(MAX_DOWNLOADS), render: createSemaphore(MAX_RENDERS), closed: false, hooked: false,
-      mangaFailed: imageManga.createBoundedSet(imageManga.MANGA_FAIL_MEMORY),
+      mangaFailed: imageManga.createBoundedSet(imageManga.MANGA_FAIL_MEMORY), joins: new Map(), recent: imageJoin.createRecentBytes(), late: null,
     };
     stateByQueue.set(queue, st);
   }
@@ -446,6 +469,9 @@ function getState(queue, signal) {
       st.render.rejectAll(Object.assign(new Error('shutdown'), { code: 'SHUTTING_DOWN' }));
       for (const entry of st.jobs.values()) if (entry.dlCtl) entry.dlCtl.abort();
       for (const rec of st.claude.values()) rec.ctl.abort();
+      for (const join of st.joins.values()) join.ctl.abort();
+      if (st.late) st.late.ctl.abort();
+      st.recent.close();
     };
     if (signal.aborted) onShutdown();
     else signal.addEventListener('abort', onShutdown, { once: true });
@@ -475,6 +501,7 @@ function renderedFrom(base) {
     rendered: rendered ? { mediaType: rendered.mediaType, base64: rendered.base64 } : null,
   };
   if (Number.isInteger(base.raw.missed) && base.raw.missed > 0) out.missed = base.raw.missed;   // render-v6：只收正整數
+  Object.assign(out, imageLocal.cachedSeam(base.raw));
   return out;
 }
 
@@ -578,6 +605,7 @@ async function runImageJob(entry, ctx) {
         if (entry.settled) return;
         if (!img || !Buffer.isBuffer(img.buffer)) throw Object.assign(new Error('fetchImage 回傳格式不對'), { code: 'INTERNAL_ERROR' });
         header = parseImageHeader(img.buffer); // 寬高與格式以實際位元組為準
+        if (imageLocal.installed(ctx.local)) state.recent.put(urlKeyOf(req.url, req.pageOrigin), img.buffer); // 給接縫用，單張自己不讀（plans/yakuru-webtoon-join.md 第 5 節）
       } catch (err) {
         if (err && err.code === 'IMAGE_FETCH_ABORTED') throw Object.assign(new Error('aborted'), { code: state.closed ? 'SHUTTING_DOWN' : 'CANCELLED' });
         throw err;
@@ -589,17 +617,14 @@ async function runImageJob(entry, ctx) {
     }
     d.bytes = img.buffer.length;
     d.dims = `${header.width}x${header.height}`;
-    const long = ctx.local.translator === 'claude' && needsSplit(header); // 長圖（plans/yakuru-image-long.md）：只有選 Claude 才收，切段讀、不走本機拆字
-    if (ctx.local.temporary && needsSplit(header)) {
-      imageRender.inspectRenderable(img.buffer, header, { long: true });
-      if (ensureIsolation) await ensureIsolation();
-      throw Object.assign(new Error('long image needs claude'), { code: 'CLAUDE_NOT_LOGGED_IN' });
-    }
-    imageRender.inspectRenderable(img.buffer, header, { long }); // render 不了的圖（太大、動圖、EXIF 要旋轉）不呼叫 claude
+    const tall = needsSplit(header);
+    // 長圖選 Claude：先由本機判斷是不是條漫，不是（或沒辦法判斷）才切段讀（plans/yakuru-webtoon-join.md〈設計二〉、plans/yakuru-image-long.md）；選 Google／PLaMo、或沒登入而暫時改用 Google 走本機（plans/yakuru-webtoon.md〈走哪條路〉）
+    const long = ctx.local.translator === 'claude' && tall;
+    imageRender.inspectRenderable(img.buffer, header, { long: tall }); // render 不了的圖（太大、動圖、EXIF 要旋轉）不呼叫 claude
     const keyArgs = { imageHash: sha256(img.buffer), targetLang: req.targetLang, model, thinking, split: long ? SPLIT_VERSION : undefined };
     const renderKey = imageRenderCacheKey(keyArgs);
-    if (!long && await imageLocal.runLocalRoute(entry, ctx, {
-      buffer: img.buffer, header, imageHash: keyArgs.imageHash, t0, downloadMs, hooks: LOCAL_HOOKS,
+    if ((!long || imageLocal.canJudgeLong(ctx.local)) && await imageLocal.runLocalRoute(entry, ctx, {
+      buffer: img.buffer, header, imageHash: keyArgs.imageHash, long, oneStageKey: renderKey, t0, downloadMs, hooks: LOCAL_HOOKS,
     })) return;
     if (!long && ctx.local.translator === 'claude' && !imageLocal.installed(ctx.local)
       && await runMangaRoute(entry, ctx, { buffer: img.buffer, header, keyArgs, t0, downloadMs, line, settleCached, kit: MANGA_KIT })) return;
@@ -758,6 +783,8 @@ const LOCAL_HOOKS = Object.freeze({
   markRecorded: (pub) => { if (!pub[RECORDED]) Object.defineProperty(pub, RECORDED, { value: true }); },
   isRecorded: (pub) => Boolean(pub && pub[RECORDED]),
 });
+
+const JOIN_HOOKS = Object.freeze({ ...LOCAL_HOOKS, urlKeyOf, contentKeyOf, hostOf, sha256 });
 
 const MANGA_KIT = Object.freeze({
   task: TASK, readCacheData, readCachedResult, renderedFrom, registerRec, enqueueClaude, renderStage,
@@ -936,9 +963,18 @@ function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unuse
   const timeoutMs = settings.timeouts.image * 1000;
   const thinking = block.thinking === true; // 只有明確設成 true 才開
   const local = imageLocal.localContext(settings, deps);
+  if (req.join) {
+    const joinState = getState(queue, claudeOptions.signal);
+    if (joinState.closed) throw publicError({ code: 'SHUTTING_DOWN' });
+    return imageJoin.translateJoin({
+      req, model, thinking, timeoutMs, store, cache, queue, history, log, ensureIsolation, runClaudeText, claudeOptions, fetchImageFn, local,
+      state: joinState, hooks: JOIN_HOOKS, maintenance: typeof deps.maintenance === 'function' ? deps.maintenance : null,
+    });
+  }
   const content = req.content || null;
   const srcKey = content ? contentKeyOf(content) : urlKeyOf(req.url, req.pageOrigin);
-  const jobKey = `${srcKey}|${model}|${req.targetLang}|${thinking ? 1 : 0}|${local.translator}`;
+  if (local.translator !== 'claude') delete req.stacked;
+  const jobKey = `${srcKey}|${model}|${req.targetLang}|${thinking ? 1 : 0}|${local.translator}${req.stacked ? '|stacked' : ''}`;
   const state = getState(queue, claudeOptions.signal);
   if (state.closed) throw publicError({ code: 'SHUTTING_DOWN' });
   const host = content ? '-' : hostOf(req.url);
@@ -985,6 +1021,10 @@ function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unuse
     if (cancelled || finished || myEntry.settled || !myEntry.waiters.has(waiter)) return false;
     const last = myEntry.waiters.size === 1;
     if (last && !abortEntry(state, myEntry)) return false;
+    if (last && myEntry.late) {
+      myEntry.late.users -= 1;
+      if (myEntry.late.users === 0) myEntry.late.ctl.abort();
+    }
     myEntry.waiters.delete(waiter);
     cancelled = true;
     // 最後一位：同步收掉這份工作（還回名額；緊接著送來的同一張圖不會接上已取消的工作）
@@ -1002,6 +1042,12 @@ function imageStats(queue) {
   const st = stateByQueue.get(queue);
   if (!st) return { jobs: 0, claude: 0, downloads: { active: 0, waiting: 0 }, renders: { active: 0, waiting: 0 } };
   return { jobs: st.jobs.size, claude: st.claude.size, downloads: st.dl.stats(), renders: st.render.stats() };
+}
+
+// 接縫的件數與留著的位元組數（plans/yakuru-webtoon-join.md 第 5 節）；imageStats 的形狀不變
+function joinStats(queue) {
+  const st = stateByQueue.get(queue);
+  return st ? { joins: st.joins.size, recentBytes: st.recent.size() } : { joins: 0, recentBytes: 0 };
 }
 
 module.exports = {
@@ -1030,5 +1076,6 @@ module.exports = {
   publicError,
   translateImage,
   imageStats,
+  joinStats,
   loadSystemPrompt,
 };

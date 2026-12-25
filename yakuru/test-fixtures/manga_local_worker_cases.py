@@ -158,6 +158,38 @@ def case_render_keep():
     return out
 
 
+def case_render_redo():
+    """第 2 塊排版後才知道排不下 → 第 1 塊重算 probe，假裝重算後擦不掉（missed）或遮罩幾乎沒了：第 1 塊也不能畫、
+    原圖一個像素都不動；第 3 塊疊著第 1 塊，要再重算一次才不會擦到第 1 塊。fine＝重算後沒事，照畫。"""
+    img, blocks = overlap_page()
+    cv2.putText(img, 'CCCC', (70, 60), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 0, 0), 5, cv2.LINE_AA)
+    b3 = [60, 8, 300, 80]
+    blocks.append(block(3, b3, 'free', None, 40))
+    items = [{'id': 1, 'dst': '今天'}, {'id': 2, 'dst': '今天天氣很好我們一起去公園散步' * 12}, {'id': 3, 'dst': '好啊'}]
+    er, out = W.mod('erase'), {}
+    real = er.probe
+    for name in ('missed', 'empty', 'fine'):
+        def fake(rgb, b, others, keep=None, name=name):
+            p = real(rgb, b, others, keep=keep)
+            if b['id'] == 1 and keep:
+                if name == 'missed':
+                    p['missed'] = True
+                elif name == 'empty':
+                    p['mask'] = p['mask'].copy()
+                    p['mask'][:, 6:] = False
+            return p
+        er.probe = fake
+        try:
+            res = W.render(FakeModels(), req(img, blocks, items))
+        finally:
+            er.probe = real
+        ch = np.any(np.asarray(decode(res).convert('RGB')) != img, axis=2)
+        x1, y1, x2, y2 = blocks[0]['box']
+        out[name] = {'drawnIds': res['drawnIds'], 'inB1': int(ch[y1:y2, x1:x2].sum()), 'in3': int(ch[b3[1]:y1, x1:x2].sum()),
+                     'stats': {k: res['stats'].get(k) for k in ('items', 'planned', 'drawn', 'missed', 'tooLong', 'unrenderable')}}
+    return out
+
+
 def case_render_alpha():
     """透明 PNG：底全透明、字是不透明的黑字（框外字）。擦字遮罩聯集 ∪ 譯文 alpha > 0 變不透明；
     其餘 alpha 照原樣（0）。舊做法只有像素差（原字的形狀）變不透明＝白色剪影、擦除範圍其餘仍透明。"""
@@ -482,7 +514,7 @@ def case_detect_pure():
             'torch': 'torch' in sys.modules}
 
 
-CASES = {'renderBasic': case_render_basic, 'renderKeep': case_render_keep, 'renderAlpha': case_render_alpha,
+CASES = {'renderBasic': case_render_basic, 'renderKeep': case_render_keep, 'renderRedo': case_render_redo, 'renderAlpha': case_render_alpha,
          'analyze': case_analyze, 'analyzeRuby': case_analyze_ruby, 'checkBlocks': case_check_blocks, 'detectPure': case_detect_pure,
          'inpainterErrors': case_inpainter_errors, 'oom': case_oom}
 

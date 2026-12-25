@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""漫畫本機翻譯 worker：找字之後的框規則（純幾何與影像，只依賴 numpy、cv2）。
+"""漫畫本機翻譯 worker：找字之後的框規則（只依賴 numpy、cv2）。
 
 職責：把 detect.Detector.detect() 的原始框變成一頁的「塊」（block，格式見下），交給讀字、分類、擦字、貼字。
 順序（計畫 plans/yakuru-manga-local.md 第 2 節）：
@@ -27,6 +27,8 @@ import unicodedata
 import cv2
 import numpy as np
 
+from . import classify
+
 # ---------------------------------------------------------------- 常數
 
 # 補漏去重（知識頁〈決定〉第 2 步；②見計畫第 2 節）
@@ -52,10 +54,18 @@ NEST_INSIDE = 0.5         # 小框面積 ≥ 50% 在大框裡算套疊
 
 # 分塊（計畫第 2 節）
 BUBBLE_GAP_CHARS = 1.5    # 規則 1：同一個 bubble 框裡、間距 < 1.5 個字的字框併一塊
+GROUND_DIFF = 100         #   ……兩個字框的底色都均勻、但差這麼多的不併（說明卡的標題和內文；plans/yakuru-webtoon-join.md〈設計三〉）。
+                          #   73 張條漫只有 1 塊因此改變、60 頁一般漫畫沒有；門檻 30～150 結果相同
 FREE_GAP_CHARS = 1.0      # 規則 4：框外飄字間距 < 1 個字
 FREE_FONT_DIFF = 0.30     # 規則 4：字級差 ≤ 30%
 FREE_UNIT_BLOB = 3.0      # 底不均的字框，算距離的「一個字」最多取墨跡塊大小的 3 倍：代打「量到的是整塊寬，不是一欄寬」。82 頁 851 個字框
                           #   欄寬÷墨跡塊的中位數 0.96、p95 2.5；併錯的兩塊（字壓在漸層底上）是 6.6、8.1 倍
+STYLE_WIDTH = 0.5         # 上下兩行橫排、窄的不到寬的一半，而且字色差 ≥ STYLE_TINT → 標題的不同行，不併。只看寬度會拆掉同一段的最後一行……
+STYLE_TINT = 50           #   ……條漫標題的三對：寬 0.25～0.41、色差 56～66；同一句的短行：寬 0.34、色差 16
+STYLE_COLOR = 100         # 字色差這麼多的，不管寬度都不併：條漫裡的 5 對（不同人的話、黑板上的標題與內文）色差 108～181。
+                          #   60 頁一般漫畫會併的框外字對色差最高 72、寬度比最低 0.78，沒有一對因此改變
+ROW_OVERLAP = 0.7         # 夾著數字的一行（「第1話」）：上下重疊 ≥ 較矮那塊的 70%、高度差不到 1.5 倍，左右各隔不到 1 個字
+ROW_HEIGHT = 1.5
 DIVIDER_SOLID = 0.95      # 分隔線：兩框之間有一條橫貫的線，≥ 95% 的像素是同一個顏色……
 DIVIDER_NEAR = 40         #   ……（和這條線的中位數差 < 40）
 DIVIDER_DIFF = 60         #   ……而且它的兩側（還在兩框之間）都有平行的線，切 8 段後至少 7 段的平均灰階和它差 ≥ 60（全是空白、只有短線、字的白邊接到網點都不算）。
@@ -93,6 +103,21 @@ FONT_CROWD = 1.6          # 量到的字級 > √(框面積 ÷ 字數) 的 1.6 �
 FONT_FILL = 0.8           # 改成 √(框面積 ÷ 字數) × 0.8：同一批塊裡，框外字量到的比值中位數 0.78（框內 0.66，行距較寬）
 FONT_SPARSE = 0.3         # 量到的字級 < √(框面積 ÷ 字數，標點也算) 的 0.3 倍 → 只量到筆畫之間的小塊。82 頁要翻的塊：低於的 9 塊沒有一塊
                           #   量對；量對的最低 0.44（鬆的框、行距寬的台詞多在 0.5 以上）
+
+# 碰到圖的上下緣
+PAGE_EDGE_NEAR = 6        # 成員框離圖的邊這麼近才看墨跡：收緊時四邊留 3 px，再加找字框的誤差
+PAGE_EDGE_BUBBLE = 2      # 對話框離圖的上下緣 ≤ 2 px 算碰到，而且……
+PAGE_EDGE_CHARS = 0.3     #   ……字的筆畫離那個邊不到 0.3 個字 → 切線多半落在兩個字中間，也算貼邊。條漫被切開的 3 塊都 ≤ 0.14 個字，字完整、最近的
+                          #   0.36 個字；60 頁一般漫畫碰到邊的對話框最近 0.71 個字（plans/yakuru-webtoon.md）
+PAGE_EDGE_MID_WORD = 2.0  # 讀出的字以長音開頭、對話框碰到上緣：字離上緣 ≤ 2 個字就算貼邊。只有一塊樣本（1.6 個字；短句的字級常量小）
+PAGE_EDGE_BAND = 0.8      # 貼邊的塊橫跨成員框寬 ≥ 80% 是黑帶、框線，不是筆畫……
+PAGE_EDGE_BAND_CHARS = 1.5   #   ……而且往框外看，寬度 > 1.5 個字：單欄直排的一個字也會佔滿框寬，但不會伸到框外
+PAGE_EDGE_SPECKS = 4      # 框裡不碰框邊的塊，碎塊（小於最大那個字的一半，或實心的圓點）有 ≥ 4 個，而且……
+PAGE_EDGE_SPECK_SHARE = 2 / 3   #   ……佔 2/3 以上 → 可能是網點底（也可能是碎筆畫），貼邊的塊要夠大才算筆畫：
+PAGE_EDGE_SPECK_SIZE = 0.5   #   ≥ 最大那個字的一半，而且……
+PAGE_EDGE_DOT_SIZE = 1.5  #   ……≥ 圓點的 1.5 倍（圓點取中位數）
+PAGE_EDGE_DOT_FILL = 0.6  # 實心的圓點：像素佔外框 ≥ 60%……
+PAGE_EDGE_DOT_ASPECT = 1.4   #   ……而且長邊 ≤ 短邊 × 1.4。以上 PAGE_EDGE_* 用合成的網點與兩種字型的切字定的，還沒用真的圖比過
 
 # 閱讀順序
 SPREAD_RATIO = 1.3        # 寬 > 高 × 1.3 視為跨頁，右半頁先讀（同 manga_detect.py）
@@ -262,11 +287,11 @@ def _min_gap(c, arr):
 
 def text_ink(sub):
     """框內（sub＝h×w×3）的字墨跡：收緊與方向字級估計共用。
-    回 {'reason': None|'uneven-bg'|'no-ink', 'dark': bool, 'label': 標號圖, 'keep': [塊…], 'hold': set('LTRB'), 'dropped': {原因: 個數}}。
+    回 {'reason': None|'uneven-bg'|'no-ink', 'dark': bool, 'bg': 底色 RGB, 'label': 標號圖, 'keep': [塊…], 'hold': set('LTRB'), 'dropped': {原因: 個數}}。
     塊＝(x, y, w, h, 像素數, 標號)。做法見 tighten()。"""
     h, w = sub.shape[:2]
     d, bg, near = ink_diff(sub)
-    out = {'reason': None, 'dark': bool(bg.mean() < 128), 'label': None, 'keep': [], 'hold': set(), 'dropped': {}}
+    out = {'reason': None, 'dark': bool(bg.mean() < 128), 'bg': bg, 'label': None, 'keep': [], 'hold': set(), 'dropped': {}}
     if near < T_BG_MIN:
         out['reason'] = 'uneven-bg'
         return out
@@ -395,6 +420,29 @@ def dedupe_nested(boxes):
     return [b for i, b in enumerate(boxes) if i not in drop]
 
 
+def give_way(rgb, items, bubbles):
+    """兩個框內字各有自己的對話框、小的有五到七成被大的壓住時，把大的縮到小的旁邊（就地改）：兩段不同的字，不是重複框到
+    （七成以上照舊當重複）。    壓到是因為大的那邊有框線伸進來、沒收緊（tighten 的 hold）。讓出去的地方有大的自己的字、或看不出墨跡（底色不均）就不動，
+    照舊由套疊去重處理。73 張條漫只有 1 處、60 頁一般漫畫沒有（plans/yakuru-webtoon-join.md〈設計三〉）。"""
+    H, W = rgb.shape[:2]
+    talk = [it for it in items if it['cls'] == 'text_bubble']
+    for big in talk:
+        for it in talk:
+            a, b = it['box'], big['box']
+            if it is big or not NEST_INSIDE <= inter(a, b) / max(1.0, area(a)) < CONTAIN or area(a) >= area(b):
+                continue
+            mine, other = find_bubble(b, bubbles), find_bubble(a, bubbles)
+            if mine is None or other is None or mine == other:
+                continue
+            # 小的從大的哪幾邊伸出去，大的就能從那一邊縮到小的旁邊；挑剩下最大的
+            cuts = [b[:k] + [a[(k + 2) % 4]] + b[k + 1:] for k in range(4) if (a[k] > b[k] if k >= 2 else a[k] < b[k])]
+            cut = max(cuts, key=area)
+            ink = text_ink(rgb[b[1]:b[3], b[0]:b[2]])
+            centers = [(b[0] + c[0] + c[2] / 2, b[1] + c[1] + c[3] / 2) for c in ink['keep']]
+            if not ink['reason'] and all(any(r[0] <= x < r[2] and r[1] <= y < r[3] for r in (cut, a)) for x, y in centers):
+                big['box'] = tighten(rgb, int_box(cut, W, H))[0]
+
+
 # ---------------------------------------------------------------- 方向與字級
 
 def _runs(flags, merge):
@@ -443,8 +491,10 @@ def estimate_dir_font(rgb, box):
     return info['dir'], info['font'], info['reliable']
 
 
-def dir_font_info(rgb, box):
-    """估一個字框的方向與字級。回 {'dir': 'v'|'h', 'font': int, 'line': int, 'unit': float, 'reliable': bool, 'how': str}。
+def dir_font_info(rgb, box, force=None):
+    """估一個字框的方向與字級。回 {'dir': 'v'|'h', 'font': int, 'line': int, 'unit': float, 'reliable': bool, 'how': str, 'ink': [r, g, b]|None,
+    'ground': [r, g, b]|None}。
+    force：已經知道方向，只量字級。ink：字的顏色（墨跡的中位數）；量不到墨跡是 None。ground：底色；底色不均、量不到墨跡是 None。
     墨跡（同收緊：底色、色差、丟掉外框線等不是字的塊）投影成「欄」（橫向投影的段）與「行」（縱向投影的段）；
     段之間空隙 < 0.25 個字的併起來、短於 0.3 個字的段當雜點不算（字＝墨跡塊長邊的第 90 百分位）。
       - 寬 ≤ 1.8 個字的欄佔欄總寬 ≥ 60% 才可能是直排；行同理才可能是橫排（一欄／一行就是一個字寬）；
@@ -461,7 +511,7 @@ def dir_font_info(rgb, box):
     x0, y0, x1, y1 = int_box(box, W, H)
     w, h = x1 - x0, y1 - y0
     short = max(MIN_FONT, int(min(w, h)))
-    fb = {'dir': 'v' if h >= w else 'h', 'font': short, 'line': short, 'unit': float(short), 'reliable': False, 'how': 'fallback'}
+    fb = {'dir': force or ('v' if h >= w else 'h'), 'font': short, 'line': short, 'unit': float(short), 'reliable': False, 'how': 'fallback', 'ink': None, 'ground': None}
     if w < 4 or h < 4:
         return fb
     sub = rgb[y0:y1, x0:x1]
@@ -495,7 +545,9 @@ def dir_font_info(rgb, box):
     rowh = float(np.median([b - a for a, b in ry]))
     can_v = _line_share(rx, LINE_MAX_CHARS * s) >= LINE_SHARE
     can_h = _line_share(ry, LINE_MAX_CHARS * s) >= LINE_SHARE
-    if can_v and not can_h:
+    if force:
+        dr = force
+    elif can_v and not can_h:
         dr = 'v'
     elif can_h and not can_v:
         row = float(np.percentile([b - a for a, b in ry], 75))   # 「っ」「…」的行很矮，取大的才是一個字高
@@ -508,7 +560,13 @@ def dir_font_info(rgb, box):
     font, line, how = _font_size(ink if dr == 'v' else ink.T, s)
     line = max(MIN_FONT, int(round(line)))
     return {'dir': dr, 'font': max(MIN_FONT, int(round(font))), 'line': line, 'unit': gap_unit(line, s, reliable),
-            'reliable': reliable, 'how': how}
+            'reliable': reliable, 'how': how, 'ink': [float(v) for v in np.median(sub[ink], axis=0)],
+            'ground': [float(v) for v in ti['bg']] if reliable else None}
+
+
+def font_in_dir(rgb, parts, direction):
+    """方向另外定了之後重量字級：各成員框的中位數。"""
+    return max(MIN_FONT, int(round(float(np.median([dir_font_info(rgb, p, direction)['font'] for p in parts])))))
 
 
 def gap_unit(line, s, reliable):
@@ -647,11 +705,29 @@ def _gsize(it):
 
 
 def _geo_mergeable(a, b):
-    """框外飄字（與沒對到 bubble 框的框內字）的併塊條件：方向相同、字級差 ≤ 30%、間距 < 1 個字；上下兩行橫排還要對齊。"""
+    """框外飄字（與沒對到 bubble 框的框內字）的併塊條件：方向相同、字級差 ≤ 30%、間距 < 1 個字；上下兩行橫排還要對齊；字色、寬度差很多的不併。"""
     ga, gb = _gsize(a), _gsize(b)
-    return (a['dir'] == b['dir'] and _font_close(ga, gb)
+    return (a['dir'] == b['dir'] and _font_close(ga, gb) and not _styles_differ(a, b)
             and gap(a['box'], b['box']) < FREE_GAP_CHARS * max(a.get('unit', ga), b.get('unit', gb))
             and (a['dir'] != 'h' or _rows_aligned(a['box'], b['box'], max(ga, gb))))
+
+
+def _color_diff(p, q):
+    return max(abs(x - y) for x, y in zip(p, q))
+
+
+def _grounds_differ(a, b):
+    """兩個字框的底色都均勻、但差很多：說明卡的標題和內文。"""
+    return bool(a.get('ground') and b.get('ground')) and _color_diff(a['ground'], b['ground']) >= GROUND_DIFF
+
+
+def _styles_differ(a, b):
+    if not a.get('ink') or not b.get('ink'):
+        return False
+    color = _color_diff(a['ink'], b['ink'])
+    wa, wb = a['box'][2] - a['box'][0], b['box'][2] - b['box'][0]
+    stacked = a['dir'] == 'h' and min(a['box'][3], b['box'][3]) <= max(a['box'][1], b['box'][1])
+    return color >= STYLE_COLOR or (stacked and min(wa, wb) < STYLE_WIDTH * max(wa, wb) and color >= STYLE_TINT)
 
 
 def _rows_aligned(a, b, ch):
@@ -710,7 +786,7 @@ def group_items(items, bubbles, rgb=None):
     """字框（已收緊、已去重、有 dir／font）→ 分組。items 每筆 {'box','cls','score','dir','font'[,'line']}；bubbles：整數框。
     字級差與框內字的距離用 _gsize（第一版的欄寬），不用修正過的 font——門檻是用第一版定的，分塊結果不跟著字級估法變。
     規則（計畫第 2 節）：
-      1. text_bubble 的字框中心在同一個 bubble 框裡、彼此間距 < 1.5 個字 → 併一塊（kind bubble，bubble＝那個框）。
+      1. text_bubble 的字框中心在同一個 bubble 框裡、彼此間距 < 1.5 個字、底色沒有差很多 → 併一塊（kind bubble，bubble＝那個框）。
       4. text_free 之間：方向相同、字級差 ≤ 30%、間距 < 1 個字（用 unit，見 gap_unit）、上下兩行橫排有對齊、
          中間沒有分隔線（divided；沒給 rgb 就不看）→ 併一塊（kind free）。
       退路：text_bubble 但沒對到任何 bubble 框的，彼此照 4 的條件併（kind bubble，bubble None）。
@@ -725,7 +801,8 @@ def group_items(items, bubbles, rgb=None):
             if a['cls'] != b['cls']:
                 continue
             if a['cls'] == 'text_bubble' and owner[i] is not None:
-                if owner[j] == owner[i] and gap(a['box'], b['box']) < BUBBLE_GAP_CHARS * max(_gsize(a), _gsize(b)):
+                if (owner[j] == owner[i] and gap(a['box'], b['box']) < BUBBLE_GAP_CHARS * max(_gsize(a), _gsize(b))
+                        and not _grounds_differ(a, b)):
                     uf.union(i, j)
                 continue
             if a['cls'] == 'text_bubble' and owner[j] is not None:
@@ -801,41 +878,161 @@ def link_neighbors(blocks):
 
 # ---------------------------------------------------------------- 閱讀順序
 
-def _bands(blocks):
-    """由上而下分帶（和最上面那塊的上半重疊的算同一帶），帶內由右而左。排序鍵含完整座標，同一張圖順序固定。"""
-    rest = sorted(blocks, key=lambda b: (b['box'][1], -b['box'][2], b['box'][0], b['box'][3]))
+def _bands(blocks, ltr=False):
+    """由上而下分帶（和最上面那塊的上半重疊的算同一帶），帶內由右而左（ltr 時由左而右）。排序鍵含完整座標，同一張圖順序固定。"""
+    def across(b):
+        return (b['box'][0], b['box'][2]) if ltr else (-b['box'][2], b['box'][0])
+    rest = sorted(blocks, key=lambda b: (b['box'][1], *across(b), b['box'][3]))
     out = []
     while rest:
         top = rest[0]
         lim = top['box'][1] + 0.5 * (top['box'][3] - top['box'][1])
         band = [b for b in rest if b['box'][1] < lim]
-        band.sort(key=lambda b: (-b['box'][2], b['box'][1], b['box'][0], b['box'][3]))
+        band.sort(key=lambda b: (across(b)[0], b['box'][1], across(b)[1], b['box'][3]))
         out.extend(band)
         rest = [b for b in rest if b['box'][1] >= lim]
     return out
 
 
-def reading_order(blocks, W, H):
+def reading_order(blocks, W, H, ltr=False):
     """日漫右上到左下：由上而下分帶、帶內由右而左；寬 > 高 × 1.3 的跨頁先右半頁（塊中心在右半）再左半頁。
-    回排好的新串列（不改 id）。"""
+    ltr：由左到右讀的圖（韓文、橫排的條漫），帶內與跨頁的左右都反過來。回排好的新串列（不改 id）。"""
     if W > SPREAD_RATIO * H:
         mid = W / 2
         right = [b for b in blocks if (b['box'][0] + b['box'][2]) / 2 >= mid]
         left = [b for b in blocks if (b['box'][0] + b['box'][2]) / 2 < mid]
-        return _bands(right) + _bands(left)
-    return _bands(blocks)
+        return _bands(left, ltr) + _bands(right, ltr) if ltr else _bands(right) + _bands(left)
+    return _bands(blocks, ltr)
+
+
+def reorder(blocks, W, H, ltr):
+    """讀完字才知道要由左到右、或塊併過之後：重排、id 從 1 重新連號、neighbors 換成新的 id（不在串列裡的拿掉）。回新的串列。"""
+    out = reading_order(blocks, W, H, ltr=ltr)
+    new_id = {b['id']: k for k, b in enumerate(out, 1)}
+    for b in out:
+        b['neighbors'] = sorted(new_id[v] for v in b['neighbors'] if v in new_id)
+        b['id'] = new_id[b['id']]
+    return out
+
+
+# ---------------------------------------------------------------- 夾著數字的一行
+
+def _same_row(a, b):
+    """a 在 b 左邊、同一列、隔不到 1 個字。"""
+    p, q = a['box'], b['box']
+    ha, hb = p[3] - p[1], q[3] - q[1]
+    return (p[0] < q[0] and -0.25 * ha <= q[0] - p[2] < FREE_GAP_CHARS * max(a['font'], b['font'])
+            and min(p[3], q[3]) - max(p[1], q[1]) >= ROW_OVERLAP * min(ha, hb) and max(ha, hb) <= ROW_HEIGHT * min(ha, hb))
+
+
+def _columns(a, b):
+    """左右都是直排的欄，不是同一行字。各只有一個字的不算：一個字量不準方向（「第」「話」也會量成直排）。"""
+    return a['dir'] == b['dir'] == 'v' and max(len(classify.letters(classify.norm(x['src']))) for x in (a, b)) > 1
+
+
+def join_number_rows(blocks, max_chars):
+    """框外同一列、左右都是字、中間夾著數字的（「第1話」）併成一塊。數字窄，字級量得小，分塊時併不起來，單獨留著會被當成頁碼。
+    讀完字才知道哪塊是數字，所以放在讀字之後，原文直接接起來；
+    接完超過 max_chars 個字的不併。回新的串列；有併的話 id 不連號，要再 reorder。"""
+    def words(b):
+        return b['kind'] == 'free' and classify.letters(classify.norm(b['src'])) and not classify.is_digits(b['src'])
+    out = list(blocks)
+    for num in blocks:
+        if num['kind'] != 'free' or not classify.is_digits(num['src']):
+            continue
+        left = [b for b in out if words(b) and _same_row(b, num)]
+        right = [b for b in out if words(b) and _same_row(num, b)]
+        if not left or not right:
+            continue
+        row = [max(left, key=lambda b: b['box'][2]), num, min(right, key=lambda b: b['box'][0])]
+        if _columns(row[0], row[2]) or not _font_close(row[0]['font'], row[2]['font']) or sum(len(b['src']) for b in row) > max_chars:
+            continue
+        out = [b for b in out if not any(b is r for r in row)]
+        out.append(dict(row[0], box=union_box([b['box'] for b in row]), parts=[p for b in row for p in b['parts']], dir='h',
+                        font=int(round((row[0]['font'] + row[2]['font']) / 2)), score=max(b['score'] for b in row), neighbors=[],
+                        src=''.join(b['src'] for b in row), conf=min(b['conf'] for b in row), hitLimit=any(b['hitLimit'] for b in row)))
+    return out
+
+
+# ---------------------------------------------------------------- 碰到圖的上下緣
+
+def _is_band(rgb, sub, x1, x2, c, label, font):
+    """貼邊的塊 c 是不是橫貫的黑帶。rgb＝成員框那幾列、整張圖寬；sub＝它的 x1～x2。"""
+    w = x2 - x1
+    if c[2] < PAGE_EDGE_BAND * w:
+        return False
+    left = max(0, x1 - w)
+    wide = rgb[:, left:x2 + w]
+    d = np.abs(wide.astype(np.int16) - estimate_bg(sub).astype(np.int16)[None, None, :]).max(axis=2)
+    lab, comps = components(d >= T_DIFF)
+    y, x = np.argwhere(label == c[5])[0]
+    size = {k[5]: k[2] for k in comps}
+    return size[lab[y, x + x1 - left]] > PAGE_EDGE_BAND_CHARS * min(w, font)
+
+
+def _is_dot(c):
+    return c[4] >= PAGE_EDGE_DOT_FILL * c[2] * c[3] and max(c[2], c[3]) <= PAGE_EDGE_DOT_ASPECT * min(c[2], c[3])
+
+
+def _stroke_size(label):
+    """貼邊的塊至少要多大（長邊）才像筆畫：平常不限；滿是碎塊的底見 PAGE_EDGE_SPECK*。"""
+    comps = [c for c in components(label > 0)[1] if c[4] >= T_MIN_AREA]
+    half = PAGE_EDGE_SPECK_SIZE * max((max(c[2], c[3]) for c in comps if not _is_dot(c)), default=0)
+    inner = [c for c in comps if not _touches(c, label.shape[1], label.shape[0])]
+    dots = [max(c[2], c[3]) for c in inner if _is_dot(c)]
+    specks = sum(_is_dot(c) or max(c[2], c[3]) < half for c in inner)
+    if specks < PAGE_EDGE_SPECKS or specks < PAGE_EDGE_SPECK_SHARE * len(inner):
+        return 0
+    return max(half, PAGE_EDGE_DOT_SIZE * float(np.median(dots)) if dots else 0)
+
+
+def lost_first_char(block, font):
+    """讀出的字以長音開頭（呼叫的人先確認過）的塊：對話框碰到圖的上緣、字也在上緣附近，前一個字在上一張。"""
+    bubble = block.get('bubble')
+    return bool(bubble) and bubble[1] <= PAGE_EDGE_BUBBLE and block['box'][1] <= PAGE_EDGE_MID_WORD * font
+
+
+def touches_page_edge(rgb, block, font=None, dots=False):
+    """字的筆畫有沒有碰到圖的最上面或最下面一列（字可能被切在兩張圖中間）。只看框不準：字離邊幾 px 時框也會貼到邊。
+    把靠邊的成員框延伸到圖的邊，用收緊同一套找字墨跡，看留下的塊有沒有碰到那一列；框線與畫由那一套排除。
+    沒把握就當成沒碰到（照翻）：誤判會讓完整的台詞整塊不見。底色不均時分不出筆畫和畫、網點，一律當成沒碰到。
+    對話框本身碰到那個邊的，筆畫離邊夠近也算（PAGE_EDGE_CHARS）。font：量那個距離用的字級，沒給用 block 的；
+    dots：讀出的字以刪節號結尾，圖的下緣不套這條（切掉的只是幾個點，句子是完整的）。"""
+    H, W = rgb.shape[:2]
+    near = PAGE_EDGE_CHARS * (font or block['font'])
+    bubble = block.get('bubble')
+    for x1, y1, x2, y2 in block['parts']:
+        for at_top, distance in ((True, y1), (False, H - y2)):
+            cut = bubble and (bubble[1] <= PAGE_EDGE_BUBBLE if at_top else bubble[3] >= H - PAGE_EDGE_BUBBLE and not dots)
+            if distance > (max(PAGE_EDGE_NEAR, near) if cut else PAGE_EDGE_NEAR):
+                continue
+            sub = rgb[0:y2, x1:x2] if at_top else rgb[y1:H, x1:x2]
+
+            def at_edge(c, top=at_top, h=sub.shape[0], reach=near if cut else 0):
+                away = c[1] if top else h - c[1] - c[3]
+                return away <= 0 or away < reach
+            ink = text_ink(sub)
+            hits = [c for c in ink['keep'] if at_edge(c)]
+            if not hits:
+                continue
+            least = _stroke_size(ink['label'])
+            rows = rgb[0:y2] if at_top else rgb[y1:H]
+            if any(max(c[2], c[3]) >= least and not _is_band(rows, sub, x1, x2, c, ink['label'], block['font']) for c in hits):
+                return True
+    return False
 
 
 # ---------------------------------------------------------------- 整條
 
 def build_blocks(rgb, det, stats=None):
     """detect() 的結果 → blocks（還沒有 src／conf／skip）。
-    依序：補漏去重 → 收緊 → 套疊去重 → 方向與字級 → 分塊 → 閱讀順序（id 從 1 連號）→ neighbors。
+    依序：補漏去重 → 收緊 → 相交的對話框讓開 → 套疊去重 → 方向與字級 → 分塊 → 閱讀順序（id 從 1 連號）→ neighbors。
     stats（dict）有給時另記：merge（補漏去重各規則）、tight（收／沒收原因的個數）、nestedDrop、items（去重後字框數）。"""
     st = stats if stats is not None else {}
     H, W = rgb.shape[:2]
     mst = st.setdefault('merge', {})
     cands = merge_candidates(det.get('page', []), det.get('tiles', []), mst)
+    bubbles = dedupe_bubbles(det.get('bubbles', []), W, H)
     items = []
     tst = st.setdefault('tight', {})
     for c in cands:
@@ -844,13 +1041,13 @@ def build_blocks(rgb, det, stats=None):
         tst[key] = tst.get(key, 0) + 1
         items.append({'box': tb, 'cls': c['cls'], 'score': float(c['score']), 'src': c.get('src')})
     n0 = len(items)
+    give_way(rgb, items, bubbles)
     items = dedupe_nested(items)
     st['nestedDrop'] = n0 - len(items)
     st['items'] = len(items)
     for it in items:
         info = dir_font_info(rgb, it['box'])
-        it.update((k, info[k]) for k in ('dir', 'font', 'line', 'unit'))
-    bubbles = dedupe_bubbles(det.get('bubbles', []), W, H)
+        it.update((k, info[k]) for k in ('dir', 'font', 'line', 'unit', 'ink', 'ground'))
     blocks = reading_order(make_blocks(items, bubbles, rgb), W, H)
     for k, b in enumerate(blocks, 1):
         b['id'] = k

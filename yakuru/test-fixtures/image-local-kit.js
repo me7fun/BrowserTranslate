@@ -55,8 +55,42 @@ const analyzeOk = (blocks = [blk(1), blk(2), blk(3)], extra = {}) => ({
   ok: true, rid: 1, version: LOCAL_VERSION, why: 'bubble-text', reader: 'manga-ocr', device: 'cuda', color: 0, blocks, ms: { detect: 5, ocr: 7, total: 15 }, ...extra,
 });
 
-function fakeHost({ available = true, analyze = () => analyzeOk(), render, missed = [], hold = null, reader = 'manga-ocr' } = {}) {
-  const calls = { analyze: [], render: [] };
+function pngHead(width, height, { mark = 0, colorType = 6 } = {}) {
+  const b = Buffer.alloc(64);
+  Buffer.from('89504e470d0a1a0a', 'hex').copy(b);
+  b.writeUInt32BE(13, 8);
+  b.write('IHDR', 12, 'latin1');
+  b.writeUInt32BE(width, 16);
+  b.writeUInt32BE(height, 20);
+  b[24] = 8;
+  b[25] = colorType;
+  b.writeUInt32BE(mark, 60);
+  return b;
+}
+const seamOf = (p) => Math.min(p.above.width, p.above.height);
+const joinCanvas = (p) => ({ width: p.above.width, height: seamOf(p) + Math.floor((Math.min(p.below.width, p.below.height) * p.above.width) / p.below.width), seam: seamOf(p) });
+const crossing = (p, id = 1, extra = {}) => {
+  const y = seamOf(p);
+  return blk(id, { box: [100, y - 40, 140, y + 40], parts: [[100, y - 40, 140, y + 40]], bubble: [80, y - 60, 160, y + 60], ...extra });
+};
+const joinOk = (p, blocks = [crossing(p), blk(2, { skip: 'outside' })], extra = {}) => ({
+  ok: true, rid: 1, version: LOCAL_VERSION, joined: true, why: null, reader: 'manga-ocr', device: 'cuda', canvas: joinCanvas(p), blocks, ms: { detect: 5, ocr: 7, total: 15 }, ...extra,
+});
+const joinNo = (p, why = 'rows', extra = {}) => joinOk(p, [], { joined: false, why, ...extra });
+const patchOf = (box, opts) => ({ box, base64: pngHead(box[2] - box[0], box[3] - box[1], opts).toString('base64') });
+const originalOf = (p) => (p && Array.isArray(p.box) ? patchOf(p.box, { mark: 9 }) : null);
+const joinDrawn = (p, extra = {}) => {
+  const patches = extra.patches === undefined ? { above: patchOf([80, p.above.height - 60, 160, p.above.height]), below: patchOf([80, 0, 160, 60]) } : extra.patches;
+  return {
+    ok: true, rid: 2, drawnIds: p.items.map((it) => it.id), stats: { items: p.items.length, drawn: p.items.length }, device: 'cuda',
+    patches, originals: { above: originalOf(patches && patches.above), below: originalOf(patches && patches.below) }, ...extra,
+  };
+};
+
+function fakeHost({
+  available = true, analyze = () => analyzeOk(), render, missed = [], hold = null, reader = 'manga-ocr', joinAnalyze = (p) => joinOk(p), joinRender = (p) => joinDrawn(p),
+} = {}) {
+  const calls = { analyze: [], render: [], joinAnalyze: [], joinRender: [] };
   const waiting = [];
   let holding = hold;
   const run = (cmd, payload, opts, fn) => new Promise((resolve, reject) => {
@@ -79,6 +113,8 @@ function fakeHost({ available = true, analyze = () => analyzeOk(), render, misse
     readerWanted: () => reader,
     analyze: (payload, opts) => run('analyze', payload, opts, analyze),
     render: (payload, opts) => run('render', payload, opts, render || defaultRender),
+    joinAnalyze: (payload, opts) => run('joinAnalyze', payload, opts, joinAnalyze),
+    joinRender: (payload, opts) => run('joinRender', payload, opts, joinRender),
     inUse: () => false,
   };
   return { h, calls, open: () => { holding = null; for (const f of waiting.splice(0)) f(); } };
@@ -173,7 +209,7 @@ const oldRouteKey = () => makeKey({ task: 'image-route', model: 'local', promptV
 let seq = 0;
 function makeDeps({
   settings = {}, host = fakeHost(), google = fakeGoogle(), plamo = fakePlamo(), claude = fakeClaude(), claudeText = fakeClaudeText(),
-  maintenance, ensureIsolation, cache, signal, builtin = notManga(),
+  maintenance, ensureIsolation, cache, signal, builtin = notManga(), fetchImage = async () => { throw new Error('不該下載'); },
 } = {}) {
   seq += 1;
   const cfg = deepMerge(defaultConfig(), deepMerge({ token: 'x'.repeat(64), image: { translator: 'google' } }, settings));
@@ -191,7 +227,7 @@ function makeDeps({
     log,
     ensureIsolation: ensureIsolation || (async () => { isolation.calls += 1; }),
     claudeOptions: { signal: signal || ctl.signal },
-    fetchImage: async () => { throw new Error('不該下載'); },
+    fetchImage,
     runClaude: claude.fn,
     runClaudeText: claudeText.fn,
     renderer: renderer.r,
@@ -211,5 +247,5 @@ const has = async (cache, key) => Boolean(await cache.get(key));
 
 module.exports = {
   SAMPLE, W, H, WH, sha256, SAMPLE_B64, allLogs, rejectsCode, until, blk, analyzeOk, fakeHost, fakeGoogle, fakePlamo, fakeClaudeText,
-  freeBlk, noClaude, oldRouteKey, makeDeps, req, run, keyArgs, has,
+  pngHead, crossing, joinOk, joinNo, joinDrawn, patchOf, originalOf, freeBlk, noClaude, oldRouteKey, makeDeps, req, run, keyArgs, has,
 };

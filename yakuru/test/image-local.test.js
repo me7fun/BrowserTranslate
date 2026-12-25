@@ -9,7 +9,7 @@ const { defaultConfig, deepMerge } = require('../config');
 const { glossaryFingerprint, CALLER_LIMITS } = require('../plamo-translate');
 const {
   LOCAL_VERSION, checkAnalyzeOutput, checkRenderOutput, localTextCacheKey, localRenderCacheKey, historyFor, translateBlocks, resultBlocks,
-  parseCachedText, localContext,
+  parseCachedText, localContext, seamOf, talkFont, keptForeign,
 } = require('../image-local');
 const {
   W, H, WH, SAMPLE_B64, allLogs, rejectsCode, until, blk, analyzeOk, fakeHost, fakeGoogle, fakePlamo, freeBlk, noClaude, oldRouteKey,
@@ -444,6 +444,183 @@ test('完全沒字的圖：不翻譯、不叫 render；回 blocks=[]、rendered=
   assert.ok(t.logs.some((l) => /漫畫本機找字 .* result=ok why=no-bubble color=0 blocks=0 /.test(l)), t.logs.join('\n'));
 });
 
+test('checkAnalyzeOutput：貼邊、讀不出來幾塊要和 skip 是 edge、unread 的塊數一致，截掉幾塊要是正整數而且剛好 200 塊；沒帶當 0（plans/yakuru-webtoon.md）', () => {
+  const edge = [blk(1), blk(2, { skip: 'edge' })];
+  const full = Array.from({ length: 200 }, (_, i) => blk(i + 1, { box: [1, 1, 5, 5], parts: [[1, 1, 5, 5]], bubble: null }));
+  const unread = [blk(1), blk(2, { skip: 'unread' })];
+  const counts = (res) => { const a = checkAnalyzeOutput(res, WH); return [a.edge, a.unread, a.overLimit]; };
+  assert.deepEqual(counts(analyzeOk()), [0, 0, 0]);
+  assert.deepEqual(counts(analyzeOk(edge, { edge: 1 })), [1, 0, 0]);
+  assert.deepEqual(counts(analyzeOk(unread, { unread: 1 })), [0, 1, 0]);
+  assert.deepEqual(counts(analyzeOk(full, { overLimit: 7 })), [0, 0, 7]);
+  for (const bad of [analyzeOk(edge), analyzeOk(unread), analyzeOk(unread, { edge: 1 }), analyzeOk([blk(1)], { unread: 1 }), analyzeOk(edge, { edge: 2 }), analyzeOk([blk(1)], { edge: 1 }), analyzeOk([blk(1)], { overLimit: 1 }),
+    analyzeOk(full, { overLimit: -1 }), analyzeOk(full, { overLimit: 1.5 }), analyzeOk(full, { overLimit: '1' })]) {
+    assert.throws(() => checkAnalyzeOutput(bad, WH), (e) => e.code === 'IMAGE_RENDER_FAILED');
+  }
+});
+
+test('貼邊、讀不出來與截掉的塊算沒翻到：回應標 partial；譯圖快取、只剩文字快取時再按一次也一樣（plans/yakuru-webtoon.md）', async () => {
+  const full = Array.from({ length: 200 }, (_, i) => blk(i + 1, { box: [1, 1, 5, 5], parts: [[1, 1, 5, 5]], bubble: null, skip: i ? 'sfx' : null }));
+  for (const [name, reply, blocks, missed] of [
+    ['有貼邊也有翻的', analyzeOk([blk(1), blk(2, { skip: 'edge' })], { edge: 1 }), 1, 1],
+    ['整張只有貼邊', analyzeOk([blk(1, { skip: 'edge' })], { edge: 1 }), 0, 1],
+    ['有讀不出來也有翻的', analyzeOk([blk(1), blk(2, { skip: 'unread' }), blk(3, { skip: 'edge' })], { edge: 1, unread: 1 }), 1, 2],
+    ['整張只有讀不出來', analyzeOk([blk(1, { skip: 'unread' })], { unread: 1 }), 0, 1],
+    ['截掉', analyzeOk(full, { overLimit: 7 }), 1, 7],
+  ]) {
+    const t = makeDeps({ host: fakeHost({ analyze: () => reply }) });
+    const v = await run(req(), t.deps);
+    assert.deepEqual([v.result.blocks.length, v.result.partial, Boolean(v.result.rendered)], [blocks, true, blocks > 0], name);
+    assert.ok(t.logs.some((l) => l.includes(`partial=true missed=${missed} `)), name);
+    const again = await run(req(), t.deps);
+    assert.deepEqual([again.cached, again.result], [true, v.result], name);
+
+    const textOnly = makeDeps({ host: fakeHost({ analyze: () => reply }) });
+    await textOnly.deps.cache.set(localTextCacheKey(keyArgs()), await t.deps.cache.get(localTextCacheKey(keyArgs())));
+    assert.deepEqual((await run(req(), textOnly.deps)).result, v.result, name);
+    assert.equal(textOnly.host.calls.analyze.length, 0, name);
+  }
+});
+
+test('keptForeign：譯文照抄原文時，留著目標語言讀者看不懂的假名、諺文才算漏翻；數字、英文、符號、漢字、框外單獨的名字不算（plans/yakuru-webtoon-join.md）', () => {
+  const free = { kind: 'free', bubble: null };
+  for (const [src, targetLang, want, extra] of [
+    ['まって…', 'zh-TW', true], ['マダ？', 'zh-CN', true], ['기다려', 'zh-TW', true], ['もう 帰る', 'en', true], ['네', 'ja', true], ['ﾏﾀﾞ', 'ko', true],
+    ['まって…', 'ja', false], ['기다려', 'ko', false],
+    ['100', 'zh-TW', false], ['EPISODE 01', 'zh-TW', false], ['……！？', 'zh-TW', false], ['第1話', 'zh-TW', false], ['王国', 'zh-TW', false], ['好的', 'zh-TW', false],
+    ['ーッ！', 'zh-TW', false], ['っ…', 'zh-TW', false], ['・・・', 'zh-TW', false], ['ㅋㅋㅋ', 'zh-TW', false], ['3ヶ月', 'zh-TW', false], ['', 'zh-TW', false],
+    ['가나다', 'zh-TW', false, free], ['・가나다', 'zh-TW', false, free], ['あいう えお', 'zh-TW', false, free], ['山田かな', 'zh-TW', false, free], ['作画：あいう', 'zh-TW', false, free],
+    ['가나다', 'zh-TW', true], ['山田かな', 'zh-TW', true],
+    ['가나 다라 마바', 'zh-TW', true, free], ['가나다라마', 'zh-TW', true, free], ['10개', 'zh-TW', true, free], ['(가나다 라마)', 'zh-TW', true, free],
+    ['はやく来て！', 'zh-TW', true, free], ['ここから先は立入禁止です', 'zh-TW', true, free],
+  ]) assert.equal(keptForeign(blk(1, { src, ...extra }), targetLang), want, `${src} → ${targetLang}${extra ? '（框外）' : ''}`);
+});
+
+test('譯文照抄原文、留著假名或諺文的塊算沒翻到（plans/yakuru-webtoon-join.md）：標 partial、快取照寫；譯圖快取、只剩文字快取時一樣；數字、英文不算；和沒翻成的塊不重複算', async () => {
+  const same = new Set(['まって…', '기다려', '100', 'EPISODE 01']);
+  const google = () => fakeGoogle({ same });
+  for (const [name, srcs, targetLang, blocks, missed] of [
+    ['一塊沒翻、一塊翻好', ['まって…', 'QZSRC2'], 'zh-TW', 1, 1],
+    ['整張只有這種塊', ['まって…', '기다려'], 'zh-TW', 0, 2],
+    ['數字與英文', ['100', 'EPISODE 01', 'QZSRC3'], 'zh-TW', 1, 0],
+    ['本來就是目標語言', ['まって…', 'QZSRC2'], 'ja', 1, 0],
+  ]) {
+    const host = () => fakeHost({ analyze: () => analyzeOk(srcs.map((src, i) => blk(i + 1, { src }))) });
+    const t = makeDeps({ google: google(), host: host() });
+    const v = await run(req({ targetLang }), t.deps);
+    assert.deepEqual([v.result.blocks.length, v.result.partial === true], [blocks, missed > 0], name);
+    assert.equal(t.logs.some((l) => l.includes(`partial=true missed=${missed} `)), missed > 0, name);
+    const again = await run(req({ targetLang }), t.deps);
+    assert.deepEqual([again.cached, again.result, t.google.calls.length], [true, v.result, 1], name);
+    const textOnly = makeDeps({ google: google(), host: host() });
+    await textOnly.deps.cache.set(localTextCacheKey(keyArgs({ targetLang })), await t.deps.cache.get(localTextCacheKey(keyArgs({ targetLang }))));
+    assert.deepEqual((await run(req({ targetLang }), textOnly.deps)).result, v.result, name);
+    assert.equal(textOnly.google.calls.length, 0, name);
+  }
+  const both = [blk(1, { src: 'まって…' }), blk(2, { src: 'はやく' }), blk(3), blk(4, at(740, H, { skip: 'edge' }))];
+  const failed = makeDeps({ google: fakeGoogle({ same, fail: new Set(['はやく']) }), host: fakeHost({ analyze: () => analyzeOk(both, { edge: 1 }) }) });
+  assert.equal((await run(req(), failed.deps)).result.missedOther, 2);
+  assert.equal(await has(failed.deps.cache, localTextCacheKey(keyArgs())), false);
+});
+
+test('選 Claude、PLaMo 時照抄原文的塊同一套規則（plans/yakuru-webtoon-join.md）', async () => {
+  const blocks = [blk(1, { src: 'まて…' }), blk(2, { src: '100' }), blk(3)];
+  const host = () => fakeHost({ analyze: () => analyzeOk(blocks) });
+  const claudeText = { calls: [], fn: async (opts) => {
+    claudeText.calls.push(opts);
+    const data = { items: [[1, 'まて…'], [2, '100'], [3, '譯3']] };
+    opts.validate(data);
+    return { data, retried: false, rawEnvelope: {}, durationMs: 1 };
+  } };
+  const c = makeDeps({ settings: { image: { translator: 'claude' } }, host: host(), claudeText });
+  const p = makeDeps({ settings: { image: { translator: 'plamo' } }, host: host(), plamo: fakePlamo({ reply: (lines) => lines.map((l) => (l.startsWith('QZSRC') ? `QZPL:${l}` : l)).join('\n') }) });
+  for (const t of [c, p]) {
+    const v = await run(req(), t.deps);
+    assert.deepEqual([v.result.blocks.length, v.result.partial], [1, true]);
+    assert.ok(t.logs.some((l) => l.includes('partial=true missed=1 ')));
+    assert.equal((await run(req(), t.deps)).cached, true);
+  }
+  assert.equal(claudeText.calls.length, 1, '快取照寫，再按一次不再叫 Claude');
+});
+
+const at = (y1, y2, extra = {}) => ({ box: [10, y1, 40, y2], parts: [[10, y1, 40, y2]], bubble: null, ...extra });
+test('seam：對話框離上下緣 2 px 內、框外字離邊不到一個字級、貼邊塊的成員框離邊 6 px 內；對不上的算較近那邊；都沒有就沒有（plans/yakuru-webtoon-join.md〈設計一〉第 2、9 節）', () => {
+  const edge = (y1, y2, extra) => blk(1, at(y1, y2, { skip: 'edge', ...extra }));
+  const free = (y1, y2, extra) => blk(1, at(y1, y2, { kind: 'free', font: 30, ...extra }));
+  const frame = (y1, y2, extra) => blk(1, at(y1 + 20, y2 - 20, { bubble: [5, y1, 60, y2], ...extra }));
+  for (const [name, blocks, want] of [
+    ['沒有塊', [], undefined],
+    ['都離邊遠', [frame(3, H - 3), blk(2, at(14, 40))], undefined],
+    ['框外字離上緣不到一個字級', [free(29, 200)], { top: { edge: 0, bubble: true } }],
+    ['框外字離下緣不到一個字級', [free(300, H - 29)], { bottom: { edge: 0, bubble: true } }],
+    ['框外字剛好一個字級', [free(30, H - 30)], undefined],
+    ['框外字讀不出來也算', [free(300, H - 5, { skip: 'unread' })], { bottom: { edge: 0, bubble: true } }],
+    ['框外的頁碼、擬聲、邊欄、空的不算', ['pageno', 'sfx', 'margin', 'empty', 'runaway'].map((skip, i) => blk(i + 1, at(5, H - 5, { kind: 'free', font: 30, skip }))), undefined],
+    ['框裡的字離邊近、框沒碰到', [blk(1, at(10, 60, { font: 30, bubble: [5, 4, 60, 90] }))], undefined],
+    ['框碰上緣', [frame(2, 200)], { top: { edge: 0, bubble: true } }],
+    ['框碰下緣', [frame(300, H - 2)], { bottom: { edge: 0, bubble: true } }],
+    ['字貼上緣', [edge(6, 60)], { top: { edge: 1, bubble: false } }],
+    ['字貼下緣', [edge(700, H - 6)], { bottom: { edge: 1, bubble: false } }],
+    ['對不上、離下緣近', [edge(600, H - 7)], { bottom: { edge: 1, bubble: false } }],
+    ['對不上、離上緣近', [edge(7, 100)], { top: { edge: 1, bubble: false } }],
+    ['只有一個成員貼邊', [edge(50, 400, { box: [10, 0, 90, 400], parts: [[10, 90, 40, 400], [50, 0, 90, 300]] })], { top: { edge: 1, bubble: false } }],
+    ['上下都有', [edge(0, 60), blk(2, at(700, H, { skip: 'edge' })), blk(3, at(710, H, { skip: 'edge', bubble: [5, 690, 60, H] }))], { top: { edge: 1, bubble: false }, bottom: { edge: 2, bubble: true } }],
+  ]) assert.deepEqual(seamOf(blocks, WH), want, name);
+});
+
+test('talkFont：對話框台詞字級的中位數；沒有對話框台詞用全部要翻的；都沒有就沒有', () => {
+  const free = { kind: 'free', bubble: null };
+  assert.equal(talkFont([blk(1, { font: 20 }), blk(2, { font: 25 }), blk(3, { font: 60, ...free }), blk(4, { font: 90, skip: 'sfx' })]), 22.5);
+  assert.equal(talkFont([blk(1, { font: 31, ...free }), blk(2, { skip: 'edge' })]), 31);
+  assert.equal(talkFont([blk(1, { skip: 'edge' })]), undefined);
+});
+
+test('單張的 seam.font：現做、譯圖快取、只剩文字快取都有；算不出來就沒有；舊的譯圖快取沒有這欄、或值壞掉時其他欄位照回', async () => {
+  const blocks = [blk(1, { font: 20 }), blk(2, { font: 25 }), blk(3, at(740, H, { skip: 'edge', font: 80 }))];
+  const host = () => fakeHost({ analyze: () => analyzeOk(blocks, { edge: 1 }) });
+  const t = makeDeps({ host: host() });
+  const v = await run(req(), t.deps);
+  const side = { bottom: { edge: 1, bubble: false } };
+  assert.deepEqual(v.result.seam, { ...side, font: 22.5 });
+  const again = await run(req(), t.deps);
+  assert.deepEqual([again.cached, again.result], [true, v.result]);
+  const textOnly = makeDeps({ host: host() });
+  await textOnly.deps.cache.set(localTextCacheKey(keyArgs()), await t.deps.cache.get(localTextCacheKey(keyArgs())));
+  assert.deepEqual((await run(req(), textOnly.deps)).result, v.result);
+  const key = localRenderCacheKey(keyArgs());
+  const saved = await t.deps.cache.get(key);
+  for (const font of [undefined, 0, -1, '22', null]) {
+    await t.deps.cache.set(key, { task: 'image', model: 'local', promptVersion: LOCAL_VERSION, data: { ...saved.data, seam: { ...side, font } } });
+    const r = await run(req(), t.deps);
+    assert.deepEqual([r.cached, r.result.seam, r.result.missedOther], [true, side, 0], String(font));
+  }
+  const none = makeDeps({ host: fakeHost({ analyze: () => analyzeOk([blk(1, at(740, H, { skip: 'edge' }))], { edge: 1 }) }) });
+  assert.deepEqual((await run(req(), none.deps)).result.seam, side);
+});
+
+test('單張回 seam、missedOther：現做、譯圖快取、只剩文字快取三種都一樣；missedOther 不含貼邊、含沒翻成的；沒有 seam 的圖欄位和以前相同；壞掉的快取欄位不放行', async () => {
+  const blocks = [blk(1), blk(2, at(740, H, { skip: 'edge' })), blk(3, { skip: 'unread' })];
+  const host = () => fakeHost({ analyze: () => analyzeOk(blocks, { edge: 1, unread: 1 }) });
+  const t = makeDeps({ host: host() });
+  const v = await run(req(), t.deps);
+  assert.deepEqual([v.result.seam, v.result.missedOther, v.result.partial], [{ bottom: { edge: 1, bubble: false }, font: 14 }, 1, true]);
+  const again = await run(req(), t.deps);
+  assert.deepEqual([again.cached, again.result], [true, v.result]);
+  const textOnly = makeDeps({ host: host() });
+  await textOnly.deps.cache.set(localTextCacheKey(keyArgs()), await t.deps.cache.get(localTextCacheKey(keyArgs())));
+  assert.deepEqual((await run(req(), textOnly.deps)).result, v.result);
+  const failed = makeDeps({ google: fakeGoogle({ fail: new Set(['QZSRC1']) }), host: fakeHost({ analyze: () => analyzeOk([blk(1), blk(2), blk(3, at(0, 40, { skip: 'edge' }))], { edge: 1 }) }) });
+  assert.equal((await run(req(), failed.deps)).result.missedOther, 1);
+  assert.deepEqual(Object.keys((await run(req(), makeDeps().deps)).result), ['width', 'height', 'blocks', 'rendered']);
+  const key = localRenderCacheKey(keyArgs());
+  const saved = await t.deps.cache.get(key);
+  for (const bad of [{ seam: { top: 1 } }, { seam: { left: { edge: 1, bubble: true } } }, { seam: {} }, { seam: { font: 14 } }, { missedOther: -1 }, { missedOther: undefined }]) {
+    await t.deps.cache.set(key, { task: 'image', model: 'local', promptVersion: LOCAL_VERSION, data: { ...saved.data, ...bad } });
+    const r = await run(req(), t.deps);
+    assert.deepEqual([r.cached, 'seam' in r.result, 'missedOther' in r.result], [true, false, false], JSON.stringify(bad));
+  }
+});
+
 test('失敗不退回 Claude：元件沒裝 → MANGA_LOCAL_NOT_INSTALLED；worker 錯誤原樣；輸出不合 → IMAGE_RENDER_FAILED；紀錄一筆失敗；不寫快取', async () => {
   for (const translator of ['google', 'plamo']) {
     const u = makeDeps({ host: fakeHost({ available: false }), settings: { image: { translator } } });
@@ -583,6 +760,115 @@ test('取消：analyze 中取消（最後一位）→ CANCELLED、worker 那件�
   assert.equal(v.result.blocks.length, 3);
   assert.equal(h2.calls.analyze.length, 1);
   assert.equal(s.deps.history.list().length, 1);
+});
+
+// 高過 4096 的長圖：寬 690、高各差 1，內容才不同（plans/yakuru-webtoon.md〈切段只用在找字〉的期限）
+const LONG = 5000;
+function longReq(n, height = LONG) {
+  const b = Buffer.alloc(64);
+  Buffer.from('89504e470d0a1a0a', 'hex').copy(b);
+  b.writeUInt32BE(13, 8);
+  b.write('IHDR', 12, 'latin1');
+  b.writeUInt32BE(690, 16);
+  b.writeUInt32BE(height + n, 20);
+  return req({ imageBase64: b.toString('base64') });
+}
+// 幾張圖同時讀磁碟快取，讀完的先後不定，排名額的順序跟著變；程式沒有保證這個順序，測順序的案例改用記憶體快取（plans/yakuru-webtoon-join.md）
+function memoryCache() {
+  const mem = new Map();
+  return {
+    get: async (key) => (mem.has(key) ? JSON.parse(mem.get(key)) : null),
+    set: async (key, entry) => { mem.set(key, JSON.stringify(entry)); },
+  };
+}
+function longDeps({ height = LONG, analyze = () => analyzeOk(), google, ...rest } = {}) {
+  const order = [];
+  const note = (name, fn) => (p) => { order.push(`${name}${p.height - height}`); return fn(p); };
+  const host = fakeHost({
+    analyze: note('找', analyze),
+    render: note('貼', (p) => ({ ok: true, mediaType: 'image/png', base64: p.imageBase64, drawnIds: p.items.map((it) => it.id) })),
+  });
+  const t = makeDeps({ host, google, cache: memoryCache(), ...rest });
+  return { ...t, order, renders: () => imageStats(t.deps.queue).renders };
+}
+const slowGoogle = () => {
+  const g = fakeGoogle();
+  const fast = g.translateBatch;
+  g.translateBatch = async (...a) => { await new Promise((r) => { setTimeout(r, 20); }); return fast(...a); };
+  return g;
+};
+
+test('長圖（高過 4096）找字到貼字之間不放名額：三張同時送，第一張不用等別張找字；4096 以內的照舊先輪著找字', async () => {
+  const long = longDeps({ google: slowGoogle() });
+  await Promise.all([1, 2, 3].map((n) => run(longReq(n), long.deps)));
+  assert.deepEqual(long.order, ['找1', '貼1', '找2', '貼2', '找3', '貼3']);
+  assert.deepEqual(long.renders(), { active: 0, waiting: 0 });
+
+  const short = longDeps({ google: slowGoogle(), height: 4093 });
+  await Promise.all([1, 2, 3].map((n) => run(longReq(n, 4093), short.deps)));
+  assert.deepEqual(short.order.slice(0, 2), ['找1', '找2']);
+});
+
+test('長圖握著名額時：翻譯失敗、沒有要翻的字、找字輸出不合、翻譯到一半開始元件維護，名額都會放，下一張照跑', async () => {
+  const boom = (at) => { const g = slowGoogle(); const real = g.translateBatch; let n = 0; g.translateBatch = async (...a) => { n += 1; if (n === at) throw Object.assign(new Error('x'), { code: 'GOOGLE_RATE_LIMITED' }); return real(...a); }; return g; };
+  const once = (bad) => { let n = 0; return () => { n += 1; return n === 1 ? bad : analyzeOk(); }; };
+  for (const [name, opts, code] of [
+    ['翻譯失敗', { google: boom(1) }, 'GOOGLE_RATE_LIMITED'],
+    ['沒有要翻的字', { analyze: once(analyzeOk([blk(1, { skip: 'sfx' })])) }, null],
+    ['找字輸出不合', { analyze: once({ ...analyzeOk(), version: 'old' }) }, 'IMAGE_RENDER_FAILED'],
+  ]) {
+    const t = longDeps(opts);
+    const first = run(longReq(1), t.deps);
+    const second = run(longReq(2), t.deps);
+    if (code) await rejectsCode(first, code); else assert.equal((await first).result.rendered, null, name);
+    assert.equal((await second).result.blocks.length, 3, name);
+    assert.deepEqual([t.order, t.renders()], [['找1', '找2', '貼2'], { active: 0, waiting: 0 }], name);
+  }
+  let busy = false;
+  const g = fakeGoogle();
+  const real = g.translateBatch;
+  g.translateBatch = async (...a) => { busy = true; return real(...a); };
+  const m = longDeps({ google: g, maintenance: () => busy });
+  await rejectsCode(run(longReq(1), m.deps), 'COMPONENT_MAINTENANCE');
+  assert.deepEqual(m.renders(), { active: 0, waiting: 0 });
+});
+
+test('長圖翻譯到一半取消、關機：就算翻譯沒有馬上停，名額也立刻放；取消後下一張照跑', async () => {
+  const stuck = () => { const g = fakeGoogle(); const real = g.translateBatch; let n = 0; g.translateBatch = (...a) => { n += 1; return n === 1 ? new Promise(() => {}) : real(...a); }; g.count = () => n; return g; };
+  const g = stuck();
+  const t = longDeps({ google: g });
+  const first = translateImage(longReq(1), t.deps);
+  const second = run(longReq(2), t.deps);
+  await until(() => g.count() === 1, '第一張翻譯中');
+  await until(() => t.renders().waiting === 1, '第二張在排隊');
+  assert.deepEqual(t.order, ['找1']);
+  first.cancel();
+  await rejectsCode(first.promise, 'CANCELLED');
+  assert.equal((await second).result.blocks.length, 3);
+  assert.deepEqual([t.order, t.renders()], [['找1', '找2', '貼2'], { active: 0, waiting: 0 }]);
+
+  const g2 = stuck();
+  const c = longDeps({ google: g2 });
+  translateImage(longReq(1), c.deps).promise.catch(() => {});
+  const waiting = rejectsCode(run(longReq(2), c.deps), 'SHUTTING_DOWN');
+  await until(() => g2.count() === 1 && c.renders().waiting === 1, '一張翻譯中、一張排隊');
+  c.ctl.abort();
+  await waiting;
+  assert.deepEqual(c.renders(), { active: 0, waiting: 0 });
+});
+
+test('放棄（取消）長圖之後再按一次：翻譯做完才放棄的，留著文字快取、只要重貼；找字中放棄的什麼都不留、從頭來', async () => {
+  for (const [hold, kept] of [['render', true], ['analyze', false]]) {
+    const host = fakeHost({ hold, render: (p) => ({ ok: true, mediaType: 'image/png', base64: p.imageBase64, drawnIds: p.items.map((it) => it.id) }) });
+    const t = makeDeps({ host });
+    const job = translateImage(longReq(1), t.deps);
+    await until(() => host.calls[hold].length === 1, hold);
+    job.cancel();
+    await rejectsCode(job.promise, 'CANCELLED');
+    host.open();
+    const again = await run(longReq(1), t.deps);
+    assert.deepEqual([again.result.blocks.length, host.calls.analyze.length, t.google.calls.length], [3, kept ? 1 : 2, 1], hold);
+  }
 });
 
 test('維護鎖 → COMPONENT_MAINTENANCE（不叫 worker、不退回 Claude）；關機 → SHUTTING_DOWN', async () => {
