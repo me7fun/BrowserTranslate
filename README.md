@@ -9,7 +9,7 @@ Yakuru 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chrome
 - **本機伺服器**：一支在你自己電腦上執行的 Node.js 程式，右下角有圖示，可以看狀態、啟動、停止。翻譯都由它處理。
 - **瀏覽器腳本**：裝在 Tampermonkey 裡的使用者腳本，負責在網頁上顯示按鈕與譯文，只和你電腦上的伺服器溝通。
 
-翻譯引擎有三種，可以依功能分別選：Claude（透過你電腦上的 Claude Code）、Google 翻譯（寫作輔助只有「翻譯」）、本機翻譯模型 PLaMo（要 NVIDIA 顯示卡；寫作輔助不能用）。圖片翻譯預設用 Claude；改選 Google 翻譯或 PLaMo 時由你的電腦讀字、畫譯圖，讀出來的文字交給 Google 翻譯或 PLaMo 翻。選 Claude 而 Claude Code 沒裝或沒登入時，裝了「漫畫本機翻譯」就暫時改用 Google 翻譯（同樣只送文字、不送圖片）。圖片用這兩種引擎還在試用中，翻譯可能不準。沒有 Claude 的人可以改用 GPT 或 Gemini（圖片與直播字幕除外），見[怎麼選](#怎麼選)。
+翻譯引擎有三種，可以依功能分別選：Claude（透過你電腦上的 Claude Code）、Google 翻譯（寫作輔助只有「翻譯」）、本機翻譯模型 PLaMo（要 NVIDIA 顯示卡；寫作輔助不能用）。圖片翻譯預設用 Claude；改選 Google 翻譯或 PLaMo 時由你的電腦讀字、畫譯圖，讀出來的文字交給 Google 翻譯或 PLaMo 翻。Google 翻譯免費但要連網，PLaMo 翻譯時不用連網。選 Claude 而 Claude Code 沒裝或沒登入時，裝了「漫畫本機翻譯」就暫時改用 Google 翻譯（同樣只送文字、不送圖片）。圖片用這兩種引擎還在試用中，翻譯可能不準。沒有 Claude 的人可以改用 GPT 或 Gemini（圖片與直播字幕除外），見[怎麼選](#怎麼選)。
 
 本專案不是 Anthropic、Google 或 Preferred Networks 的產品，和它們沒有關係。
 

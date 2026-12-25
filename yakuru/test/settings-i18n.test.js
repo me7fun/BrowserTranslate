@@ -3531,9 +3531,9 @@ test('圖片翻譯的卡片只有一個「翻譯引擎」下拉（總開關下�
 
 test('翻譯引擎的文字：三語都說清楚送出什麼、試用、元件名稱一致；不用術語，也不寫「本機模式」', () => {
   const want = {
-    'zh-TW': [/只送出讀到的文字，不送圖片/, /不會用到 Claude/, /試用，翻譯可能不準/, /選 Claude 會把圖片交給 Claude/],
-    en: [/only the text that was read is sent, not the image/, /Neither uses Claude/, /experimental, so translations may be inaccurate/, /the image itself goes to Claude/],
-    ja: [/文字だけを送り、画像は送りません/, /Claude は使わず/, /試験提供中で、翻訳が正確でない/, /画像を Claude に渡します/],
+    'zh-TW': [/只送出讀到的文字，不送圖片/, /還在試用/, /選 Claude 會把圖片交給 Claude/],
+    en: [/only the text that was read is sent, not the image/, /experimental/, /the image itself goes to Claude/],
+    ja: [/文字だけを送り、画像は送りません/, /試験提供中/, /画像を Claude に渡し/],
   };
   const name = { 'zh-TW': '「漫畫本機翻譯」', en: '"Local manga translation"', ja: '「漫画のローカル翻訳」' };
   for (const lang of LANGS) {
@@ -3643,19 +3643,20 @@ test('圖片翻譯：Claude 沒裝或沒登入而暫時改用 Google（plans/yak
   assert.match(markupTag('img-claude-fallback'), /\shidden[\s>]/);
   for (const [lang, words] of [['zh-TW', ['Google', '不送圖片']], ['en', ['Google', 'not the image']], ['ja', ['Google', '画像は送りません']]]) {
     for (const w of words) assert.ok(I18N[lang]['img.claudeFallback'].includes(w) && I18N[lang]['img.needClaude'].includes(w), `${lang} ${w}`);
-    assert.ok(/沒裝或沒登入|isn't installed or signed in|ログインしていない/.test(I18N[lang]['img.translatorDesc']), lang);
     // 暫時改用 Google 時長圖也翻得了：plans/yakuru-webtoon.md〈走哪條路〉
     for (const [k, v] of Object.entries(I18N[lang])) assert.doesNotMatch(v, /很長的圖除外|很長的圖要等|not very long images|very long images (are not covered|have to wait)|とても長い画像(は|を除く)/i, `${lang} ${k}`);
   }
 });
 
-test('翻譯引擎的文字：三語都寫明選 Claude 會送圖片、裝了元件時漫畫與部分條漫通常只送文字；選 Google、PLaMo 與暫時改用 Google 都要這個元件', () => {
+test('翻譯引擎的文字：三語都寫明選 Claude 會送圖片、裝了元件時漫畫與部分條漫通常只送文字；選 Google、PLaMo 要這個元件；最多兩句', () => {
   const want = {
-    'zh-TW': [/選 Claude 會把圖片交給 Claude；有這個元件時，漫畫與部分條漫通常只送文字。/, /兩個都要裝「漫畫本機翻譯」/, /日文條漫可用，韓文還不穩/, /沒裝或沒登入時，有元件就暫時改用 Google 翻譯/],
-    en: [/the image itself goes to Claude; with that component installed, usually only the text is sent for comics and some webtoons\./, /both need "Local manga translation"/, /Korean is still unreliable/, /isn't installed or signed in, Google Translate is used for the time being if you have the component/],
-    ja: [/画像を Claude に渡します。このコンポーネントがあれば、漫画と一部の縦読み漫画は通常、文字だけを渡します。/, /どちらも「漫画のローカル翻訳」が必要/, /韓国語はまだ不安定/, /ログインしていない間は、コンポーネントがあれば一時的に Google 翻訳を使います/],
+    'zh-TW': [/選 Claude 會把圖片交給 Claude；有這個元件時，漫畫與部分條漫通常只送文字。/, /Google 翻譯、PLaMo 要裝「漫畫本機翻譯」/, /韓文還不穩/],
+    en: [/the image itself goes to Claude; with that component installed, usually only the text is sent for comics and some webtoons\./, /Google Translate or PLaMo \(both need "Local manga translation"\)/, /Korean is still unreliable/],
+    ja: [/画像を Claude に渡しますが、このコンポーネントがあれば、漫画と一部の縦読み漫画は通常、文字だけを渡します。/, /Google 翻訳と PLaMo は「漫画のローカル翻訳」が必要/, /韓国語はまだ不安定/],
   };
   for (const lang of LANGS) for (const re of want[lang]) assert.match(I18N[lang]['img.translatorDesc'], re, lang);
+  const end = { 'zh-TW': /[。！？]/g, en: /[.!?](?=\s|$)/g, ja: /[。！？]/g };
+  for (const lang of LANGS) assert.ok(I18N[lang]['img.translatorDesc'].match(end[lang]).length <= 2, `${lang} 說明最多兩句`);
 });
 
 test('翻譯引擎的選項過得了伺服器驗證（config.js）、和伺服器的清單一樣；亂填被拒；預設 Claude', () => {
