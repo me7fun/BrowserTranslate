@@ -428,21 +428,28 @@ const optionBefore = (args, pattern) => {
   return false;
 };
 
-// ---- 背景執行的 python ----
+// ---- python 從標準輸入讀程式 ----
 
-function pythonReadsStdin(args) {
+// 'dash'＝第一個非選項參數是 -；'bare'＝沒給要跑的東西；null＝有腳本、-c、-m 或只是查版本
+function pythonStdin(args) {
   for (let i = 0; i < args.length; i += 1) {
     const { text } = args[i];
-    if (text === '-') return true;
-    if (!text.startsWith('-')) return false;
-    if (/^--(version|help|list)/.test(text) || /^-(V|h|\?|0)/.test(text) || /^-[A-Za-z]*[cm]/.test(text)) return false;
+    if (text === '-') return 'dash';
+    if (!text.startsWith('-')) return null;
+    if (/^-[bBdEiIOPqRsStuvx]*[WX]./.test(text)) continue; // 值黏在 -W、-X 後面
+    if (/^--(version|help|list)/.test(text) || /^-(V(?!:)|h|\?|0)/.test(text) || /^-[A-Za-z]*[cm]/.test(text)) return null;
     if (/^(-[A-Za-z]*[WX]|--check-hash-based-pycs)$/.test(text)) i += 1;
   }
-  return true;
+  return 'bare';
 }
 
 function checkPython({ name, args }, { background }) {
-  if (!background || !/^(python[\d.]*|py)$/.test(name) || !pythonReadsStdin(args)) return null;
+  const stdin = /^(python[\d.]*|py)$/.test(name) && pythonStdin(args);
+  if (stdin === 'dash') {
+    return deny('擋下：`python -` 會讓 Python 從標準輸入讀程式；在這裡（Git Bash、背景執行）標準輸入常接不上，會變成互動模式、不結束又一直印錯誤。'
+      + '請改用 python -c "…"，或先把程式寫成檔再執行（docs/knowledge/pitfalls/background-python-stdin-repl.md）。');
+  }
+  if (stdin !== 'bare' || !background) return null;
   return deny('背景執行的指令不要從標準輸入（heredoc、管線）餵程式給 python，也不要單獨執行 python：寫壞時會進互動模式，背景沒有主控台，會永遠不結束、輸出檔每小時長約 5 GB。'
     + '請先把程式寫成檔，再用 python <檔> 執行；一行的可以用 python -c "…"（docs/knowledge/pitfalls/background-python-stdin-repl.md）。');
 }

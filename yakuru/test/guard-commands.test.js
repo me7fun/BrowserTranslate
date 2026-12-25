@@ -88,7 +88,40 @@ test('背景執行：有腳本、-c、-m、--version 的 python 不擋；前景�
     'command -v python', 'PY=$(command -v python3 || command -v python); "$PY" run.py', 'command -V py',
   ], 'pass', { background });
   expectAll(['python run.py', "Write-Output 'python -'", '& $py run.py', '(python --version)'], 'pass', { ...PS, background });
-  expectAll(["python - <<'EOF'\nprint(1)\nEOF", 'python'], 'pass');
+  expectAll(["python <<'EOF'\nprint(1)\nEOF", 'python'], 'pass');
+});
+
+test('python -（從標準輸入讀程式）前景、背景都擋', () => {
+  for (const background of [false, true]) {
+    expectAll([
+      'python -', 'python3 -', 'python3.13 -', 'py -', 'py -3 -', 'py -V:3.13 -', 'python.exe -', '.venv/Scripts/python -', '"C:/Python313/python.exe" -', "'/c/Python313/python' -",
+      "python - <<'PY'\nprint(1)\nPY", "python -<<'PY'\nprint(1)\nPY", 'echo x | python -', 'python - < a.py', 'python - a b <<EOF\nEOF', "python -X utf8 - <<'PY' < /dev/null\nPY",
+      'python -u -', 'python -I -B -', 'python -W ignore -', 'python -Xutf8 -', 'python -Xpycache_prefix=c - ', 'python "-"', 'python - 2>&1',
+      'echo hi\npython -', 'cd yakuru && python -', 'echo "$(python -)"', 'X=1 timeout 60 python -', 'if true; then python -; fi',
+    ], 'deny', { background });
+    expectAll([
+      'python -', 'py -3 -', 'python3.13 -X utf8 -', '.venv\\Scripts\\python.exe -', '.\\.venv\\Scripts\\python -', "& 'C:\\Python313\\python.exe' -", '& "C:\\Python313\\python.exe" -u -',
+      "@'\nprint(1)\n'@ | python -", "'x' | python -", '$out = python -', 'git status; python - 2>&1', 'if ($x) { python - }',
+    ], 'deny', { ...PS, background });
+  }
+  const { reason } = check('python -');
+  assert.match(reason, /python -.*標準輸入.*python -c.*寫成檔/s);
+  assert.equal(check('python -', { background: true }).reason, reason, '背景執行只回報一個原因');
+});
+
+test('python -：腳本參數、-c、-m、不在指令位置的字樣不擋', () => {
+  for (const background of [false, true]) {
+    expectAll([
+      'python -c "print(1)"', 'python -c "print(1)" -', 'python -m http.server', 'python -m json.tool -', 'python run.py', 'python -X utf8 run.py', 'python run.py -', 'python -u run.py -',
+      'python -V', 'python --version', 'python -V -', 'echo "python -"', "echo 'x; python -'", 'echo python -', 'git commit -m "docs: python - 會卡住"', 'grep "python -" a.md', 'ls # python -',
+      "cat > a.md <<'EOF'\n不要用 python -\npython -\nEOF",
+      'claude --bg -- "$(cat <<\'BRIEF\'\n不要用 python -（括號) 不成對、引號 " 也是\npython - <<EOF\nBRIEF\n)"',
+    ], 'pass', { background, cwd: WORKTREE });
+    expectAll([
+      'python -c "print(1)"', 'python -m http.server', 'python run.py -', 'python -X utf8 run.py', 'python --version', 'Write-Output "python -"', "Write-Output 'x; python -'",
+      'git commit -m "python - 會卡住"', 'Select-String "python -" a.md', '# python -', '<# python - #> git status', "$x = @'\npython -\n'@", "claude --bg -- @'\n不要用 python -\npython -\n'@", '$x = @"\npython -\n"@',
+    ], 'pass', { ...PS, background, cwd: WORKTREE });
+  }
 });
 
 test('主資料夾：會改工作區、索引或分支的 git 指令會擋', () => {
