@@ -50,7 +50,7 @@
 
 ### A. `THIRD-PARTY.md`
 
-- 第 5 行：刪掉「（不是原作者官方來源的，下表會註明）」。不改寫成「下表列出每一項的來源」，因為表裡少了 `haas-ja`、`plamo-31b` 與 speech.cpp。
+- 第 5 行：刪掉「（不是原作者官方來源的，下表會註明）」。不改寫成「下表列出每一項的來源」，因為表裡少了 `haas-ja`、`plamo-31b` 與 speech.cpp。（三項已補，見 G 節。）
 - 第 35、36 行：拿掉「發佈前確認中」；讀字模型寫 Manga109-s；擦字權重寫「由微調者用個人帳號 dreMaz 發佈，不是 LaMa 原團隊發佈的」，授權欄兩種說法並列。
 - 第 80～83 行：兩項模型照查到的事實重寫，擦字權重的兩種授權各附連結，並寫明是 dmMaze 在 issue 回覆的。
 - 第 125、126 行：散佈的第三方內容加上 `mangaocr_post()`，「那個檔」改「兩個檔」。
@@ -93,6 +93,7 @@
 
 - PLaMo 3 Translate 31B：模型卡連到和 2B、8B 同一份 PLaMo Community License。<https://huggingface.co/pfnet/plamo-3-translate-31b-GGUF>
 - speech.cpp 0.17.0：MIT，Copyright (c) 2026 Sakasegawa；用的 ggml 分支也是 MIT。發佈頁沒有列第三方程式庫的授權。<https://github.com/nyosegawa/speech.cpp/blob/v0.17.0/LICENSE>、<https://github.com/nyosegawa/ggml/blob/speech.cpp/LICENSE>
+- speech.cpp 原始碼的 `vendor/` 內附 cpp-httplib（MIT，<https://raw.githubusercontent.com/nyosegawa/speech.cpp/v0.17.0/vendor/cpp-httplib/LICENSE>）與 miniaudio（公有領域或 MIT-0，<https://raw.githubusercontent.com/nyosegawa/speech.cpp/v0.17.0/vendor/miniaudio/LICENSE>）。
 - Haas-ja v1.0 GGUF：sakasegawa 的轉檔與 Third Intelligence 的原模型，模型卡都寫 Apache-2.0。<https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF>、<https://huggingface.co/third-intelligence/Haas-ja-v1.0>
 - `make-release.test.js` 加一個測試：manifest 裡可安裝元件的來源網址都要列在 `THIRD-PARTY.md`。
 
@@ -126,7 +127,7 @@
 3. **Manga109-s 的標明義務是不是落在 Yakuru，沒把握。** 條文講的是公開結果（包含模型）時，Yakuru 只提供下載按鈕；標了沒有壞處，所以都標。
 4. **三行程式算不算需要標示的程度，沒把握。** 照需要標示處理；上游沒填版權行，所以只寫作者帳號。
 5. **要不要把 jaconv 的 MIT 授權全文列進 `THIRD-PARTY.md`。** a（目前）先不列；b 保守起見列上。
-6. **`THIRD-PARTY.md` 的表格少了 `haas-ja`、`plamo-31b` 與 speech.cpp。** 不在這次範圍；要補的話 Haas 要列 speech.cpp（MIT）與 GGUF 轉檔（Apache-2.0）並標明轉檔者。
+6. **`THIRD-PARTY.md` 的表格少了 `haas-ja`、`plamo-31b` 與 speech.cpp。** 不在這次範圍；要補的話 Haas 要列 speech.cpp（MIT）與 GGUF 轉檔（Apache-2.0）並標明轉檔者。（已補，見 G 節。）
 7. **第一個公開版從 0.16.30 改成 0.16.31**，公告草稿的檔名、版本號、下載檔名要跟著改。
 8. **「作者」這個稱呼**會出現在三種語言的畫面上，靠的是 issue 裡一句「Yes it's me」。`THIRD-PARTY.md` 寫明是誰說的並附連結。
 
