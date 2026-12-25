@@ -5765,8 +5765,11 @@ test('確認框：元件另外列的來源與授權（extraSources）在來源�
   assert.equal(row2.all().filter((n) => n.className === 'imt-comp-cf-line').length, 4);
 });
 
-test('確認框（漫畫本機翻譯）：按下安裝前多一行說明（內容、非官方來源的提醒），放在「另外會下載」上面；三語都點名個人帳號發佈的 lama_large_512px.ckpt、不再提 big-lama.pt', () => {
-  const extraSources = [{ name: 'lama_large_512px.ckpt: unofficial, personal upload (dreMaz/AnimeMangaInpainting)', url: 'https://huggingface.co/dreMaz/AnimeMangaInpainting', license: 'MIT (model card)' }];
+test('確認框（漫畫本機翻譯）：按下安裝前多一行說明（內容、擦字權重由微調的作者用個人帳號發佈），放在「另外會下載」上面；三語都點名個人帳號發佈的 lama_large_512px.ckpt、不再提 big-lama.pt', () => {
+  const extraSources = [
+    { name: 'lama_large_512px.ckpt: uploaded by its author (dreMaz/AnimeMangaInpainting)', url: 'https://huggingface.co/dreMaz/AnimeMangaInpainting', license: 'MIT (model card)' },
+    { name: 'lama_large_512px.ckpt: license stated by the author on GitHub', url: 'https://github.com/dmMaze/BallonsTranslator/issues/1295#issuecomment-5420765467', license: 'Apache-2.0' },
+  ];
   for (const id of ['manga-local', 'manga-ocr-vl']) {
     const c = compBase({ id, features: ['image'], sourcePage: 'https://pytorch.org/', licensePage: 'https://github.com/pytorch/pytorch/blob/main/LICENSE', extraSources, actions: { install: true, remove: false, cancel: false } });
     const h = compHarness({ state: { compConfirm: { id, action: 'install' } } });
@@ -5787,7 +5790,8 @@ test('確認框（漫畫本機翻譯）：按下安裝前多一行說明（內�
   for (const lang of LANGS) {
     const d = I18N[lang];
     assert.ok(d['comp.cfNoteMangaLocal'].includes('lama_large_512px.ckpt') && !d['comp.cfNoteMangaLocal'].includes('big-lama'), `${lang} 只點名漫畫版權重`);
-    assert.match(d['comp.cfNoteMangaLocal'], { 'zh-TW': /由個人帳號發佈，不是原作者的官方來源/, en: /published by a personal account, not by the original authors/, ja: /個人アカウントの公開で、原作者の公式配布ではありません/ }[lang], lang);
+    assert.match(d['comp.cfNoteMangaLocal'], { 'zh-TW': /是 LaMa 的漫畫微調版，由微調的作者用個人帳號發佈/, en: /a manga fine-tune of LaMa, published by the fine-tune's author from a personal account/, ja: /LaMa を漫画向けに微調整したもので、微調整した作者が個人アカウントで公開しています/ }[lang], lang);
+    assert.doesNotMatch(d['comp.cfNoteMangaLocal'], /官方來源|not by the original authors|公式配布/, lang);
     assert.match(d['env.gpuDesc'], { 'zh-TW': /圖片翻譯的「漫畫本機翻譯」有顯示卡會快很多、沒有也能用/, en: /"Local manga translation" component for images is much faster with one but works without it/, ja: /「漫画のローカル翻訳」は、あるとずっと速くなります（なくても使えます）/ }[lang], lang);
     assert.ok(d['comp.cfNoteMangaLocal'].includes(d['comp.cfExtra'].replace(/[：:]\s*$/, '')), `${lang} 說明裡指到的「另外會下載」和那一行的標籤同一個詞`);
     assert.ok(/PaddleOCR-VL/.test(d['comp.nameMangaOcrVl']), lang);

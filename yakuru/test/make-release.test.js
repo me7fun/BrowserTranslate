@@ -192,6 +192,22 @@ test('擦字網路 lama_net.py 改自 LaMa（Apache-2.0）：一定會打包的 
   assert.ok(!/big-lama\.pt|simple-lama/.test(doc), '不再下載的 big-lama.pt 不列');
 });
 
+test('讀字後處理改自 manga-ocr（Apache-2.0）：THIRD-PARTY.md 的那一節與 ocr.py 的檔頭都有來源、釘住的 commit 與已修改說明；授權說明沒有「發佈前確認中」、訓練資料寫 Manga109-s、擦字權重的兩個授權連結都在', () => {
+  const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8').replace(/\r\n/g, '\n');
+  const doc = read('..', 'THIRD-PARTY.md');
+  const section = doc.split(/^(?=### )/m).find((s) => s.startsWith('### 讀字後處理'));
+  assert.ok(section, 'THIRD-PARTY.md 沒有「讀字後處理」一節');
+  const head = read('render', 'mangalocal', 'ocr.py').split('"""')[0];
+  for (const [name, text] of [['THIRD-PARTY.md 的「讀字後處理」', section], ['ocr.py 的檔頭', head]]) {
+    for (const s of ['https://github.com/kha-white/manga-ocr', 'c333b5d36e88d539d6b040b4c4cf90ad5ecd4f69', 'mangaocr_post()', 'post_process', 'Apache License 2.0', '已修改']) {
+      assert.ok(text.includes(s), `${name} 缺「${s}」`);
+    }
+  }
+  for (const s of ['Manga109-s', '<https://huggingface.co/dreMaz/AnimeMangaInpainting>', '<https://github.com/dmMaze/BallonsTranslator/issues/1295#issuecomment-5420765467>']) assert.ok(doc.includes(s), `THIRD-PARTY.md 缺「${s}」`);
+  assert.ok(!doc.includes('發佈前確認中'));
+  assert.doesNotMatch(doc, /Manga109(?!-s)/, '資料集名稱要寫全');
+});
+
 test('真的 repo：伺服器啟動會載入的每個 .js（從 server.js、instance.js 順著 require 找）與每份提示詞都在白名單展開的結果裡；缺的只會是 3c 的三份文件', () => {
   const repo = path.resolve(__dirname, '..', '..');
   const { files, missing } = rel.expandWhitelist(repo);

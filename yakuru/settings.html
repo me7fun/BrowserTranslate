@@ -3115,7 +3115,7 @@
       "comp.cfExtra": "另外會下載：",
       "comp.cfExtraSep": "、",
       "comp.cfExtraLicense": "授權",
-      "comp.cfNoteMangaLocal": "內容：PyTorch（CUDA 版，占下載的大半；沒有 NVIDIA 顯示卡也會用 CPU 跑，但很慢）、Transformers，以及找字、讀字、擦字的模型。注意：漫畫版擦字權重 lama_large_512px.ckpt 由個人帳號發佈，不是原作者的官方來源；來源與授權見下方「另外會下載」。",
+      "comp.cfNoteMangaLocal": "內容：PyTorch（CUDA 版，占下載的大半；沒有 NVIDIA 顯示卡也會用 CPU 跑，但很慢）、Transformers，以及找字、讀字、擦字的模型。擦字權重 lama_large_512px.ckpt 是 LaMa 的漫畫微調版，由微調的作者用個人帳號發佈；來源與授權見下方「另外會下載」。",
       "comp.cfNoteMangaOcrVl": "內容：PaddleOCR-VL 1.5 讀字模型（Apache-2.0）。韓文要靠它才讀得了；整體和內建的差不多準，不在對話框裡的字、橫排字讀得比較好。只能用 NVIDIA 顯示卡，會多佔約 4.6 GB 顯示卡記憶體，不夠時自動改用內建的。",
       "comp.cfUnknown": "不明",
       "comp.cfOkInstall": "確定安裝",
@@ -4267,7 +4267,7 @@
       "comp.cfExtra": "Also downloads: ",
       "comp.cfExtraSep": ", ",
       "comp.cfExtraLicense": "license",
-      "comp.cfNoteMangaLocal": "Contents: PyTorch (CUDA build, most of the download; without an NVIDIA GPU it runs on the CPU, but slowly), Transformers, and the models that find, read and erase text. Note: the manga erasing weights lama_large_512px.ckpt are published by a personal account, not by the original authors. Sources and licenses are under \"Also downloads\" below.",
+      "comp.cfNoteMangaLocal": "Contents: PyTorch (CUDA build, most of the download; without an NVIDIA GPU it runs on the CPU, but slowly), Transformers, and the models that find, read and erase text. The erasing weights lama_large_512px.ckpt are a manga fine-tune of LaMa, published by the fine-tune's author from a personal account. Sources and licenses are under \"Also downloads\" below.",
       "comp.cfNoteMangaOcrVl": "Contents: the PaddleOCR-VL 1.5 text-reading model (Apache-2.0). Korean can only be read with it; overall it is about as accurate as the built-in reader, and reads text outside speech bubbles and horizontal text better. It only works with an NVIDIA GPU and uses about 4.6 GB of extra GPU memory; when that is short, the built-in reader is used instead.",
       "comp.cfUnknown": "Unknown",
       "comp.cfOkInstall": "Install",
@@ -5419,7 +5419,7 @@
       "comp.cfExtra": "あわせて入手：",
       "comp.cfExtraSep": "、",
       "comp.cfExtraLicense": "ライセンス",
-      "comp.cfNoteMangaLocal": "内容：PyTorch（CUDA 版。ダウンロードの大半を占めます。NVIDIA の GPU がなくても CPU で動きますが、とても遅くなります）、Transformers、文字の検出・読み取り・消去に使うモデル。注意：漫画用の消去モデル lama_large_512px.ckpt は個人アカウントの公開で、原作者の公式配布ではありません。入手元とライセンスは下の「あわせて入手」を見てください。",
+      "comp.cfNoteMangaLocal": "内容：PyTorch（CUDA 版。ダウンロードの大半を占めます。NVIDIA の GPU がなくても CPU で動きますが、とても遅くなります）、Transformers、文字の検出・読み取り・消去に使うモデル。消去モデル lama_large_512px.ckpt は LaMa を漫画向けに微調整したもので、微調整した作者が個人アカウントで公開しています。入手元とライセンスは下の「あわせて入手」を見てください。",
       "comp.cfNoteMangaOcrVl": "内容：PaddleOCR-VL 1.5 の文字読み取りモデル（Apache-2.0）。韓国語を読むにはこのモデルが必要です。全体の精度は内蔵モデルとほぼ同じで、吹き出しの外の文字や横書きの文字をよりうまく読めます。NVIDIA の GPU でしか使えず、GPU メモリを約 4.6 GB 多く使います。足りないときは自動で内蔵モデルに切り替わります。",
       "comp.cfUnknown": "不明",
       "comp.cfOkInstall": "インストールする",
@@ -6034,7 +6034,7 @@
     'plamo-31b': tk('comp.manualPlamo'), 'haas-ja': tk('comp.manualHaas'),
     'manga-local': tk('comp.manualManga'), 'manga-ocr-vl': tk('comp.manualManga')
   };
-  // 安裝確認框另加的說明（內容、用途；來源不是原作者官方的檔要在按下安裝前看得到）
+  // 安裝確認框另加的說明（內容、用途；由個人帳號發佈的檔要在按下安裝前看得到）
   var COMP_CF_NOTES = { 'manga-local': tk('comp.cfNoteMangaLocal'), 'manga-ocr-vl': tk('comp.cfNoteMangaOcrVl') };
   var COMP_PLAMO_FILES = { 'plamo-2b': 'plamo-3-translate-2b-Q4_K_M.gguf', 'plamo-8b': 'plamo-3-translate-8b-Q4_K_M.gguf', 'plamo-31b': 'plamo-3-translate-31b-Q4_K_M.gguf' };
   // 元件列的顯示卡記憶體估計：元件 → meta.vram 估計表的鍵（語音辨識裝的是 large-v3-turbo）
@@ -9826,7 +9826,7 @@
         ctext.appendChild(el('div', 'imt-comp-cf-line', t(tk('comp.cfInstalled'), { size: compSize(c.installedSize) || t(tk('comp.cfUnknown')) })));
         ctext.appendChild(compLinkLine(tk('comp.cfSource'), c.sourcePage, siteName(c.sourcePage)));
         ctext.appendChild(compLinkLine(tk('comp.cfLicense'), c.licensePage, typeof c.license === 'string' && c.license ? c.license : t(tk('comp.cfLicenseLink'))));
-        // 說明（內容與非官方來源的提醒）放在「另外會下載」的上一行：文字裡說「見下方」
+        // 說明（內容、哪個檔由個人帳號發佈）放在「另外會下載」的上一行：文字裡說「見下方」
         if (hasOwn(COMP_CF_NOTES, c.id)) ctext.appendChild(el('div', 'imt-comp-cf-line', t(COMP_CF_NOTES[c.id])));
         var extra = compExtraLine(c.extraSources);
         if (extra) ctext.appendChild(extra);

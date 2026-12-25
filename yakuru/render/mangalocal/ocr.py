@@ -1,4 +1,9 @@
 # -*- coding: utf-8 -*-
+# 本檔的 mangaocr_post() 有幾行改自 manga-ocr：https://github.com/kha-white/manga-ocr
+#   v0.1.16，commit c333b5d36e88d539d6b040b4c4cf90ad5ecd4f69 的 manga_ocr/ocr.py，函式 post_process；作者 kha-white
+#   （上游的原始檔沒有版權檔頭，授權檔的版權行是沒填的範本）
+# 那幾行的授權是 Apache License 2.0（http://www.apache.org/licenses/LICENSE-2.0），全文在 THIRD-PARTY.md。
+# 已修改（Yakuru 專案改過，和原始檔不同）：正規式先編譯、變數改名；半形轉全形不用 jaconv，改呼叫本檔的 h2z()。
 """Yakuru 漫畫本機翻譯 worker 的讀字層：把每一塊字的裁圖讀成日文原文（去掉振假名），回信心分數。
 
 介面（plans/yakuru-manga-local.md 第 2 節；兩個讀字器可互換、回同樣格式）：
@@ -174,7 +179,7 @@ _RE_DOTS = re.compile('[・.]{2,}')
 
 
 def mangaocr_post(raw):
-    """manga_ocr 0.1.16 的 post_process：去空白 → … 換 ... → 連續 ・／. 換成同樣個數的 . → 半形轉全形。"""
+    """改自 manga_ocr 0.1.16 的 post_process（Apache-2.0，出處見檔頭）：去空白 → … 換 ... → 連續 ・／. 換成同樣個數的 . → 半形轉全形。"""
     s = ''.join(raw.split())
     s = s.replace('…', '...')
     s = _RE_DOTS.sub(lambda m: (m.end() - m.start()) * '.', s)

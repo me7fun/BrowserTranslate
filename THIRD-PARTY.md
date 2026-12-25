@@ -2,7 +2,7 @@
 
 Yakuru 本身以 [MIT 授權](LICENSE)釋出。本頁列出 Yakuru 會用到、但**不屬於本專案**的軟體與模型，以及本專案裡改自別的專案的程式（見「隨原始碼一起散佈的第三方內容」）。
 
-**本專案不散佈下面三節（安裝腳本、可選元件、線上服務）列的元件**：它們不在原始碼裡，也不在 Release 的 zip 裡。Yakuru 只提供下載按鈕（設定頁「環境」分頁）或由安裝腳本下載，從各元件的發佈來源取得（不是原作者官方來源的，下表會註明），並核對寫死在本專案裡的 SHA-256（可選元件見 `yakuru/components-manifest.json`）。各元件的授權由各自的權利人訂定，下表只是方便查閱的摘要；確切條件以各元件的授權全文為準，使用前請自行閱讀。
+**本專案不散佈下面三節（安裝腳本、可選元件、線上服務）列的元件**：它們不在原始碼裡，也不在 Release 的 zip 裡。Yakuru 只提供下載按鈕（設定頁「環境」分頁）或由安裝腳本下載，從各元件的發佈來源取得，並核對寫死在本專案裡的 SHA-256（可選元件見 `yakuru/components-manifest.json`）。各元件的授權由各自的權利人訂定，下表只是方便查閱的摘要；確切條件以各元件的授權全文為準，使用前請自行閱讀。
 
 ## 安裝腳本可能下載的
 
@@ -32,8 +32,8 @@ Yakuru 本身以 [MIT 授權](LICENSE)釋出。本頁列出 Yakuru 會用到、�
 | torchvision 0.26.0（CUDA 12.8 版） | 漫畫本機翻譯（找字模型的影像處理） | <https://github.com/pytorch/vision> | BSD-3-Clause（<https://github.com/pytorch/vision/blob/main/LICENSE>） | 否 |
 | Transformers 5.27.1 | 漫畫本機翻譯（載入找字、讀字模型） | <https://github.com/huggingface/transformers> | Apache-2.0 | 否 |
 | ogkalu/comic-text-and-bubble-detector | 漫畫本機翻譯的找字模型（對話框與框外的字） | <https://huggingface.co/ogkalu/comic-text-and-bubble-detector> | Apache-2.0 | 否 |
-| kha-white/manga-ocr-base | 漫畫本機翻譯的讀字模型 | <https://huggingface.co/kha-white/manga-ocr-base> | Apache-2.0（訓練資料的授權見下方「漫畫本機翻譯的模型」，**發佈前確認中**） | 否 |
-| `lama_large_512px.ckpt`（漫畫版 LaMa 擦字權重） | 漫畫本機翻譯的擦字權重（網路的程式在本專案裡，改自 LaMa，見下方「擦字網路」）。**不是原作者的官方來源**：由個人帳號 dreMaz 發佈 | <https://huggingface.co/dreMaz/AnimeMangaInpainting> | 模型卡寫 MIT（**發佈前確認中**，見下方） | 否 |
+| kha-white/manga-ocr-base | 漫畫本機翻譯的讀字模型 | <https://huggingface.co/kha-white/manga-ocr-base> | Apache-2.0（模型卡）。訓練資料用了 Manga109-s，見下方「漫畫本機翻譯的模型」 | 否 |
+| `lama_large_512px.ckpt`（漫畫版 LaMa 擦字權重） | 漫畫本機翻譯的擦字權重（網路的程式在本專案裡，改自 LaMa，見下方「擦字網路」）。LaMa 的漫畫微調版，由微調者用個人帳號 dreMaz 發佈（見下方），不是 LaMa 原團隊發佈的 | <https://huggingface.co/dreMaz/AnimeMangaInpainting> | 模型卡寫 MIT；GitHub 的 dmMaze 說是 Apache-2.0（見下方） | 否 |
 | PaddleOCR-VL 1.5 | 漫畫讀字加強（可選，要 NVIDIA 顯示卡） | <https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.5> | Apache-2.0 | 否 |
 
 ### PLaMo Community License
@@ -77,10 +77,13 @@ Yakuru 的本機翻譯功能使用這個模型（Built with PLaMo）。
 
 ### 漫畫本機翻譯的模型
 
-模型檔一律釘在固定版本下載（Hugging Face 的網址釘 commit），並核對 SHA-256。其中兩項的來源與授權還沒確認完，**發佈前確認中**：
+模型檔一律釘在固定版本下載（Hugging Face 的網址釘 commit），並核對 SHA-256。下面兩項另外說明（2026 年 12 月查閱）：
 
-- **kha-white/manga-ocr-base**：模型本身是 Apache-2.0；它的訓練資料用了 Manga109，Manga109 的使用條件對這個模型的散佈與使用有沒有影響，發佈前確認中。
-- **`lama_large_512px.ckpt`**：由個人帳號 dreMaz 在 Hugging Face 發佈，授權只見於模型卡（MIT），沒有獨立的授權檔，也不是 LaMa 原作者發佈的；發佈前確認中。設定頁安裝這個元件的確認框也會寫明它不是官方來源。
+- **kha-white/manga-ocr-base**：模型卡寫 Apache-2.0。訓練資料用了 **Manga109-s** 資料集（<https://manga109.github.io/manga109-project-website/en/>）。Manga109-s 的條款在附帶條件下允許把機器學習的結果用於商業，並要求公開結果（包含模型）時標明用了這個資料集。以上只是摘要，以原文為準。Yakuru 不散佈這個模型，也不散佈資料集。
+- **`lama_large_512px.ckpt`**：LaMa 的漫畫微調版，由個人帳號 dreMaz 發佈，不是 LaMa 原團隊發佈的。GitHub 的 dmMaze（BallonsTranslator 的作者）在下面的 issue 回覆說是本人。授權有兩種寫法，兩種都列：
+  - 模型卡寫 MIT：<https://huggingface.co/dreMaz/AnimeMangaInpainting>
+  - dmMaze 在同一則回覆說是 Apache-2.0：<https://github.com/dmMaze/BallonsTranslator/issues/1295#issuecomment-5420765467>
+  - 沒有另外的授權檔。模型卡說用約 30 萬張漫畫與動畫風格的圖訓練，沒有寫圖的來源。
 
 ### 漫畫本機翻譯套件的其他相依套件
 
@@ -123,7 +126,8 @@ Yakuru 的本機翻譯功能使用這個模型（Built with PLaMo）。
 ## 隨原始碼一起散佈的第三方內容
 
 - 漫畫本機翻譯的擦字網路 `yakuru/render/mangalocal/lama_net.py` 改自 LaMa 的官方程式（Apache-2.0），在 Release 的 zip 裡；來源、版權、改了什麼與授權全文見下方「擦字網路」。
-- 除了上面那個檔、下面那張 MIT 授權的測試圖片與產品圖示裡的「訳」字（見下一條），沒有找到內嵌的第三方程式碼、字型或圖示（以授權與著作權標示、字型與圖片檔類型搜尋過整個儲存庫）。設定頁的其他小圖示是頁面裡手寫的 SVG；圖片翻譯產生譯圖時用的是 Windows 內建的字型（從 `C:\Windows\Fonts` 讀取），不隨本專案散佈。
+- 漫畫本機翻譯的讀字程式 `yakuru/render/mangalocal/ocr.py` 裡，`mangaocr_post()` 的幾行改自 manga-ocr（Apache-2.0），在 Release 的 zip 裡；來源、改了什麼與授權見下方「讀字後處理」。
+- 除了上面兩個檔、下面那張 MIT 授權的測試圖片與產品圖示裡的「訳」字（見下一條），沒有找到內嵌的第三方程式碼、字型或圖示（以授權與著作權標示、字型與圖片檔類型搜尋過整個儲存庫）。設定頁的其他小圖示是頁面裡手寫的 SVG；圖片翻譯產生譯圖時用的是 Windows 內建的字型（從 `C:\Windows\Fonts` 讀取），不隨本專案散佈。
 - 產品圖示 `yakuru/assets/`（`yakuru.ico` 與 `icon-*.png`，本專案自製；設定頁的標誌與分頁小圖示也是其中的 `icon-64.png`，直接寫在 `yakuru/settings.html` 裡）由 `yakuru/tools/make-icon.ps1` 用程式畫出。圖示裡的「訳」字是用 HG創英角ポップ体（株式会社リコー）畫成的點陣，**只放圖、不放字型檔**；字型由 Microsoft Office 附帶，本專案不散佈。授權說明見下方。`yakuru.ico` 與系統匣用的 `icon-16.png`～`icon-32.png` 在 Release 的 zip 裡。
 - 測試用圖片 `yakuru/test/fixtures/render-dense-cards.png`（第三方，MIT）取自東京都新型コロナウイルス感染症対策サイト的儲存庫（以 MIT 授權釋出）：原檔是 <https://github.com/Tokyo-Metro-Gov/covid19/blob/17bd438569c57d35565c3cebe47ba566a7bf6e4f/static/ogp/number-of-confirmed-cases.png>（959×500），著作權人 Tokyo Metropolitan Government and other contributors，授權 MIT（<https://github.com/Tokyo-Metro-Gov/covid19/blob/development/LICENSE.txt>，全文見下方）。本專案的修改：裁切左上角 312×286 的範圍（原圖座標 x 0–312、y 6–292），去掉全不透明的 alpha 色版與內嵌的色彩設定檔，存成 RGB PNG。只供自動測試使用、不在 Release 的 zip 裡。
 - 測試用圖片 `yakuru/test/fixtures/render-dense-cards-borders.png`（本專案自製）是合成圖：由 `yakuru/tools/gen-fixture-dense-cards.py` 用程式畫出四張統計小卡，地名虛構、文字與數字自編，不取自任何網頁或照片；圖裡的字是用 Windows 11 內建的 Noto Sans JP（SIL Open Font License）畫成的點陣，不含字型檔本身。只供自動測試使用、不在 Release 的 zip 裡。
@@ -343,6 +347,14 @@ Yakuru 的本機翻譯功能使用這個模型（Built with PLaMo）。
    See the License for the specific language governing permissions and
    limitations under the License.
 ```
+
+### 讀字後處理 `ocr.py` 的 `mangaocr_post()`（改自 manga-ocr，Apache-2.0）
+
+- 來源：<https://github.com/kha-white/manga-ocr>，v0.1.16，commit `c333b5d36e88d539d6b040b4c4cf90ad5ecd4f69` 的 `manga_ocr/ocr.py`，函式 `post_process`。作者 kha-white，Apache License 2.0。
+- 上游的原始檔沒有版權檔頭，授權檔的版權行是沒填的範本，也沒有 NOTICE 檔。
+- **本專案已修改**：正規式先編譯、變數改名；半形轉全形不用 jaconv 套件，改呼叫同一個檔裡的 `h2z()`（輸出和 jaconv 0.5.0 對照過）。
+- 只有這幾行程式，不含模型；模型是另外下載的（見上面的表）。
+- 授權全文和上面「擦字網路」那份相同（只差版權那一行）。
 
 ### 圖示的「訳」字（HG創英角ポップ体）
 

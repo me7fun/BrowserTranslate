@@ -1943,7 +1943,12 @@ test('漫畫 真實清單：兩個元件的檔案＝worker 要的最小集合、
   assert.ok(!ml.files.some((f) => /special_tokens_map/.test(f.target)));
   assert.ok(!/big-lama|simple-lama/.test(JSON.stringify(ml)));
   assert.ok(ml.extraSources.some((x) => /included in Yakuru/.test(x.name) && x.url === 'https://github.com/advimman/lama' && x.license === 'Apache-2.0'));
-  assert.ok(ml.extraSources.some((x) => /lama_large_512px\.ckpt/.test(x.name) && /unofficial, personal/i.test(x.name) && /MIT/.test(x.license)));
+  const weights = ml.extraSources.filter((x) => /^lama_large_512px\.ckpt/.test(x.name));
+  assert.equal(weights.length, 2, '擦字權重的兩種授權寫法各一筆');
+  assert.ok(weights.some((x) => /uploaded by its author/.test(x.name) && x.license === 'MIT (model card)' && x.licenseUrl === 'https://huggingface.co/dreMaz/AnimeMangaInpainting'));
+  const stated = 'https://github.com/dmMaze/BallonsTranslator/issues/1295#issuecomment-5420765467';
+  assert.ok(weights.some((x) => /license stated by the author on GitHub/.test(x.name) && x.license === 'Apache-2.0' && x.url === stated && x.licenseUrl === stated));
+  assert.ok(ml.extraSources.some((x) => /manga-ocr-base/.test(x.name) && /Manga109-s/.test(x.name)));
   for (const n of ['NVIDIA', 'torchvision', 'Transformers', 'ogkalu', 'manga-ocr']) assert.ok(ml.extraSources.some((x) => x.name.includes(n)), n);
   assert.equal(vl.license, 'Apache-2.0');
   const gen = require('../tools/gen-pylock');

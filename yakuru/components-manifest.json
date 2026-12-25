@@ -236,7 +236,7 @@
           "licenseUrl": "https://huggingface.co/ogkalu/comic-text-and-bubble-detector"
         },
         {
-          "name": "kha-white/manga-ocr-base",
+          "name": "kha-white/manga-ocr-base (trained on Manga109-s)",
           "url": "https://huggingface.co/kha-white/manga-ocr-base",
           "license": "Apache-2.0",
           "licenseUrl": "https://huggingface.co/kha-white/manga-ocr-base"
@@ -248,10 +248,16 @@
           "licenseUrl": "https://github.com/advimman/lama/blob/main/LICENSE"
         },
         {
-          "name": "lama_large_512px.ckpt: unofficial, personal upload (dreMaz/AnimeMangaInpainting)",
+          "name": "lama_large_512px.ckpt: uploaded by its author (dreMaz/AnimeMangaInpainting)",
           "url": "https://huggingface.co/dreMaz/AnimeMangaInpainting",
           "license": "MIT (model card)",
           "licenseUrl": "https://huggingface.co/dreMaz/AnimeMangaInpainting"
+        },
+        {
+          "name": "lama_large_512px.ckpt: license stated by the author on GitHub",
+          "url": "https://github.com/dmMaze/BallonsTranslator/issues/1295#issuecomment-5420765467",
+          "license": "Apache-2.0",
+          "licenseUrl": "https://github.com/dmMaze/BallonsTranslator/issues/1295#issuecomment-5420765467"
         }
       ],
       "downloadSize": 2824389608,
