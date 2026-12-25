@@ -21,7 +21,7 @@
 1. **C1（測試）**：掃 `yakuru/` 的 js、ps1、cs（不含 test、註解），呼叫 taskkill 又帶 `/T` 就失敗。訊息：「不要用 taskkill /T：它只看父行程編號，編號被重用時會結束無關行程。改用 yakuru/claude.js 的 killTree（docs/knowledge/pitfalls/windows-taskkill-tree.md）。」
 2. **C3（測試）**：`yakuru/userscript/translate.user.js` 裡直接呼叫 `GM_xmlhttpRequest(` 只准出現在載入器查新版那一處（用所在函式認，不用行號）。訊息：「送往本機伺服器請用 makeParallelXhr(GM_xmlhttpRequest)：直接呼叫會被 Tampermonkey 排成一筆一筆。」
 3. **C4（既有測試）**：pip 測試的失敗訊息補「不加 --no-cache-dir 會在使用者電腦的 pip 快取多留約 1.5 GB」。
-4. **C2（hook，擋）**：`run_in_background` 為 true，而且指令用 heredoc 或標準輸入餵 python（`python - <<`、`python <<`、結尾是 `python -`），或單獨執行沒有腳本、`-c`、`-m`、`--version` 等參數的 python／python3／py。前景不管。
+4. **C2（hook，擋）**：`run_in_background` 為 true，而且指令用 heredoc 或標準輸入餵 python（`python - <<`、`python <<`、結尾是 `python -`），或單獨執行沒有腳本、`-c`、`-m`、`--version` 等參數的 python／python3／py。前景只擋 `python -`（第一個非選項參數是單獨的 `-`；使用者後來同意加的），其他寫法前景不管。
 5. **C5（hook，擋）**：指令實際作用的 git 根目錄是這個專案的主資料夾時，擋 commit、merge、checkout、switch、restore、reset、rebase、cherry-pick、revert、am、stash、clean、add、apply、rm、mv，以及沒帶 `--ff-only` 的 pull。`git clean -n`、`git stash list`／`show`、`git apply --check` 這類唯讀用法放行。放行唯讀指令、fetch、worktree、branch、push。要認得 `cd X && git …`、`git -C X …`、`Set-Location X; git …`。別的 repo 與 `.claude/worktrees/` 底下的 worktree 不管。
 6. **C6（hook，擋）**：依名稱結束 node（`taskkill /IM node.exe`、`Stop-Process -Name node`、`Get-Process node | Stop-Process`、`pkill node`、`killall node`）；給編號的（`taskkill /PID`、`Stop-Process -Id`、`kill`），編號是 8787 監聽行程本身、它的子孫就擋；帶 `/T`（結束整棵樹）時，編號是它的祖先也擋，而且 shell 裡的 `taskkill /T` 一律擋（理由同 C1）。編號是其他 node 行程：是這個 Claude 對話自己啟動的（往上找得到同一個 claude 行程）就放行，不是就回 `ask` 並附那個行程的命令列。查行程要有時限，查不到就放行（安全方向：不能讓查詢失敗擋住所有工作）。
 7. **C8（hook，請使用者按確認）**：建立或刪除 tag（`git tag <名稱>`、`-a`、`-d`；`git tag -l`、不帶參數不算）、`git push --tags`／`--follow-tags`／推 `refs/tags/…`、`git push <remote> tag <名稱>`、推的名稱在本機是 tag（唯讀查 `git show-ref --tags`）、`gh release create|delete|edit|upload`。回 `permissionDecision: "ask"`，使用者按同意就放行；沒有人能按的環境等於擋下。
@@ -45,7 +45,7 @@
 
 ## 不做什麼
 
-不改產品程式、不擋惡意繞過、不處理前景的 heredoc（使用者選的範圍）、不修其他測試。
+不改產品程式、不擋惡意繞過、前景只擋 `python -`，沒有 `-` 的 heredoc（`python <<EOF`）前景不處理（使用者選的範圍）、不修其他測試。
 
 ## 風險與未知
 
