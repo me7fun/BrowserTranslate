@@ -1885,6 +1885,7 @@
           <div class="imt-sec-head"><div>
             <h2 class="imt-sec-title" id="h-m-plamo" data-i18n="plamo.title"></h2>
             <p class="imt-sec-desc" data-i18n="plamo.desc"></p>
+            <p class="imt-sec-desc" data-i18n="plamo.builtWith"></p>
           </div></div>
           <!-- PLaMo 3（本機）要的元件確定沒裝：下面整張卡（和詞彙表那張）變灰（不改設定值）＋這一行與「去安裝」；renderCompGates() 決定 -->
           <div class="imt-banner" id="m-plamo-comp-gate" role="status" hidden>
@@ -3247,6 +3248,7 @@
       "plamo.glErrMax": "詞彙表最多 {max} 條。",
       "plamo.title": "本機翻譯模型（PLaMo 3）",
       "plamo.desc": "用這台電腦顯示卡跑的本機翻譯模型（PLaMo 3 Translate，預設 2B）：每句不到 1 秒、不用 Claude 額度，但俚語、專有名詞比 Claude 差。上面任何一個功能選了「PLaMo 3（本機）」就會載入並一直留在顯示卡（2B 約 2 GB、8B 約 5.4 GB）；全部改用別的模型，約 1 分鐘後自動釋放。",
+      "plamo.builtWith": "Built with PLaMo",
       "plamo.sizeTitle": "模型大小",
       "plamo.sizeDesc": "2B（建議）：每句約 0.1 秒、顯示卡記憶體約 2 GB。8B（進階）：較慢（每句約 0.2 秒）、約 5.4 GB，和直播字幕的語音辨識同時開約需 10.5 GB；加了詞彙表時品質和 2B 差不多。31B：最準，但要約 20 GB 顯示卡記憶體，顯示卡記憶體不到 21 GB 的電腦不能安裝。已載入時切換會先釋放舊模型再載入新的。模型檔放在 %LOCALAPPDATA%\\Yakuru\\plamo\\models\\，找不到檔案的大小不能選。",
       "plamo.size2b": "2B（建議）",
@@ -4398,6 +4400,7 @@
       "plamo.glErrMax": "The glossary can have up to {max} lines.",
       "plamo.title": "Local translation model (PLaMo 3)",
       "plamo.desc": "A translation model that runs on this computer's graphics card (PLaMo 3 Translate, 2B by default): under a second per sentence and no Claude quota, but slang and proper names come out worse than with Claude. When any feature above is set to \"PLaMo 3 (local)\", it is loaded and stays in graphics memory (about 2 GB for 2B, about 5.4 GB for 8B); about 1 minute after every feature has switched to another model, it is freed automatically.",
+      "plamo.builtWith": "Built with PLaMo",
       "plamo.sizeTitle": "Model size",
       "plamo.sizeDesc": "2B (recommended): about 0.1 seconds per sentence and about 2 GB of graphics memory. 8B (advanced): slower (about 0.2 seconds per sentence) and about 5.4 GB; together with live caption speech recognition it needs about 10.5 GB. With a glossary, its quality is close to 2B. 31B: most accurate, but needs about 20 GB of graphics memory; it can't be installed on a computer with less than 21 GB. Switching while it is loaded frees the old model before loading the new one. Model files go in %LOCALAPPDATA%\\Yakuru\\plamo\\models\\; a size whose file isn't found can't be selected.",
       "plamo.size2b": "2B (recommended)",
@@ -5549,6 +5552,7 @@
       "plamo.glErrMax": "用語集は最大 {max} 行です。",
       "plamo.title": "ローカル翻訳モデル（PLaMo 3）",
       "plamo.desc": "このパソコンのグラフィックカードで動くローカル翻訳モデル（PLaMo 3 Translate、標準は 2B）です。1 文 1 秒未満で Claude の利用枠を使いませんが、スラングや固有名詞は Claude より劣ります。上のどれか 1 つでも「PLaMo 3（ローカル）」を選ぶと読み込まれ、グラフィックメモリに残ります（2B は約 2 GB、8B は約 5.4 GB）。すべて別のモデルに替えると約 1 分後に自動で解放します。",
+      "plamo.builtWith": "Built with PLaMo",
       "plamo.sizeTitle": "モデルサイズ",
       "plamo.sizeDesc": "2B（おすすめ）：1 文約 0.1 秒、グラフィックメモリ約 2 GB。8B（上級）：遅め（1 文約 0.2 秒）で約 5.4 GB、ライブ字幕の音声認識と同時に使うと約 10.5 GB 必要です。用語集を使うと品質は 2B とあまり変わりません。31B：最も正確ですが、グラフィックメモリが約 20 GB 必要で、21 GB 未満のパソコンにはインストールできません。読み込み済みのときに切り替えると、古いモデルを解放してから新しいモデルを読み込みます。モデルファイルは %LOCALAPPDATA%\\Yakuru\\plamo\\models\\ に置きます。ファイルが見つからないサイズは選べません。",
       "plamo.size2b": "2B（おすすめ）",

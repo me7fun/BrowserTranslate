@@ -40,6 +40,8 @@ Yakuru 本身以 [MIT 授權](LICENSE)釋出。本頁列出 Yakuru 會用到、�
 
 PLaMo 3 Translate 模型由 Preferred Networks（PFN）發佈，採用 PLaMo Community License：<https://plamo.preferredai.jp/info/plamo-community-license-en>。
 
+Yakuru 的本機翻譯功能使用這個模型（Built with PLaMo）。
+
 授權頁的摘要（2026 年 12 月查閱）：個人與非商業使用免費；商業使用須先向 PFN 登記，並有營收上限（10 億日圓）。以上只是摘要，可能不完整，也可能隨授權更新而改變；確切條件以授權全文為準，使用前請自行閱讀。Yakuru 不散佈這個模型，只提供從官方頁面下載的按鈕。
 
 ### 語音辨識套件的其他相依套件

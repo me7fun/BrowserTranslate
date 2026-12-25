@@ -156,7 +156,7 @@ Yakuru 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chrome
 | PLaMo 3 Translate 2B | 本機翻譯模型（顯示卡記憶體約 2.5 GB 以上） | 約 1.8 GB | 約 1.8 GB | Hugging Face（pfnet） |
 | PLaMo 3 Translate 8B | 較大的本機翻譯模型（顯示卡記憶體約 6 GB 以上） | 約 5.3 GB | 約 5.3 GB | Hugging Face（pfnet） |
 
-圖片套件與語音辨識要先裝 Python 環境；漫畫本機翻譯要先裝 Python 環境與圖片套件；漫畫讀字加強要先裝漫畫本機翻譯；PLaMo 模型要先裝 llama-server。llama-server、PLaMo 與漫畫讀字加強只能在有 NVIDIA 顯示卡的電腦上安裝。PLaMo 模型採用 PLaMo Community License，使用前請先讀過授權條款（連結見 THIRD-PARTY.md）。
+圖片套件與語音辨識要先裝 Python 環境；漫畫本機翻譯要先裝 Python 環境與圖片套件；漫畫讀字加強要先裝漫畫本機翻譯；PLaMo 模型要先裝 llama-server。llama-server、PLaMo 與漫畫讀字加強只能在有 NVIDIA 顯示卡的電腦上安裝。PLaMo 模型採用 PLaMo Community License，使用前請先讀過授權條款（連結見 THIRD-PARTY.md）。本機翻譯功能使用這個模型（Built with PLaMo）。
 
 ## 已知限制
 
