@@ -71,7 +71,7 @@ function decodeImageContent(s) {
   return buf;
 }
 
-// 帶 join 的（接縫，plans/yakuru-webtoon-join.md 第 3、8 節）：回 { join: { above, below }（每邊是上面兩種來源之一）, needBase, targetLang, pageOrigin }
+// 帶 join 的（接縫，plans/yakuru-webtoon-join.md 第 3、8 節）：回 { join: { above, below }（每邊是 { url } 或 { content, mediaType, font? }）, needBase, targetLang, pageOrigin }
 function validateImageRequest(body) {
   if (!isPlainObject(body)) throw badRequest('請求內容必須是 JSON 物件');
   const source = body.join === undefined ? { ...validateSource(body), ...stackedOf(body) } : imageJoin.validateJoinRequest(body, {

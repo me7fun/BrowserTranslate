@@ -676,7 +676,7 @@ async function createServer(options = {}) {
   // 這個請求的腳本認不認得 engine 欄位（plans/yakuru-engine-hint.md）
   const engineHintOf = (req) => !scriptTooOld(req.headers['x-imt-script'], ENGINE_HINT_SCRIPT_VERSION);
   const engineOf = (v, want) => (want && v && typeof v.engine === 'string' ? { engine: v.engine } : {});
-  //     已經在用備援、而 Claude 這時恢復了 → 改回 Claude 一次。長圖暫時改用時走本機、不回這兩種錯（plans/yakuru-webtoon.md〈走哪條路〉），所以圖片目前走不到這裡
+  // runFeature 遇到「AI 沒登入／找不到」最多重跑一次：改走備援，或備援中而 Claude 恢復就改回。長圖改用備援時走本機、不回這類錯（plans/yakuru-webtoon.md〈走哪條路〉），所以圖片目前走不到改回這步
   function runFeature(task, ctx, baseDeps, start, opts = {}) {
     const snap = snapshotOf(task);
     if (snap.disabled) throw new AiCliError('AI_DISABLED', null);

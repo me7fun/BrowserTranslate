@@ -1,7 +1,7 @@
 'use strict';
 // 可選元件的「有沒有／安裝／移除」（plans/imt-lite-dist-stage2.md 第 1 包「2a 引擎與 API」）。
 //
-//   haas-ja（speech.cpp 的 speech.exe＋speech.dll 放 haas\speech\、Haas-ja 的 GGUF 放 haas\models\；plans/yakuru-components-memory.md）。
+// 可選元件之一 haas-ja：speech.cpp 的 speech.exe＋speech.dll 放 haas\speech\、Haas-ja 的 GGUF 放 haas\models\（plans/yakuru-components-memory.md）；全部代號見 COMPONENT_IDS。
 // - 漫畫本機翻譯（plans/yakuru-manga-local.md 第 6 節）：
 // - 換環境（action takeover，只收 python-env；plans/yakuru-env-takeover.md）：沒有紀錄的 whisper-venv\（F）換成這裡裝的，舊的改名保留。
 // - 進度（plans/yakuru-component-progress.md）：publicJob 的 progress＝{ done, total, unit: 'bytes'｜'packages' }（total 是 null＝總量未知）、

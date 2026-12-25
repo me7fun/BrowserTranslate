@@ -74,7 +74,7 @@ function uiLangForTarget(targetLang) {
 const LIVE_SHORTCUTS = Object.freeze(['Alt+L', 'Alt+Shift+L', 'off']);
 const WHISPER_MODELS = Object.freeze(['large-v3-turbo', 'large-v3', 'medium', 'small']);
 const MAX_PYTHON_PATH = 512;
-// google（Google 翻譯，plans/yakuru-google-all-tasks.md）
+// 直播字幕的翻譯引擎（live.engine）：claude、plamo（本機 PLaMo）、google（Google 翻譯，plans/yakuru-google-all-tasks.md）
 const LIVE_ENGINES = Object.freeze(['claude', 'plamo', 'google']);
 const LIVE_ASR_ENGINES = Object.freeze(['whisper', 'haas']);
 // 圖片翻譯的翻譯引擎（image.translator，plans/yakuru-image-one-pipeline.md 第 1 節）
@@ -191,7 +191,7 @@ function defaultConfig() {
       haasModel: DEFAULT_HAAS_MODEL,
       // 暫定字幕（plans/imt-lite-live-interim.md）：講話中先顯示還沒講完的那句（辨識原文；快速模式另有暫定譯文），講完由定稿取代。
       interim: true,
-      // 字幕字級（%，50–200；100＝原本的大小；plans/imt-lite-live-caption-ux.md）。新版腳本不再使用（A132，plans/yakuru-live-sub-style.md：
+      // 直播字幕字級 live.fontPercent（%，50–200；plans/imt-lite-live-caption-ux.md）：新版腳本不再使用，但要保留給舊腳本相容，不要刪（A132，plans/yakuru-live-sub-style.md）
       fontPercent: 100,
     },
     plamo: { size: '2b', parallel: DEFAULT_PLAMO_PARALLEL },
