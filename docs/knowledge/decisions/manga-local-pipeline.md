@@ -64,7 +64,7 @@ PLaMo 的前後文比過三種，都和「逐塊、帶前面 3 塊」比。同�
 
 - **選 Google 或 PLaMo：所有圖片（含長圖）都走本機，任何錯誤都不改用 Claude**，包括元件沒裝、行程起不來、逾時，也不探測 Claude 的登入狀態。選這兩個的人可能就是不想用 Claude，偷偷改用等於違反他的選擇。以前試過「整頁沒找到對話框就交回 Claude」，放棄了：沒登入的人會看到登入錯誤，而且同一個選項有時用 Claude、有時不用，使用者看不出來。
 - **選 Claude：漫畫頁走本機拆字，一般圖片由 Claude 讀圖**（一般圖片走本機沒過門檻，見 [image-translation-claude-not-local-ocr](image-translation-claude-not-local-ocr.md)）。元件沒裝、或這次本機步驟失敗，也改由 Claude 讀圖，不算違反選擇。
-- **只有選 Claude 才要分漫畫與一般圖片**（漫畫走本機拆字、只送文字；一般圖片交給 Claude 讀圖）。算漫畫要兩條都成立：直排的字塊占全部塊數一半以上；而且整張幾乎沒有顏色（有色像素不到 5%），或至少 2 塊直排字在對話框裡。
+- **只有選 Claude 才要分漫畫與一般圖片**（漫畫走本機拆字、只送文字；一般圖片交給 Claude 讀圖）。算漫畫要兩條都成立：直排的字塊占全部塊數一半以上；而且整張幾乎沒有顏色（有色像素不到 5%），或至少 2 塊直排字在對話框裡。上下緊貼的切片 1 塊就夠；韓文切片另有不看直排的規則（見 [webtoon-local-pipeline](webtoon-local-pipeline.md)〈做法〉）。
   - **不能只看直排占比**：彩色橫幅、海報會被當成漫畫，橫的大標題被排成直的、加上描邊、留下殘字。也不能只看有沒有對話框：表格與按鈕會被找字當成對話框。
   - 235 張樣本，新舊兩版算同一份找字結果：114 張一般圖片裡被當成漫畫的從 29 張降到 11 張；121 張漫畫裡被當成一般圖片的是 10 → 10，沒有新增。
   - 還留著的限制：黑白或幾乎沒顏色、以直排字為主的廣告仍會被當成漫畫。彩色漫畫頁的直排對話框不到 2 塊時會改由 Claude 讀圖，這個門檻沒有餘裕（樣本裡有彩色漫畫剛好 2 塊）。找字的方向判定遇到斜體大標題、分不出欄或行時預設當直排，這層沒改，所以選 Google 或 PLaMo 翻這種橫幅，字仍可能變直排。
@@ -148,7 +148,7 @@ PLaMo 的前後文比過三種，都和「逐塊、帶前面 3 塊」比。同�
 
 ## 下次從哪接
 
-- 程式在 `yakuru/image-local.js`（分流、翻譯、快取）、`yakuru/image-text.js`（Claude 只送文字）、`yakuru/image-long.js` 與 `yakuru/image-long-job.js`（長圖切段）、`yakuru/claude-state.js`（什麼時候改用 Google）、`yakuru/manga-local-host.js`、`yakuru/render/manga_local_worker.py`、`yakuru/render/mangalocal/`。
+- 程式在 `yakuru/image-local.js`（分流、翻譯、快取）、`yakuru/image-text.js`（Claude 只送文字）、`yakuru/image-long.js` 與 `yakuru/image-long-job.js`（長圖切段）、`yakuru/image-join.js`（條漫接圖）、`yakuru/claude-state.js`（什麼時候改用 Google）、`yakuru/manga-local-host.js`、`yakuru/render/manga_local_worker.py`、`yakuru/render/mangalocal/`。
 - **漏翻合成一個試驗做**：手寫台詞、手寫擬聲、找字漏了對話框時框裡的短聲。驗收時沒翻的先一律算漏翻，再看有沒有改善空間。先試找字與手寫讀字，或對疑似擬聲的塊再讀一次，不要先放寬擬聲規則。
 - **驗收用同一把尺**：同一份頁清單、判準與門檻，另外報對的句子比例，因為一頁有一兩處怪字就只算勉強，只看合格頁數看不出句子有沒有進步。
 - **判讀照同一套做法，才比得起來**：

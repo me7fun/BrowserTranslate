@@ -11,6 +11,7 @@ sources:
   - branch dispatch/p3-manga-local d284d92（框外字補救：run_ogkalu_tiles.py、add_pass.py、run_rapid_det.py、make_run.py --class-thr）
   - branch dispatch/p3-manga-local 77efbba（補救的套疊去重修正、同一頁輪流計時）
   - branch dispatch/p3-manga-local 57c5003（README：包住整頁框就丟的規則風險）
+  - branch dispatch/p3-10-webtoon-join、plans/yakuru-webtoon-join.md（收緊與去重丟字）
   - 實測：56 頁漫畫樣本與參考答案（repo 外 yakuru-image-samples\manga-local\，不進版控）
 ---
 
@@ -89,6 +90,7 @@ sources:
 - **首選會把一個對話框拆成兩三框**（56 頁約 10 處），收緊不處理，可用同模型的對話框類別併回去，還沒做。
 - **還漏的兩類字**：字寬 20 px 左右的很小手寫吐槽（整頁和切塊分數都只有 0.15 上下）、像擬聲字寫法的大號手寫喊叫（分數 ≤ 0.10）。
 - **收緊收不好的**：字壓在畫或網點上整個保留原框；畫的線條貼著字的那側不收；模型自己的框就切到字（很長的破折號）時救不回來。
+- **收緊字框和去重會不出聲丟字**：和圖案連在一起的大字可能只剩一半。丟掉發生在分塊之前，不算漏翻、畫面也沒有提示，所以沒提示不代表沒漏。
 - **時間是忙時量的**：空的顯示卡、別台電腦、沒有顯示卡的一般電腦都沒量；讀字頁量過留白：找字框上不留白最好（見 [manga-local-ocr-model](manga-local-ocr-model.md)〈通用做法〉）；收緊前後對讀字的影響沒有直接比。
 
 ## 踩到的坑（通則）

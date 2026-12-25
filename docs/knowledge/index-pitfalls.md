@@ -16,7 +16,7 @@
 - [llm-per-slot-output-must-allow-empty](/pitfalls/llm-per-slot-output-must-allow-empty.md) — 請模型把譯文填回原文的每個小格子時不能規定每格必填：會逼模型拆詞；哪些格子可以空由程式照結構判斷並交給模型與寫快取的那一層，提示詞明說可以留空；只有標點的小元素（引號）不要當成單位送，會被擺到別處
 - [llm-short-strings-latitude-needs-meaning-guard](/pitfalls/llm-short-strings-latitude-needs-meaning-guard.md) — 讓模型對短字串「不要照字面」時要同時寫明意思不變、數字符號每個都留、半句話只翻那幾個字，並用真實失敗的字串實測
 - [overlay-on-third-party-images](/pitfalls/overlay-on-third-party-images.md) — 疊譯圖時要用伺服器量到的實際寬高定位、照背景圖的 cover 幾何算位置、CSP 擋 blob 與 data 時改用 createImageBitmap 加 canvas、canvas 被污染時改請瀏覽器分享這個分頁，捲動時疊層比頁面慢一拍是已知限制。
-- [local-model-runtime](/pitfalls/local-model-runtime.md) — transformers 5 載模型會去找 kernels 套件，沒裝就失敗，要先設 USE_HUB_KERNELS=NO；CUDA_VISIBLE_DEVICES 是空字串時 is_available() 仍可能回 True，要一併看 device_count()。
+- [local-model-runtime](/pitfalls/local-model-runtime.md) — transformers 5 載模型會去找 kernels 套件，沒裝就失敗，要先設 USE_HUB_KERNELS=NO；CUDA_VISIBLE_DEVICES 是空字串時 is_available() 仍可能回 True，要一併看 device_count()；Windows 上別的程式佔著顯示記憶體時，mem_get_info 回報的剩餘量不準。
 - [message-to-idle-background-session](/pitfalls/message-to-idle-background-session.md) — 對沒有行程的背景對話傳話，回報成功其實沒送到：傳話前看 claude agents 有沒有 pid，沒有就用 --resume 喚醒並把話帶過去
 - [page-element-replaced-while-awaiting](/pitfalls/page-element-replaced-while-awaiting.md) — 等非同步結果時記住的網頁元素可能被網站換成一樣的新元素：元素離開頁面才找接手的，條件要嚴，找不到就放棄
 - [page-to-local-tool-transfer](/pitfalls/page-to-local-tool-transfer.md) — 在第三方網頁裡用 fetch 連 http://127.0.0.1 的本機小伺服器會一直等不到回應、也沒有錯誤；改用表單送出（整頁跳過去）、伺服器存完回 303 轉到下一頁；接收端要能同時處理多條連線，大檔不經對話回傳
