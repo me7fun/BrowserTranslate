@@ -71,8 +71,8 @@
 三種語言的確認框都原樣顯示這些英文。`name`、`license` 各限 80 字，最多 10 筆。
 
 - 讀字模型的 `name` 加「(trained on Manga109-s)」。
-- 擦字權重的 `name` 改成「lama_large_512px.ckpt: uploaded by its author (dreMaz/AnimeMangaInpainting)」，`license` 維持「MIT (model card)」。
-- 後面加一筆「lama_large_512px.ckpt: license stated by the author on GitHub」，授權 Apache-2.0，連到那則回覆。每筆只能放一個授權連結，所以用兩筆並列，不用改程式。
+- 擦字權重的 `name` 改成「lama_large_512px.ckpt: personal upload (dreMaz/AnimeMangaInpainting)」，`license` 維持「MIT (model card)」。
+- 後面加一筆「lama_large_512px.ckpt: license stated by dmMaze on GitHub」，授權 Apache-2.0，連到那則回覆。每筆只能放一個授權連結，所以用兩筆並列，不用改程式。
 
 元件的 `version`、檔名、大小、雜湊都不動，已安裝的使用者不會被要求重裝。
 
@@ -88,6 +88,13 @@
 ### F. `yakuru/package.json`
 
 程式版本 0.16.30 → 0.16.31，單獨提交。腳本沒改，腳本版本不動。
+
+### G. `THIRD-PARTY.md` 補三項可選元件（後來補的，「要使用者看的點」第 6 點已處理）
+
+- PLaMo 3 Translate 31B：模型卡連到和 2B、8B 同一份 PLaMo Community License。<https://huggingface.co/pfnet/plamo-3-translate-31b-GGUF>
+- speech.cpp 0.17.0：MIT，Copyright (c) 2026 Sakasegawa；用的 ggml 分支也是 MIT。發佈頁沒有列第三方程式庫的授權。<https://github.com/nyosegawa/speech.cpp/blob/v0.17.0/LICENSE>、<https://github.com/nyosegawa/ggml/blob/speech.cpp/LICENSE>
+- Haas-ja v1.0 GGUF：sakasegawa 的轉檔與 Third Intelligence 的原模型，模型卡都寫 Apache-2.0。<https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF>、<https://huggingface.co/third-intelligence/Haas-ja-v1.0>
+- `make-release.test.js` 加一個測試：manifest 裡可安裝元件的來源網址都要列在 `THIRD-PARTY.md`。
 
 ## 測試
 

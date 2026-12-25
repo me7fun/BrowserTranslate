@@ -192,6 +192,22 @@ test('擦字網路 lama_net.py 改自 LaMa（Apache-2.0）：一定會打包的 
   assert.ok(!/big-lama\.pt|simple-lama/.test(doc), '不再下載的 big-lama.pt 不列');
 });
 
+test('可安裝元件的來源都列在 THIRD-PARTY.md：manifest 裡 available 的元件，sourcePage 與每一筆 extraSources 的網址都要在；來源只寫官網首頁的，清單裡有同一個網域（含子網域）的連結就算', () => {
+  const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8');
+  const listed = new Set([...read('..', 'THIRD-PARTY.md').matchAll(/<(https?:\/\/[^>\s]+)>/g)].map((m) => m[1]));
+  const hosts = [...listed].map((u) => new URL(u).hostname);
+  const isListed = (url) => {
+    const { hostname, pathname } = new URL(url);
+    return listed.has(url) || (pathname === '/' && hosts.some((h) => h === hostname || h.endsWith(`.${hostname}`)));
+  };
+  const available = Object.entries(JSON.parse(read('components-manifest.json')).components).filter(([, c]) => c.available);
+  assert.ok(available.length > 0, 'components-manifest.json 裡沒有 available 的元件');
+  const missing = available.flatMap(([id, c]) => [c.sourcePage, ...(c.extraSources || []).map((s) => s.url)]
+    .filter((url) => !isListed(url))
+    .map((url) => `元件 ${id} 的 ${url} 沒列在 THIRD-PARTY.md，請在「設定頁『環境』分頁的可選元件」那張表補一列`));
+  assert.ok(missing.length === 0, `\n${missing.join('\n')}`);
+});
+
 test('讀字後處理改自 manga-ocr（Apache-2.0）：THIRD-PARTY.md 的那一節與 ocr.py 的檔頭都有來源、釘住的 commit 與已修改說明；授權說明沒有「發佈前確認中」、訓練資料寫 Manga109-s、擦字權重的兩個授權連結都在', () => {
   const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8').replace(/\r\n/g, '\n');
   const doc = read('..', 'THIRD-PARTY.md');

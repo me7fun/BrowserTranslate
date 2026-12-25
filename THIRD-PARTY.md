@@ -19,11 +19,14 @@ Yakuru 本身以 [MIT 授權](LICENSE)釋出。本頁列出 Yakuru 會用到、�
 | NVIDIA CUDA Runtime（cudart）12.4 | llama-server 使用顯示卡所需的執行階段；取自 llama.cpp 同一個 Release 的 `cudart-llama-bin-win-cuda-12.4-x64.zip` | <https://github.com/ggml-org/llama.cpp/releases/tag/b13145> | NVIDIA CUDA Toolkit EULA（<https://docs.nvidia.com/cuda/eula/index.html>） | 否 |
 | PLaMo 3 Translate 2B（GGUF，Q4_K_M） | 本機翻譯模型 | <https://huggingface.co/pfnet/plamo-3-translate-2b-GGUF> | PLaMo Community License（見下方說明） | 否 |
 | PLaMo 3 Translate 8B（GGUF，Q4_K_M） | 本機翻譯模型（較大的版本） | <https://huggingface.co/pfnet/plamo-3-translate-8b-GGUF> | PLaMo Community License（見下方說明） | 否 |
+| PLaMo 3 Translate 31B（GGUF，Q4_K_M） | 本機翻譯模型（最大的版本） | <https://huggingface.co/pfnet/plamo-3-translate-31b-GGUF> | PLaMo Community License（見下方說明） | 否 |
 | Whisper large-v3-turbo（CTranslate2 格式） | 直播字幕的語音辨識模型 | <https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo> | MIT | 否 |
 | faster-whisper 1.2.1 | 直播字幕的語音辨識 | <https://github.com/SYSTRAN/faster-whisper> | MIT（<https://github.com/SYSTRAN/faster-whisper/blob/master/LICENSE>） | 否 |
 | NVIDIA cuBLAS 12.9.2.10（`nvidia-cublas-cu12`） | 語音辨識使用顯示卡所需的程式庫 | <https://pypi.org/project/nvidia-cublas-cu12/12.9.2.10/> | NVIDIA 專有授權（套件中繼資料：LicenseRef-NVIDIA-Proprietary） | 否 |
 | NVIDIA cuDNN 9.29.0.40（`nvidia-cudnn-cu12`） | 同上 | <https://pypi.org/project/nvidia-cudnn-cu12/9.29.0.40/> | NVIDIA 專有授權（套件中繼資料：LicenseRef-NVIDIA-Proprietary） | 否 |
 | NVIDIA NVRTC 12.9.86（`nvidia-cuda-nvrtc-cu12`） | 同上 | <https://pypi.org/project/nvidia-cuda-nvrtc-cu12/12.9.86/> | NVIDIA 專有授權（套件中繼資料：LicenseRef-NVIDIA-Proprietary） | 否 |
+| speech.cpp 0.17.0（Windows x64 Vulkan 版） | 直播字幕選 Haas-ja 時的語音辨識程式（日語） | <https://github.com/nyosegawa/speech.cpp/releases/tag/v0.17.0> | MIT（<https://github.com/nyosegawa/speech.cpp/blob/main/LICENSE>）。以 ggml 為基礎，用的是作者自己的分支（<https://github.com/nyosegawa/ggml>，MIT）；發佈頁沒有另外列出第三方程式庫的授權 | 否 |
+| Haas-ja v1.0（GGUF，Q8_0） | 直播字幕的日語語音辨識模型。由 sakasegawa 轉檔，原模型是 Third Intelligence 的 Haas-ja-v1.0（<https://huggingface.co/third-intelligence/Haas-ja-v1.0>） | <https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF> | Apache-2.0（轉檔與原模型的模型卡都這樣寫） | 否 |
 | numpy 2.5.5 | 圖片翻譯（產生譯圖）與語音辨識 | <https://pypi.org/project/numpy/2.5.5/> | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | 否 |
 | opencv-python-headless 5.1.0.95 | 圖片翻譯（產生譯圖） | <https://pypi.org/project/opencv-python-headless/5.1.0.95/> | Apache 2.0（OpenCV）；打包專案為 MIT（<https://github.com/opencv/opencv-python/blob/4.x/LICENSE.txt>）。套件內附 FFmpeg 等第三方程式庫，授權見套件內的 `LICENSE-3RD-PARTY.txt` | 否 |
 | pillow 13.0.0 | 圖片翻譯（產生譯圖） | <https://pypi.org/project/pillow/13.0.0/> | MIT-CMU | 否 |
