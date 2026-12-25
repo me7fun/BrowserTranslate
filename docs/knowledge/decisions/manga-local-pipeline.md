@@ -156,7 +156,7 @@ PLaMo 的前後文比過三種，都和「逐塊、帶前面 3 塊」比。同�
 ## 下次從哪接
 
 - 程式在 `yakuru/image-local.js`（分流、翻譯、快取）、`yakuru/image-text.js`（Claude 只送文字）、`yakuru/image-long.js` 與 `yakuru/image-long-job.js`（長圖切段）、`yakuru/image-join.js`（條漫接圖）、`yakuru/claude-state.js`（什麼時候改用 Google）、`yakuru/manga-local-host.js`、`yakuru/render/manga_local_worker.py`、`yakuru/render/mangalocal/`。
-- **漏翻合成一個試驗做**：手寫台詞、手寫擬聲、找字漏了對話框時框裡的短聲。驗收時沒翻的先一律算漏翻，再看有沒有改善空間。先試找字與手寫讀字，或對疑似擬聲的塊再讀一次，不要先放寬擬聲規則。
+- **漏翻**：手寫台詞換讀字模型重讀試過兩個，沒採用，結果與下次從哪接見 [manga-local-handwriting-reader](manga-local-handwriting-reader.md)。手寫短聲與手寫擬聲多半卡在找字（沒成塊），降找字門檻會把同一段分數的擬聲一起放進來，沒有改。驗收時沒翻的先一律算漏翻，再看有沒有改善空間；不要先放寬擬聲規則。
 - **驗收用同一把尺**：同一份頁清單、判準與門檻，另外報對的句子比例，因為一頁有一兩處怪字就只算勉強，只看合格頁數看不出句子有沒有進步。
 - **判讀照同一套做法，才比得起來**：
   - 跑之前先鎖判準與頁清單，選頁只看原圖。中途改算法，要把已經判過的頁一起重判。
