@@ -137,7 +137,7 @@ Yakuru 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chrome
 - **GPT、Gemini**：只有在設定頁選了並確認後才用。要翻的文字由這台電腦上的 Codex 送到 OpenAI，或由 Antigravity 送到 Google；送到 Google 的可能被用來改進產品，這台電腦上的對話紀錄用完會自動刪（沒刪成的下次啟動再刪），但會留下編號和時間。網頁翻譯時，很短的段落同樣會連這一頁的分頁標題一起送。
 - **用 AI 時一起送的（Claude、GPT、Gemini）**：反白文字所在的段落；影片字幕的影片標題、前幾句與人名對照表（產生對照表時送說話者名稱與影片標題）；寫作輔助的語氣與參考內容（輸入框只送文字本身）。「翻譯前先查作品的人名與專有名詞」開著時（預設開），網頁與反白的分頁標題、字幕的影片標題會交給 Claude（選 GPT 時交給 GPT）認作品，認出來才上網搜作品名；選 Gemini 時只用以前查過的譯名。
 - **Google 翻譯**：只有三種情況會用：某個功能在設定頁選了「Google 翻譯」；YouTube 聊天室翻譯（預設就開著、用 Google，看直播或重播時會把看得到的留言送出去，不送發言者的名字；可在「基本設定」關掉或改用本機 PLaMo）；或網頁翻譯選的 AI（Claude、GPT、Gemini）、圖片翻譯選的 Claude 沒裝或沒登入時暫時改用（畫面上會提示；恢復後自動換回；圖片翻譯要裝「漫畫本機翻譯」才會改用）。逾時、額度用完或其他錯誤時不會改用。反白、輸入框、影片字幕、直播字幕與寫作輔助不會因為所選的 AI 不能用而被自動送到 Google；圖片翻譯不管是選了 Google 還是暫時改用，送的都只有從圖片讀出來的文字，圖片本身、圖片網址與網頁標題都不送；寫作輔助只有選了 Google 而且按「翻譯」時才送（只送草稿本身，不送語氣與參考內容）。要翻的文字由伺服器送到 Google 的翻譯端點（先送 Google 網頁翻譯元件使用的端點，失敗再退回免費端點），不帶你的 Google 登入資訊，也不送分頁標題。開了「總是自動翻譯」的網站也會送過去；輸入框（可能是私訊）、寫作草稿與直播辨識出的文字在選了 Google 時也會送過去。輸入框翻譯與寫作輔助送 Google 時，伺服器照樣不存快取、不記翻譯紀錄。
-- **只在本機**：本機翻譯模型 PLaMo（由 llama-server 在你電腦上執行）、直播字幕的語音辨識（播放器的聲音只交給本機伺服器，由 Whisper 轉成文字，不錄音、不存檔）、圖片翻譯用「漫畫本機翻譯」元件時的讀字與畫圖。語音轉出的文字接著交給你選的引擎（Claude、PLaMo 或 Google 翻譯）翻譯。
+- **只在本機**：本機翻譯模型 PLaMo（由 llama-server 在你電腦上執行）、直播字幕的語音辨識（播放器的聲音只交給本機伺服器，由 Whisper 或 Haas-ja（只有日文）轉成文字，不錄音、不存檔）、圖片翻譯用「漫畫本機翻譯」元件時的讀字與畫圖。語音轉出的文字接著交給你選的引擎（Claude、PLaMo 或 Google 翻譯）翻譯。
 - **圖片翻譯**：只有按了「譯」的那一張圖會處理；裝了「漫畫本機翻譯」時，上下緊貼的圖也可能一起處理。伺服器照圖片網址直接向原網站下載（不帶你的登入資訊），預設交給 Claude 辨識與翻譯，再在本機用 Python 產生譯圖；黑白漫畫會先在本機找出對話框，把標了編號的圖交給 Claude，再照框寫上譯文；裝了「漫畫本機翻譯」時，漫畫與部分條漫改在本機讀字，只把文字交給 Claude；其他圖片與本機步驟失敗時，仍把圖片交給 Claude。Claude Code 沒裝或沒登入、又裝了「漫畫本機翻譯」時，會暫時照選 Google 翻譯的方式做，圖片上會提示。選 Google 翻譯或 PLaMo 時圖片不離開你的電腦：找字、讀字、擦掉原文、畫上譯文都在本機做，不用 Claude；讀出來的文字交給你選的引擎翻，選 Google 翻譯時文字會送到 Google，選 PLaMo 時文字也留在本機。
 - **存在你電腦上的**：設定檔（含通行碼）、翻譯快取（輸入框翻譯、寫作輔助與 YouTube 聊天室翻譯不寫快取、不記翻譯紀錄；快取可在設定頁「伺服器」分頁清除；網頁翻譯快取裡，用 Claude、GPT、Gemini 翻的短段落那幾筆會記下所在頁面的標題，設定頁的快取分頁看得到）、伺服器的執行紀錄。
 
@@ -150,11 +150,13 @@ Yakuru 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chrome
 | Python 環境（Python 3.13.17） | 圖片翻譯與語音辨識共用 | 約 15 MB | 約 60 MB | NuGet 上的官方 `python` 套件（解壓即用，不寫登錄檔） |
 | 圖片套件（numpy、opencv-python-headless、pillow） | 圖片翻譯產生譯圖 | 約 68 MB | 約 210 MB | PyPI |
 | 語音辨識（faster-whisper＋Whisper large-v3-turbo 模型＋NVIDIA 程式庫） | 直播字幕 | 約 3.0 GB | 約 4.0 GB | PyPI、Hugging Face |
+| 日文語音辨識 Haas-ja（speech.cpp 與模型） | 直播字幕的日文語音辨識（只有日文），顯示卡走 Vulkan | 約 690 MB | 約 760 MB | speech.cpp 的 GitHub Releases、Hugging Face（sakasegawa） |
 | 漫畫本機翻譯（PyTorch 的 CUDA 版＋Transformers＋找字、讀字、擦字的模型） | 圖片翻譯：選 Google 翻譯或 PLaMo 時的所有圖片、選 Claude 時的漫畫與部分條漫、Claude Code 沒裝或沒登入而暫時改用 Google 翻譯時的圖片 | 約 3.6 GB | 約 5.7 GB | PyTorch 官方套件索引、PyPI、Hugging Face（擦字權重由微調的作者用個人帳號 dreMaz 發佈） |
 | 漫畫讀字加強（PaddleOCR-VL 1.5） | 「漫畫本機翻譯」換用另一個讀字模型，框外的字與橫排字讀得較好（顯示卡記憶體約 8 GB 以上） | 約 1.9 GB | 約 1.9 GB | Hugging Face（PaddlePaddle） |
 | llama-server（llama.cpp b13145，CUDA 12.4 版） | 執行本機翻譯模型 | 約 770 MB | 約 1.5 GB | llama.cpp 的 GitHub Releases |
 | PLaMo 3 Translate 2B | 本機翻譯模型（顯示卡記憶體約 2.5 GB 以上） | 約 1.8 GB | 約 1.8 GB | Hugging Face（pfnet） |
 | PLaMo 3 Translate 8B | 較大的本機翻譯模型（顯示卡記憶體約 6 GB 以上） | 約 5.3 GB | 約 5.3 GB | Hugging Face（pfnet） |
+| PLaMo 3 Translate 31B | 更大的本機翻譯模型（顯示卡記憶體約 21 GB 以上） | 約 19.5 GB | 約 19.5 GB | Hugging Face（pfnet） |
 
 圖片套件與語音辨識要先裝 Python 環境；漫畫本機翻譯要先裝 Python 環境與圖片套件；漫畫讀字加強要先裝漫畫本機翻譯；PLaMo 模型要先裝 llama-server。llama-server、PLaMo 與漫畫讀字加強只能在有 NVIDIA 顯示卡的電腦上安裝。PLaMo 模型採用 PLaMo Community License，使用前請先讀過授權條款（連結見 THIRD-PARTY.md）。本機翻譯功能使用這個模型（Built with PLaMo）。
 
@@ -207,7 +209,7 @@ Yakuru 是一套在 Windows 上用的瀏覽器翻譯工具：在 Edge 或 Chrome
 
 用第 1、2 種時會跳出一個 Yakuru 的視窗（不會開命令視窗）：「確定要移除 Yakuru 嗎？」，下面有兩個選項，預設都不勾：
 
-- 「一併刪除模型與 Python 環境等可選元件」（約 5.5 GB，之後要用得重新下載）；實際大小看你裝了哪些，上面[可選元件](#可選元件)表裡的全部裝起來約 20 GB；
+- 「一併刪除模型與 Python 環境等可選元件」（約 5.5 GB，之後要用得重新下載）；實際大小看你裝了哪些，上面[可選元件](#可選元件)表裡的全部裝起來約 41 GB；
 - 「一併刪除設定與翻譯快取」。
 
 按「移除」後同一個視窗會顯示「正在移除…」，做完會顯示「Yakuru 已經移除。」；有需要你看的訊息（例如開始功能表裡有一個不是這個安裝的同名捷徑、所以沒刪）或沒刪掉的東西會列在同一個視窗。Yakuru 正在更新或安裝時會請你稍後再試，什麼都不刪。按「取消」或關掉視窗就不移除。如果視窗說安裝資料不完整、沒辦法在這裡移除，請照它的說明，重新下載 zip、全部解壓縮後按兩下裡面的 `uninstall.cmd`。
