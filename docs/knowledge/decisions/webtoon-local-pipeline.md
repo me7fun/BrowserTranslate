@@ -1,19 +1,20 @@
 ---
 type: Decision
-title: 條漫本機翻譯：只切段找字、其餘整張做；驗收沒過，先接起相鄰兩張圖再重驗
-description: 條漫（直式長圖與切片）走本機拆字與貼回，只有找字切段，讀字、擦字、貼字對整張做；日文、韓文都沒過驗收，卡在對話框被切在兩張圖中間與短句錯一兩個字，所以沒上線；附試過的做法、限制，以及先接圖、收新樣本重驗的定案。
+title: 條漫本機翻譯：只切段找字、相鄰兩張圖接起來翻；沒過驗收門檻，帶著限制上線
+description: 條漫（直式長圖與切片）走本機拆字與貼回，只有找字切段，讀字、擦字、貼字對整張做；第一版日文、韓文都沒過驗收，卡在對話框被切在兩張圖中間與短句錯一兩個字；之後加上接圖，帶著限制上線；附試過的做法、限制與下次從哪接。
 tags: [webtoon, manga, korean, image-translation, local-model, long-image, tiling, ocr, paddleocr-vl, manga-ocr, acceptance]
 status: stable
 sources:
   - branch dispatch/p3-7-webtoon 6b9a8c3（程式與 plans/yakuru-webtoon.md；驗收用的版本是 8ce0254）
+  - branch dispatch/p3-10-webtoon-join、plans/yakuru-webtoon-join.md（接圖、選 Claude 時條漫走本機）
   - 實測：驗收（repo 外 yakuru-image-samples\manga-p37\ 的 CRITERIA.md、pages-val.json，逐頁判定在 out\val-8ce0254\judge\，錯字率在同層 cer.json）
   - 實測：開發組（同資料夾 out\dev-findings.md 段高、manga-ocr 讀韓文、重讀；out\dev-33af687\review.md 逐塊核對）
-  - 使用者決定：一頁怎麼算與門檻、接起相鄰兩張圖、選 Claude 時也走本機拆字、重驗過了才上線
+  - 使用者決定：一頁怎麼算與門檻、接起相鄰兩張圖、選 Claude 時也走本機拆字、帶著限制上線
 ---
 
-# 條漫本機翻譯：只切段找字、其餘整張做；驗收沒過，先接起相鄰兩張圖再重驗
+# 條漫本機翻譯：只切段找字、相鄰兩張圖接起來翻；沒過驗收門檻，帶著限制上線
 
-**程式還在分支 `dispatch/p3-7-webtoon`，沒上線。** 主線上長圖仍然只有選 Claude 才翻，見 [manga-local-pipeline](manga-local-pipeline.md)〈哪些圖走本機〉。下面〈做法〉寫的是分支上的行為。
+**沒通過原本定的驗收門檻，使用者決定帶著限制上線。** 鎖定的新驗收樣本還沒跑，留到手寫字與韓文讀字改善後再當正式門檻。下面〈驗收結果〉量的是還沒接圖的第一版。哪些圖走本機的整體分流見 [manga-local-pipeline](manga-local-pipeline.md)〈哪些圖走本機〉。
 
 ## 問題
 
@@ -46,10 +47,14 @@ sources:
 - **高大於寬的 2 倍就套條漫的分類與順序規則；其中比段高還高的才切。** 兩件事要分開判：切片可能只有一段，但頭尾的小字一樣不能當成頁碼。
 - **段高 2576，但不超過寬的 4 倍**：台詞比最密的切法多漏 2 句，換來時間與多出的框各少一半、裝飾字與擬聲少漏 6 個。寬的 4 倍是給很窄的圖用的，沒有另外比過。
 - **切在空白帶；找不到才硬切並重疊**，重疊區的同一個字只留完整的那個。
-- **對話框被切在兩張圖中間的，不翻、不擦，提示有字沒翻到**：硬翻只會讀出半句怪話。沒把握是不是被切到時照翻，因為誤判會讓完整的台詞不見。
+- **對話框被切在兩張圖中間的，單張不翻、不擦**：硬翻只會讀出半句怪話。之後把相鄰兩張靠縫的部分接起來翻，接不起來就留原文並提示有字沒翻到。沒把握是不是被切到時照翻，因為誤判會讓完整的台詞不見。
 - **韓文只能用 PaddleOCR-VL**：驗證組錯字率 2.47%（對話框裡 1.17%、框外 9.68%，共 24 塊）；manga-ocr 只會日文，讀韓文全是編出來的日文句子。
 - **韓文圖上，信心低於 0.65 的塊不翻並提示**；框外只有一兩個音節、或完全沒有韓文的塊當擬聲，不翻也不提示。
-- **選 Google、PLaMo，或沒登入 Claude 而改用 Google 時，長圖走本機**（高到 13000、寬到 1456）；選 Claude 而且能用時照舊切段給 Claude 讀圖。
+- **選 Google、PLaMo，或沒登入 Claude 而改用 Google 時，長圖走本機**（高到 13000、寬到 1456）。
+- **選 Claude 而且能用時，下面三種條漫也走本機、只把文字交給 Claude**；一般漫畫頁照原本的認法，其餘由 Claude 讀圖（長圖切段）：
+  - 上下緊貼的切片，直排塊過半，而且幾乎沒有顏色或至少一個直排塊在對話框裡。
+  - 上下緊貼的切片，讀到的字韓文過半，而且對話框裡的字佔三成以上（要 PaddleOCR-VL）。
+  - 高過 4096、對話框裡的字佔三成以上的長圖（要 PaddleOCR-VL 與顯示卡；判斷太慢就改由 Claude 讀圖）。
 
 ## 驗收結果：沒過
 
@@ -85,12 +90,10 @@ sources:
 
 ## 下次從哪接
 
-使用者已定案，**下面都還沒做**：
+相鄰兩張圖接起來翻、選 Claude 時條漫走本機都做了。還沒做的：
 
-1. **先把相鄰兩張圖接起來一起翻**，解決被切開的對話框。現在每張圖是獨立的請求，要先定誰判斷兩張相鄰、快取鍵怎麼算、只翻其中一張時怎麼辦。
-2. **選 Claude 時，條漫也走本機拆字、只送文字**，不再把圖切段給 Claude 讀。前提是分得開條漫與商品長圖：條漫多半橫排，現有「直排占比」的分法用不上。
-3. **收全新的樣本重驗，過了才上線**。這批驗證頁已經看過，只能當開發用；新樣本要補上面〈限制〉的缺口。頁上只有兩三塊時，「錯一塊就過三成」和「只錯一個短句算勉強」會打架，跑之前要先講清楚用哪條。
+1. **改善手寫字與韓文讀字**。接圖對韓文沒有幫助：短句讀錯、併塊、擦字要另外改。
+2. **改善後跑鎖定的新樣本，當正式門檻**。開發用過的驗證頁不能再拿來驗收。
 
-- **接圖只解決日文那一半**：韓文驗證頁沒有跨圖的對話框，短句讀錯、併塊、擦字要另外改，不然韓文還是過不了。
-- 程式在分支的 `yakuru/render/mangalocal/`（切段在 `strips.py`，分類在 `classify.py`，貼邊判斷在 `boxes.py`）、`yakuru/render/manga_local_worker.py`、`yakuru/image-local.js`；設計全文在分支的 `plans/yakuru-webtoon.md`。擦字這次加的規則見 [manga-local-inpaint](manga-local-inpaint.md)〈擦字補充規則〉。
+- 程式在 `yakuru/render/mangalocal/`（切段在 `strips.py`，分類在 `classify.py`，貼邊判斷在 `boxes.py`）、`yakuru/render/manga_local_worker.py`、`yakuru/image-local.js`（分流）、`yakuru/image-join.js`（接圖）；設計全文在 `plans/yakuru-webtoon.md`、`plans/yakuru-webtoon-join.md`。擦字這次加的規則見 [manga-local-inpaint](manga-local-inpaint.md)〈擦字補充規則〉。
 - 驗收做法（先鎖判準、獨立的人逐頁判、另給「假設翻譯全對」）沿用 [manga-local-pipeline](manga-local-pipeline.md)〈下次從哪接〉。

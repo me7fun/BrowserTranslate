@@ -27,6 +27,6 @@
 - [steam-game-translation-routes](/decisions/steam-game-translation-routes.md) — Unity 單機遊戲翻繁中的研究結論（只讀碼與量延遲，沒實作、沒在遊戲裡跑過）：遊戲端靠 BepInEx＋XUnity.AutoTranslator，不改 Yakuru 也能用外掛內建的 Google；要接 Yakuru 得開一條 GET 純文字端點。外掛會把成功的回應永久存檔、連續 5 次失敗停用端點、一次只送一句，端點的失敗處理、專用碼與防網頁請求都要照這些行為設計。
 - [tab-follow-element-capture](/decisions/tab-follow-element-capture.md) — 分享分頁時譯圖會被拍進串流，舊做法一有點擊、按鍵、滾輪就先藏譯圖再比，譯圖會閃回原圖；改成跟讀開著時用 Element Capture 只拍閱讀器容器、每半秒直接比底下；學 DOM 變動與 cropTo 沒採用，附上線限制。
 - [webpage-prompt-shortening](/decisions/webpage-prompt-shortening.md) — 網頁翻譯的固定說明試過縮短四成，每頁只省約 6%、日文短詞有疑慮，沒採用；要省花費先換單價低的模型
-- [webtoon-local-pipeline](/decisions/webtoon-local-pipeline.md) — 條漫（直式長圖、韓漫）本機翻譯只切段找字、其餘整張做；日文、韓文都沒過驗收、沒上線，卡在對話框被切在兩張圖中間與短句讀錯；附段高比較、韓文只能用 PaddleOCR-VL，以及先接起相鄰兩張圖、收新樣本重驗的定案。
+- [webtoon-local-pipeline](/decisions/webtoon-local-pipeline.md) — 條漫（直式長圖、韓漫）本機翻譯只切段找字、其餘整張做；相鄰兩張圖接起來翻；沒過原本的驗收門檻、帶著限制上線；附段高比較、韓文只能用 PaddleOCR-VL、選 Claude 時哪些條漫走本機。
 - [windows-download-warning-signing](/decisions/windows-download-warning-signing.md) — 下載的程式跳不跳 Windows 警告，先看有沒有「來自網路」的標記、再看信譽；沒簽章不能指望靠下載量，簽章（含 EV）也不會馬上不跳；目前建議先不簽、公開發佈後申請 SignPath（還沒定案）。
 - [work-terms-lookup](/decisions/work-terms-lookup.md) — 用 AI 翻譯前先認出作品、再上網查片名與角色名的譯名，分成兩次呼叫、翻譯那次不開工具；一次包辦要 13～19 秒不採用，只列 18 筆、不列演員才能在 15 秒內回來，片名要明講列進表。
