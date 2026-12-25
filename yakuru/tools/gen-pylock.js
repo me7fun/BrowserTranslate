@@ -1,31 +1,16 @@
 'use strict';
-// 開發用（不在伺服器執行）：產生可選元件的 pip 鎖定檔 components/requirements-image.txt、requirements-asr.txt、
 // requirements-manga.txt（plans/imt-lite-dist-stage2.md 第 3 包「2c」；漫畫本機翻譯見 plans/yakuru-manga-local.md 第 6 節）。
-// - 不在 PyPI 的 wheel（CUDA 版 torch、torchvision）寫在 DIRECT（手動釘選：檔名、大小、SHA-256），不查 PyPI；
-//   產生與 --check 時都抓 pytorch.org 的索引頁核對雜湊、HEAD 核對大小。下載合計照樣算進去。
 //
-// - 輸入是下面寫死的 PINS（套件名＝版本）與 SETS（每份鎖定檔有哪些套件）。版本以實際驗過的 whisper-venv 為準
-//   （`whisper-venv\Scripts\python.exe -I -m pip freeze`）；兩份檔共用的套件只在 PINS 寫一次，所以版本一定相同
-//   （components.js 的清單驗證也會擋「同一套件不同版本」）。
 // - 每個套件向 https://pypi.org/pypi/<名稱>/<版本>/json 取中繼資料（不下載套件本身），挑出 CPython 3.13／Windows x64
-//   裝得起來的 wheel（cp313-cp313、cp3x-abi3、py3-none、cp313-none；平台 win_amd64 或 any），把它們的 SHA-256 全部寫上
-//   （pip 會挑其中優先度最高的一個，寫全部才不會因為挑法不同而對不上雜湊）。一個都沒有 → 報錯結束，不默默跳過。
-// - 輸出格式＝components.js 的 parseRequirements 收得下的寫法：「名稱==版本 --hash=sha256:…」（可用 \ 續行），不寫環境標記。
-//   註解行記 wheel 檔名與大小（取優先度最高的那個）、整份的下載合計；依名稱排序，沒有時間戳，重跑結果相同。
 //
-// 用法（在 yakuru 資料夾）：
-//   node tools/gen-pylock.js          重新產生兩份檔
-//   node tools/gen-pylock.js --check  只比對：產生的內容和現有檔不同就以結束碼 1 結束（不寫檔）
 
 const fs = require('node:fs');
 const path = require('node:path');
 
 const PINS = Object.freeze({
-  // 圖片翻譯的譯圖（render/ 只 import numpy、cv2、PIL）
   numpy: '2.5.5',
   'opencv-python-headless': '5.1.0.95',
   pillow: '13.0.0',
-  // 語音辨識：faster-whisper 與它的整個相依閉包（照 pip show 的 Requires 一路往下）
   'faster-whisper': '1.2.1',
   av: '19.0.2',
   ctranslate2: '4.9.2',
@@ -49,14 +34,10 @@ const PINS = Object.freeze({
   'typing-extensions': '4.16.0',
   flatbuffers: '25.12.19',
   protobuf: '7.36.2',
-  // CUDA 執行庫（whisper_worker.py 的 register_cuda_dlls 從 site-packages\nvidia\*\bin 載入）
   'nvidia-cublas-cu12': '12.9.2.10',
   'nvidia-cuda-nvrtc-cu12': '12.9.86',
   'nvidia-cudnn-cu12': '9.29.0.40',
   // 漫畫本機翻譯（plans/yakuru-manga-local.md 第 6 節）：torch／torchvision 是 CUDA 12.8 版（不在 PyPI，見 DIRECT）；
-  // transformers 與 torch、torchvision 宣告的必要相依全部釘上（pip check 要乾淨；kernels 是 transformers 5.27 的必要相依，
-  // worker 另設 USE_HUB_KERNELS=NO 不讓它連網抓 kernel）。和上面共用的套件（huggingface-hub、tokenizers、numpy…）沿用同一版。
-  // 版本＝漫畫試驗用的 venv（manga-local-venv-ocr-paddle）實際跑過的版本
   torch: '2.11.0+cu128',
   torchvision: '0.26.0+cu128',
   transformers: '5.27.1',
@@ -83,9 +64,6 @@ const PINS = Object.freeze({
   setuptools: '78.1.0',
 });
 
-// 不在 PyPI 的 wheel（手動釘選）：檔名、大小、SHA-256 取自 download.pytorch.org/whl/cu128/<套件>/ 索引頁（連結的 #sha256=）與
-// 檔案的 Content-Length。產生與 --check 時都會再抓索引頁核對雜湊、HEAD 核對大小（對不上就報錯結束）。
-// components.js 對這份鎖定檔的 pip download 另帶 --extra-index-url（MANGA_EXTRA_INDEX），pip 照樣用 --require-hashes 驗雜湊
 const MANGA_EXTRA_INDEX = 'https://download.pytorch.org/whl/cu128';
 const DIRECT = Object.freeze({
   torch: {
@@ -105,12 +83,9 @@ const DIRECT = Object.freeze({
 });
 
 const IMAGE = ['numpy', 'opencv-python-headless', 'pillow'];
-// 語音辨識：faster-whisper 的相依閉包（明列，不從 PINS 推：PINS 另有漫畫用的套件）
 const ASR = ['numpy', 'faster-whisper', 'av', 'ctranslate2', 'onnxruntime', 'tokenizers', 'tqdm', 'colorama', 'huggingface-hub', 'click',
   'filelock', 'fsspec', 'hf-xet', 'httpx2', 'httpcore2', 'anyio', 'h11', 'idna', 'truststore', 'packaging', 'pyyaml', 'typing-extensions',
   'flatbuffers', 'protobuf', 'nvidia-cublas-cu12', 'nvidia-cuda-nvrtc-cu12', 'nvidia-cudnn-cu12'];
-// 漫畫本機翻譯：torch、torchvision、transformers、safetensors 的必要相依閉包（numpy、pillow 雖然 image-render 已裝，照樣列上，
-// 這份鎖定檔自己就是完整的閉包）
 const MANGA = ['torch', 'torchvision', 'transformers', 'safetensors', 'regex', 'kernels', 'tomlkit', 'typer', 'pydantic', 'pydantic-core',
   'annotated-types', 'typing-inspection', 'shellingham', 'rich', 'markdown-it-py', 'mdurl', 'pygments', 'annotated-doc', 'sympy', 'mpmath',
   'networkx', 'jinja2', 'markupsafe', 'setuptools', 'filelock', 'typing-extensions', 'fsspec', 'numpy', 'pillow', 'huggingface-hub', 'click',
@@ -120,7 +95,6 @@ const SETS = Object.freeze({
   'requirements-asr.txt': ASR,
   'requirements-manga.txt': MANGA,
 });
-// 各份鎖定檔另加的說明行（放在固定的檔頭之後）
 const NOTES = Object.freeze({
   'requirements-manga.txt': [`# torch、torchvision 是 CUDA 12.8 版、不在 PyPI：pip download 另帶 --extra-index-url ${MANGA_EXTRA_INDEX}（雜湊照樣釘在這裡）。`],
 });
@@ -129,7 +103,6 @@ const OUT_DIR = path.join(__dirname, '..', 'components');
 const normName = (n) => String(n).toLowerCase().replace(/[-_.]+/g, '-');
 const PY_MINOR = 13;
 
-// wheel 檔名 → { python: [...], abi: [...], platform: [...] }（標記可用 . 合併多個）；不是 wheel 回 null
 function wheelTags(filename) {
   if (typeof filename !== 'string' || !filename.endsWith('.whl')) return null;
   const parts = filename.slice(0, -4).split('-');
@@ -138,7 +111,6 @@ function wheelTags(filename) {
   return { name: parts[0], version: parts[1], python: py.split('.'), abi: abi.split('.'), platform: plat.split('.') };
 }
 
-// 單一 (python, abi, platform) 組合在 CPython 3.13／win_amd64 上的優先度（越小越優先，仿 pip 的順序）；裝不起來回 null
 function tagRank(py, abi, plat) {
   const platRank = plat === 'win_amd64' ? 0 : plat === 'any' ? 1 : null;
   if (platRank === null) return null;
@@ -164,7 +136,6 @@ function wheelRank(filename) {
   return best;
 }
 
-// PyPI 的 /pypi/<名稱>/<版本>/json → 裝得起來的 wheel（依優先度排序）；一個都沒有丟錯
 function selectWheels(name, version, meta) {
   const urls = meta && Array.isArray(meta.urls) ? meta.urls : [];
   const got = [];
@@ -182,7 +153,6 @@ function selectWheels(name, version, meta) {
   return got;
 }
 
-// 一份鎖定檔的文字。entries：[{ name, version, wheels }]；notes：檔頭之後另加的註解行（選填）
 function render(entries, notes = []) {
   const sorted = [...entries].sort((a, b) => (normName(a.name) < normName(b.name) ? -1 : normName(a.name) > normName(b.name) ? 1 : 0));
   const total = sorted.reduce((s, e) => s + e.wheels[0].size, 0);
@@ -202,7 +172,6 @@ function render(entries, notes = []) {
   return `${lines.join('\n')}\n`;
 }
 
-// 鎖定檔裡的「下載合計」註解（測試拿來和清單的 downloadSize 比對）
 function declaredTotal(text) {
   const m = /^# 下載合計：(\d+) bytes$/m.exec(String(text));
   return m ? Number(m[1]) : null;
@@ -215,7 +184,6 @@ async function fetchMeta(name, version) {
   return res.json();
 }
 
-// 手動釘選的 wheel：索引頁（HTML）裡指到這個檔名的連結 → #sha256= 的值；找不到回 null
 function indexSha256(html, filename) {
   const enc = filename.replace(/\+/g, '%2B');
   const re = /href="([^"]+)"/g;
@@ -229,7 +197,6 @@ function indexSha256(html, filename) {
   return null;
 }
 
-// DIRECT 的一項 → selectWheels 同格式的 wheel 清單（只一個）。版本要和 PINS 相同、檔名的套件名與版本要對得上
 function directWheels(name, version, d) {
   const t = wheelTags(d && d.filename);
   if (!t || normName(t.name) !== normName(name) || t.version !== version) throw new Error(`${name}==${version}：手動釘選的檔名對不上（${d && d.filename}）`);

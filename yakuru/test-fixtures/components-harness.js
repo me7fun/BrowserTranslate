@@ -1,6 +1,4 @@
 'use strict';
-// 可選元件測試的共用工具：暫存根目錄、假 HTTPS（把 https.get 轉到本機的 http 伺服器，原本的主機名放在標頭裡）、
-// 假執行檔的 spawn、測試清單與鎖定檔。不連外網、不執行任何下載回來的檔、不碰真的 %LOCALAPPDATA%\Yakuru。
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -12,7 +10,6 @@ const FAKE_TOOL = path.join(__dirname, 'fake-component-tool.js');
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const HASH = 'a'.repeat(64);
 
-// routes：Map「主機＋路徑」→ { body } | { redirect } | { status } | { hang, body }（送一半就停）| { body, noLength }（不帶 Content-Length）
 async function startFakeHttps() {
   const routes = new Map();
   const hits = [];
@@ -27,7 +24,7 @@ async function startFakeHttps() {
     if (r.hang) {
       res.writeHead(200, { 'Content-Length': r.body.length });
       res.write(r.body.subarray(0, Math.floor(r.body.length / 2)));
-      return; // 不結束：等用戶端取消
+      return;
     }
     if (r.noLength) { res.writeHead(200); res.end(r.body); return; }
     res.writeHead(200, { 'Content-Length': r.body.length });
@@ -44,7 +41,6 @@ async function startFakeHttps() {
   return { routes, hits, get, close, port };
 }
 
-// ctl：{ fail: Set, delay: {}, log: 檔案, hf?: 假的 HF 快取資料夾 }（測試中途可以改）
 function fakeSpawn(ctl) {
   return (cmd, args, opts) => childProcess.spawn(process.execPath, [FAKE_TOOL, cmd, ...args], {
     ...opts,
@@ -64,13 +60,11 @@ function toolLog(ctl) {
 const REQS = {
   'requirements-image.txt': `# 測試用\nnumpy==2.1.0 \\\n    --hash=sha256:${HASH}\nopencv-python-headless==4.10.0.84 --hash=sha256:${HASH}\npillow==11.0.0 --hash=sha256:${HASH}\n`,
   'requirements-asr.txt': `numpy==2.1.0 --hash=sha256:${HASH}\nfaster-whisper==1.1.0 --hash=sha256:${HASH}\nctranslate2==4.5.0 --hash=sha256:${HASH}\nonnxruntime==1.20.0 --hash=sha256:${HASH}\n`,
-  // 漫畫本機翻譯：和 image-render／asr 共用 numpy、pillow、tokenizers（同一版），另有 CUDA 版 torch（版本帶 +cu128）
   'requirements-manga.txt': `numpy==2.1.0 --hash=sha256:${HASH}\npillow==11.0.0 --hash=sha256:${HASH}\ntorch==2.11.0+cu128 --hash=sha256:${HASH}\n`
     + `torchvision==0.26.0+cu128 --hash=sha256:${HASH}\ntransformers==5.27.1 --hash=sha256:${HASH}\nsafetensors==0.8.0 --hash=sha256:${HASH}\n`
     + `tokenizers==0.23.3 --hash=sha256:${HASH}\nhuggingface-hub==2.6.0 --hash=sha256:${HASH}\n`,
 };
 
-// 漫畫本機翻譯的模型檔（假內容；清單的 name 加前綴、target 可含子資料夾）
 const MANGA_LOCAL_TARGETS = [
   'detector/config.json', 'detector/preprocessor_config.json', 'detector/model.safetensors',
   'manga-ocr/config.json', 'manga-ocr/preprocessor_config.json', 'manga-ocr/pytorch_model.bin', 'manga-ocr/vocab.txt', 'manga-ocr/tokenizer_config.json',
@@ -85,7 +79,6 @@ const MANGA_BUFS = Object.fromEntries([
 ]);
 
 const FILES = {
-  // 官方 Python 的 NuGet 套件（假 zip）：tools/ 底下才是 Python，根目錄還有 NuGet 自己的檔
   pythonNupkg: Buffer.from(JSON.stringify({ fakezip: true, entries: {
     'tools/python.exe': 'fake-python', 'tools/python313.dll': 'dll', 'tools/Lib/venv/__init__.py': '', 'python.nuspec': '<nuspec/>', '[Content_Types].xml': '<x/>',
   } })),
@@ -140,7 +133,6 @@ function fullManifest() {
   };
 }
 
-// 把清單裡的每個檔放到假 HTTPS 上
 function serveManifest(fake, manifest) {
   const bufs = {
     'python.3.13.1.nupkg': FILES.pythonNupkg, 'model.bin': FILES.modelBin, 'config.json': FILES.modelConfig,
@@ -168,7 +160,6 @@ function makeRoot(prefix = 'yakuru-components-') {
 
 const quietLog = { info() {}, warn() {} };
 
-// createComponents 的測試選項（各項可覆寫）
 function componentOptions(env, fake, ctl, extra = {}) {
   return {
     root: env.root,
@@ -180,10 +171,9 @@ function componentOptions(env, fake, ctl, extra = {}) {
     diskFree: () => 1e12,
     hfHubDir: env.hf,
     tarCommand: path.join(env.dir, 'bin', 'tar.exe'),
-    killTree: async (child) => { try { child.kill(); } catch { /* 已結束 */ } },
+    killTree: async (child) => { try { child.kill(); } catch { } },
     listProcesses: async () => [],
     killProcess: async () => {},
-    // 本機翻譯的暖機：假的 llama-server 不開埠，HTTP 也用假的（/health、/completion 一律 200）；暖機的測試另外換掉
     warmupHttp: async () => ({ status: 200, json: { content: 'x' } }),
     freePort: async () => 45678,
     log: quietLog,
@@ -192,7 +182,6 @@ function componentOptions(env, fake, ctl, extra = {}) {
   };
 }
 
-// 假的 venv（手動裝的現況）：whisper-venv\Scripts\python.exe＋fake-site.json
 function makeVenv(root, packages = {}) {
   fs.mkdirSync(path.join(root, 'whisper-venv', 'Scripts'), { recursive: true });
   fs.writeFileSync(path.join(root, 'whisper-venv', 'Scripts', 'python.exe'), 'fake');

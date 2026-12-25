@@ -1,72 +1,10 @@
 'use strict';
 // 可選元件的「有沒有／安裝／移除」（plans/imt-lite-dist-stage2.md 第 1 包「2a 引擎與 API」）。
 //
-// - 元件（代號固定，安裝位置寫死在 %LOCALAPPDATA%\Yakuru\ 底下，就是現有程式預設會找的位置）：
-//   python-env（官方 Python 的 NuGet 套件解到 python\＋用它建的 whisper-venv；不跑安裝程式、不寫登錄檔、不碰使用者自己的 Python）、
-//   image-render（譯圖的 pip 套件）、asr（語音辨識的 pip 套件＋Whisper 模型資料夾）、
-//   llama-server（plamo\llama\）、plamo-2b／plamo-8b／plamo-31b（plamo\models\ 的 GGUF）、
 //   haas-ja（speech.cpp 的 speech.exe＋speech.dll 放 haas\speech\、Haas-ja 的 GGUF 放 haas\models\；plans/yakuru-components-memory.md）。
-// - 不換掉、不刪除沒有紀錄的東西：python\、whisper-venv\、plamo\llama\、受管 Whisper 模型資料夾已經在（後三者要非空）、
-//   state.json 沒有這個元件的紀錄、也不是 external 可用的狀態 → blocked TARGET_EXISTS。引擎只換掉／刪除自己有紀錄的資料夾
-//  （Whisper 模型資料夾另認引擎自己寫的 installed.json：Python 環境重裝時語音辨識的紀錄作廢，模型資料夾仍是這裡放的）。
-// - 清單（components-manifest.json）：伺服器啟動時讀一次並驗證（https、主機在寫死的允許清單、SHA-256 格式、相對路徑不含 ..、
-//   未知欄位拒絕）；驗不過 → 整個元件功能停用（describe() 回 manifestError），其他功能照常。API 不收網址、路徑、版本。
-// - 狀態：missing｜installed（state.json 有紀錄）｜external（檔案在、不是這裡裝的）｜installing｜removing｜failed（errorCode）｜
-//   unavailable（清單沒有或 available:false）｜blocked（blockers：NEEDS_<依賴>、NO_NVIDIA_GPU、LOW_VRAM、LOW_DISK、EXTERNAL_ENV、TARGET_EXISTS）。
-//   「有沒有」看實際檔案＋最小自檢（venv 的 python 能 import、llama-server --version 結束碼 0、模型檔大小）；自檢結果快取到下一次
-//   工作結束或 describe({ recheck: true })。effective：設定檔的自訂路徑（live.pythonPath 等，仍然不經 API）有沒有蓋過受管位置。
-// - 工作：同時只一個（COMPONENT_BUSY）。交易紀錄 components\job.json（先寫暫存檔再改名）：每進一個階段先改紀錄再動手；
-//   正常結束（成功或已還原）才刪。階段：stopping → download → pip-download → python-install（解 NuGet 套件）→ venv → pip-install →
-//   place → extract → swap → selftest → committing → cleanup →（本機翻譯）warmup（安裝）；stopping → removing → committing（移除）；
-//   失敗時 rollback。只有 stopping／download／pip-download／waiting（換環境）可以取消；其他階段收到取消先記下，到下一個安全點才停並還原
-//  （暖機在提交之後：取消只停暖機，元件維持已安裝）。
-// - 換資料夾的暫存與備份用引擎專用的名稱（<目標>.imt-new-／.imt-old-<工作代號>），只動交易紀錄記下的；使用者的 .new／.old 不碰。
-// - 下載的保留：失敗（不是取消）時大小與 SHA-256 都驗過的下載檔、pip 的 wheels 資料夾留在 downloads\，下次裝同一個元件時
-//   大小與雜湊相符就直接沿用；沒下載完的 .part 刪掉。取消、安裝成功、移除時清掉；開始新工作時不屬於這次清單項目的清掉。
-// - pip download 不設總時限：連續 pipDownloadIdleMs 沒有任何進度（子行程沒有輸出、wheels 與 pip 暫存資料夾大小沒變）才算逾時。
-// - 本機翻譯的暖機（llama-server、PLaMo 模型的安裝）：提交之後（已經是「已安裝」），受管位置同時有 llama-server.exe 和模型時，
-//   用和產品相同的命令列啟動一次、等 /health、送一次短的 /completion 再結束（第一次載入時顯示卡驅動要編譯運算核心，
-//   不先跑一次的話第一次使用會超過產品的載入與推論期限）。暖機失敗、取消、伺服器關閉都不影響已裝好的元件，只寫一行紀錄；
-//   暖機行程收不掉 → 交易紀錄留著（待收尾），下一個工作或下次啟動時用 settleChild 收掉。
-// - pip 元件共用一個 venv，還原只解除安裝新增的套件、不會換回被替換的版本，所以「不替換既有套件的版本」是動手前的檢查：
-//   清單驗證時任兩份鎖定檔把同一套件釘在不同版本 → 清單錯誤；安裝前（stopping 之後、download 之前）venv 裡已有同名
-//   （照 pip 正規化）但版本不同的套件 → COMPONENT_PIN_CONFLICT，不下載、不裝、不寫交易紀錄。
-// - 啟動時的復原（start()）：有 job.json 才做；建構時就同步鎖住它的資源（功能啟動子行程前一定先問鎖），復原完才放。
-//   安裝：committing／cleanup／warmup（已提交）→ 補寫狀態（不會變成 external）、收掉暖機行程；其他階段 → 還原。移除：把移除做完。做不完 → failed RECOVERY_INCOMPLETE，
-//   紀錄留著（下次啟動或使用者按安裝／移除時再試）。
-// - 維護鎖（createMaintenance）：資源 venv、whisper-model、plamo。順序：上鎖 → 檢查使用中（hooks.inUse；使用中就放鎖回 409
-//   COMPONENT_IN_USE）→ 停掉閒置的常駐行程（hooks.stopIdle）→ 才改檔 → 工作結束（含還原）放鎖。被鎖擋下的功能回 503 COMPONENT_MAINTENANCE。
-// - 全部外部相依可注入（根目錄、清單、https.get、spawn、時鐘、nvidia-smi、磁碟空間、行程列表）；測試用暫存資料夾與假執行檔。
-// - log 只寫代號、階段、大小、錯誤碼。
-// - 2c（真實清單）：鎖定檔由 tools/gen-pylock.js 產生；清單的 installedSize 是估計值（裝好後大約佔多少，只用來顯示與算磁碟空間）。
-//   一個元件可以另外列出多個來源與授權（extraSources：例如語音辨識的 Whisper 模型與 NVIDIA 執行庫），只顯示成連結。
-//   根目錄與受管 Whisper 模型資料夾的位置、「完整」的判斷在 component-paths.js，和 live-whisper.js 的 --model-dir 共用；
-//   asr 的自檢直接問 live-whisper.js 的 managedModelDirFor（預設設定下會不會帶這個資料夾）。
-//   llama.cpp 的兩個 zip（主程式＋CUDA 執行庫）內容都在 zip 根目錄、檔名不重疊，照原本的做法解到同一個 plamo\llama\。
-// - haas-ja（kind haas）：一個 speech.cpp 的 zip＋一個 GGUF。zip 解到暫存資料夾後，只接受「根目錄」或「唯一一層子資料夾」裡同時有
-//   speech.exe 與 speech.dll（其他結構 → COMPONENT_BAD_ARCHIVE），只把這兩個檔搬進 haas\speech\（.h、.lib 等不要）；
-//   GGUF 換上 haas\models\Haas-616M-ja-v1.0-Q8_0.gguf。自檢＝speech.exe --version 的輸出以「speech.cpp <清單版本>」開頭＋模型檔大小相符。
-//   兩個目標各自走既有的暫存→換上→提交／還原；資源 haas（伺服器自己開的 speech serve 由 haas-host.js 管，工作前停掉）。
 // - 漫畫本機翻譯（plans/yakuru-manga-local.md 第 6 節）：
-//   manga-local（kind pip＋模型資料夾）：鎖定檔 requirements-manga.txt（CUDA 版 torch／torchvision 從 pipExtraIndex 的 PyTorch 索引下載，
-//   其餘從 PyPI；pip install 一樣只用下載好的 wheels）＋找字、讀字、擦字的模型檔放 models\manga-local\{detector,manga-ocr,lama}\。
-//   擦字的網路程式在 repo 裡（render/mangalocal/lama_net.py），只下載權重。以前的清單多一個 lama\big-lama.pt：那時裝的仍算「已安裝」、
-//   照常能用（引擎不比對清單版本），多的檔留到移除時跟著整個資料夾刪掉。
-//   manga-ocr-vl（kind models：只有模型檔，放 models\manga-ocr-vl\；依賴 manga-local）。兩者的模型資料夾都照 Whisper 的做法：
-//   引擎寫 installed.json（{model, files}）當認領記號，Python 環境重建時紀錄作廢、資料夾憑記號認回（可以重裝，不會卡在 TARGET_EXISTS）；
-//   受管模型資料夾的位置、必要檔與「完整」的判斷在 component-paths.js 的 MANAGED_MODELS，和 worker 共用。
-//   沒有 NVIDIA 顯示卡：manga-local 只提示（gpuHint，CPU 很慢但能跑）、manga-ocr-vl 擋（gpu）。
-//   自檢：狀態查詢只做輕量的 find_spec（不載入 torch）；安裝時另跑一次真的 import torch, torchvision, transformers 的 heavySelftest
-//  （期限 heavySelftestMs，版本要等於鎖定檔裡的 torch，記下 torch.cuda.is_available()；離線、不用 Hub kernels）。
 // - 換環境（action takeover，只收 python-env；plans/yakuru-env-takeover.md）：沒有紀錄的 whisper-venv\（F）換成這裡裝的，舊的改名保留。
-//   新環境整套裝在 whisper-venv.imt-new-<代號>（N）並自檢，這段不鎖 venv；waiting 才上鎖（使用中就放鎖再等），
-//   swap：F 改名成 whisper-venv.old-<日期>-<代號>（K，不符合引擎的暫存規則，不會被清）→ N 改名成 F → 再自檢 → 提交三筆紀錄。
-//   還沒提交的還原（restoreOldEnv）照磁碟上 F／N／K 在不在決定，先確認舊的回到 F 才刪 N 與 python\；F 是不是新的看 newId（資料夾識別碼）。
-//   還原不了而且舊的不在 F → venv 鎖留著（takeoverHoldsLock），下次啟動或再按一次時重試。
-//   工作期間各元件的「有沒有」用開工時的快照（job.snapshot，也寫進交易紀錄）。
 // - 進度（plans/yakuru-component-progress.md）：publicJob 的 progress＝{ done, total, unit: 'bytes'｜'packages' }（total 是 null＝總量未知）、
-//   step／steps（JOB_STEPS）、elapsedMs（這個階段經過多久）。只在記憶體裡、每 progressPollMs 從磁碟重算，不進交易紀錄、不影響逾時。
-//   asr 的紀錄帶 modelExternal＝模型不是這裡放的（HF 快取）：移除只動套件；設定的模型離線找不到時算 missing，可以安裝受管的模型。
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -83,7 +21,6 @@ const {
   requestJson: plamoRequestJson, freePort: defaultFreePort,
 } = require('./live-plamo');
 const { resolvePythonPath, managedModelDirFor } = require('./live-whisper');
-// 根目錄與受管 Whisper 模型資料夾的規則：和 live-whisper.js（--model-dir）共用同一份
 const {
   WHISPER_MODEL, WHISPER_MODEL_FILES, NAME_RE, relPathOk, defaultRoot,
   HAAS_SPEECH_FILES, haasSpeechDir, haasModelFile,
@@ -95,7 +32,6 @@ const RESOURCES = Object.freeze(['venv', 'whisper-model', 'plamo', 'haas']);
 const HF_REPO_DIR = 'models--mobiuslabsgmbh--faster-whisper-large-v3-turbo';
 const MAINTENANCE_MESSAGE = '正在安裝或移除元件，請稍後再試';
 
-// 下載與轉址允許的主機（寫死在程式裡；清單與轉址都要在這裡面）。pypi.org／files.pythonhosted.org 由 pip 自己連，不在這裡
 const ALLOWED_HOSTS = Object.freeze([
   'api.nuget.org',
   'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'github-releases.githubusercontent.com',
@@ -109,12 +45,6 @@ const SHA_RE = /^[0-9a-fA-F]{64}$/;
 const VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$/;
 const REQ_FILE_RE = /^requirements-[a-z0-9-]{1,40}\.txt$/;
 
-// 元件的固定定義（不在清單裡：清單只給網址、版本、大小、雜湊、授權頁）
-//   kind：python（官方 NuGet 套件解壓＋venv）｜pip（鎖定檔）｜zip（解壓成資料夾）｜file（單一檔）｜haas（speech.cpp 的 zip 取兩個檔＋一個 GGUF）｜
-//         models（多個模型檔放進這個元件自己的模型資料夾，可含子資料夾）
-//   model（pip 元件另外放模型資料夾）與 kind models 的資料夾、認領記號、必要的檔在 component-paths.js 的 MANAGED_MODELS
-//   resources：工作期間鎖住的資源；features：用到它的功能；gpu：沒有 NVIDIA 顯示卡就 blocked；gpuHint：只提示
-//   imports：自檢跑的 Python（涵蓋功能真的會用到的匯入：語音辨識的 worker 載入 faster_whisper，它的 VAD 要 onnxruntime、推論要 ctranslate2）
 const DEFS = Object.freeze({
   'python-env': { kind: 'python', deps: [], resources: ['venv'], features: ['image', 'live'] },
   'image-render': { kind: 'pip', deps: ['python-env'], resources: ['venv'], features: ['image'], imports: 'import numpy, cv2, PIL' },
@@ -125,28 +55,17 @@ const DEFS = Object.freeze({
   'llama-server': { kind: 'zip', deps: [], resources: ['plamo'], features: ['plamo'], gpu: true },
   'plamo-2b': { kind: 'file', deps: ['llama-server'], resources: ['plamo'], features: ['plamo'], gpu: true, size: '2b' },
   'plamo-8b': { kind: 'file', deps: ['llama-server'], resources: ['plamo'], features: ['plamo'], gpu: true, size: '8b' },
-  // 31B：llama-server 一律 -ngl 99 全部放顯示卡；清單的 minVramMb（約 21 GB）擋掉小顯卡（LOW_VRAM），這次不做部分卸載到 CPU
   'plamo-31b': { kind: 'file', deps: ['llama-server'], resources: ['plamo'], features: ['plamo'], gpu: true, size: '31b' },
-  // Haas-ja：speech.cpp 用 Vulkan（不限 NVIDIA），沒有 NVIDIA 只提示、不擋。直播字幕本身另外要 python-env＋asr（切句的套件），
-  // 這裡不設依賴（設定頁另外提醒）
   'haas-ja': { kind: 'haas', deps: [], resources: ['haas'], features: ['live'], gpuHint: true },
   // 漫畫本機翻譯（plans/yakuru-manga-local.md 第 6 節）：torch（CUDA 12.8 版，沒有 NVIDIA 顯示卡也裝同一版、用 CPU 跑，所以只提示）、
-  // transformers＋模型資料夾 models\manga-local\。用到它的只有漫畫 worker（venv 的使用者），資源只鎖 venv。
-  //   imports：狀態查詢用的輕量檢查（find_spec 只找套件、不真的 import torch：設定頁每次讀環境頁都會跑）；
-  //   heavyImports：安裝 selftest 才跑的真匯入，印 torch 版本與 CUDA 可不可用（期限另用 heavySelftestMs）；
-  //   pipExtraIndex：torch／torchvision 的 CUDA 版不在 PyPI，pip download 另帶這個索引（雜湊照樣釘在鎖定檔；tools/gen-pylock.js 同一個網址）
   'manga-local': {
     kind: 'pip', deps: ['python-env', 'image-render'], resources: ['venv'], features: ['image'], model: true, gpuHint: true,
     imports: "import importlib.util as u, sys; sys.exit(0 if all(u.find_spec(m) for m in ('torch', 'torchvision', 'transformers', 'safetensors', 'tokenizers', 'huggingface_hub')) else 1)",
     heavyImports: 'import torch, torchvision, transformers; print(torch.__version__, torch.cuda.is_available())',
     pipExtraIndex: 'https://download.pytorch.org/whl/cu128',
   },
-  // 漫畫讀字加強（PaddleOCR-VL 1.5）：只有模型檔（kind models：多個檔放進一個資料夾，可含子資料夾），套件用 manga-local 裝的。
-  // 要 NVIDIA 顯示卡（沒有就擋）；worker 也是 venv 的使用者，資源同樣只鎖 venv
   'manga-ocr-vl': { kind: 'models', deps: ['manga-local'], resources: ['venv'], features: ['image'], gpu: true },
 });
-// 依賴它的元件：還有這些元件的紀錄時不能移除它；python-env 的 venv 重建時，這裡列的 pip 元件紀錄作廢（套件跟著舊 venv 沒了），
-// 往下遞迴到相依的相依（manga-local → manga-ocr-vl）
 const DEPENDENTS = Object.freeze({
   'python-env': ['image-render', 'asr', 'manga-local'],
   'image-render': ['manga-local'],
@@ -154,7 +73,6 @@ const DEPENDENTS = Object.freeze({
   'llama-server': ['plamo-2b', 'plamo-8b', 'plamo-31b'],
 });
 
-// 只有這幾個階段可以中途取消（下載類）；其他階段的取消延到下一個安全點（暖機另外可以取消：job.warmingUp）
 const CANCELLABLE = new Set(['stopping', 'download', 'pip-download', 'waiting']);
 const COMMITTED_PHASES = new Set(['committing', 'cleanup', 'warmup']);
 const TAKEOVER_ID = 'python-env';
@@ -185,9 +103,7 @@ const MODEL_PROBE = [
 const whisperFilesPresent = (model, dir) => WHISPER_MODEL_FILES.every((n) => isFile(path.join(dir, n))
   || (n === 'vocabulary.json' && isFile(path.join(dir, 'vocabulary.txt')))
   || (n === 'preprocessor_config.json' && !model.startsWith('large-v3')));
-// Python 的 NuGet 套件：只取 zip 裡 tools/ 底下（python.exe、Lib（含 pip、venv、ensurepip）…），去掉這一層解到 python\
 const PYTHON_PKG_PREFIX = 'tools/';
-// 元件代號 → 暖機用哪個大小的模型（PLaMo 模型的安裝優先用剛裝的那個）
 const WARMUP_IDS = new Set(['llama-server', 'plamo-2b', 'plamo-8b', 'plamo-31b']);
 const WARMUP_TEXT = 'Hello.';
 const WARMUP_LANG = 'ja';
@@ -195,22 +111,21 @@ const WARMUP_LANG = 'ja';
 const DEFAULT_LIMITS = Object.freeze({
   downloadIdleMs: 60000,
   venvMs: 5 * 60 * 1000,
-  pipDownloadIdleMs: 10 * 60 * 1000, // pip download：連續這麼久沒有任何進度才算逾時（沒有總時限）
-  progressPollMs: 2000,              // 多久看一次 pip download 的進度（暫存資料夾大小）
+  pipDownloadIdleMs: 10 * 60 * 1000,
+  progressPollMs: 2000,
   pipInstallMs: 30 * 60 * 1000,
   pipListMs: 2 * 60 * 1000,
   selftestMs: 60000,
-  // 安裝 selftest 的真匯入（漫畫本機翻譯：import torch 冷啟動要十幾到五十秒，剛裝完防毒第一次掃描更慢）
   heavySelftestMs: 5 * 60 * 1000,
   tarMs: 10 * 60 * 1000,
   gpuMs: 10000,
   recoveryWaitMs: 60000,
   recoveryPollMs: 1000,
-  warmupHealthMs: 180000,   // 暖機：等 /health 200 的上限（第一次載入要編譯運算核心）
-  warmupInferMs: 120000,    // 暖機：那一次 /completion 的上限
+  warmupHealthMs: 180000,
+  warmupInferMs: 120000,
   warmupPollMs: 500,
   warmupHealthRequestMs: 2000,
-  warmupKillWaitMs: 15000,  // 暖機結束後等行程收掉的上限
+  warmupKillWaitMs: 15000,
   takeoverPollMs: 2000,
   renameRetryMs: 3000,
 });
@@ -220,7 +135,6 @@ const defaultLog = { info: (...a) => console.log(...a), warn: (...a) => console.
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isInt = (v) => Number.isSafeInteger(v) && v >= 0;
 const normName = (n) => String(n).toLowerCase().replace(/[-_.]+/g, '-');
-// 版本只比字串（不分大小寫）；不做 PEP 440 的完整正規化，寫法不同（1.0／1.0.0）會被當成不同版本（寧可擋下）
 const sameVersion = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 
 class ComponentError extends Error {
@@ -231,11 +145,9 @@ class ComponentError extends Error {
     if (detail) this.detail = String(detail).slice(0, 80);
   }
 }
-// 測試用的「行程在這裡死掉」：不還原、不刪交易紀錄、不放鎖
 const CRASH = Symbol('yakuru.components.crash');
 
 // ---------------------------------------------------------------------------
-// 清單驗證
 // ---------------------------------------------------------------------------
 
 function hostAllowed(host) {
@@ -243,13 +155,11 @@ function hostAllowed(host) {
   return ALLOWED_HOSTS.includes(h) || ALLOWED_HOST_SUFFIXES.some((s) => h.endsWith(s) && h.length > s.length);
 }
 
-// 下載網址：https、主機在允許清單、沒有帳密、沒有自訂連接埠
 function downloadUrlOk(s) {
   let u;
   try { u = new URL(s); } catch { return false; }
   return u.protocol === 'https:' && !u.username && !u.password && (u.port === '' || u.port === '443') && hostAllowed(u.hostname);
 }
-// 來源頁、授權頁（只顯示成連結、不下載）：https、沒有帳密
 function pageUrlOk(s) {
   if (typeof s !== 'string' || s.length > 500) return false;
   let u;
@@ -257,7 +167,6 @@ function pageUrlOk(s) {
   return u.protocol === 'https:' && !u.username && !u.password;
 }
 
-// 鎖定檔：每個套件一行（可用 \ 續行）「名稱==版本 --hash=sha256:<64 位十六進位> …」；其他寫法（選項、網址、-e、-r）一律拒絕
 function parseRequirements(text) {
   if (typeof text !== 'string') return { ok: false, error: 'not-text' };
   const logical = [];
@@ -301,16 +210,12 @@ function lockedWheels(text, packages) {
   });
 }
 
-// license：授權名稱（選填，只顯示；例如 speech.cpp 的 MIT）
 const ENTRY_KEYS = new Set(['available', 'version', 'sourcePage', 'licensePage', 'license', 'downloadSize', 'installedSize', 'minVramMb', 'files', 'requirements', 'extraSources']);
 const FILE_KEYS = new Set(['url', 'sha256', 'size', 'name', 'target']);
-// 額外的來源與授權（只顯示成連結）：name、url 必填；license（授權名稱）、licenseUrl 選填。網址只收 https
 const EXTRA_SOURCE_KEYS = new Set(['name', 'url', 'license', 'licenseUrl']);
 const MAX_EXTRA_SOURCES = 10;
 const shortText = (v, max) => typeof v === 'string' && v.trim() !== '' && v.length <= max && !/[\u0000-\u001f\u007f]/.test(v);
 
-// raw：清單 JSON 解析後的值。readRequirements(name) → 文字（讀鎖定檔；只有 available 的 pip 元件會讀）。
-// 回 { ok: true, manifest: { components: { id: entry } }, requirements: { id: [{ name, version }] }, wheels: { id: [{ name, version, file, size }] } }｜{ ok: false, errors: [{ path, message }] }
 function validateManifest(raw, { readRequirements } = {}) {
   const errors = [];
   const err = (p, message) => { if (errors.length < 50) errors.push({ path: p, message }); };
@@ -379,15 +284,12 @@ function validateManifest(raw, { readRequirements } = {}) {
       }
     }
     if (e.available === true) {
-      // 可以安裝的元件：顯示與執行需要的欄位都要有
       for (const k of ['version', 'sourcePage', 'licensePage', 'installedSize']) if (e[k] === undefined) err(`${p}.${k}`, '可安裝的元件必須有這一欄');
       if (def.kind === 'python' && !(files.length === 1 && /\.nupkg$/i.test(files[0].name || ''))) err(`${p}.files`, 'Python 必須正好一個 .nupkg（官方 NuGet 套件）');
       if (def.kind === 'zip' && !(files.length >= 1 && files.every((f) => /\.zip$/i.test(f.name || '')))) err(`${p}.files`, '必須是一個以上的 .zip');
       if (def.kind === 'file' && files.length !== 1) err(`${p}.files`, '必須正好一個檔案');
       if (def.kind === 'haas' && !(files.length === 2 && files.filter((f) => /\.zip$/i.test(f.name || '')).length === 1
         && files.filter((f) => /\.gguf$/i.test(f.name || '')).length === 1)) err(`${p}.files`, '必須正好一個 .zip（speech.cpp）和一個 .gguf（模型）');
-      // 有模型資料夾的元件（pip＋model、kind models）：每個檔都要有 target（最終放在資料夾裡的相對路徑），
-      // 而且 worker 載入要的檔一個都不能少（少了就算裝完，自檢與「完整」的判斷也永遠不過）
       if (def.model || def.kind === 'models') {
         if (!(files.length >= 1 && files.every((f) => f.target !== undefined))) err(`${p}.files`, '模型檔都要有 target');
         else {
@@ -428,8 +330,7 @@ function validateManifest(raw, { readRequirements } = {}) {
       files,
     };
   }
-  // pip 元件共用同一個 venv：同一個套件在不同鎖定檔裡必須是同一個版本（否則裝後一個會換掉前一個的版本，還原也換不回來）
-  const pinned = new Map(); // 套件（已正規化）→ { id, version }
+  const pinned = new Map();
   for (const [id, pkgs] of Object.entries(requirements)) {
     for (const p of pkgs) {
       const seen = pinned.get(p.name);
@@ -441,7 +342,6 @@ function validateManifest(raw, { readRequirements } = {}) {
   return { ok: true, manifest: { components: out }, requirements, wheels };
 }
 
-// tar -tf 的一行：絕對路徑、磁碟代號、..、任何冒號都拒絕
 function badArchiveEntry(e) {
   if (/^[\\/]/.test(e)) return true;
   if (e.includes(':')) return true;
@@ -449,26 +349,23 @@ function badArchiveEntry(e) {
 }
 
 // ---------------------------------------------------------------------------
-// 維護鎖
 // ---------------------------------------------------------------------------
 
 function createMaintenance() {
-  const held = new Map(); // 資源 → 擁有者（元件代號或 'recovery'）
+  const held = new Map();
   const listeners = new Set();
   return {
     locked: (r) => held.has(r),
     anyLocked: (rs) => rs.some((r) => held.has(r)),
-    // 全部都沒被鎖才一起鎖上（同步，和「檢查使用中」之間沒有空窗）
     acquire(rs, owner) {
       if (rs.some((r) => held.has(r))) return false;
       for (const r of rs) held.set(r, owner);
       return true;
     },
-    // silent：剛鎖上就放（使用中）——沒有改過任何東西，不通知
     release(rs, { silent = false } = {}) {
       const freed = rs.filter((r) => held.has(r));
       for (const r of freed) held.delete(r);
-      if (freed.length && !silent) for (const fn of listeners) { try { fn(freed); } catch { /* 通知失敗不影響放鎖 */ } }
+      if (freed.length && !silent) for (const fn of listeners) { try { fn(freed); } catch { } }
     },
     onRelease(fn) { listeners.add(fn); },
     held: () => [...held.keys()],
@@ -476,10 +373,8 @@ function createMaintenance() {
 }
 
 // ---------------------------------------------------------------------------
-// 預設的外部相依
 // ---------------------------------------------------------------------------
 
-// nvidia-smi：找不到指令或失敗 → null（＝沒有 NVIDIA 顯示卡）
 function defaultExecGpu({ timeoutMs = DEFAULT_LIMITS.gpuMs } = {}) {
   return new Promise((resolve) => {
     childProcess.execFile('nvidia-smi', ['--query-gpu=name,memory.total', '--format=csv,noheader,nounits'],
@@ -517,18 +412,15 @@ function defaultTarCommand(env = process.env) {
 }
 
 // ---------------------------------------------------------------------------
-// 檔案小工具（同步、失敗丟錯；rm 不在乎不存在）
 // ---------------------------------------------------------------------------
 
 const exists = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } };
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 const fileSize = (p) => { try { const s = fs.statSync(p); return s.isFile() ? s.size : null; } catch { return null; } };
 const rm = (p) => fs.rmSync(p, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-// 資料夾在而且不是空的（檔案、讀不到都算 false）
 const nonEmptyDir = (p) => { try { return fs.readdirSync(p).length > 0; } catch { return false; } };
 const emptyDir = (p) => { try { return fs.readdirSync(p).length === 0; } catch { return false; } };
 const dirId = (p) => { try { const s = fs.lstatSync(p, { bigint: true }); return `${s.dev}:${s.ino}`; } catch { return null; } };
-// 資料夾裡所有檔案的大小合計（pip download 的進度判斷用；讀不到的略過）
 function dirSize(dir, depth = 0) {
   let total = 0;
   let ents;
@@ -536,7 +428,7 @@ function dirSize(dir, depth = 0) {
   for (const ent of ents) {
     const p = path.join(dir, ent.name);
     if (ent.isDirectory()) { if (depth < 8) total += dirSize(p, depth + 1); } else if (ent.isFile()) {
-      try { total += fs.statSync(p).size; } catch { /* 剛被刪掉 */ }
+      try { total += fs.statSync(p).size; } catch { }
     }
   }
   return total;
@@ -598,7 +490,6 @@ function atomicWrite(file, text) {
   fs.writeFileSync(tmp, text);
   fs.renameSync(tmp, file);
 }
-// 資料夾裡有沒有連結（解壓後檢查；有就當壞壓縮檔）
 function hasLink(dir) {
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
     if (ent.isSymbolicLink()) return true;
@@ -608,18 +499,8 @@ function hasLink(dir) {
 }
 
 // ---------------------------------------------------------------------------
-// 主體
 // ---------------------------------------------------------------------------
 
-// opts：
-//   root（預設 %LOCALAPPDATA%\Yakuru；沒有 → 元件功能停用）、manifest（物件，只供測試；預設讀 manifestPath）、manifestPath、
-//   requirementsDir（鎖定檔所在，預設 yakuru/components）、spawn、httpsGet、now、execGpu、diskFree、listProcesses、killProcess、
-//   killTree、hfHubDir、tarCommand、limits、log、maintenance（createMaintenance() 的結果；server 也拿它給各功能問鎖）、
-//   getConfig（目前設定：只用來看三個路徑鍵蓋過受管位置沒有，不回傳路徑）、childMarker（instance.js 的 marker：pip 命令列帶 -X imt_instance=）、
-//   hooks：{ inUse(resource) → bool、stopIdle(resource) → Promise<bool>（停掉閒置的常駐行程並確認退出）、claudeInfo() → { found, version } }、
-//   warmupHttp({ port, method, pathname, body, timeoutMs, signal }) → Promise<{ status, json }>（暖機打 llama-server 用；預設 live-plamo.js 的 requestJson）、
-//   freePort() → Promise<埠>（暖機的空閒埠；預設 live-plamo.js 的 freePort）、
-//   testHooks：{ onPhase(phase, job) }（只供測試：丟 CRASH 模擬行程死在這裡）
 function createComponents(opts = {}) {
   const {
     root = defaultRoot(), manifestPath = path.join(__dirname, 'components-manifest.json'),
@@ -637,7 +518,6 @@ function createComponents(opts = {}) {
   const info = (msg) => log.info(`[yakuru] ${ts()} 元件 ${msg}`);
   const warn = (msg) => log.warn(`[yakuru] ${ts()} 元件 ${msg}`);
 
-  // ---- 清單 ----
   let manifest = null;
   let requirements = {};
   let lockWheels = {};
@@ -657,7 +537,6 @@ function createComponents(opts = {}) {
   if (manifestError) warn(`event=manifest-error code=${manifestError.code} errors=${manifestError.details.length}`);
   const entry = (id) => (manifest && manifest.components[id]) || null;
 
-  // ---- 固定路徑 ----
   const win = process.platform === 'win32';
   const P = rootDir ? {
     compDir: path.join(rootDir, 'components'),
@@ -669,7 +548,6 @@ function createComponents(opts = {}) {
     venv: path.join(rootDir, 'whisper-venv'),
     venvPython: win ? path.join(rootDir, 'whisper-venv', 'Scripts', 'python.exe') : path.join(rootDir, 'whisper-venv', 'bin', 'python'),
     modelDir: MANAGED_MODELS.asr.dir(rootDir),
-    // 有受管模型資料夾的元件 → 資料夾（asr＝上面的 modelDir）
     modelDirs: Object.fromEntries(Object.entries(MANAGED_MODELS).map(([id, s]) => [id, s.dir(rootDir)])),
     llamaDir: path.join(rootDir, 'plamo', 'llama'),
     llamaExe: path.join(rootDir, 'plamo', 'llama', win ? 'llama-server.exe' : 'llama-server'),
@@ -681,12 +559,10 @@ function createComponents(opts = {}) {
   const rel = (a) => path.relative(rootDir, a);
   const abs = (r) => {
     const a = path.resolve(rootDir, r);
-    // 交易紀錄裡的路徑一律在根目錄底下（紀錄被改壞也不會動到別處）
     if (a !== rootDir && !a.startsWith(rootDir + path.sep)) throw new ComponentError('RECOVERY_INCOMPLETE', 'path');
     return a;
   };
 
-  // ---- state.json ----
   let stateError = false;
   function readState() {
     if (!P) return { v: 1, components: {} };
@@ -703,15 +579,14 @@ function createComponents(opts = {}) {
         for (const [id, r] of Object.entries(v.components)) if (DEFS[id] && isPlainObject(r)) comps[id] = r;
         return { v: 1, components: comps };
       }
-    } catch { /* 下面 */ }
-    stateError = true; // 內容壞了：不當成「沒裝」，安裝／移除先停用（避免把自己裝的誤認成 external 再疊裝）
+    } catch { }
+    stateError = true;
     return { v: 1, components: {} };
   }
   let state = readState();
   if (stateError) warn('event=state-unreadable');
   function writeState() { atomicWrite(P.state, JSON.stringify(state, null, 2)); }
 
-  // ---- job.json ----
   function readJob() {
     if (!P) return null;
     let text;
@@ -722,36 +597,30 @@ function createComponents(opts = {}) {
     try {
       const j = JSON.parse(text);
       if (isPlainObject(j) && DEFS[j.id] && (j.action === 'install' || j.action === 'remove' || (j.action === 'takeover' && j.id === TAKEOVER_ID && isPlainObject(j.takeover))) && typeof j.phase === 'string') return j;
-    } catch { /* 下面 */ }
+    } catch { }
     return { bad: true };
   }
   const removeJobFile = () => { try { fs.unlinkSync(P.job); } catch (e) { if (!e || e.code !== 'ENOENT') throw e; } };
 
-  // ---- 執行狀態 ----
-  let job = null;            // 進行中的工作（含啟動時的復原）
-  let pending = null;        // 復原做不完、留在磁碟上的交易紀錄（{ bad:true } ＝讀不懂）
-  let leftover = null;       // 已提交、但暖機行程沒收掉的交易紀錄（待收尾，見 settleLeftover）
+  let job = null;
+  let pending = null;
+  let leftover = null;
   let closing = false;
-  const lastError = new Map(); // 代號 → { code, action }
-  const selfCache = new Map(); // 自檢結果
+  const lastError = new Map();
+  const selfCache = new Map();
   const selfInflight = new Map();
-  let gpuCache;              // undefined＝還沒查
+  let gpuCache;
   let gpuInflight = null;
 
-  // 建構時就同步讀交易紀錄並鎖住它的資源：伺服器的各功能在這之後才可能啟動子行程
   const startupJob = readJob();
   if (startupJob && !startupJob.bad) maintenance.acquire(DEFS[startupJob.id].resources, 'recovery');
   if (startupJob && startupJob.bad) { pending = { bad: true }; warn('event=job-unreadable'); }
 
-  // ---- 子行程 ----
   function workDir() {
     const d = path.join(os.tmpdir(), 'yakuru-components-cwd');
-    try { fs.mkdirSync(d, { recursive: true }); } catch { /* spawn 會回錯 */ }
+    try { fs.mkdirSync(d, { recursive: true }); } catch { }
     return d;
   }
-  // 回 { kind: 'exit'|'timeout'|'abort'|'spawn-error', code, stdout }
-  //   timeoutMs：總時限；idleMs：連續這麼久「沒有進度」就算逾時——進度＝子行程有輸出（stdout／stderr），或 probe() 的值變了
-  //  （每 progressPollMs 看一次）；env：額外的環境變數；onTick：每 progressPollMs 叫一次（只更新顯示的進度，和逾時無關）
   function runTool(command, args, { timeoutMs, idleMs, probe, onTick, env: extraEnv, signal, onChild, maxOutput = 4 * 1024 * 1024 } = {}) {
     return new Promise((resolve) => {
       if (signal && signal.aborted) { resolve({ kind: 'abort', code: null, stdout: '' }); return; }
@@ -772,11 +641,11 @@ function createComponents(opts = {}) {
       const readProbe = () => { try { return probe(); } catch { return null; } };
       let lastProbe = probe ? readProbe() : null;
       child.stdout.on('data', (c) => { lastProgress = Date.now(); if (size < maxOutput) { out.push(c); size += c.length; } });
-      child.stderr.on('data', () => { lastProgress = Date.now(); /* 內容丟棄（可能含路徑） */ });
+      child.stderr.on('data', () => { lastProgress = Date.now(); });
       const kill = (k) => {
         if (done || kind !== 'exit') return;
         kind = k;
-        Promise.resolve().then(() => killTreeFn(child, { log, spawnedAt })).catch(() => { /* killTree 自己記警告 */ });
+        Promise.resolve().then(() => killTreeFn(child, { log, spawnedAt })).catch(() => { });
       };
       const timer = timeoutMs ? setTimeout(() => kill('timeout'), timeoutMs) : null;
       if (timer && timer.unref) timer.unref();
@@ -812,7 +681,6 @@ function createComponents(opts = {}) {
     return new ComponentError(code, r.kind === 'exit' ? `exit-${r.code}` : r.kind);
   }
 
-  // ---- pip ----
   function pipArgs(sub) {
     const marker = typeof childMarker === 'function' ? childMarker() : null;
     return ['-I', ...(marker ? ['-X', `imt_instance=${marker}`] : []), '-m', 'pip', ...sub, '--isolated', '--disable-pip-version-check', '--no-input'];
@@ -830,7 +698,6 @@ function createComponents(opts = {}) {
     const r = await runTool(P.venvPython, pipArgs(['uninstall', '-y', ...names]), { timeoutMs: L.pipInstallMs, onChild: recordChild });
     if (!ok(r)) throw toolError(r, 'COMPONENT_PIP_FAILED');
   }
-  // 其他已安裝元件名下記的套件（還原、移除都不能動它們）
   function packagesOfOthers(id) {
     const out = new Set();
     for (const [other, r] of Object.entries(state.components)) {
@@ -839,7 +706,6 @@ function createComponents(opts = {}) {
     }
     return out;
   }
-  // 其他已安裝元件的鎖定檔裡有的套件
   function lockedByOthers(id) {
     const out = new Set();
     for (const other of Object.keys(state.components)) {
@@ -849,15 +715,11 @@ function createComponents(opts = {}) {
     return out;
   }
 
-  // ---- 交易紀錄的寫入 ----
-  let J = null; // 目前工作的交易紀錄（記憶體裡的那份；persist 寫到磁碟）
+  let J = null;
   function persist() { if (J && J.written) atomicWrite(P.job, JSON.stringify(J, null, 2)); }
   function recordChild(c) { if (J) { J.child = c; persist(); } }
 
-  // ---- 自檢 ----
-  // 自檢跑的東西屬於哪個資源（被鎖時不跑）：llama-server → plamo、haas-ja → haas、其他（venv 的 Python；manga-local 也是）→ venv
   function resourceOf(key) { return key === 'llama-server' ? 'plamo' : key === 'haas-ja' ? 'haas' : 'venv'; }
-  // speech.cpp 自檢的版本：有紀錄用紀錄的版本，沒有用清單的
   function haasVersion() {
     const rec = state.components['haas-ja'];
     const m = entry('haas-ja');
@@ -866,7 +728,6 @@ function createComponents(opts = {}) {
   async function runSelftest(key, py = P.venvPython) {
     if (key === 'llama-server') return ok(await runTool(P.llamaExe, ['--version'], { timeoutMs: L.selftestMs }));
     if (key === 'haas-ja') {
-      // speech.exe --version 印「speech.cpp 0.17.0, C API …」：開頭要是這個版本（版本號後面接逗號、空白或結尾，0.17.0 不會配到 0.17.01）
       const v = haasVersion();
       const r = await runTool(P.haasExe, ['--version'], { timeoutMs: L.selftestMs });
       const out = r.stdout.trim();
@@ -877,8 +738,6 @@ function createComponents(opts = {}) {
     const code = key === 'python-env' ? 'import sys' : DEFS[key].imports;
     return ok(await runTool(py, ['-I', '-c', code], { timeoutMs: L.selftestMs }));
   }
-  // 安裝 selftest 的真匯入（DEFS.heavyImports；漫畫本機翻譯）：最後一行是「torch 版本 CUDA 可不可用」，版本要和鎖定檔釘的相同。
-  // 不連網（HF_HUB_OFFLINE）、期限另計（heavySelftestMs）。log 只記 CUDA 可不可用（True／False）
   async function runHeavySelftest(key) {
     if (!isFile(P.venvPython)) return false;
     const r = await runTool(P.venvPython, ['-I', '-c', DEFS[key].heavyImports], {
@@ -892,7 +751,6 @@ function createComponents(opts = {}) {
     info(`id=${key} event=heavy-selftest ok=${good} cuda=${m ? m[2] : 'unknown'}`);
     return good;
   }
-  // 快取：同一輪 describe 的並行呼叫共用；資源被鎖（工作進行中）時不跑，用舊的快取（沒有就 null）
   function selftest(key, run = () => runSelftest(key).catch(() => false)) {
     if (selfCache.has(key)) return Promise.resolve(selfCache.get(key));
     if (maintenance.locked(resourceOf(key))) return Promise.resolve(null);
@@ -917,12 +775,8 @@ function createComponents(opts = {}) {
     } catch { return false; }
   }
 
-  // 受管模型資料夾完整（component-paths.js；Whisper 的和 live-whisper.js 決定帶不帶 --model-dir 用的是同一個判斷，
-  // 漫畫的和 manga-local-host.js 判斷能不能用的是同一個）。id＝有模型資料夾的元件（預設 asr）
   const modelComplete = (id = 'asr') => modelDirComplete(P.modelDirs[id], MANAGED_MODELS[id].marker, MANAGED_MODELS[id].files);
-  // 受管模型資料夾裡有引擎自己寫的 installed.json、認領記號是這個元件的（＝這裡放的，不是使用者的）
   const modelMarked = (id = 'asr') => modelDirMarked(P.modelDirs[id], MANAGED_MODELS[id].marker);
-  // HF 快取裡的模型（手動裝的現況：external）
   function hfModelPresent() {
     let hub = hfHubDir;
     if (!hub) {
@@ -949,25 +803,21 @@ function createComponents(opts = {}) {
     return gpuInflight;
   }
 
-  // ---- 狀態判斷 ----
   async function gatherFacts() {
     const f = {
       venv: isFile(P.venvPython),
       pythonDir: exists(P.pythonDir),
       pythonDirUsed: exists(P.pythonDir) && !emptyDir(P.pythonDir),
-      // 換上時會被換掉的資料夾已經有東西（沒有紀錄時 → TARGET_EXISTS；空資料夾不算）
       venvDirUsed: nonEmptyDir(P.venv),
       llamaDirUsed: nonEmptyDir(P.llamaDir),
       modelDirForeign: nonEmptyDir(P.modelDir) && !modelMarked(),
       llama: isFile(P.llamaExe),
       plamo: Object.fromEntries(Object.keys(PLAMO_MODEL_FILES).map((s) => [s, fileSize(P.plamoFile(s))])),
-      // Haas-ja：兩個執行檔都在、模型檔的大小（沒有＝null）、受管的 speech 資料夾已經有東西（沒有紀錄時 → TARGET_EXISTS）
       haasSpeech: HAAS_SPEECH_FILES.every((n) => isFile(path.join(P.haasDir, n))),
       haasModel: fileSize(P.haasModel),
       haasDirUsed: nonEmptyDir(P.haasDir),
       managedModel: modelComplete(),
       hfModel: hfModelPresent(),
-      // 其他受管模型資料夾（漫畫）：完整、非空但不是這裡放的（沒有紀錄時 → TARGET_EXISTS）
       models: Object.fromEntries(Object.keys(MANAGED_MODELS).filter((id) => id !== 'asr').map((id) => [id, {
         complete: modelComplete(id), foreign: nonEmptyDir(P.modelDirs[id]) && !modelMarked(id),
       }])),
@@ -991,16 +841,11 @@ function createComponents(opts = {}) {
     return f;
   }
 
-  // 只看檔案：installed｜external｜missing｜damaged（有紀錄但檔案不完整）｜external-env（別人的 venv 缺套件）｜
-  //   occupied（沒有紀錄、要換上的位置已經有東西：python\ 在、whisper-venv\ 非空但不能用、plamo\llama\ 非空但沒有 llama-server.exe、
-  //   Whisper 模型資料夾非空但不是這裡放的）——引擎不換掉、不刪除沒有紀錄的東西
   function presenceOf(id, f, memo) {
     if (memo[id]) return memo[id];
     const rec = state.components[id] || null;
     let p;
     if (job && job.snapshot && !job.committed && PRESENCES.has(job.snapshot[id])) { memo[id] = job.snapshot[id]; return memo[id]; }
-    // 這個元件正在安裝（或啟動復原）而且還沒有紀錄：檔案是工作做到一半的樣子（例如 venv 剛建好），不當成 external／occupied——
-    // 照工作開始前的「沒有」算，依賴它的元件也就顯示成缺依賴，而不是「已經有了」
     if (!rec && job && job.id === id && job.action !== 'takeover') { memo[id] = 'missing'; return 'missing'; }
     switch (DEFS[id].kind) {
       case 'python':
@@ -1010,9 +855,7 @@ function createComponents(opts = {}) {
         break;
       case 'pip': {
         const envP = presenceOf('python-env', f, memo);
-        // 自檢結果不明（工作進行中、資源被鎖）：有紀錄就當作還在，沒紀錄當作沒有
         const pkgs = f.self[id] === true || (f.self[id] === null && Boolean(rec));
-        // Whisper 另認 HF 快取裡手動下載的模型（external）；漫畫的模型只認受管資料夾
         let model = null;
         if (DEFS[id].model) {
           model = id === 'asr' ? { managed: f.managedModel, any: f.managedModel || f.hfModel, foreign: f.modelDirForeign }
@@ -1028,8 +871,6 @@ function createComponents(opts = {}) {
         break;
       }
       case 'models': {
-        // 只有模型檔（manga-ocr-vl）：有紀錄 → 資料夾完整＝installed、不完整＝damaged；沒有紀錄 → 資料夾被別人占了＝occupied，
-        // 否則 missing（引擎自己放的、認領記號相符的資料夾＝上次裝的，可以重裝蓋掉，不當成 external 或 occupied）
         const m = f.models[id];
         if (rec) p = m.complete ? 'installed' : 'damaged';
         else p = m.foreign ? 'occupied' : 'missing';
@@ -1040,7 +881,6 @@ function createComponents(opts = {}) {
         else p = rec ? 'damaged' : (f.llamaDirUsed ? 'occupied' : 'missing');
         break;
       case 'haas':
-        // 有紀錄：兩個執行檔都在、模型大小和紀錄相同、自檢沒失敗才算裝好；沒紀錄：都在＝external，只有一部分（或資料夾被占）＝occupied
         if (f.haasSpeech && f.haasModel !== null) {
           p = rec ? ((Number.isSafeInteger(rec.size) && rec.size !== f.haasModel) || f.self['haas-ja'] === false ? 'damaged' : 'installed') : 'external';
         } else if (rec) p = 'damaged';
@@ -1056,7 +896,6 @@ function createComponents(opts = {}) {
     return p;
   }
 
-  // 上次失敗留下、這次會沿用的下載（名稱與大小相符的檔＋wheels 資料夾，wheels 最多算到清單寫的 pip 下載大小）：磁碟需求扣掉它們
   function retainedBytes(id, m) {
     let n = 0;
     for (const x of m.files) if (fileSize(downloadPath(id, x.name)) === x.size) n += x.size;
@@ -1100,7 +939,6 @@ function createComponents(opts = {}) {
     return typeof n === 'string' && KEPT_ENV_RE.test(n) && exists(path.join(rootDir, n)) ? n : null;
   }
 
-  // 設定檔的三個路徑鍵有沒有蓋過受管位置（只回旗標，不回路徑）
   function effectiveOf(id) {
     let cfg = {};
     try { cfg = getConfig() || {}; } catch { cfg = {}; }
@@ -1114,14 +952,13 @@ function createComponents(opts = {}) {
       if (!set('plamoServerPath')) return { using: 'managed' };
       return { using: 'custom', customFound: isFile(resolvePlamoPaths(cfg).serverPath) };
     }
-    if (DEFS[id].kind === 'file') { // plamo-2b／8b／31b
+    if (DEFS[id].kind === 'file') {
       if (!set('plamoModelPath')) return { using: 'managed' };
       return { using: 'custom', customFound: isFile(resolvePlamoPaths(cfg).modelPath) };
     }
-    return { using: 'managed' }; // image-render：譯圖一律用受管的 venv；haas-ja：伺服器只開受管位置的 speech.exe
+    return { using: 'managed' };
   }
 
-  // 一個元件的完整狀態（給 describe 與請求檢查共用）
   function derive(id, f, memo) {
     const def = DEFS[id];
     const m = entry(id);
@@ -1147,7 +984,7 @@ function createComponents(opts = {}) {
       if (presence === 'occupied' || (presence === 'damaged' && rec && rec.modelExternal === true && f.modelDirForeign)) blockers.push('TARGET_EXISTS');
       for (const d of def.deps) {
         const dp = presenceOf(d, f, memo);
-        if (def.kind === 'pip' && dp === 'external') continue; // 已經由 EXTERNAL_ENV 表示
+        if (def.kind === 'pip' && dp === 'external') continue;
         if (dp !== 'installed' && !(def.kind !== 'pip' && dp === 'external')) blockers.push(`NEEDS_${d.toUpperCase().replace(/-/g, '_')}`);
       }
       if (def.gpu && !f.gpu) blockers.push('NO_NVIDIA_GPU');
@@ -1223,7 +1060,6 @@ function createComponents(opts = {}) {
       cancellable: isInstalling(job) && cancellableNow(),
     };
   }
-  // 現在收到取消會不會立刻停（下載類階段、暖機中）
   const cancellableNow = () => Boolean(job) && !job.committed && CANCELLABLE.has(job.phase);
 
   async function envInfo() {
@@ -1239,7 +1075,6 @@ function createComponents(opts = {}) {
     };
   }
 
-  // GET /api/components 的內容
   async function describe({ recheck = false } = {}) {
     if (recheck) { selfCache.clear(); gpuCache = undefined; }
     const envOut = await envInfo();
@@ -1258,7 +1093,6 @@ function createComponents(opts = {}) {
   }
 
   // ---------------------------------------------------------------------------
-  // 工作
   // ---------------------------------------------------------------------------
 
   const httpErr = (status, code, message, details) => new HttpError(status, code, message, details);
@@ -1276,7 +1110,6 @@ function createComponents(opts = {}) {
     return body.id;
   }
 
-  // POST install／remove／takeover／cancel。成功回 202 的內容；不行就丟 HttpError
   async function request(action, body) {
     if (!['install', 'remove', 'takeover', 'cancel'].includes(action)) throw httpErr(400, 'INVALID_REQUEST', '不認得的動作');
     const id = validateBody(action, body);
@@ -1287,7 +1120,7 @@ function createComponents(opts = {}) {
     if (job) throw busyError();
     if (pending && (pending.bad || pending.id !== id)) throw httpErr(409, 'COMPONENT_RECOVERY_PENDING', '另一個元件上次的工作沒有收完，請先處理它');
     const f = await gatherFacts();
-    if (job) throw busyError(); // 等自檢期間別的請求已經開始
+    if (job) throw busyError();
     if (closing) throw httpErr(503, 'SHUTTING_DOWN', '伺服器正在關閉');
     if (action === 'takeover') return requestTakeover(id, f);
     const d = derive(id, f, {});
@@ -1304,7 +1137,6 @@ function createComponents(opts = {}) {
     }
     const resources = DEFS[id].resources;
     if (!maintenance.acquire(resources, id)) throw busyError();
-    // 上鎖後才檢查使用中：檢查完到開始改檔之間進來的啟動請求都會被鎖擋下
     let inUse = false;
     try { inUse = resources.some((r) => typeof hooks.inUse === 'function' && hooks.inUse(r)); } catch { inUse = true; }
     if (inUse) {
@@ -1347,7 +1179,6 @@ function createComponents(opts = {}) {
   function cancel(id) {
     if (!job || job.id !== id || job.action === 'recover') throw httpErr(409, 'COMPONENT_NO_JOB', '這個元件沒有進行中的安裝');
     if (!isInstalling(job)) throw httpErr(409, 'COMPONENT_NOT_CANCELLABLE', '移除不能取消');
-    // 已經提交（committing 之後，含暖機）：元件已經裝好，不收取消、也不記下延後取消
     if (job.committed) throw httpErr(409, 'COMPONENT_NOT_CANCELLABLE', '已經裝好，正在收尾，不能取消');
     job.cancelRequested = true;
     const immediate = cancellableNow();
@@ -1366,7 +1197,6 @@ function createComponents(opts = {}) {
     info(`id=${job.id} action=${job.action} phase=${phase}`);
     if (typeof testHooks.onPhase === 'function') await testHooks.onPhase(phase, { id: job.id, action: job.action });
   }
-  // 安全點：記下的取消在這裡生效
   function checkpoint() { if (job.cancelRequested) throw new ComponentError('CANCELLED'); }
 
   async function stopIdle(resources) {
@@ -1377,8 +1207,6 @@ function createComponents(opts = {}) {
     }
   }
 
-  // 丟出來的錯 → 對外的錯誤碼：ComponentError 照原碼；檔案系統的錯（EPERM 等，檔案被占用或沒有權限）→ COMPONENT_FILE_LOCKED；
-  // 其他 → COMPONENT_INTERNAL（原始碼只寫進 log）
   function failureCode(e) {
     if (e instanceof ComponentError) return e.code;
     const c = e && typeof e.code === 'string' ? e.code : '';
@@ -1386,8 +1214,6 @@ function createComponents(opts = {}) {
     return 'COMPONENT_INTERNAL';
   }
 
-  // 暖機行程在收尾期限內沒結束時留下的交易紀錄（元件已提交；紀錄裡有行程的 pid 與啟動時間）。
-  // 下一個工作開始前、或下次啟動的復原，用 settleChild 收掉它再刪紀錄
   async function settleLeftover() {
     const j = leftover;
     try { await settleChild(j); } catch { throw new ComponentError('RECOVERY_INCOMPLETE', 'warmup-child'); }
@@ -1403,10 +1229,8 @@ function createComponents(opts = {}) {
     let crashed = false;
     let failCode = null;
     try {
-      // 上一個安裝的暖機行程沒收掉（待收尾）：先收掉它（等、等不到就結束）才開始這次的工作
       if (leftover) await settleLeftover();
       if (pending && !pending.bad && pending.id === jb.id) {
-        // 上次沒收完的同一個元件：先把它收完（復原），再做這次的動作
         await recover(pending);
         pending = null;
         if (jb.action === 'takeover' && !(await resumeTakeover(jb))) return;
@@ -1417,7 +1241,6 @@ function createComponents(opts = {}) {
         await setPhase('stopping');
         await stopIdle(jb.resources);
         checkpoint();
-        // 上次失敗留下的下載：只留這次要用的（安裝同一個元件時沿用），其他的清掉；移除工作一個都不留
         pruneDownloads(jb.action === 'install' ? [jb.id] : []);
         if (jb.action === 'install') await runInstall(jb);
         else if (jb.action === 'remove') await runRemove(jb);
@@ -1452,15 +1275,14 @@ function createComponents(opts = {}) {
 
   async function handleFailure(jb, code) {
     const ids = jb.action === 'takeover' ? [jb.id, ...TAKEOVER_RESTORES] : [jb.id];
-    if (!J.written) { // 還沒動到磁碟（停常駐行程失敗、取消在最前面）
+    if (!J.written) {
       if (code !== 'CANCELLED') lastError.set(jb.id, { code, action: jb.action });
-      else { try { ids.forEach(clearDownloads); } catch { /* 下次開始工作時再清 */ } } // 取消：上次留下的下載也不留
+      else { try { ids.forEach(clearDownloads); } catch { } }
       return;
     }
     if (isInstalling(jb) && !COMMITTED_PHASES.has(J.phase)) {
       try {
         await setPhase('rollback');
-        // 失敗（不是取消）：驗過的下載與 wheels 留著，下次重試沿用；取消：全部清掉
         const undo = jb.action === 'takeover' ? rollbackTakeover : rollback;
         await undo(J, { keepDownloads: code !== 'CANCELLED' });
         removeJobFile();
@@ -1472,12 +1294,10 @@ function createComponents(opts = {}) {
         warn(`id=${jb.id} event=rollback-failed code=${e && e.code ? e.code : 'ERROR'}${e && e.detail ? ` detail=${e.detail}` : ''}`);
       }
     }
-    // 收不完（還原失敗、移除到一半、狀態寫不進去）：紀錄留在磁碟上，之後再試
     pending = { ...J };
     lastError.set(jb.id, { code: code === 'CANCELLED' || jb.action === 'takeover' ? 'RECOVERY_INCOMPLETE' : code, action: jb.action });
   }
 
-  // ---- 下載 ----
   function requestOnce(url, signal) {
     return new Promise((resolve, reject) => {
       let req;
@@ -1500,8 +1320,6 @@ function createComponents(opts = {}) {
     });
   }
 
-  // 下載一個檔到 dest（.part 寫完、大小與雜湊都對才改名成 dest）；任何失敗都刪 .part。
-  // dest 已經在（上次失敗留下的）而且大小與 SHA-256 都相符 → 直接沿用、不連線（進度照樣算進去），回 true
   async function download(file, dest, { signal, onBytes }) {
     const part = `${dest}.part`;
     rm(part);
@@ -1562,7 +1380,7 @@ function createComponents(opts = {}) {
         return false;
       }
     } catch (e) {
-      try { rm(part); } catch { /* 下面照樣丟原本的錯 */ }
+      try { rm(part); } catch { }
       throw e;
     }
   }
@@ -1586,13 +1404,11 @@ function createComponents(opts = {}) {
   function clearDownloads(id) {
     for (const n of downloadNames()) if (n.startsWith(`${id}-`)) rm(path.join(P.downloads, n));
   }
-  // 失敗後：驗過的下載檔與 wheels 留著，只刪沒下載完的 .part 與 pip 的暫存
   function clearPartialDownloads(id) {
     for (const n of downloadNames()) {
       if (n.startsWith(`${id}-`) && (n.endsWith('.part') || n === `${id}-piptmp`)) rm(path.join(P.downloads, n));
     }
   }
-  // 開始新工作：downloads\ 裡不屬於這次清單項目（keepIds 各元件的檔案與 wheels）的都清掉；keepIds 是空的 → 全清
   function keepNames(keepIds) {
     const keep = new Set();
     for (const keepId of keepIds) {
@@ -1603,7 +1419,6 @@ function createComponents(opts = {}) {
     }
     return keep;
   }
-  // 安裝 ids 時 pruneDownloads 會清掉的位元組（磁碟空間的判斷把它算回可用空間）
   function prunableBytes(ids) {
     const keep = keepNames(ids);
     let n = 0;
@@ -1614,18 +1429,14 @@ function createComponents(opts = {}) {
     const keep = keepNames(keepIds);
     for (const n of downloadNames()) {
       if (keep.has(n)) continue;
-      try { rm(path.join(P.downloads, n)); } catch { /* 被占用：下次再清 */ }
+      try { rm(path.join(P.downloads, n)); } catch { }
     }
   }
 
-  // ---- 換資料夾／換檔 ----
-  // 暫存（新的先解／放到這裡）與備份（舊的先改名成這個，提交後才刪）用引擎專用的名稱：<目標>.imt-new-<工作代號>／.imt-old-<工作代號>，
-  // 記在交易紀錄裡（t.tmp、t.bak）；只動紀錄裡記下的這兩個。使用者自己的 <目標>.old／.new 和引擎無關，不刪、不搬
   const ENGINE_TEMP_RE = /\.imt-(new|old)-[0-9a-f]{8}$/;
   const newTag = () => crypto.randomBytes(4).toString('hex');
   function swapIn(t) {
     const a = abs(t.path);
-    // 換上的當下再確認：加入目標時不存在、現在卻冒出東西（檔案或非空資料夾）→ 不是這次工作的，不換、不動
     if (!t.existed && exists(a) && (t.kind === 'file' || nonEmptyDir(a) || !fs.statSync(a).isDirectory())) throw new ComponentError('COMPONENT_BLOCKED', 'target-exists');
     t.swapped = true;
     persist();
@@ -1633,7 +1444,6 @@ function createComponents(opts = {}) {
     if (typeof testHooks.afterOldRenamed === 'function') testHooks.afterOldRenamed(t.path);
     fs.renameSync(abs(t.tmp), a);
   }
-  // 還原一個目標：刪暫存；有備份 → 目標換回舊的；沒有備份、目標原本不存在而且已經換上 → 刪掉
   function revertTarget(t) {
     const a = abs(t.path);
     rm(abs(t.tmp));
@@ -1643,22 +1453,19 @@ function createComponents(opts = {}) {
     } else if (t.swapped && !t.existed && exists(a)) {
       rm(a);
     }
-    // 還原完成：目標裡已經是工作開始前的樣子，之後重跑（復原）不再把它當成這次換上的來源
     t.swapped = false;
     delete t.placed;
     persist();
   }
-  // 沒有紀錄、卻已經有東西在要換上的位置（請求時檢查過，之後才冒出來的）→ 不換、不刪（規則同 presenceOf 的 occupied）
   function foreignTarget(id, a) {
     const rec = state.components[id];
     if (rec && !(a === P.modelDir && rec.modelExternal === true)) return false;
     if (a === P.modelDir) return nonEmptyDir(a) && !modelMarked();
-    // 漫畫的模型資料夾：只認自己的認領記號（manga-local 的資料夾裡放著 manga-ocr-vl 的記號也算別人的）
     const mid = Object.keys(P.modelDirs).find((k) => k !== 'asr' && P.modelDirs[k] === a);
     if (mid) return nonEmptyDir(a) && !modelMarked(mid);
     if (a === P.llamaDir || a === P.venv || a === P.haasDir) return nonEmptyDir(a);
     if (a === P.pythonDir && J.action === 'takeover') return exists(a) && !emptyDir(a);
-    return exists(a); // python、PLaMo 模型檔
+    return exists(a);
   }
   function addTarget(absPath, kind) {
     if (foreignTarget(J.id, absPath)) throw new ComponentError('COMPONENT_BLOCKED', 'target-exists');
@@ -1670,13 +1477,11 @@ function createComponents(opts = {}) {
     persist();
     return t;
   }
-  // 放進目標的下載檔（模型檔、PLaMo 模型）：失敗而要保留下載時，還原前先搬回 downloads\（下次沿用時照樣驗大小與 SHA-256）
   function restorePlaced(j) {
     for (const t of j.targets || []) {
       if (!Array.isArray(t.placed)) continue;
       const bases = [abs(t.tmp), ...(t.swapped ? [abs(t.path)] : [])];
       for (const pl of t.placed) {
-        // 盡力而為：搬不回來只少一份可沿用的下載，不讓整個還原失敗
         try {
           const dest = downloadPath(j.id, pl.name);
           if (exists(dest)) continue;
@@ -1691,12 +1496,10 @@ function createComponents(opts = {}) {
     }
   }
 
-  // ---- 安裝 ----
   async function runInstall(jb) {
     const id = jb.id;
     const def = DEFS[id];
     const m = entry(id);
-    // pip 元件：venv 裡已經有、但版本和鎖定檔不同的套件 → 什麼都不下載、不裝就失敗（交易紀錄還沒寫，不用還原）
     if (def.kind === 'pip') checkPins(id, await pipList());
     checkpoint();
     await setPhase('download');
@@ -1721,13 +1524,11 @@ function createComponents(opts = {}) {
     if (!(await installSelftest(id, m))) throw new ComponentError('COMPONENT_SELFTEST_FAILED');
     checkpoint();
     J.commit = buildRecord(id, m);
-    job.committed = true; // 從這裡起不能取消（cancel() 回 COMPONENT_NOT_CANCELLABLE）
+    job.committed = true;
     await setPhase('committing');
     commitInstall(id, J.commit, J);
     await setPhase('cleanup');
     cleanupAfter(J);
-    // 本機翻譯：已經提交（是「已安裝」）之後才暖機；暖機的取消、伺服器關閉只收掉暖機行程，不動已裝好的元件。
-    // 暖機行程收不掉 → 交易紀錄（含行程的 pid）留著、工作以「待收尾」結束（leftover），下一個工作或下次啟動時收掉
     if (WARMUP_IDS.has(id) && (await warmup(id)) === 'left-running') {
       leftover = { ...J };
       warn(`id=${id} event=warmup-child-left-running`);
@@ -1754,8 +1555,6 @@ function createComponents(opts = {}) {
   const installMeter = (ids, py) => progressMeter('packages', () => pipInstallProgress(
     ids.flatMap((id) => requirements[id]), fs.readdirSync(path.join(path.dirname(path.dirname(py)), 'Lib', 'site-packages'))));
 
-  // wheels 資料夾沿用上次失敗留下的（pip 對已經在 -d 裡的檔會先驗雜湊，相符才沿用）。
-  // pip 下載大檔時先寫到暫存資料夾、整個檔下載完才搬進 -d，所以暫存資料夾指到 downloads\ 底下，兩邊的大小都算進度
   async function pipDownload(id, m, onTick, py = P.venvPython) {
     const wheels = downloadPath(id, 'wheels');
     const tmp = downloadPath(id, 'piptmp');
@@ -1764,7 +1563,6 @@ function createComponents(opts = {}) {
     fs.mkdirSync(tmp, { recursive: true });
     onTick();
     const req = path.join(requirementsDir, m.requirements);
-    // 不在 PyPI 的 wheel（漫畫的 CUDA 版 torch）：另加一個寫死在 DEFS 的索引；每個套件的雜湊照樣由鎖定檔釘住（--require-hashes）
     const extraIndex = DEFS[id].pipExtraIndex ? ['--extra-index-url', DEFS[id].pipExtraIndex] : [];
     let r;
     try {
@@ -1773,14 +1571,12 @@ function createComponents(opts = {}) {
         signal: job.ctl.signal, onChild: recordChild,
       });
     } finally {
-      try { rm(tmp); } catch { /* 下次開始工作時再清 */ }
+      try { rm(tmp); } catch { }
     }
     if (!ok(r)) throw toolError(r, 'COMPONENT_PIP_FAILED');
     onTick();
   }
 
-  // 還原只會解除安裝「新增」的套件、不會把換掉的版本換回來，所以安裝絕不能替換既有套件的版本：
-  // venv 裡已經有、版本和這個元件鎖定檔不同的套件（不管是哪個元件裝的、還是本來就在）→ COMPONENT_PIN_CONFLICT
   function checkPins(id, installed) {
     const have = new Map(installed.map((p) => [normName(p.name), p.version]));
     const conflict = (requirements[id] || []).find((p) => have.has(p.name) && !sameVersion(have.get(p.name), p.version));
@@ -1790,7 +1586,6 @@ function createComponents(opts = {}) {
   async function pipInstallWheels(id, m, onTick, py = P.venvPython) {
     onTick();
     const req = path.join(requirementsDir, m.requirements);
-    // --no-cache-dir：--isolated 不會關掉 pip 的 HTTP 快取（不關的話每次都在使用者的 %LOCALAPPDATA%\pip\Cache 多留一份）
     const r = await runTool(py, pipArgs(['install', '--no-index', '--no-cache-dir', '--find-links', downloadPath(id, 'wheels'), '--require-hashes', '--no-deps', '-r', req]),
       { timeoutMs: L.pipInstallMs, onTick, onChild: recordChild });
     if (!ok(r)) throw toolError(r, 'COMPONENT_PIP_FAILED');
@@ -1798,9 +1593,8 @@ function createComponents(opts = {}) {
   }
 
   async function pipInstall(id, m) {
-    // 安裝前的套件清單先寫進紀錄，才開始改環境（中斷時復原照它解除安裝新增的套件）
     J.pipBefore = await pipList();
-    checkPins(id, J.pipBefore); // 下載前檢查過；venv 在工作期間被鎖住，這裡只是保險（擋下時還沒改環境，還原不會動任何套件）
+    checkPins(id, J.pipBefore);
     await setPhase('pip-install');
     await pipInstallWheels(id, m, installMeter([id], P.venvPython));
     const after = await pipList();
@@ -1813,8 +1607,6 @@ function createComponents(opts = {}) {
     persist();
   }
 
-  // 官方 Python 的 NuGet 套件（zip 格式）：只取 tools/ 底下解到 python\（先解到 python.new、全部成功才換上），
-  // 再用它建 whisper-venv。不跑安裝程式、不寫登錄檔，同一個次版本的使用者自己的 Python 完全不受影響；移除＝刪資料夾
   async function unpackPython(m, files, t) {
     await extractArchives([files[m.files[0].name]], abs(t.tmp), { prefix: PYTHON_PKG_PREFIX });
     if (!isFile(path.join(abs(t.tmp), win ? 'python.exe' : path.join('bin', 'python3')))) throw new ComponentError('COMPONENT_BAD_ARCHIVE', 'no-python');
@@ -1833,15 +1625,12 @@ function createComponents(opts = {}) {
     await setPhase('swap');
     swapIn(t);
     checkpoint();
-    // 非空的 whisper-venv 只有在有紀錄（修復）時才可能在；空的資料夾算「這次建的」（和佔用檢查一致），還原時整個拿掉
     if (foreignTarget('python-env', P.venv)) throw new ComponentError('COMPONENT_BLOCKED', 'target-exists');
     J.python.venvCreated = !nonEmptyDir(P.venv);
     await setPhase('venv');
     await createVenv(P.venv);
   }
 
-  // 模型檔放進這個元件自己的模型資料夾（asr：models\whisper\large-v3-turbo；漫畫：models\manga-local、models\manga-ocr-vl）：
-  // 先全部搬進暫存資料夾（target 可含子資料夾）、寫認領記號 installed.json（{ model: 記號, files: [{ path, size }] }），再整個換上
   async function placeModel(id, m, files) {
     const spec = MANAGED_MODELS[id];
     const t = addTarget(P.modelDirs[id], 'dir');
@@ -1869,8 +1658,6 @@ function createComponents(opts = {}) {
     return r.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   }
 
-  // 把幾個 zip 解到 nw（先刪掉舊的 nw）。prefix（例如 'tools/'）：只取 zip 裡這個資料夾底下的東西、去掉這一層。
-  // 先全部列一次：任何一個壓縮檔有逃逸的路徑（或沒有 prefix 底下的東西）就整個拒絕，還沒解任何東西；解完有連結也拒絕
   async function extractArchives(zips, nw, { prefix } = {}) {
     rm(nw);
     const strip = prefix ? prefix.split('/').filter(Boolean).length : 0;
@@ -1896,8 +1683,6 @@ function createComponents(opts = {}) {
     swapIn(t);
   }
 
-  // Haas-ja：zip 解到 speech 暫存資料夾底下的 _x，找出 speech.exe＋speech.dll（根目錄或唯一一層子資料夾），只搬這兩個到暫存資料夾、
-  // 刪掉 _x；GGUF 放到模型檔的暫存名。兩個目標都準備好才依序換上（失敗時 rollback 依 targets 換回原樣）
   async function installHaas(m, files) {
     const zip = m.files.find((f) => /\.zip$/i.test(f.name));
     const gguf = m.files.find((f) => /\.gguf$/i.test(f.name));
@@ -1946,13 +1731,10 @@ function createComponents(opts = {}) {
     switch (id) {
       case 'python-env': return (await runSelftest('python-env')) && pyvenvHomeOk();
       case 'image-render': return runSelftest('image-render');
-      // 套件 import 得到＋模型資料夾「worker 會用」：用 live-whisper.js 決定 --model-dir 的同一個函式，
-      // 以預設設定（Whisper、large-v3-turbo）問它會不會帶這個資料夾（只檢查 import 與檔案大小會漏掉「裝了卻用不到」）
       case 'asr': return (await runSelftest('asr'))
         && managedModelDirFor({ live: { asrEngine: 'whisper', whisperModel: WHISPER_MODEL } }, rootDir) === P.modelDir;
       case 'llama-server': return runSelftest('llama-server');
       case 'haas-ja': return (await runSelftest('haas-ja')) && fileSize(P.haasModel) === m.files.find((f) => /\.gguf$/i.test(f.name)).size;
-      // 漫畫：模型資料夾完整（和 worker 判斷能不能用的是同一個函式）＋真的 import torch／torchvision／transformers（狀態查詢只做輕量檢查）
       case 'manga-local': return modelComplete('manga-local') && (await runSelftest('manga-local')) && runHeavySelftest('manga-local');
       case 'manga-ocr-vl': return modelComplete('manga-ocr-vl');
       default: return fileSize(P.plamoFile(DEFS[id].size)) === m.files[0].size;
@@ -2157,10 +1939,6 @@ function createComponents(opts = {}) {
     for (const id of [TAKEOVER_ID, ...TAKEOVER_RESTORES]) cleanupAfter({ ...j, id });
   }
 
-  // ---- 本機翻譯的暖機 ----
-  // 受管位置同時有 llama-server.exe 和模型才做（PLaMo 模型的安裝用剛裝的那個；llama-server 的安裝用設定選的大小，沒有就用另一個）。
-  // 命令列和產品相同（live-plamo.js 的 defaultServerCommand，格數照設定），只是執行檔與模型指到受管位置。
-  // 等 /health 200 → 送一次短的 /completion → 結束行程。在提交之後才做：結果只寫一行紀錄，不影響已裝好的元件
   function warmupModelSize(id) {
     if (DEFS[id].size) return isFile(P.plamoFile(DEFS[id].size)) ? DEFS[id].size : null;
     let cfg = {};
@@ -2169,19 +1947,15 @@ function createComponents(opts = {}) {
     return [want, ...Object.keys(PLAMO_MODEL_FILES).filter((s) => s !== want)].find((s) => isFile(P.plamoFile(s))) || null;
   }
 
-  // 回 'done'｜'left-running'（行程在收尾期限內沒結束：行程紀錄保留在交易紀錄裡）。不丟錯：結果（含取消）只寫一行紀錄
   async function warmup(id) {
-    // 只有一邊（只有 llama-server.exe 或只有模型）→ 不暖機
     const size = isFile(P.llamaExe) ? warmupModelSize(id) : null;
     if (!size) { info(`id=${id} event=component-warmup skipped=true`); return 'done'; }
     const t0 = Date.now();
     const result = (fields) => info(`id=${id} component-warmup ${fields} ms=${Date.now() - t0}`);
-    // 已提交：顯示的階段沿用 selftest（工作仍在進行），交易紀錄記 warmup（中斷後的復原只收掉行程、不還原）
     enterPhase(job, 'selftest');
     J.phase = 'warmup';
     persist();
     if (typeof testHooks.onPhase === 'function') await testHooks.onPhase('warmup', { id: job.id, action: job.action });
-    // 暖機期間收到取消（或伺服器關閉）：立刻停暖機（cancel() 看 job.warmingUp 決定要不要中止）；之前就記下的取消＝不暖機
     job.warmingUp = true;
     const signal = job.ctl.signal;
     const cancelled = () => signal.aborted || job.cancelRequested;
@@ -2189,7 +1963,6 @@ function createComponents(opts = {}) {
     let marker = null;
     if (typeof childMarker === 'function') {
       marker = childMarker();
-      // 沒有實例 marker：啟動的 llama-server 之後認不出來、清不掉，不啟動（和產品的規則相同）
       if (!marker) { job.warmingUp = false; result('ok=false reason=no-instance'); return 'done'; }
     }
     let cfg = {};
@@ -2217,15 +1990,14 @@ function createComponents(opts = {}) {
         child.once('close', () => { exited = true; r(); });
         child.once('error', () => { if (!child.pid) { exited = true; r(); } });
       });
-      if (child.stdout) child.stdout.on('data', () => { /* 讀掉丟棄 */ });
-      if (child.stderr) child.stderr.on('data', () => { /* 讀掉丟棄：llama-server 的 log 很多，不讀會塞住管線 */ });
+      if (child.stdout) child.stdout.on('data', () => { });
+      if (child.stderr) child.stderr.on('data', () => { });
       if (child.pid) recordChild({ pid: child.pid, startedAt: now() });
       const sleep = (ms) => new Promise((r) => {
         const tm = setTimeout(done, ms);
         function done() { signal.removeEventListener('abort', done); clearTimeout(tm); r(); }
         signal.addEventListener('abort', done, { once: true });
       });
-      // 等 /health 200
       const healthEnd = Date.now() + L.warmupHealthMs;
       let healthy = false;
       for (;;) {
@@ -2235,7 +2007,7 @@ function createComponents(opts = {}) {
         try {
           const r = await warmupHttp({ port, method: 'GET', pathname: '/health', timeoutMs: Math.min(L.warmupHealthRequestMs, L.warmupHealthMs), signal });
           if (r && r.status === 200) { healthy = true; break; }
-        } catch { /* 還在載入：再等 */ }
+        } catch { }
         await sleep(L.warmupPollMs);
       }
       if (healthy) {
@@ -2259,11 +2031,9 @@ function createComponents(opts = {}) {
       return 'done';
     } finally {
       job.warmingUp = false;
-      // 暖機行程一律收掉（成功、失敗、取消都一樣），等它真的結束（有上限）才往下走。
-      // 期限內沒結束：行程紀錄留在交易紀錄裡（之後由 settleChild 收），不當成乾淨結束
       let left = false;
       if (child && !exited) {
-        Promise.resolve().then(() => killTreeFn(child, { log, spawnedAt })).catch(() => { /* killTree 自己記警告 */ });
+        Promise.resolve().then(() => killTreeFn(child, { log, spawnedAt })).catch(() => { });
         let tm;
         await Promise.race([exitedP, new Promise((r) => { tm = setTimeout(r, L.warmupKillWaitMs); })]);
         clearTimeout(tm);
@@ -2280,7 +2050,7 @@ function createComponents(opts = {}) {
     if (DEFS[id].kind === 'pip') r.packages = J.added || [];
     if (id === TAKEOVER_ID && keptOldEnv()) r.keptOldEnv = keptOldEnv();
     if (DEFS[id].kind === 'file') r.size = m.files[0].size;
-    if (DEFS[id].kind === 'haas') r.size = m.files.find((f) => /\.gguf$/i.test(f.name)).size; // 模型檔的大小（狀態判斷比對用）
+    if (DEFS[id].kind === 'haas') r.size = m.files.find((f) => /\.gguf$/i.test(f.name)).size;
     return r;
   }
 
@@ -2293,19 +2063,15 @@ function createComponents(opts = {}) {
   }
   function commitInstall(id, record, j) {
     state.components[id] = record;
-    // 新建的 venv 是空的：舊的套件紀錄（venv 被刪掉後留下的）作廢，連同相依的相依（manga-local → manga-ocr-vl：
-    // 它只有模型檔，但依賴的元件沒了；資料夾有自己的認領記號，之後可以重裝）
     if (id === 'python-env' && j && j.python && j.python.venvCreated) dropVenvRecords();
     writeState();
   }
 
   function cleanupAfter(j) {
-    for (const t of j.targets || []) { rm(abs(t.bak)); rm(abs(t.tmp)); } // 只刪紀錄裡記下、這次自己建立的暫存與備份
+    for (const t of j.targets || []) { rm(abs(t.bak)); rm(abs(t.tmp)); }
     clearDownloads(j.id);
   }
 
-  // ---- 還原（安裝失敗、取消、啟動時的復原共用）----
-  // keepDownloads：失敗（不是取消）時驗過的下載與 wheels 留著給下次重試
   async function rollback(j, { keepDownloads = false } = {}) {
     const fails = [];
     const step = async (name, fn) => {
@@ -2319,7 +2085,6 @@ function createComponents(opts = {}) {
     if (fails.length) throw new ComponentError('RECOVERY_INCOMPLETE', fails.join(','));
   }
 
-  // 解除安裝「現在有、安裝前沒有、也沒記在其他元件名下」的套件
   async function revertPip(j) {
     if (!isFile(P.venvPython)) return;
     const before = new Set(j.pipBefore.map((p) => normName(p.name)));
@@ -2331,12 +2096,10 @@ function createComponents(opts = {}) {
     if (left.length) throw new ComponentError('COMPONENT_PIP_FAILED', 'left');
   }
 
-  // python\ 由 targets 還原（換上前的樣子）；這次新建的 venv 刪掉
   async function revertPython(j) {
     if (j.python.venvCreated) rm(P.venv);
   }
 
-  // ---- 移除 ----
   async function runRemove(jb) {
     const id = jb.id;
     const def = DEFS[id];
@@ -2344,8 +2107,6 @@ function createComponents(opts = {}) {
     const plan = { kind: def.kind };
     if (rec.modelExternal === true) plan.modelExternal = true;
     if (def.kind === 'pip') {
-      // 只移除這個元件獨有、而且其他已安裝元件的紀錄與鎖定檔裡都沒有的套件。
-      // 因為別的已安裝元件的鎖定檔要它而留下、卻沒記在任何人名下的套件 → 擁有權轉給那個元件（之後移除它時才會一起拿掉）
       const others = packagesOfOthers(id);
       const locked = lockedByOthers(id);
       const mine = (Array.isArray(rec.packages) ? rec.packages : []).filter((p) => p && typeof p.name === 'string')
@@ -2366,7 +2127,6 @@ function createComponents(opts = {}) {
     removeJobFile();
   }
 
-  // 刪紀錄（＋把留下的共用套件記到接手的元件名下）並寫入 state.json；中斷後的復原也走這裡（冪等）
   function commitRemove(j) {
     const transfer = j.remove && isPlainObject(j.remove.transfer) ? j.remove.transfer : {};
     for (const [heir, pkgs] of Object.entries(transfer)) {
@@ -2380,14 +2140,12 @@ function createComponents(opts = {}) {
     writeState();
   }
 
-  // 先改名成這次工作專用的名稱再刪（中斷後重跑照同一個名稱收尾；不會撞到使用者自己的 <目標>.old）
   function removeTarget(a) {
     const b = abs(rel(`${a}.imt-old-${J.tag}`));
     if (exists(a)) fs.renameSync(a, b);
     rm(b);
   }
 
-  // 冪等：中斷後重跑會把剩下的做完。上次失敗留下的下載也一起清掉
   async function doRemove(j) {
     const plan = j.remove || {};
     clearDownloads(j.id);
@@ -2404,7 +2162,7 @@ function createComponents(opts = {}) {
         if (DEFS[j.id].model && plan.modelExternal !== true) removeTarget(P.modelDirs[j.id]);
         break;
       case 'models':
-        removeTarget(P.modelDirs[j.id]); // 只刪自己的模型資料夾
+        removeTarget(P.modelDirs[j.id]);
         break;
       case 'zip':
         removeTarget(P.llamaDir);
@@ -2418,7 +2176,6 @@ function createComponents(opts = {}) {
     }
   }
 
-  // ---- 復原 ----
   async function processAlive(c) {
     if (!c || !Number.isInteger(c.pid)) return false;
     const list = listProcesses || require('./instance').defaultListProcesses;
@@ -2426,13 +2183,12 @@ function createComponents(opts = {}) {
       try { process.kill(c.pid, 0); return true; } catch { return false; }
     }
     let procs;
-    try { procs = await list(); } catch { return true; } // 列不出來：當成還活著（等、再結束），不冒險
+    try { procs = await list(); } catch { return true; }
     const p = procs.find((x) => x.pid === c.pid);
     if (!p) return false;
     if (!Number.isFinite(p.createdAt) || !Number.isFinite(c.startedAt)) return true;
     return Math.abs(p.createdAt - c.startedAt) <= 5000;
   }
-  // 紀錄裡的子行程還活著（pid＋啟動時間相符）→ 先等它結束，等不到就結束它
   async function settleChild(j) {
     if (!j.child) return;
     const end = now() + L.recoveryWaitMs;
@@ -2440,7 +2196,7 @@ function createComponents(opts = {}) {
       if (now() >= end) {
         const kill = killProcess || ((pid) => new Promise((r) => {
           if (process.platform === 'win32') childProcess.execFile('taskkill', ['/PID', String(pid), '/F'], { windowsHide: true, timeout: 10000 }, () => r());
-          else { try { process.kill(pid, 'SIGKILL'); } catch { /* 已不在 */ } r(); }
+          else { try { process.kill(pid, 'SIGKILL'); } catch { } r(); }
         }));
         await kill(j.child.pid);
         await new Promise((r) => setTimeout(r, L.recoveryPollMs));
@@ -2455,8 +2211,6 @@ function createComponents(opts = {}) {
   async function recover(j) {
     info(`id=${j.id} action=${j.action} event=recover phase=${j.phase}`);
     const prevJ = J;
-    // 正規化：tag 只收 8 位十六進位（拿來組路徑，紀錄被改壞也不會指到別處）；舊格式的 targets 沒有 tmp／bak →
-    // 補成那份紀錄自己認領的 <目標>.new／.old（換上與還原都只用這兩個，而且一律過 abs()）
     const tag = typeof j.tag === 'string' && /^[0-9a-f]{8}$/.test(j.tag) ? j.tag : newTag();
     const targets = Array.isArray(j.targets) ? j.targets.filter((t) => isPlainObject(t) && typeof t.path === 'string').map((t) => ({
       ...t,
@@ -2478,7 +2232,7 @@ function createComponents(opts = {}) {
           commitInstall(J.id, J.commit, J);
           cleanupAfter(J);
         } else {
-          await rollback(J, { keepDownloads: true }); // 行程中途死掉＝失敗，不是取消：驗過的下載留著
+          await rollback(J, { keepDownloads: true });
         }
       } else if (J.action === 'remove') {
         await doRemove(J);
@@ -2491,13 +2245,10 @@ function createComponents(opts = {}) {
     }
   }
 
-  // 沒有交易紀錄時：上次留下的 .part、pip 的暫存、.new 都是半成品，刪掉。
-  // 驗過的下載檔與 wheels（失敗時刻意留下的）不刪：下次安裝同一個元件時沿用，開始別的工作時才清
   function cleanupStray() {
     for (const n of downloadNames()) {
-      if (n.endsWith('.part') || n.endsWith('-piptmp')) { try { rm(path.join(P.downloads, n)); } catch { /* 下次再清 */ } }
+      if (n.endsWith('.part') || n.endsWith('-piptmp')) { try { rm(path.join(P.downloads, n)); } catch { } }
     }
-    // 引擎專用名稱的暫存／備份（<目標>.imt-new-／.imt-old-<工作代號>）；使用者自己的 .new／.old 不碰
     for (const a of [P.pythonDir, P.venv, P.modelDir, P.llamaDir, ...Object.keys(PLAMO_MODEL_FILES).map((s) => P.plamoFile(s)), P.haasDir, P.haasModel,
       ...Object.keys(P.modelDirs).filter((k) => k !== 'asr').map((k) => P.modelDirs[k])]) {
       const base = path.basename(a);
@@ -2505,13 +2256,12 @@ function createComponents(opts = {}) {
       try { names = fs.readdirSync(path.dirname(a)); } catch { continue; }
       for (const n of names) {
         if (n.startsWith(`${base}.`) && ENGINE_TEMP_RE.test(n) && n.length === base.length + ENGINE_TEMP_RE.exec(n)[0].length) {
-          try { rm(path.join(path.dirname(a), n)); } catch { /* 下次再清 */ }
+          try { rm(path.join(path.dirname(a), n)); } catch { }
         }
       }
     }
   }
 
-  // 伺服器啟動時呼叫一次：復原（有交易紀錄時）或清殘留
   let startPromise = null;
   function start() {
     if (startPromise) return startPromise;
@@ -2538,11 +2288,9 @@ function createComponents(opts = {}) {
     return startPromise;
   }
 
-  // 伺服器關機：取消進行中的安裝（不能取消的階段等到安全點）；回傳的 promise 在工作結束時完成
   function close() {
     closing = true;
     if (job && isInstalling(job)) {
-      // 關機：已提交的工作只收掉暖機（warmup 看到中止就停、元件維持已安裝）；還沒提交的照舊取消
       job.cancelRequested = true;
       if (cancellableNow() || job.warmingUp) job.ctl.abort();
     }

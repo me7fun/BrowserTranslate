@@ -1,6 +1,4 @@
 'use strict';
-// plamo-host.js：本機 PLaMo（llama-server）常駐規則——想用的功能集合、60 秒倒數、hold／release、唯讀狀態與「立即釋放」。
-// llama-server 管理器用記憶體替身（行程本身的行為在 live-plamo.test.js 用假 llama-server 測）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
@@ -110,13 +108,11 @@ test('修訂 5 崩潰自動重啟：error PLAMO_CRASHED 且還有功能選 → �
   assert.equal(ensures(), base + 3, '第 4 次不自動重啟');
   assert.equal(host.status().state, 'error');
   assert.ok(s.logs.some((l) => l.includes('event=plamo-restart-giveup')));
-  // 手動「重新載入」：重設次數、重新載入
   assert.deepEqual(host.reload(), { ok: true });
   assert.equal(ensures(), base + 4);
   assert.equal(host.status().state, 'loaded');
   crash();
   await until(() => ensures() === base + 5, '重新載入後次數重算，又能自動重啟');
-  // 沒有功能選 PLaMo：崩潰不重啟、reload 回 PLAMO_NOT_WANTED
   s.cfg.current = deepMerge(s.cfg.current, { live: { engine: 'claude' } });
   crash();
   await sleep(60);
@@ -129,25 +125,20 @@ test('修訂 5 waitReady：ready 立刻好；loading 等到 ready；缺檔（err
   const host = createPlamoHost({ plamo: s.plamo, getConfig: () => s.cfg.current, log: { info: () => {}, warn: () => {} }, limits: { readyWaitMs: 150 } });
   t.after(() => host.close());
   const codeOf = (p) => p.then(() => 'OK', (e) => e.code);
-  // stopped → ensureStarted（不是使用者觸發）→ ready
   assert.equal(await codeOf(host.waitReady()), 'OK');
   assert.deepEqual(s.plamo.ensure.at(-1), {});
-  // loading → 等到 ready
   s.plamo.st = { state: 'loading', errorCode: null };
   const w = codeOf(host.waitReady());
   await sleep(30);
   s.plamo.st = { state: 'ready', errorCode: null };
   s.plamo.events.emit('state', s.plamo.getStatus());
   assert.equal(await w, 'OK');
-  // 缺檔：立刻失敗
   s.plamo.st = { state: 'error', errorCode: 'PLAMO_MISSING' };
   const t0 = Date.now();
   assert.equal(await codeOf(host.waitReady()), 'PLAMO_MISSING');
   assert.ok(Date.now() - t0 < 100);
-  // 一直 loading：上限到 → PLAMO_NOT_READY
   s.plamo.st = { state: 'loading', errorCode: null };
   assert.equal(await codeOf(host.waitReady()), 'PLAMO_NOT_READY');
-  // signal 中止
   const ctl = new AbortController();
   const w2 = codeOf(host.waitReady({ signal: ctl.signal }));
   ctl.abort('TIMEOUT');
@@ -215,7 +206,6 @@ test('hold／release：倒數到期時還有人在用 → releasing（releaseInM
   assert.deepEqual(s.host.status(), { state: 'releasing', releaseInMs: 0, inUse: true, features: [], errorCode: null });
   s.host.release('live');
   assert.deepEqual(s.plamo.stops, ['unused']);
-  // 等使用者 release 期間改回 plamo：不停
   const b = setup(t, { engine: 'plamo', releaseMs: 30 });
   b.host.sync('startup');
   b.host.hold('live');

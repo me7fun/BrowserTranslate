@@ -1,7 +1,4 @@
 'use strict';
-// settings.html 的靜態檢查：介面語言字典、殘留的寫死文字、外部資源與危險 API、腳本語法。
-// 不啟動伺服器、不需要瀏覽器；只把個別函式或欄位表（renderOptions()、影片字幕與瀏覽器腳本的函式等）
-// 單獨抽出來配假物件執行，不執行整份頁面腳本。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -11,19 +8,14 @@ const { ISOLATION_REASON_CODES } = require('../claude');
 
 const HTML = fs.readFileSync(path.join(__dirname, '..', 'settings.html'), 'utf8');
 const LANGS = ['zh-TW', 'en', 'ja'];
-// 以代碼動態組出的鍵（例如 'err.' + 錯誤碼）。這些前綴下的鍵不做「沒用到」檢查。
-// sample.*：字幕預覽依目標語言代碼挑的示範句。
 const DYNAMIC_PREFIXES = ['lang.', 'uiLang.', 'task.', 'err.', 'isoReason.', 'field.', 'detail.', 'sample.'];
-// 中日韓文字：CJK 標點、假名、CJK 統一漢字（含擴充 A）、韓文、相容漢字、全形符號
 const CJK = /[　-〿぀-ヿ㐀-䶿一-鿿가-힯豈-﫿＀-￯]/;
 const I18N_START = '/* I18N_START */';
 const I18N_END = '/* I18N_END */';
 
 // ---------------------------------------------------------------------------
-// 解析小工具
 // ---------------------------------------------------------------------------
 
-// 把 <script>／<style> 的內容抽出來；markup 只留標籤本身
 function splitHtml(src) {
   const scripts = [];
   const styles = [];
@@ -37,15 +29,13 @@ function splitHtml(src) {
 const stripHtmlComments = (s) => s.replace(/<!--[\s\S]*?-->/g, ' ');
 const stripCssComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, ' ');
 
-// 去掉 JS 註解但保留字串與正則字面值（字串裡的 // 或 /* 不會被誤砍）。
-// 小型狀態機：認單引號、雙引號、反引號、正則、// 與 /* */；結束時必須回到程式碼狀態。
 function stripJsComments(src) {
   const REGEX_AFTER = '(,=:[!&|?{};+-*%~^<>';
   const KEYWORDS = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'instanceof', 'yield', 'await']);
   let out = '';
   let i = 0;
-  let lastSig = '';   // 上一個非空白的程式碼字元
-  let lastWord = '';  // 上一個識別字（用來判斷 return /re/ 這類情況）
+  let lastSig = '';
+  let lastWord = '';
   const n = src.length;
   while (i < n) {
     const c = src[i];
@@ -91,7 +81,7 @@ function stripJsComments(src) {
       while (j < n && /[a-z]/i.test(src[j])) j++;
       out += src.slice(i, j);
       i = j;
-      lastSig = ')'; // 正則之後的 / 是除號
+      lastSig = ')';
       lastWord = '';
       continue;
     }
@@ -108,7 +98,6 @@ function stripJsComments(src) {
   return out;
 }
 
-// 主腳本裡標記之間的純 JSON 字典；回傳字典與「字典換成 null 的腳本」
 function extractDict(script) {
   const a = script.indexOf(I18N_START);
   const b = script.indexOf(I18N_END);
@@ -130,7 +119,6 @@ function cjkLines(label, text) {
 }
 
 // ---------------------------------------------------------------------------
-// 共用解析結果
 // ---------------------------------------------------------------------------
 
 const parts = splitHtml(HTML);
@@ -143,7 +131,6 @@ const mainCode = scriptsCode[mainIdx];
 const KEYS = Object.keys(I18N['zh-TW']);
 
 // ---------------------------------------------------------------------------
-// 去註解與殘留檢查的對照組（避免去註解寫壞時測試照樣通過）
 // ---------------------------------------------------------------------------
 
 test('對照組：去註解保留字串與正則、去掉註解；中日韓字元會被抓到', () => {
@@ -162,7 +149,6 @@ test('對照組：去註解保留字串與正則、去掉註解；中日韓字�
 });
 
 // ---------------------------------------------------------------------------
-// 字典
 // ---------------------------------------------------------------------------
 
 test('字典：語言恰為 zh-TW／en／ja，三者鍵集合完全一致', () => {
@@ -201,7 +187,6 @@ test('字典：隔離自檢的每個 reasonCode 都有說明（清單取自 clau
 });
 
 // ---------------------------------------------------------------------------
-// 鍵的使用
 // ---------------------------------------------------------------------------
 
 const htmlKeys = [...markup.matchAll(/\sdata-i18n(?:-aria-label|-placeholder|-title)?="([^"]*)"/g)].map((m) => m[1]);
@@ -232,7 +217,6 @@ test('掛 data-i18n 的元素在 HTML 裡沒有殘留文字', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 殘留寫死文字
 // ---------------------------------------------------------------------------
 
 test('去掉字典與註解後，HTML 標記、樣式、腳本都沒有中日韓文字', () => {
@@ -245,7 +229,6 @@ test('去掉字典與註解後，HTML 標記、樣式、腳本都沒有中日韓
 });
 
 // ---------------------------------------------------------------------------
-// 靜態安全檢查
 // ---------------------------------------------------------------------------
 
 test('不使用 innerHTML／outerHTML／insertAdjacentHTML／document.write', () => {
@@ -258,7 +241,6 @@ test('src／href／action 屬性、CSS 的 url() 與 @import 都不是絕對網�
   const attrs = [...markup.matchAll(/\s(src|href|xlink:href|action|formaction|poster|srcset)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)]
     .map((m) => ({ name: m[1], value: m[2] ?? m[3] ?? m[4] }));
   assert.ok(attrs.some((a) => a.name === 'href'), '找不到任何 href，解析可能壞了');
-  // 例外：標誌與分頁小圖示是寫在頁面裡的 PNG（data:image/png;base64,…，不連網；CSP 的 img-src 本來就允許 data:）
   const inlinePng = (v) => /^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(v);
   for (const a of attrs) assert.ok(!isAbsoluteUrl(a.value) || ((a.name === 'src' || a.name === 'href') && inlinePng(a.value)), `${a.name}="${a.value}"`);
   const css = [...styles, ...[...markup.matchAll(/\sstyle\s*=\s*"([^"]*)"/gi)].map((m) => m[1])].join('\n');
@@ -276,16 +258,13 @@ test('腳本只用 fetch 連同源的相對路徑；不用其他連線方式', (
   assert.ok(calls.length >= 4, 'api() 呼叫數量異常少，解析可能壞了');
   for (const m of calls) {
     const target = m[2].trim();
-    // 字面路徑，或字面路徑開頭再接上查詢字串／編碼過的鍵（開頭固定是同源的 /，接什麼都出不了同源）
     assert.match(target, /^'\/[^/'][^']*'( \+ .+)?$/, `api('${m[1]}', ${target}) 的對象必須是以單一 / 開頭的字面路徑`);
   }
 });
 
 // ---------------------------------------------------------------------------
-// 介面語言下拉的選項（只把 renderOptions() 這一個函式抽出來、配假物件執行）
 // ---------------------------------------------------------------------------
 
-// 從主腳本抽出 renderOptions() 的原始碼，用假的下拉與小工具執行，回傳介面語言下拉拿到的代碼。
 function uiLangOptionsFor(meta, currentLang, opts = {}) {
   const head = '  function renderOptions() {';
   const a = mainCode.indexOf(head);
@@ -300,7 +279,7 @@ function uiLangOptionsFor(meta, currentLang, opts = {}) {
     ddTarget: fake(opts.target), ddUiLang: fake(), ddTheme: fake(), ddOrder: fake(), modelDropdowns: {},
     codeLabel: (p, v) => p + v, t: (k, vars) => (vars ? `${k}|${JSON.stringify(vars)}` : k),
     gen: (x) => (x && x.general) || {}, uiLangForTarget: (x) => (LANGS.includes(x) ? x : 'en'),
-    renderModelOptions() {}, renderLiveAsr() {}, // 模型下拉另有測試（G3、PLaMo）
+    renderModelOptions() {}, renderLiveAsr() {},
   };
   const names = Object.keys(env);
   // eslint-disable-next-line no-new-func
@@ -313,7 +292,6 @@ test('介面語言下拉：伺服器沒回 meta.uiLangs 時只提供目前的語
   assert.deepEqual(uiLangOptionsFor({ uiLangs: [] }, 'zh-TW'), ['zh-TW']);
   assert.deepEqual(uiLangOptionsFor({ uiLangs: 'en' }, 'en'), ['en']);
   assert.deepEqual(uiLangOptionsFor({ uiLangs: ['fr'] }, 'ja'), ['ja'], '清單裡都是本頁沒有字典的語言，也只提供目前的語言');
-  // 伺服器有回清單：行為不變，只列本頁有字典的語言
   assert.deepEqual(uiLangOptionsFor({ uiLangs: ['zh-TW', 'en', 'ja'] }, 'zh-TW'), ['zh-TW', 'en', 'ja']);
   assert.deepEqual(uiLangOptionsFor({ uiLangs: ['en', 'fr', 'zh-TW'] }, 'zh-TW'), ['en', 'zh-TW']);
 });
@@ -332,7 +310,6 @@ test('跟著預設目標語言：字典三語都有 prefs.uiLangFollow、佔位�
   assert.equal(I18N['zh-TW']['prefs.uiLangFollow'], '跟著預設目標語言（目前：{lang}）');
   assert.equal(I18N.en['prefs.uiLangFollow'], 'Follow default target language ({lang})');
   assert.equal(I18N.ja['prefs.uiLangFollow'], '既定の翻訳先言語に合わせる（現在：{lang}）');
-  // 和「預設目標語言」欄位同名
   assert.ok(I18N['zh-TW']['prefs.uiLangFollow'].includes(I18N['zh-TW']['prefs.targetTitle']));
   assert.ok(I18N.ja['prefs.uiLangFollow'].includes(I18N.ja['prefs.targetTitle']));
   assert.ok(I18N.en['prefs.uiLangFollow'].toLowerCase().includes(I18N.en['prefs.targetTitle'].toLowerCase()));
@@ -343,7 +320,6 @@ test('跟著預設目標語言：舊伺服器（沒有 meta.uiLangFollow）不�
   assert.deepEqual(uiLangOptionsFor({ uiLangs }, 'zh-TW'), ['zh-TW', 'en', 'ja']);
   assert.deepEqual(uiLangOptionsFor({ uiLangs, uiLangFollow: 'yes' }, 'zh-TW'), ['zh-TW', 'en', 'ja'], '只認 true');
   assert.deepEqual(uiLangOptionsFor({ uiLangs, uiLangFollow: true }, 'zh-TW'), ['follow', 'zh-TW', 'en', 'ja']);
-  // 括號：目標語言下拉的值優先，還沒設時用伺服器設定
   const label = (o) => uiLangOptionsFor({ uiLangs, uiLangFollow: true }, 'zh-TW', { ...o, full: true })[0].label;
   assert.equal(label({ target: 'ko' }), 'prefs.uiLangFollow|{"lang":"uiLang.en"}');
   assert.equal(label({ target: 'ja', settings: { general: { targetLang: 'en' } } }), 'prefs.uiLangFollow|{"lang":"uiLang.ja"}');
@@ -357,7 +333,6 @@ test('跟著預設目標語言：設定頁的 uiLangForTarget 和伺服器 confi
   assert.deepEqual([...config.UI_LANGS], LANGS);
 });
 
-// 抽出基本設定的兩個下拉（ddTarget、ddUiLang）的定義，用假的 createDropdown 執行，回傳兩個 onChange 與紀錄
 function prefsDropdowns({ meta = { uiLangFollow: true }, settings = { general: { targetLang: 'zh-TW', uiLangFollow: true } }, uiValue = 'follow', targetValue = 'zh-TW' } = {}) {
   const a = mainCode.indexOf('\n  var ddTarget = createDropdown({');
   const b = mainCode.indexOf('\n  var ddTheme = createDropdown({');
@@ -392,7 +367,6 @@ test('跟著預設目標語言：介面語言跟著時改目標語言 → 先照
   const fixed = prefsDropdowns({ uiValue: 'ja' });
   fixed.target.opts.onChange('en');
   assert.deepEqual(fixed.log, [['renderOptions'], ['save', 'prefs', { general: { targetLang: 'en' } }]]);
-  // 舊伺服器：下拉不會是「跟著」，就算是也不當跟著
   const old = prefsDropdowns({ meta: {}, uiValue: 'follow' });
   old.target.opts.onChange('ja');
   assert.deepEqual(old.log[0], ['renderOptions']);
@@ -421,10 +395,8 @@ test('跟著預設目標語言：renderAll 先設目標語言下拉再套語言�
 });
 
 // ---------------------------------------------------------------------------
-// 字體
 // ---------------------------------------------------------------------------
 
-// 字體堆疊裡要有日文字體，且排在中文字體與 system-ui（繁中 Windows 會解析成正黑體）之前
 function assertJapaneseFirst(stackText) {
   const stack = stackText.split(',').map((f) => f.trim().replace(/^["']|["']$/g, '').toLowerCase());
   const jpIdx = stack.findIndex((f) => ['yu gothic ui', 'yu gothic', 'meiryo', 'meiryo ui', 'hiragino sans'].includes(f));
@@ -445,10 +417,8 @@ test('字體：介面語言為日文時另有字體規則，日文字體排在 M
 });
 
 // ---------------------------------------------------------------------------
-// 影片字幕分頁與瀏覽器腳本列（把函式／表格單獨抽出來、配假物件執行）
 // ---------------------------------------------------------------------------
 
-// 抽出主腳本裡一個頂層函式（兩格縮排的 `function name(` 到第一個兩格縮排的 `}`）
 function extractFn(name) {
   const head = `\n  function ${name}(`;
   const a = mainCode.indexOf(head);
@@ -458,7 +428,6 @@ function extractFn(name) {
   assert.ok(b > a, `${name}() 沒有結束，解析可能壞了`);
   return mainCode.slice(a + 1, b + 4);
 }
-// 抽出主腳本裡一個頂層的 `var NAME = …;`（單行，或以兩格縮排的 `];`／`};` 結束的多行）
 function extractVar(name) {
   const head = `\n  var ${name} = `;
   const a = mainCode.indexOf(head);
@@ -470,7 +439,6 @@ function extractVar(name) {
   assert.ok(b > 0, `var ${name} 沒有結束，解析可能壞了`);
   return mainCode.slice(a + 1, a + 1 + b + 5);
 }
-// 在只有指定函式／變數與 env 的環境裡執行 expr，回傳結果
 function run({ fns = [], vars = [], env = {} }, expr) {
   const src = [...vars.map(extractVar), ...fns.map(extractFn)].join('\n');
   const names = Object.keys(env);
@@ -488,7 +456,6 @@ const attrOf = (tag, name) => {
   return m ? m[1] : null;
 };
 
-// 資料約定：GET /api/settings 的 settings.subtitles（伺服器端正本是 config.js）
 const SAMPLE_SUBTITLES = {
   primeVideo: true,
   skipIfTargetLang: false,
@@ -530,7 +497,6 @@ test('影片字幕：舊伺服器（沒有 settings.subtitles）時 #subtitles �
   assert.equal(resolvePage('#subtitles', fresh), 'subtitles');
   assert.equal(resolvePage('subtitles', fresh), 'subtitles');
   for (const h of ['', '#', '#nope', '#__proto__', '#constructor']) assert.equal(resolvePage(h, fresh), 'general', h);
-  // route() 真的用這個函式、並帶入目前的設定（設定還沒載入時是 null → 落在基本設定）
   assert.match(extractFn('route'), /var page = resolvePage\(location\.hash, state\.settings\);/);
 });
 
@@ -674,7 +640,6 @@ test('影片字幕：數字欄位存到自己的區塊、時間軸偏移可以�
   assert.equal(r.calls.preview, 1, '預覽欄位存檔後重畫預覽');
   assert.equal(typeof r.handlers.input, 'function', '預覽欄位輸入中就更新預覽');
 
-  // 既有的連線設定欄位：沒寫 section → 仍歸 conn；負數一樣被拒、提示在 conn
   const port = { id: 'in-port', min: 1024, max: 65535, get: () => 8787, patch: (n) => ({ port: n }) };
   r = bind(port, {}, '-5');
   assert.deepEqual(r.calls.save, []);
@@ -718,7 +683,6 @@ test('瀏覽器腳本列：依已安裝版本與伺服器上的版本決定文�
   assert.deepEqual(pick(scriptStatus('0.2.0', '0.3.0')), ['us.update', { latest: '0.3.0', current: '0.2.0' }, true]);
   assert.deepEqual(pick(scriptStatus('0.7.9', '0.7.10')), ['us.update', { latest: '0.7.10', current: '0.7.9' }, true], '版本要依數字比，不是字串');
   assert.deepEqual(pick(scriptStatus('0.4.0', '0.3.0')), ['us.newer', { latest: '0.3.0', current: '0.4.0' }, true]);
-  // 伺服器沒提供腳本檔（舊伺服器沒有這欄、或為 null／不合法）→ 不給安裝連結
   for (const served of [undefined, null, '', 'latest', 3]) {
     assert.deepEqual(pick(scriptStatus(null, served)), ['us.noServe', null, false], String(served));
     assert.deepEqual(pick(scriptStatus('0.3.0', served)), ['us.noServeInstalled', { v: '0.3.0' }, false], String(served));
@@ -733,14 +697,11 @@ test('瀏覽器腳本列：安裝連結是相對路徑、新分頁開啟；用 M
   assert.equal(attrOf(a, 'target'), '_blank');
   assert.ok((attrOf(a, 'rel') || '').split(/\s+/).includes('noopener'));
   assert.match(mainCode, /new MutationObserver\(renderUserscript\)\.observe\(document\.documentElement,\s*\{\s*attributes:\s*true,\s*attributeFilter:\s*\['data-imt-userscript', 'data-imt-shell'\]\s*\}\)/);
-  // 切換介面語言時要重畫這一列
   assert.match(extractFn('applyUiLang'), /renderUserscript\(\);/);
-  // 版本字串只用 textContent 顯示
   assert.match(extractFn('renderUserscript'), /\$\('us-state'\)\.textContent = t\(st\.key, st\.vars\);/);
 });
 
 // ---------------------------------------------------------------------------
-// 裝完腳本回來自動重新載入（bindInstallReturn() 配假的 document／window／sessionStorage 執行）
 // ---------------------------------------------------------------------------
 
 function fakeSessionStorage({ broken = false } = {}) {
@@ -752,7 +713,6 @@ function fakeSessionStorage({ broken = false } = {}) {
   return { mem, getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); }, removeItem: (k) => { delete mem[k]; } };
 }
 
-// 一次頁面載入：像頁面腳本一樣執行 bindInstallReturn()。storage／clock／attr 傳同一份物件就是「同一個分頁重新載入」
 function installReturnPage({
   storage = fakeSessionStorage(), clock = { now: 1000 }, attr = { v: '0.15.49' },
   savesPending = 0, editing = null, glossary = null, inputs = [], ceq = '', ceOffset = 0,
@@ -804,7 +764,6 @@ test('裝完腳本回來：按了安裝連結 → 變看不見 → 回來看得�
   p.show();
   assert.equal(p.calls.reload, 1, '回來看得見就重新載入');
   assert.equal(p.calls.render, 0);
-  // 只聽 document 的 click／auxclick 與 visibilitychange，不聽視窗的 blur／focus
   assert.deepEqual(Object.keys(p.docL).sort(), ['auxclick', 'click', 'visibilitychange']);
   assert.deepEqual(Object.keys(p.winL), []);
 });
@@ -815,13 +774,13 @@ test('裝完腳本回來：版本沒變（先回來看一眼、還沒裝）→ �
   p.click();
   p.away();
   assert.equal(p.calls.reload, 1, '第一次回來');
-  p = installReturnPage(tab); // 重新載入後的新頁面，版本還是 0.15.49
+  p = installReturnPage(tab);
   assert.equal(p.calls.reload, 0, '載入當下不重載');
   p.show();
   assert.equal(p.calls.reload, 0, '沒離開過不算');
   p.away();
   assert.equal(p.calls.reload, 1, '還在等：離開再回來照樣重載');
-  tab.attr.v = '0.15.50'; // 這次在 Tampermonkey 裝好了
+  tab.attr.v = '0.15.50';
   p = installReturnPage(tab);
   p.away();
   assert.equal(p.calls.reload, 0, '版本變了：目的達成，不再重載');
@@ -863,7 +822,6 @@ test('裝完腳本回來：同一次按下最多自動重載 3 次（版本一�
 
 test('裝完腳本回來：按下後超過 10 分鐘就不再重載（同一頁或重新載入後都一樣）', () => {
   assert.equal(run({ vars: ['INSTALL_WAIT_MS'] }, 'INSTALL_WAIT_MS'), 10 * WAIT_MIN);
-  // 同一頁：按了之後隔很久才離開再回來
   let tab = { storage: fakeSessionStorage(), clock: { now: 1000 }, attr: { v: '0.15.49' } };
   let p = installReturnPage(tab);
   p.click();
@@ -871,13 +829,12 @@ test('裝完腳本回來：按下後超過 10 分鐘就不再重載（同一頁�
   p.away();
   assert.equal(p.calls.reload, 0, '過期');
   assert.deepEqual(tab.storage.mem, {});
-  // 重新載入後的新頁面：載入時就清掉過期的紀錄
   tab = { storage: fakeSessionStorage(), clock: { now: 1000 }, attr: { v: '0.15.49' } };
   p = installReturnPage(tab);
   p.click();
   p.away();
   assert.equal(p.calls.reload, 1);
-  tab.clock.now += 10 * WAIT_MIN; // 剛好 10 分鐘還算
+  tab.clock.now += 10 * WAIT_MIN;
   p = installReturnPage(tab);
   p.away();
   assert.equal(p.calls.reload, 1, '10 分鐘內仍在等');
@@ -951,7 +908,6 @@ test('裝完腳本回來：有還沒存的內容時不重載，在每個分頁�
     assert.equal(p.calls.render, 1, `${label}：照屬性重畫一次`);
     for (const id of ['us-reload-banner', 'gs-us-reload', 'us-reload']) assert.equal(p.nodes[id].hidden, false, `${label}：${id} 顯示提示`);
   }
-  // 對照組：這些不算沒存
   const clean = installReturnPage({
     glossary: { value: '', synced: undefined }, ceq: '  ', ceOffset: 50,
     inputs: [text('   '), num('10', '10'), num('', undefined), { type: 'color', value: '#000000', dataset: {} }],
@@ -970,7 +926,7 @@ test('裝完腳本回來：被未存內容擋下的那次不清掉「還在等�
   p.away();
   assert.equal(p.calls.reload, 0);
   assert.equal(p.nodes['us-reload-banner'].hidden, false);
-  site.value = ''; // 按了加入（或清掉）
+  site.value = '';
   p.away();
   assert.equal(p.calls.reload, 1, '存好後離開再回來 → 重載');
   const rec = JSON.parse(tab.storage.mem[run({ vars: ['INSTALL_WAIT_KEY'] }, 'INSTALL_WAIT_KEY')]);
@@ -994,7 +950,6 @@ test('裝完腳本回來：hasUnsavedEdits() 的選擇器對得上頁面上真�
   const inputs = [...markup.matchAll(/<input\b[^>]*>/g)].map((x) => x[0]);
   const covered = (tag) => parts.some((s) => matches(tag, s));
   const hasClass = (tag, c) => (attrOf(tag, 'class') || '').split(/\s+/).includes(c);
-  // 6 個網站清單輸入框：type="text" 且有 imt-input，選擇器選得到；type="text" 的也只有它們（hasUnsavedEdits 對 text 只看有沒有打字）
   const site = inputs.filter((tag) => /(^|-)site-input$/.test(attrOf(tag, 'id') || ''));
   assert.equal(site.length, 6);
   for (const tag of site) {
@@ -1003,21 +958,17 @@ test('裝完腳本回來：hasUnsavedEdits() 的選擇器對得上頁面上真�
     assert.ok(covered(tag), `選擇器選不到 ${tag}`);
   }
   assert.deepEqual(inputs.filter((tag) => attrOf(tag, 'type') === 'text'), site);
-  // 數字欄位：每個 imt-num 都是 type="number"，都選得到
   const nums = inputs.filter((tag) => hasClass(tag, 'imt-num'));
   assert.ok(nums.length >= 20, '數字欄位數量異常少');
   for (const tag of nums) { assert.equal(attrOf(tag, 'type'), 'number', tag); assert.ok(covered(tag), tag); }
   assert.deepEqual(inputs.filter((tag) => attrOf(tag, 'type') === 'number'), nums, 'type="number" 的都要有 imt-num');
-  // 顏色欄位：兩個，type="color"，都選得到
   const colors = inputs.filter((tag) => hasClass(tag, 'imt-color'));
   assert.equal(colors.length, 2);
   for (const tag of colors) { assert.equal(attrOf(tag, 'type'), 'color', tag); assert.ok(covered(tag), tag); }
-  // 選擇器沒選到的是 API 金鑰欄與快取搜尋框，另外用 $('in-credit-key')、$('ce-q') 檢查
   assert.deepEqual(inputs.filter((tag) => !covered(tag)).map((tag) => attrOf(tag, 'id')), ['in-credit-key', 'ce-q']);
   assert.match(src, /\$\('in-credit-key'\)/);
   assert.equal(attrOf(markupTag('ce-q'), 'type'), 'search');
   assert.match(src, /\$\('ce-q'\)/);
-  // 頁面上固定的文字框只有詞彙表（快取編輯器的文字框是動態產生的，由 ce.editing 判斷）
   assert.deepEqual([...markup.matchAll(/<textarea\b[^>]*>/g)].map((x) => attrOf(x[0], 'id')), ['m-plamo-gl-text']);
   assert.match(src, /\$\('m-plamo-gl-text'\)/);
   assert.match(src, /ce\.editing/);
@@ -1035,7 +986,6 @@ test('裝完腳本回來：安裝按鈕與提示的標記；提示是 role="stat
     assert.equal(attrOf(tag, 'aria-live'), 'polite', id);
   }
   for (const id of ['gs-us-reload', 'us-reload']) assert.equal(attrOf(markupTag(id), 'data-i18n'), 'us.reloadHint');
-  // 全域提示緊接在上方橘色提示之後、第一個分頁之前（不在任何分頁裡），文字同一個鍵
   const iOut = markup.indexOf('id="us-outdated"');
   const iBanner = markup.indexOf('id="us-reload-banner"');
   const iFirstPage = markup.indexOf('class="imt-page"');
@@ -1076,7 +1026,6 @@ test('字幕預覽：示範句涵蓋每個目標語言、三種介面語言的�
   const font = rule[2].match(/font-family\s*:\s*([^;]+)/);
   assert.ok(font, '.imt-pv-line[lang="ja"] 沒有設定 font-family');
   assertJapaneseFirst(font[1]);
-  // 其他語言的規則都要有，且每個 lang 標籤都有對應規則（英文用預設）
   for (const tag of Object.values(tags).filter((x) => x !== 'en')) {
     assert.match(css, new RegExp(`\\.imt-pv-line\\[lang="${tag}"\\]\\s*\\{[^}]*font-family`), `缺 ${tag} 的字體規則`);
   }
@@ -1093,20 +1042,16 @@ test('既有文字：不再寫「等字幕功能上線／公開後才生效」�
 });
 
 // ---------------------------------------------------------------------------
-// 第三階段：網頁翻譯、懸浮球、同時翻譯多段（ticketMode）、存檔事件
-// 欄位的範圍與型別以 config.js 為正本：欄位表送出的部分更新要真的過得了伺服器的驗證。
 // ---------------------------------------------------------------------------
 
 const config = require('../config');
 
-// 把一份部分更新套到完整預設設定上，回傳伺服器端驗證的結果（sanitizePatch → deepMerge → validateSettings）
 function serverAccepts(patch) {
   const { errors: e1, patch: clean } = config.sanitizePatch(patch);
   if (e1.length) return false;
   const full = config.deepMerge({ ...config.defaultConfig(), token: 'x'.repeat(32) }, clean);
   return config.validateSettings(full).errors.length === 0;
 }
-// 物件的葉節點路徑（陣列當成葉）
 function leafPaths(obj, prefix) {
   return Object.entries(obj).flatMap(([k, v]) => {
     const p = `${prefix}.${k}`;
@@ -1118,7 +1063,6 @@ const SAMPLE_BALL = { enabled: false, side: 'left', opacity: 40, hiddenSites: ['
 const NEW_TABLES = ['WEB_SWITCHES', 'WEB_NUMBER_FIELDS', 'BALL_SWITCHES', 'BALL_NUMBER_FIELDS', 'TICKET_SWITCH', 'SCOPE_OPTIONS', 'SIDE_OPTIONS'];
 const NEW_FNS = ['webpageAvailable', 'floatingBallAvailable', 'ticketModeAvailable', 'wp', 'ball', 'wpThinkingAvailable', 'markThinkingNA', 'mdl'];
 const newTables = () => run({ fns: NEW_FNS, vars: NEW_TABLES, env: { tk: tkId } }, `{ ${NEW_TABLES.join(', ')} }`);
-// load() 是 async function，extractFn() 認不得；另外切出它的原始碼
 function loadSrc() {
   const a = mainCode.indexOf('\n  async function load(');
   assert.ok(a >= 0, '找不到 load()，解析可能壞了');
@@ -1142,7 +1086,6 @@ test('懸浮球：側欄項目在「基礎功能」群組、基本設定下方�
   assert.equal(attrOf(page, 'data-page'), 'floating-ball');
   const ALL_PAGES = run({ vars: ['PAGES', 'ALL_PAGES'] }, 'ALL_PAGES');
   assert.deepEqual([...ALL_PAGES].sort(), ['env', 'floating-ball', 'general', 'image', 'input', 'live', 'models', 'selection', 'server', 'start', 'subtitles', 'write']);
-  // route() 與 load() 藏／顯分頁時要涵蓋懸浮球分頁
   assert.match(extractFn('route'), /ALL_PAGES\.forEach\(function \(p\) \{ \$\('page-' \+ p\)\.hidden = p !== page; \}\);/);
   assert.match(loadSrc(), /ALL_PAGES\.forEach\(function \(p\) \{ \$\('page-' \+ p\)\.hidden = true; \}\);/);
   assert.doesNotMatch(mainCode, /\bPAGES\.forEach/, '藏／顯分頁一律用 ALL_PAGES');
@@ -1185,13 +1128,12 @@ test('網頁翻譯／懸浮球：renderWebpage() 依伺服器有沒有新設定�
       syncNumber: (input, v) => { numbers[input.id] = v; },
       route: () => { calls.route++; },
       ddScope: dd(), ddSide: dd(),
-      renderSelection() {}, // 反白翻譯分頁另有測試（見檔尾）
-      renderInput() {}, // 輸入框翻譯分頁另有測試（見檔尾）
+      renderSelection() {},
+      renderInput() {},
     };
     run({ fns: [...NEW_FNS, 'renderWebpage'], vars: NEW_TABLES, env }, 'renderWebpage()');
     return { nodes, switches, numbers, calls, env };
   }
-  // 舊伺服器：全部藏起來、不丟例外；正在看懸浮球分頁 → 轉回
   let r = scenario({ general: {}, models: { subtitles: 'sonnet' }, timeouts: { subtitles: 180 } }, 'floating-ball');
   for (const id of ['sec-webpage', 'scene-m-webpage', 'row-to-webpage', 'row-ticket', 'nav-floating-ball', 'page-floating-ball', 'row-wp-thinking']) {
     assert.equal(r.nodes[id].hidden, true, id);
@@ -1199,7 +1141,6 @@ test('網頁翻譯／懸浮球：renderWebpage() 依伺服器有沒有新設定�
   assert.equal(r.calls.route, 1);
   assert.equal(r.env.ddScope.value, 'unset', '舊伺服器不碰網頁翻譯欄位');
   assert.deepEqual(r.numbers, {});
-  // 新伺服器：全部出現、值照伺服器
   const cfg = config.toPublicSettings({ ...config.defaultConfig(), webpage: SAMPLE_WEBPAGE, floatingBall: SAMPLE_BALL, ticketMode: true });
   r = scenario(cfg, 'general');
   for (const id of ['sec-webpage', 'scene-m-webpage', 'row-to-webpage', 'row-ticket', 'nav-floating-ball', 'row-wp-thinking']) assert.equal(r.nodes[id].hidden, false, id);
@@ -1208,7 +1149,6 @@ test('網頁翻譯／懸浮球：renderWebpage() 依伺服器有沒有新設定�
   assert.equal(r.env.ddSide.value, 'left');
   assert.deepEqual(r.switches, { 'sw-ticket': true, 'sw-wp-continuous': false, 'sw-wp-auto': true, 'sw-wp-bottom': true, 'sw-wp-thinking': true, 'sw-ball-enabled': false });
   assert.deepEqual(r.numbers, { 'in-wp-min': 5, 'in-wp-immediate': 3000, 'in-ball-opacity': 40 });
-  // 存檔後與初次載入都要跟在 renderAll() 後面呼叫（renderAll() 本身不碰新欄位）
   assert.match(extractFn('save'), /renderAll\(\); renderWebpage\(\);/);
   assert.match(loadSrc(), /renderAll\(\);[^\n]*\n\s*renderWebpage\(\);/);
   assert.match(extractFn('applyUiLang'), /renderOptions\(\);\s*renderWebpageOptions\(\);/);
@@ -1239,7 +1179,6 @@ test('網頁翻譯／懸浮球／ticketMode：欄位表送出的部分更新過�
     assert.ok(attrOf(tag, 'aria-labelledby'), `${f.id} 沒有 aria-labelledby`);
   }
 
-  // 數字欄位：新的三個加上連線設定裡的網頁翻譯逾時
   const NUMBER_FIELDS = run({ vars: ['NUMBER_FIELDS'] }, 'NUMBER_FIELDS');
   const toWebpage = NUMBER_FIELDS.find((f) => f.id === 'in-to-webpage');
   assert.ok(toWebpage, 'NUMBER_FIELDS 缺網頁翻譯逾時');
@@ -1266,13 +1205,11 @@ test('網頁翻譯／懸浮球／ticketMode：欄位表送出的部分更新過�
   }
   assert.equal(T.WEB_NUMBER_FIELDS[0].get(old), undefined, '舊伺服器設定上要回 undefined、不丟例外');
 
-  // 下拉選項：值的集合照 config.js，每個值都過得了驗證
   assert.deepEqual(T.SCOPE_OPTIONS.map((o) => o.value), [...config.WEBPAGE_SCOPES]);
   assert.deepEqual(T.SIDE_OPTIONS.map((o) => o.value).sort(), [...config.BALL_SIDES].sort());
   for (const o of T.SCOPE_OPTIONS) assert.ok(serverAccepts({ webpage: { scope: o.value } }), o.value);
   for (const o of T.SIDE_OPTIONS) assert.ok(serverAccepts({ floatingBall: { side: o.value } }), o.value);
   for (const o of [...T.SCOPE_OPTIONS, ...T.SIDE_OPTIONS]) assert.ok(KEYS.includes(o.key), o.key);
-  // 下拉的存檔內容
   assert.match(mainCode, /save\('webpage', \{ webpage: \{ scope: v \} \}\)/);
   assert.match(mainCode, /save\('ball', \{ floatingBall: \{ side: v \} \}\)/);
   for (const id of ['slot-wp-scope', 'slot-ball-side', 'lbl-wp-scope', 'lbl-ball-side']) markupTag(id);
@@ -1284,7 +1221,6 @@ test('ticketMode：伺服器頁有「同時翻譯多段」開關，存到 ticket
   assert.equal(attrOf(tag, 'aria-labelledby'), 'lbl-ticket');
   assert.equal(attrOf(markupTag('lbl-ticket'), 'data-i18n'), 'conn.ticketTitle');
   assert.match(markupTag('row-ticket'), /\shidden[\s>]/, '舊伺服器沒有 ticketMode 時不顯示，預設藏起來');
-  // 開關在伺服器頁的連線設定卡片裡
   const page = HTML.slice(HTML.indexOf('id="page-server"'), HTML.indexOf('id="h-cache"'));
   assert.ok(page.includes('id="sw-ticket"'), '開關要在伺服器頁');
   assert.equal(I18N['zh-TW']['conn.ticketTitle'], '同時翻譯多段');
@@ -1304,7 +1240,6 @@ test('網頁翻譯卡片：在基本設定、閱讀方式之後，一開始隱�
   assert.match(I18N.en['webpage.autoDesc'], /Off by default/);
   assert.match(I18N.en['webpage.autoDesc'], /quota/);
   assert.match(I18N.ja['webpage.autoDesc'], /既定はオフ/);
-  // 閱讀方式：同時套用網頁與字幕；原譯文順序只用於字幕
   assert.match(I18N['zh-TW']['reading.desc'], /網頁/);
   assert.match(I18N['zh-TW']['reading.desc'], /字幕/);
   assert.match(I18N['zh-TW']['reading.orderDesc'], /只用於字幕/);
@@ -1372,7 +1307,6 @@ test('不顯示懸浮球的網站：網站清單元件存到 floatingBall.hidden
       gen: (s) => (s && s.general) || {},
       ball: (s) => (s && s.floatingBall) || {},
     };
-    // 抽出 createSiteList 與兩份設定（設定以 `  var xxx = createSiteList({` 開頭、`  });` 結尾）
     const a = mainCode.indexOf(`\n  var ${cfgName} = createSiteList({`);
     assert.ok(a >= 0, `找不到 ${cfgName}`);
     const b = mainCode.indexOf('\n  });\n', a);
@@ -1415,7 +1349,7 @@ test('改名 Yakuru：存檔事件名在設定頁（發）與腳本（聽）是�
   assert.deepEqual(heard, sent, '腳本聽的事件名和設定頁發的一樣');
   const keys = [...HTML.matchAll(/var (\w+_KEY) = '([^']+)';/g)].map((m) => [m[1], m[2]]);
   assert.deepEqual(keys, [['LANG_STORE_KEY', 'yakuru.uiLang'], ['GUIDE_STORE_KEY', 'yakuru.guideDone'], ['INSTALL_WAIT_KEY', 'yakuru.installWait']]);
-  const oldName = ['imt', 'lite'].join('-'); // 不寫出舊名字（收尾檢查 rename-residue.test.js 查整個 repo）
+  const oldName = ['imt', 'lite'].join('-');
   for (const src of [HTML, US]) assert.doesNotMatch(src, new RegExp(`${oldName}[.:]`), '沒有舊名字的事件或儲存鍵');
 });
 
@@ -1447,10 +1381,10 @@ test('存檔事件：PUT /api/settings 成功後對 document 發 yakuru:settings
       document: { dispatchEvent: (e) => { events.push(e); return true; } },
       CustomEvent: class { constructor(type, init) { this.type = type; this.init = init; } },
       renderAll: () => {}, renderWebpage: () => finish(),
-      renderWrite() {}, // 寫作輔助分頁另有測試（見檔尾）
-      renderImage() {}, // 圖片翻譯分頁另有測試（見檔尾）
+      renderWrite() {},
+      renderImage() {},
       renderChat() {},
-      renderLive() {}, // 直播字幕分頁另有測試（見檔尾）
+      renderLive() {},
     };
     run({ fns: ['save', 'plamoPage'], env }, 'save')('prefs', patch, (ok) => afterCalls.push(ok));
     await finished;
@@ -1462,12 +1396,12 @@ test('存檔事件：PUT /api/settings 成功後對 document 發 yakuru:settings
     assert.equal(r.events[0].type, 'yakuru:settings-saved');
     assert.equal(r.events[0].init, undefined, '事件不帶任何資料');
     assert.deepEqual(r.afterCalls, [true]);
-    r = await runSave(true, () => ({ webpage: { scope: 'all' } })); // 執行當下才組的部分更新（網站清單用）也一樣
+    r = await runSave(true, () => ({ webpage: { scope: 'all' } }));
     assert.equal(r.events.length, 1);
     r = await runSave(false, { general: { theme: 'pink' } });
     assert.deepEqual(r.events, [], '存檔失敗不發事件');
     assert.deepEqual(r.afterCalls, [false]);
-    r = await runSave(true, () => null); // 沒有要送的內容：不送 PUT、不發事件
+    r = await runSave(true, () => null);
     assert.deepEqual(r.events, []);
   })();
 });
@@ -1480,7 +1414,6 @@ test('兩段 <script> 都能通過語法檢查（只編譯、不執行）', () =
 });
 
 // ---------------------------------------------------------------------------
-// 腳本版本提示（網頁翻譯卡片與懸浮球分頁：已安裝的腳本 < 0.6.0 或沒偵測到時提示重新安裝）
 // ---------------------------------------------------------------------------
 
 const GATE_IDS = ['wp-us-gate', 'ball-us-gate'];
@@ -1522,7 +1455,6 @@ test('腳本版本提示：兩處都有提示元素（沿用 .imt-banner、預�
     assert.equal(attrOf(link[0], 'href'), '/userscript/translate.user.js');
     assert.equal(attrOf(link[0], 'data-i18n'), 'us.reinstall');
   }
-  // 在網頁翻譯卡片／懸浮球分頁的標題之後、第一張卡片之前
   const wp = HTML.slice(HTML.indexOf('id="sec-webpage"'));
   assert.ok(wp.indexOf('id="wp-us-gate"') < wp.indexOf('class="imt-card"'), '網頁翻譯：提示要在卡片上方');
   const ball = HTML.slice(HTML.indexOf('id="page-floating-ball"'));
@@ -1554,14 +1486,11 @@ test('腳本版本提示：renderScriptGate() 依 <html data-imt-userscript> 顯
   }
   n = scenario('0.6.0');
   for (const id of GATE_IDS) assert.equal(n[id].hidden, true, id);
-  // 屬性晚到或改變：既有的 MutationObserver 呼叫 renderUserscript()，它會重畫提示
   assert.match(extractFn('renderUserscript'), /renderScriptGate\(\);/);
-  // 只是提示：不停用、不隱藏任何欄位
   assert.doesNotMatch(extractFn('renderScriptGate'), /disabled|sec-webpage|page-floating-ball|nav-floating-ball/);
 });
 
 // ---------------------------------------------------------------------------
-// 字幕翻譯的思考開關 subtitles.thinking（影片字幕分頁；舊伺服器沒有這個鍵時那一列藏起來）
 // ---------------------------------------------------------------------------
 
 const SUB_FNS = ['subtitlesAvailable', 'subs', 'subStyle', 'subThinkingAvailable', 'markThinkingNA', 'mdl'];
@@ -1650,8 +1579,6 @@ test('思考開關：三語文案——開＝照預設、關＝不思考；不�
 });
 
 // ---------------------------------------------------------------------------
-// 反白翻譯（settings.selection、models.selection、timeouts.selection；舊伺服器沒有這些鍵時整個藏起來）
-// 欄位的範圍與型別以 config.js 為正本：送出的部分更新要真的過得了伺服器的驗證。
 // ---------------------------------------------------------------------------
 
 const SEL_FNS = ['selectionAvailable', 'sel', 'selThinkingAvailable', 'markThinkingNA', 'mdl'];
@@ -1749,7 +1676,6 @@ test('反白翻譯：舊伺服器（沒有 settings.selection）時 #selection �
   assert.equal(resolvePage('#nope', fresh), 'general');
 });
 
-// 假的單選卡片：只記 aria-checked 與 tabIndex
 function fakeRadios(values) {
   return values.map((v) => ({ dataset: { value: v }, attrs: {}, tabIndex: -1, setAttribute(k, x) { this.attrs[k] = x; }, getAttribute(k) { return this.attrs[k]; } }));
 }
@@ -1788,7 +1714,6 @@ test('反白翻譯：renderSelection() 依伺服器有沒有 settings.selection 
   r = scenario(selPublic(config.defaultConfig().selection), 'selection');
   assert.deepEqual(r.switches, { 'sw-sel-enabled': true, 'sw-sel-same-lang': false, 'sw-sel-thinking': false }, '預設：啟用、同語言不翻、不思考');
   assert.equal(r.radios[0].attrs['aria-checked'], 'true', '預設是點圖示');
-  // renderWebpage() 最後呼叫它（存檔後與初次載入都會走到）；load() 在 route() 之前呼叫 renderWebpage()
   assert.match(extractFn('renderWebpage'), /renderSelection\(\);\n  \}$/);
 });
 
@@ -1840,7 +1765,6 @@ test('反白翻譯：開關、觸發方式、逾時、模型送出的部分更�
   }
   assert.match(mainCode, /SEL_SWITCHES\.forEach\(bindSwitch\);/);
 
-  // 觸發方式：單選卡片的值＝config.js 的 SELECTION_TRIGGERS（順序也相同，預設的點圖示在最前面）
   assert.deepEqual(TRIGGER_VALUES(), [...config.SELECTION_TRIGGERS]);
   for (const v of TRIGGER_VALUES()) assert.ok(serverAccepts({ selection: { trigger: v } }), v);
   assert.ok(!serverAccepts({ selection: { trigger: 'auto' } }), '對照組：不認得的值伺服器會拒');
@@ -1849,7 +1773,6 @@ test('反白翻譯：開關、觸發方式、逾時、模型送出的部分更�
   assert.equal(attrOf(group, 'role'), 'radiogroup');
   assert.equal(attrOf(group, 'aria-labelledby'), 'h-sel-trigger');
 
-  // 逾時：NUMBER_FIELDS 裡的一列，上下限與伺服器一致
   const f = run({ vars: ['NUMBER_FIELDS'] }, 'NUMBER_FIELDS').find((x) => x.id === 'in-to-selection');
   assert.ok(f, 'NUMBER_FIELDS 缺反白翻譯逾時');
   assert.deepEqual(f.patch(45), { timeouts: { selection: 45 } });
@@ -1861,7 +1784,6 @@ test('反白翻譯：開關、觸發方式、逾時、模型送出的部分更�
   assert.equal(Number(attrOf(tag, 'max')), f.max);
   assert.equal(attrOf(tag, 'aria-labelledby'), 'lbl-to-selection');
 
-  // 模型：用途清單迴圈組出的部分更新
   for (const m of config.ALLOWED_MODELS || ['haiku', 'sonnet', 'opus']) assert.ok(serverAccepts({ models: { selection: m } }), m);
 });
 
@@ -1898,7 +1820,6 @@ test('不使用反白翻譯的網站：網站清單元件存到 selection.blocke
   nodes['sel-site-input'].value = 'x.com';
   nodes['sel-site-add'].handlers.click();
   assert.deepEqual(calls.status, [['sel-sites', 'error']], '重複的網站提示在自己的區塊');
-  // 舊伺服器：清單是空的、不丟例外
   env.state.settings = { general: {} };
   list.render();
   assert.equal(nodes['sel-site-empty'].hidden, false);
@@ -1913,11 +1834,9 @@ test('反白翻譯的版本提示：< 0.7.0 顯示太舊、偵測不到顯示沒
   }
   for (const ok of ['0.7.0', '0_7_0', '0.7.1', '0.10.0', '1.0.0']) assert.equal(gate(ok, SEL), null, ok);
   for (const none of ['', 'abc', null, undefined, '0.7']) assert.deepEqual(gate(none, SEL), { key: 'us.selGateNone', vars: null }, JSON.stringify(none));
-  // 一個參數＝原本的 0.6.0 行為
   assert.equal(gate('0.6.2'), null);
   assert.deepEqual(gate('0.5.9'), { key: 'us.gateOld', vars: { version: '0.5.9' } });
   assert.deepEqual(gate(null), { key: 'us.gateNone', vars: null });
-  // 實際呼叫時帶的最低版本與文字
   assert.match(extractFn('renderScriptGate'), /scriptGateNotice\(attr, \{ min: '0\.7\.0', oldKey: tk\('us\.selGateOld'\), noneKey: tk\('us\.selGateNone'\) \}\)/);
 
   function scenario(attr) {
@@ -1940,10 +1859,8 @@ test('反白翻譯的版本提示：< 0.7.0 顯示太舊、偵測不到顯示沒
   });
   assert.deepEqual(scenario(null), { 'wp-us-gate': 'us.gateNone', 'ball-us-gate': 'us.gateNone', 'sel-us-gate': 'us.selGateNone', 'inp-us-gate': 'us.inpGateNone' });
   assert.deepEqual(scenario('0.7.0'), { 'wp-us-gate': null, 'ball-us-gate': null, 'sel-us-gate': null, 'inp-us-gate': 'us.inpGateOld|{"version":"0.7.0"}' });
-  // 只是提示：不停用、不隱藏任何欄位
   assert.doesNotMatch(extractFn('renderScriptGate'), /disabled|page-selection|nav-selection/);
 
-  // 提示元素：沿用 .imt-banner、預設隱藏、在分頁第一張卡片之前，連結指向腳本
   const tag = markupTag('sel-us-gate');
   assert.match(tag, /\sclass="imt-banner"/);
   assert.match(tag, /\shidden[\s>]/);
@@ -1958,18 +1875,15 @@ test('反白翻譯的版本提示：< 0.7.0 顯示太舊、偵測不到顯示沒
 });
 
 // ---------------------------------------------------------------------------
-// 網頁翻譯與反白翻譯的思考開關 webpage.thinking／selection.thinking（預設關；舊伺服器沒有這個鍵時那一列藏起來）
 // ---------------------------------------------------------------------------
 
 const THINKING_ROWS = [
   {
     section: 'webpage', row: 'row-wp-thinking', sw: 'sw-wp-thinking', lbl: 'lbl-wp-thinking', keyPrefix: 'webpage',
-    // 網頁翻譯卡片裡、「立即翻譯到底」之後、「最短段落字數」之前
     card: () => HTML.slice(HTML.indexOf('id="h-webpage"'), HTML.indexOf('id="st-webpage"')), after: 'id="sw-wp-bottom"', before: 'id="in-wp-min"',
   },
   {
     section: 'selection', row: 'row-sel-thinking', sw: 'sw-sel-thinking', lbl: 'lbl-sel-thinking', keyPrefix: 'sel',
-    // 反白翻譯分頁第一張卡片裡、「已是目標語言時也翻譯」之後
     card: () => HTML.slice(HTML.indexOf('id="h-sel"'), HTML.indexOf('id="st-selection"')), after: 'id="sw-sel-same-lang"', before: null,
   },
 ];
@@ -2082,7 +1996,6 @@ test('網頁／反白思考開關：三語文案寫明預設關、開著照 Clau
       ja: [/オフ（既定）/, /Claude の既定/, /通常/, /遅く/, /タイムアウト/, /「サーバー」タブ/, /キャッシュは別々/],
     },
   };
-  // 網頁那則寫的「最多等 4 分鐘」要與 webpage.js 的期限下限一致
   const wpSrc = fs.readFileSync(path.join(__dirname, '..', 'webpage.js'), 'utf8');
   const m = wpSrc.match(/const THINKING_MIN_TIMEOUT_MS = (\d+) \* 1000;/);
   assert.ok(m, '找不到 THINKING_MIN_TIMEOUT_MS');
@@ -2100,8 +2013,6 @@ test('網頁／反白思考開關：三語文案寫明預設關、開著照 Clau
       }
       for (const re of want[p][lang]) assert.match(d[`${p}.thinkingDesc`], re, `${lang} ${p}.thinkingDesc`);
     }
-    // 數字：兩個標題一個都沒有；反白那則只有 Haiku 開思考的實測 10–30（秒）；
-    // 網頁那則只有實測的 2（分鐘）、等待上限的 4（分鐘）與 Haiku 開思考的 10–30（秒）
     for (const k of ['webpage.thinkingTitle', 'sel.thinkingTitle']) assert.doesNotMatch(d[k], /\d/, `${lang} ${k} 不寫數字`);
     assert.deepEqual(d['sel.thinkingDesc'].match(/\d+/g), ['10', '30'], `${lang} sel.thinkingDesc 的數字`);
     assert.deepEqual(d['webpage.thinkingDesc'].match(/\d+/g), ['2', '4', '10', '30'], `${lang} webpage.thinkingDesc 的數字`);
@@ -2118,8 +2029,6 @@ test('網頁／反白思考開關：三語文案寫明預設關、開著照 Clau
 });
 
 // ---------------------------------------------------------------------------
-// 輸入框翻譯（settings.input、models.input、timeouts.input；舊伺服器沒有這些鍵時整個藏起來）
-// 欄位的範圍與型別以 config.js 為正本：送出的部分更新要真的過得了伺服器的驗證。
 // ---------------------------------------------------------------------------
 
 const INP_FNS = ['inputAvailable', 'inp'];
@@ -2167,7 +2076,6 @@ test('輸入框翻譯：介面文字白話——寫明送給誰、// 前面要�
     assert.match(d['inp.enabledDesc'], w.pwd, `${lang} 提醒網站沒標明的密碼欄`);
     assert.match(d['inp.splitDesc'], w.split, `${lang} // 的規則`);
     assert.match(d['inp.splitDesc'], w.url, `${lang} 網址裡的 // 不算`);
-    // 0.9.6 拿掉三下空白：說明不再提連按空白；快捷鍵選「不使用」寫明就不會觸發（目前只有快捷鍵一個入口）
     for (const k of ['inp.desc', 'inp.enabledDesc', 'inp.shortcutDesc']) assert.doesNotMatch(d[k], w.spaces, `${lang} ${k} 不提連按空白`);
     assert.match(d['inp.shortcutDesc'], w.off, `${lang} 選「不使用」就不觸發`);
     for (const k of ['inp.spaces' + 'Title', 'inp.spaces' + 'Desc', 'field.input.trigger' + 'Spaces', 'detail.input.trigger' + 'Spaces']) {
@@ -2181,12 +2089,10 @@ test('輸入框翻譯：介面文字白話——寫明送給誰、// 前面要�
     for (const k of ['us.inpGateOld', 'us.inpGateNone']) assert.match(d[k], /0\.8\.0/, `${lang} ${k} 要寫明 0.8.0`);
     assert.deepEqual(placeholders(d['us.inpGateOld']), ['{version}'], `${lang} us.inpGateOld`);
     assert.deepEqual(placeholders(d['us.inpGateNone']), [], `${lang} us.inpGateNone`);
-    // 說明裡列的語言代碼，腳本都認得（反過來：說明沒寫的不承諾）
     const codes = [...d['inp.langDesc'].matchAll(/\/([a-z]{2})\b/g)].map((m) => m[1]);
     assert.deepEqual([...new Set(codes)].sort(), ['cn', 'en', 'ja', 'ko', 'zh'], `${lang} 列出的代碼`);
     for (const c of codes) assert.equal(usInput.parseInputText(`你好 /${c}`, 'en').langFromCode, true, `${lang} /${c} 腳本要認得`);
   }
-  // 說明裡的 // 例子照腳本的規則真的會分割
   const ex = usInput.parseInputText('Hi // 明天見', 'en');
   assert.equal(ex.text, '明天見');
   assert.match(I18N['zh-TW']['inp.splitDesc'], /「Hi \/\/ 明天見」只翻「明天見」/);
@@ -2264,12 +2170,10 @@ test('輸入框翻譯：renderInput() 依伺服器有沒有 settings.input 藏�
   assert.equal(r.env.ddInpShortcut.value, 'Alt+K');
   r = scenario(inpPublic(config.defaultConfig().input), 'input');
   assert.deepEqual(r.switches, { 'sw-inp-enabled': true }, '預設：啟用');
-  // 伺服器回應固定帶已退役的 triggerSpaces:false（給舊腳本）：設定頁不顯示、不受影響
   r = scenario(inpPublic({ ...config.defaultConfig().input, triggerSpaces: false }), 'input');
   assert.deepEqual(r.switches, { 'sw-inp-enabled': true });
   assert.equal(r.env.ddInpTarget.value, 'en', '預設目標英文');
   assert.equal(r.env.ddInpShortcut.value, 'Alt+I', '預設 Alt+I');
-  // renderWebpage() 在 renderSelection() 之前呼叫它（存檔後與初次載入都會走到）
   assert.match(extractFn('renderWebpage'), /renderInput\(\);\n    renderSelection\(\);\n  \}$/);
 });
 
@@ -2309,7 +2213,6 @@ test('輸入框翻譯：開關、目標語言、快捷鍵、逾時、模型送�
   const { INP_SWITCHES, INP_SHORTCUT_OPTIONS } = run({ fns: INP_FNS, vars: ['INP_SWITCHES', 'INP_SHORTCUT_OPTIONS'], env: { tk: tkId } }, '{ INP_SWITCHES, INP_SHORTCUT_OPTIONS }');
   const cfg = inpPublic();
   const want = { 'sw-inp-enabled': 'enabled' };
-  // 0.9.6：三下空白的開關列整個拿掉（字樣用拼接，免得這一行自己被全目錄搜尋搜到）
   for (const id of ['sw-inp-' + 'spaces', 'lbl-inp-' + 'spaces']) assert.ok(!HTML.includes(id), `設定頁不留 ${id}`);
   assert.deepEqual(INP_SWITCHES.map((f) => f.id).sort(), Object.keys(want).sort());
   for (const f of INP_SWITCHES) {
@@ -2324,7 +2227,6 @@ test('輸入框翻譯：開關、目標語言、快捷鍵、逾時、模型送�
   }
   assert.match(mainCode, /INP_SWITCHES\.forEach\(bindSwitch\);/);
 
-  // 快捷鍵：選項的值＝config.js 的 INPUT_SHORTCUTS（順序也相同，預設 Alt+I 在最前面）；只有「不使用」查字典
   assert.deepEqual(INP_SHORTCUT_OPTIONS.map((o) => o.value), [...config.INPUT_SHORTCUTS]);
   for (const o of INP_SHORTCUT_OPTIONS) {
     assert.ok(serverAccepts({ input: { shortcut: o.value } }), o.value);
@@ -2333,7 +2235,6 @@ test('輸入框翻譯：開關、目標語言、快捷鍵、逾時、模型送�
   }
   assert.ok(!serverAccepts({ input: { shortcut: 'Alt+A' } }), '對照組：網頁翻譯的 Alt+A 伺服器會拒');
   assert.match(mainCode, /save\('input', \{ input: \{ shortcut: v \} \}\)/);
-  // 目標語言：與基本設定共用 meta.targetLangs；每個值伺服器都收
   for (const v of config.TARGET_LANGS) assert.ok(serverAccepts({ input: { targetLang: v } }), v);
   assert.ok(!serverAccepts({ input: { targetLang: 'fr' } }));
   assert.match(mainCode, /save\('input', \{ input: \{ targetLang: v \} \}\)/);
@@ -2346,7 +2247,6 @@ test('輸入框翻譯：開關、目標語言、快捷鍵、逾時、模型送�
   assert.deepEqual(opts.shortcut.map((o) => o.label), ['Alt+I', 'Alt+K', 'Alt+U', 'Alt+Shift+I', 'Ctrl+Shift+I', 't:inp.shortcutOff']);
   assert.match(extractFn('applyUiLang'), /renderWebpageOptions\(\);\s*renderInputOptions\(\);/);
 
-  // 逾時：NUMBER_FIELDS 裡的一列，上下限與伺服器一致
   const f = run({ vars: ['NUMBER_FIELDS'] }, 'NUMBER_FIELDS').find((x) => x.id === 'in-to-input');
   assert.ok(f, 'NUMBER_FIELDS 缺輸入框翻譯逾時');
   assert.deepEqual(f.patch(45), { timeouts: { input: 45 } });
@@ -2358,7 +2258,6 @@ test('輸入框翻譯：開關、目標語言、快捷鍵、逾時、模型送�
   assert.equal(Number(attrOf(tag, 'max')), f.max);
   assert.equal(attrOf(tag, 'aria-labelledby'), 'lbl-to-input');
 
-  // 模型：用途清單迴圈組出的部分更新
   for (const m of config.ALLOWED_MODELS || ['haiku', 'sonnet', 'opus']) assert.ok(serverAccepts({ models: { input: m } }), m);
 });
 
@@ -2413,7 +2312,6 @@ test('輸入框翻譯的版本提示：< 0.8.0 顯示太舊、偵測不到顯示
   assert.match(extractFn('renderScriptGate'), /scriptGateNotice\(attr, \{ min: '0\.8\.0', oldKey: tk\('us\.inpGateOld'\), noneKey: tk\('us\.inpGateNone'\) \}\)/);
   assert.match(extractFn('renderScriptGate'), /\['inp-us-gate', inpGate\]/);
   assert.doesNotMatch(extractFn('renderScriptGate'), /disabled|page-input|nav-input/, '只是提示：不停用、不隱藏任何欄位');
-  // 腳本本身的版本號不低於提示的門檻（0.9.0 起寫作輔助另有自己的門檻，見檔尾）
   assert.ok(usInput.compareVersions(usInput.VERSION, '0.8.0') >= 0, usInput.VERSION);
   const tag = markupTag('inp-us-gate');
   assert.match(tag, /\sclass="imt-banner"/);
@@ -2429,8 +2327,6 @@ test('輸入框翻譯的版本提示：< 0.8.0 顯示太舊、偵測不到顯示
 });
 
 // ---------------------------------------------------------------------------
-// 寫作輔助（settings.write、models.write、timeouts.write；舊伺服器沒有這些鍵時整個藏起來）
-// 欄位的範圍與型別以 config.js 為正本：送出的部分更新要真的過得了伺服器的驗證。
 // ---------------------------------------------------------------------------
 
 const WRT_FNS = ['writeAvailable', 'wrt'];
@@ -2490,7 +2386,6 @@ test('寫作輔助：介面文字——思考開關寫明預設開與快多少�
     for (const k of WRT_UI_KEYS) {
       assert.doesNotMatch(d[k], /contenteditable|execCommand|setter|token|blockedSites|targetLang|keyCode|MAX_THINKING|\bIME\b|shadow/i, `${lang} ${k} 不寫技術名詞`);
     }
-    // 快速鍵與語氣的文字和腳本面板上的一致（使用者在兩邊看到同一個名稱）
     assert.equal(d['wrt.toneFormal'], require(path.join(__dirname, '..', 'userscript', 'translate.user.js')).MESSAGES[lang].wrtToneFormal);
   }
 });
@@ -2513,7 +2408,6 @@ test('寫作輔助：側欄項目在「基礎功能」群組、輸入框翻譯�
   for (const id of ['st-write', 'st-wrt-sites', 'slot-wrt-shortcut', 'slot-wrt-target', 'slot-wrt-tone', 'lbl-wrt-shortcut', 'lbl-wrt-target', 'lbl-wrt-tone',
     'row-wrt-how', 'row-wrt-reply', 'row-wrt-insert']) markupTag(id);
   assert.ok(markup.includes('<symbol id="i-write"'), '圖示');
-  // 卡片裡的順序：啟用 → 快速鍵 → 預設輸出語言 → 預設語氣 → 思考開關 → 用法說明
   const card = HTML.slice(HTML.indexOf('id="h-wrt"'), HTML.indexOf('id="st-write"'));
   const order = ['sw-wrt-enabled', 'slot-wrt-shortcut', 'slot-wrt-target', 'slot-wrt-tone', 'sw-wrt-thinking', 'row-wrt-how', 'row-wrt-reply', 'row-wrt-insert'].map((id) => card.indexOf(`id="${id}"`));
   assert.ok(order.every((x, i) => x >= 0 && (i === 0 || x > order[i - 1])), JSON.stringify(order));
@@ -2586,7 +2480,6 @@ test('寫作輔助：renderWrite() 依伺服器有沒有 settings.write 藏／�
   assert.match(markupTag('wrt-thinking-na-google'), /\shidden[\s>]/);
   assert.equal(attrOf(markupTag('wrt-thinking-na-google'), 'data-i18n'), 'google.thinkingNA');
   assert.equal(run({ fns: [...WRT_FNS, 'renderWrite'], vars: ['WRT_SWITCHES'], env: { tk: tkId, state: { settings: null } } }, 'renderWrite()'), undefined, '還沒載入：不動');
-  // 存檔後與初次載入都在 renderWebpage() 之後呼叫（renderWebpage() 本身不動）
   assert.match(extractFn('save'), /renderAll\(\); renderWebpage\(\); renderWrite\(\);/);
   assert.match(loadSrc(), /renderWebpage\(\);[^\n]*\n\s*renderWrite\(\);/);
   assert.match(extractFn('applyUiLang'), /renderInputOptions\(\);\s*renderWriteOptions\(\);/);
@@ -2613,7 +2506,6 @@ test('寫作輔助：開關、快速鍵、輸出語言、語氣、逾時、模�
     assert.ok(attrOf(tag, 'aria-labelledby'));
   }
   assert.match(mainCode, /WRT_SWITCHES\.forEach\(bindSwitch\);/);
-  // 快速鍵：選項的值＝config.js 的 WRITE_SHORTCUTS（順序也相同）；只有「不使用」查字典
   assert.deepEqual(T2.WRT_SHORTCUT_OPTIONS.map((o) => o.value), [...config.WRITE_SHORTCUTS]);
   for (const o of T2.WRT_SHORTCUT_OPTIONS) {
     assert.ok(serverAccepts({ write: { shortcut: o.value } }), o.value);
@@ -2622,11 +2514,9 @@ test('寫作輔助：開關、快速鍵、輸出語言、語氣、逾時、模�
   }
   assert.ok(!serverAccepts({ write: { shortcut: 'Alt+E' } }), '對照組：Alt+E 伺服器會拒');
   assert.match(mainCode, /save\('write', \{ write: \{ shortcut: v \} \}\)/);
-  // 語氣：＝config.js 的 WRITE_TONES
   assert.deepEqual(T2.WRT_TONE_OPTIONS.map((o) => o.value), [...config.WRITE_TONES]);
   for (const o of T2.WRT_TONE_OPTIONS) assert.ok(serverAccepts({ write: { tone: o.value } }), o.value);
   assert.match(mainCode, /save\('write', \{ write: \{ tone: v \} \}\)/);
-  // 輸出語言：「自動判斷」＋ meta.targetLangs；合起來＝config.js 的 WRITE_TARGET_LANGS
   const opts = run({ fns: ['renderWriteOptions'], env: {
     state: { meta: { targetLangs: config.TARGET_LANGS } }, TARGET_LANG_FALLBACK: ['zh-TW'],
     WRT_SHORTCUT_OPTIONS: T2.WRT_SHORTCUT_OPTIONS, WRT_TONE_OPTIONS: T2.WRT_TONE_OPTIONS,
@@ -2640,7 +2530,6 @@ test('寫作輔助：開關、快速鍵、輸出語言、語氣、逾時、模�
   assert.deepEqual(opts.shortcut.map((o) => o.label), ['Alt+W', 'Alt+J', 'Alt+Shift+W', 't:wrt.shortcutOff']);
   assert.deepEqual(opts.tone.map((o) => o.label), ['t:wrt.toneNeutral', 't:wrt.toneFormal', 't:wrt.toneCasual']);
   assert.match(mainCode, /save\('write', \{ write: \{ targetLang: v \} \}\)/);
-  // 逾時：NUMBER_FIELDS 裡的一列，上下限與伺服器一致
   const f = run({ vars: ['NUMBER_FIELDS'] }, 'NUMBER_FIELDS').find((x) => x.id === 'in-to-write');
   assert.ok(f, 'NUMBER_FIELDS 缺寫作輔助逾時');
   assert.deepEqual(f.patch(90), { timeouts: { write: 90 } });
@@ -2651,7 +2540,6 @@ test('寫作輔助：開關、快速鍵、輸出語言、語氣、逾時、模�
   assert.equal(Number(attrOf(tag, 'min')), f.min);
   assert.equal(Number(attrOf(tag, 'max')), f.max);
   assert.equal(attrOf(tag, 'aria-labelledby'), 'lbl-to-write');
-  // 模型：用途清單迴圈組出的部分更新
   for (const m of config.ALLOWED_MODELS || ['haiku', 'sonnet', 'opus']) assert.ok(serverAccepts({ models: { write: m } }), m);
 });
 
@@ -2726,17 +2614,12 @@ test('寫作輔助的版本提示：< 0.9.0 顯示太舊、偵測不到顯示沒
 });
 
 // ---------------------------------------------------------------------------
-// 0.9.3 G3（模型選單順序）、G4（Haiku 開思考很慢的提醒）
 // ---------------------------------------------------------------------------
 
-// 用設定頁真的 renderOptions() 與 MODEL_LABELS 畫模型下拉，回傳每個下拉拿到的選項
-// 模型下拉的選項與值（renderModelOptions）用到的函式
 const MODEL_OPT_FNS = ['renderModelOptions', 'modelOptions', 'modelValue', 'modelPatch', 'plamoSelectable', 'plamoTaskList', 'plamoFound', 'plamoFilesFound', 'liveAvailable', 'lv', 'mdl', 'renderPlamoSize', 'plamoSizeOptions', 'renderPlamoParallel',
   'plamoUsable', 'gateMissing', 'compAvailable', 'renderGoogleNote', 'imageAvailable', 'img', 'mangaLocalInstalled', 'imgTranslatorOptions', 'renderMangaGate'];
-// 元件沒裝時變灰（A128）用到的表
 const GATE_VARS = ['GATE_NEEDS', 'GATE_PLAMO_MODELS'];
 const gateEnv = () => ({ ...run({ vars: GATE_VARS }, `{ ${GATE_VARS.join(', ')} }`), hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) });
-// 選項 → [值, 文字]（變灰的多一個 'disabled'）
 const optRow = (o) => (o.disabled ? [o.value, o.label.replace(/^<|>$/g, ''), 'disabled'] : [o.value, o.label.replace(/^<|>$/g, '')]);
 function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null, comp = null } = {}) {
   const head = '  function renderOptions() {';
@@ -2751,12 +2634,12 @@ function modelOptionsFor(meta, { settings, plamoStatus = null, liveStatus = null
     'm-plamo-size-gate': { hidden: true }, 'row-m-plamo-parallel': { hidden: true }, 'm-plamo-parallel-actual': { hidden: true, textContent: '' },
     'm-img-gate': { hidden: true, warn: null, classList: { toggle(c, on) { assert.equal(c, 'imt-row-warn'); nodes['m-img-gate'].warn = on; } } }, 'm-img-gate-tip': {}, 'm-img-gate-missing': {}, 'm-img-experimental': { hidden: true } };
   const env = {
-    ...gateEnv(), renderVram() {}, // 顯示卡記憶體卡片另有測試
+    ...gateEnv(), renderVram() {},
     state: { meta, settings, plamoStatus, liveStatus, comp }, uiLang: 'zh-TW', UI_LANGS: LANGS,
     TARGET_LANG_FALLBACK: ['zh-TW'], MODEL_LABELS: run({ vars: ['MODEL_LABELS'] }, 'MODEL_LABELS'), THEME_OPTIONS: [], ORDER_OPTIONS: [],
     ddTarget: fake(), ddUiLang: fake(), ddTheme: fake(), ddOrder: fake(), modelDropdowns,
-    PLAMO_SIZES: run({ vars: ['PLAMO_SIZES'] }, 'PLAMO_SIZES'), ddPlamoSize: { ...fake(), setDisabled() {} }, // 模型大小下拉（renderModelOptions 一起重畫；行為見 plamo-size.test.js）
-    PLAMO_PARALLEL: run({ vars: ['PLAMO_PARALLEL'] }, 'PLAMO_PARALLEL'), ddPlamoParallel: fake(), // 同時翻幾段下拉（行為見 plamo-parallel.test.js）
+    PLAMO_SIZES: run({ vars: ['PLAMO_SIZES'] }, 'PLAMO_SIZES'), ddPlamoSize: { ...fake(), setDisabled() {} },
+    PLAMO_PARALLEL: run({ vars: ['PLAMO_PARALLEL'] }, 'PLAMO_PARALLEL'), ddPlamoParallel: fake(),
     codeLabel: (p, v) => p + v, t: (k, vars) => (vars ? `<${k}|${Object.entries(vars).map(([n, v]) => `${n}=${v}`).join('|')}>` : `<${k}>`), tk: tkId, $: (id) => nodes[id],
   };
   const names = Object.keys(env);
@@ -2826,7 +2709,6 @@ test('各功能都能選 Google（plans/yakuru-google-all-tasks.md 步驟 5）�
   assert.deepEqual(got.live.map((o) => o[0]), ['opus', 'sonnet', 'haiku', 'plamo', 'google'], 'live（有 plamoTasks 與 live.engine 時也列 PLaMo）');
   assert.equal(got._googleNote, true, '都沒選 Google：說明藏起來');
   assert.equal(got._googleLimits, null);
-  // 直播：值存在 live.engine
   const liveG = config.toPublicSettings(config.deepMerge(config.defaultConfig(), { live: { engine: 'google' } }));
   assert.equal(modelOptionsFor(meta, { settings: liveG })._values.live, 'google', '直播下拉顯示 live.engine＝google');
   const T = run({ fns: ['modelPatch', 'liveAvailable', 'lv', 'mdl'] }, 'modelPatch');
@@ -2835,7 +2717,6 @@ test('各功能都能選 Google（plans/yakuru-google-all-tasks.md 步驟 5）�
   for (const task of config.GOOGLE_TASKS) assert.deepEqual(T(task, 'google', base), { models: { [task]: 'google' } }, task);
   for (const p of [T('live', 'google', base), ...config.GOOGLE_TASKS.map((task) => T(task, 'google', base))]) assert.ok(serverAccepts(p), JSON.stringify(p));
   assert.ok(!serverAccepts({ models: { live: 'google' } }) && !serverAccepts({ models: { image: 'google' } }), 'models.live／models.image 不收 google');
-  // 舊伺服器（googleTasks 只有網頁、或沒有 live）：直播不列
   const old = modelOptionsFor({ allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: [], googleTasks: ['webpage', 'selection'] }, { settings: base });
   assert.ok(!old.live.some((o) => o[0] === 'google'), '舊伺服器：直播不列');
   assert.ok(old.selection.some((o) => o[0] === 'google'));
@@ -2854,7 +2735,6 @@ test('模型分頁的 Google 說明：任何一個功能選了 Google 就顯示�
   got = modelOptionsFor(meta, { settings: pick({}, 'google') });
   assert.equal(got._googleNoteText, '<models.googleNote|list=<task.live>>', '只有直播（live.engine）選 Google');
   assert.equal(modelOptionsFor(meta, { settings: pick({}) })._googleNoteText, '', '都沒選：清空');
-  // 元素沒有 data-i18n（文字由程式組，切換語言時 applyStatic 不會蓋掉）
   assert.equal(attrOf(markupTag('m-google-note'), 'data-i18n'), null);
   assert.equal(attrOf(markupTag('m-google-limits'), 'data-i18n'), null);
   assert.match(markupTag('m-google-limits'), /\shidden[\s>]/);
@@ -2877,7 +2757,6 @@ test('找不到 Claude Code 時的文案（plans/yakuru-google-all-tasks.md 步�
     assert.match(I18N[lang]['claude.needLive'], /Google/, `${lang} claude.needLive`);
   }
   assert.match(I18N['zh-TW']['claude.needLive'], /PLaMo 3（本機）或 Google 翻譯。$/);
-  // 頂端提示另外寫明：直播字幕不能用 GPT、Gemini；寫作輔助不能用本機模型
   const limits = {
     'zh-TW': [/直播字幕不能用 GPT、Gemini/, /本機模型（[^）]*寫作輔助不行）/, /圖片翻譯裝了「漫畫本機翻譯」會暫時改用 Google 翻譯（只送文字）/],
     en: [/no GPT or Gemini for live captions/, /local model \([^)]*not for writing\)/, /With "Local manga translation" installed, images switch to Google Translate for now \(text only\)/],
@@ -2939,7 +2818,6 @@ test('G4 三個思考開關（網頁、反白、寫作）三語都提醒 Haiku �
 });
 
 // ---------------------------------------------------------------------------
-// 總是自動翻譯的網站（webpage.autoTranslateSites）：基本設定的網頁翻譯那一組；寫入前先重讀最新設定
 // ---------------------------------------------------------------------------
 
 const AUTO_SITE_KEYS = ['webpage.sitesTitle', 'webpage.sitesDesc', 'webpage.sitesEmpty'];
@@ -2958,7 +2836,6 @@ test('總是自動翻譯的網站：三語都有欄位名稱與驗證訊息（�
   assert.match(I18N.en['webpage.sitesDesc'], /floating ball/);
   assert.match(I18N.en['webpage.sitesDesc'], /panel/);
   assert.match(I18N.ja['webpage.sitesDesc'], /パネル/);
-  // 驗證訊息和其他網站清單相同
   for (const lang of LANGS) {
     assert.equal(I18N[lang]['detail.webpage.autoTranslateSites'], I18N[lang]['detail.floatingBall.hiddenSites'], lang);
     assert.equal(I18N[lang]['detail.webpage.autoTranslateSites[*]'], I18N[lang]['detail.floatingBall.hiddenSites[*]'], lang);
@@ -2967,7 +2844,6 @@ test('總是自動翻譯的網站：三語都有欄位名稱與驗證訊息（�
   const formatDetail = run({ fns: ['hasKey', 't', 'fieldLabel', 'formatDetail'], env }, 'formatDetail');
   assert.equal(formatDetail({ path: 'webpage.autoTranslateSites[2]', message: 'x' }), '總是自動翻譯的網站：必須是非空字串，長度不可超過 256 個字元');
   assert.equal(formatDetail({ path: 'webpage.autoTranslateSites', message: 'x' }), '總是自動翻譯的網站：必須是字串陣列，最多 500 筆');
-  // 不寫技術名詞
   for (const k of AUTO_SITE_KEYS) assert.doesNotMatch(I18N['zh-TW'][k], /autoTranslateSites|PATCH|API|hostname/i, k);
 });
 
@@ -2990,7 +2866,7 @@ test('總是自動翻譯的網站：區塊在基本設定、網頁翻譯卡片�
   const iAuto = general.indexOf('id="sec-wp-sites"');
   const iSites = general.indexOf('id="h-sites"');
   assert.ok(iWeb >= 0 && iAuto > iWeb && iSites > iAuto, '位置：網頁翻譯卡片 → 總是自動翻譯的網站 → 停用的網站');
-  assert.match(markup, /<h2 class="imt-sec-title" id="h-wp-sites" data-i18n="webpage\.sitesTitle"><\/h2>/); // markupTag() 認不得 h2
+  assert.match(markup, /<h2 class="imt-sec-title" id="h-wp-sites" data-i18n="webpage\.sitesTitle"><\/h2>/);
   assert.equal(attrOf(markupTag('wp-site-empty'), 'data-i18n'), 'webpage.sitesEmpty');
   assert.equal(attrOf(markupTag('wp-site-input'), 'aria-labelledby'), 'h-wp-sites');
   assert.equal(attrOf(markupTag('wp-site-input'), 'maxlength'), '256');
@@ -3020,7 +2896,6 @@ test('總是自動翻譯的網站：renderWebpage() 只在伺服器的 settings.
   assert.equal(shown({ general: {} }), false, '更舊的伺服器（沒有 webpage）不顯示、不丟例外');
 });
 
-// 抽出 createSiteList 與指定清單的設定，配假物件執行；save 會等 patchFn（可能是 async）算完
 function makeAutoSiteList(settings, serverSettings, name = 'webpageAutoSiteList') {
   const nodes = {};
   const node = (id) => (nodes[id] ||= {
@@ -3039,7 +2914,7 @@ function makeAutoSiteList(settings, serverSettings, name = 'webpageAutoSiteList'
     save: (section, patchFn, after) => {
       pending.push((async () => {
         const patch = typeof patchFn === 'function' ? await patchFn() : patchFn;
-        if (!patch) { calls.skipped.push([section, patch]); return; } // 同 save()：沒有內容就不送 PUT
+        if (!patch) { calls.skipped.push([section, patch]); return; }
         calls.save.push([section, patch]);
         if (after) after(true);
       })());
@@ -3075,13 +2950,11 @@ test('總是自動翻譯的網站：新增／刪除／重複都照網站清單�
   assert.deepEqual(r.calls.save, [['wp-sites', { webpage: { autoTranslateSites: ['x.com', 'y.com'] } }]]);
   assert.ok(serverAccepts(r.calls.save[0][1]), '伺服器收得下');
   assert.equal(r.nodes['wp-site-input'].value, '', '存好後清掉輸入框');
-  // 重複：提示在自己的區塊、不送
   r.nodes['wp-site-input'].value = 'x.com';
   r.nodes['wp-site-add'].handlers.click();
   await r.settle();
   assert.equal(r.calls.save.length, 1);
   assert.deepEqual(r.calls.status, [['wp-sites', 'error']]);
-  // 刪除：按某一筆的刪除鍵
   r = makeAutoSiteList(pub(['x.com', 'z.com']), pub(['x.com', 'z.com']));
   r.list.render();
   const dels = r.calls.els.filter((e) => e.tag === 'button');
@@ -3094,7 +2967,6 @@ test('總是自動翻譯的網站：新增／刪除／重複都照網站清單�
 
 test('總是自動翻譯的網站：新增或刪除之前先向伺服器重讀最新設定（面板後來加的網站不會被蓋掉）；重讀失敗就不送、顯示錯誤', async () => {
   const pub = (sites) => ({ general: {}, webpage: { ...SAMPLE_WEBPAGE, autoTranslateSites: sites } });
-  // 設定頁載入時只有 x.com；之後面板在伺服器端加了 panel.com
   let r = makeAutoSiteList(pub(['x.com']), pub(['x.com', 'panel.com']));
   r.nodes['wp-site-input'].value = 'mine.com';
   r.nodes['wp-site-add'].handlers.click();
@@ -3103,7 +2975,6 @@ test('總是自動翻譯的網站：新增或刪除之前先向伺服器重讀�
   assert.deepEqual(r.calls.save, [['wp-sites', { webpage: { autoTranslateSites: ['x.com', 'panel.com', 'mine.com'] } }]], '送出的清單兩筆都在');
   assert.deepEqual(r.env.state.settings.webpage.autoTranslateSites, ['x.com', 'panel.com'], '重讀的結果更新到頁面狀態');
 
-  // 面板已經加過同一個網站 → 重讀後判斷為重複：提示、不送
   r = makeAutoSiteList(pub(['x.com']), pub(['x.com', 'mine.com']));
   r.nodes['wp-site-input'].value = 'mine.com';
   r.nodes['wp-site-add'].handlers.click();
@@ -3111,7 +2982,6 @@ test('總是自動翻譯的網站：新增或刪除之前先向伺服器重讀�
   assert.deepEqual(r.calls.save, []);
   assert.deepEqual(r.calls.status, [['wp-sites', 'error']]);
 
-  // 刪除也先重讀：刪掉 x.com，面板後來加的 panel.com 留著
   r = makeAutoSiteList(pub(['x.com']), pub(['x.com', 'panel.com']));
   r.list.render();
   r.calls.els.filter((e) => e.tag === 'button')[0].handlers.click();
@@ -3119,13 +2989,11 @@ test('總是自動翻譯的網站：新增或刪除之前先向伺服器重讀�
   assert.deepEqual(r.calls.api, [['GET', '/api/settings']]);
   assert.deepEqual(r.calls.save, [['wp-sites', { webpage: { autoTranslateSites: ['panel.com'] } }]]);
 
-  // 重讀失敗：丟錯給 save()（save() 顯示錯誤、不送 PUT）
   r = makeAutoSiteList(pub(['x.com']), Object.assign(new Error('down'), { code: 'NETWORK' }));
   r.nodes['wp-site-input'].value = 'mine.com';
   r.nodes['wp-site-add'].handlers.click();
   await assert.rejects(r.settle(), /down/);
 
-  // 只有這一個清單先重讀：其他清單的設定裡沒有 refresh
   for (const name of ['disabledSiteList', 'hiddenSiteList', 'blockedSiteList', 'inputBlockedSiteList', 'writeBlockedSiteList']) {
     const a = mainCode.indexOf(`\n  var ${name} = createSiteList({`);
     const b = mainCode.indexOf('\n  });\n', a);
@@ -3175,7 +3043,6 @@ test('總是自動翻譯的網站：併入 renderSites()，排在最後；既有
 
 test('總是自動翻譯的網站：「重複」與「滿 500 筆」等重讀之後才判斷（頁面狀態過時不會誤擋）；重讀後真的重複／真的滿了 → 照舊提示、不送', async () => {
   const pub = (sites) => ({ general: {}, webpage: { ...SAMPLE_WEBPAGE, autoTranslateSites: sites } });
-  // 1. 頁面載入時有 a.com；之後別處把它移除了 → 從設定頁加回 a.com：不顯示重複、送出的清單含 a.com
   let r = makeAutoSiteList(pub(['a.com', 'x.com']), pub(['x.com']));
   r.nodes['wp-site-input'].value = 'a.com';
   r.nodes['wp-site-add'].handlers.click();
@@ -3184,7 +3051,6 @@ test('總是自動翻譯的網站：「重複」與「滿 500 筆」等重讀之
   assert.deepEqual(r.calls.status, [], '不顯示重複');
   assert.deepEqual(r.calls.save, [['wp-sites', { webpage: { autoTranslateSites: ['x.com', 'a.com'] } }]]);
 
-  // 2. 頁面載入時 500 筆；伺服器端之後少了一筆 → 新增一筆新的：成功、送出 500 筆
   const full = Array.from({ length: 500 }, (_, i) => `s${i}.com`);
   r = makeAutoSiteList(pub(full), pub(full.slice(1)));
   r.nodes['wp-site-input'].value = 'new.com';
@@ -3197,7 +3063,6 @@ test('總是自動翻譯的網站：「重複」與「滿 500 筆」等重讀之
   assert.equal(sent[499], 'new.com');
   assert.ok(serverAccepts(r.calls.save[0][1]));
 
-  // 3. 重讀之後真的重複 → 重複提示、不送 PUT
   r = makeAutoSiteList(pub(['x.com']), pub(['x.com', 'a.com']));
   r.nodes['wp-site-input'].value = 'a.com';
   r.nodes['wp-site-add'].handlers.click();
@@ -3206,7 +3071,6 @@ test('總是自動翻譯的網站：「重複」與「滿 500 筆」等重讀之
   assert.deepEqual(r.calls.save, [], '不送 PUT');
   assert.deepEqual(r.calls.status, [['wp-sites', 'error']]);
   assert.equal(r.nodes['wp-site-input'].value, 'a.com', '輸入框保留');
-  //    重讀之後真的滿了 → 已滿提示、不送 PUT
   r = makeAutoSiteList(pub(full.slice(1)), pub(full));
   r.nodes['wp-site-input'].value = 'new.com';
   r.nodes['wp-site-add'].handlers.click();
@@ -3264,7 +3128,6 @@ test('save()：「執行當下才組的部分更新」回傳 false ＝ 它自己
 });
 
 // ---------------------------------------------------------------------------
-// 圖片翻譯（settings.image；舊伺服器沒有這區時整個藏起來）。模型與逾時沿用既有的 models.image、timeouts.image。
 // ---------------------------------------------------------------------------
 
 const IMG_FNS = ['imageAvailable', 'img'];
@@ -3288,7 +3151,6 @@ test('圖片翻譯：字典三語都有新鍵；每個 image.* 都有 field.* �
     assert.ok(KEYS.includes(`err.${code}`), code);
     for (const lang of LANGS) assert.ok(typeof I18N[lang][`err.${code}`] === 'string' && I18N[lang][`err.${code}`].trim(), `${lang} 缺 err.${code}`);
   }
-  // 沒有 Python 環境時：錯誤說明寫清楚要什麼、在哪裡；分頁說明只點名要裝的兩個元件（名稱和「環境」分頁一致）
   for (const lang of LANGS) {
     for (const s of ['Python', '%LOCALAPPDATA%\\Yakuru\\whisper-venv', 'opencv', 'pillow']) assert.ok(I18N[lang]['err.IMAGE_RENDER_UNAVAILABLE'].includes(s), `${lang} 缺 ${s}`);
     for (const k of ['comp.namePython', 'comp.nameImage', 'nav.env']) assert.ok(I18N[lang]['img.desc'].includes(I18N[lang][k]), `${lang} img.desc 缺 ${k}`);
@@ -3298,7 +3160,6 @@ test('圖片翻譯：字典三語都有新鍵；每個 image.* 都有 field.* �
     for (const s of [name, 'Claude']) assert.ok(I18N[lang]['err.MANGA_LOCAL_NOT_INSTALLED'].includes(s), `${lang} 缺 ${s}`);
     assert.ok(I18N[lang]['comp.nameMangaLocal'].startsWith(name), lang);
   }
-  // 說明改成「伺服器產生譯圖、換上去」（不再是半透明框疊在原文上）
   for (const [lang, re] of [['zh-TW', /換成一樣大的譯圖/], ['en', /swaps in a translated copy of the same size/], ['ja', /同じ大きさの翻訳画像に差し替えます/]]) {
     assert.match(I18N[lang]['img.desc'], re, lang);
     assert.doesNotMatch(I18N[lang]['img.desc'], /半透明|semi-transparent/, lang);
@@ -3327,7 +3188,6 @@ test('圖片翻譯：分頁開頭寫明「按了的那張由本機伺服器下�
     assert.deepEqual(placeholders(d['us.imgGateNone']), []);
     assert.doesNotMatch(d['models.sceneDesc'], /圖片|Image|画像/, `${lang} 模型說明不再寫圖片翻譯還沒上線`);
     for (const k of IMG_UI_KEYS) assert.doesNotMatch(d[k], /token|minSize|MAX_THINKING|shadow|base64|SSRF|currentSrc/i, `${lang} ${k} 不寫技術名詞`);
-    // 按鈕上的字和腳本一致
     assert.match(d['img.howDesc'], lang === 'en' ? /"T"/ : (lang === 'ja' ? /「訳」/ : /「譯」/));
   }
 });
@@ -3798,12 +3658,8 @@ test('圖片翻譯的版本提示：< 0.10.0 顯示太舊、偵測不到顯示�
 });
 
 // ---------------------------------------------------------------------------
-// 載入器自動更新時的柔性提示：設定頁上載入器刻意只跑內建版，<html data-imt-userscript> 永遠是安裝時的版本；
-// 0.8.0 以上的安裝會把伺服器上的新版下載下來在其他網頁跑（X 等禁止動態執行的網站除外）。
-// 前提是伺服器開了 userscriptAutoUpdate（預設 true；關著時 /userscript/latest 回 403、不會自動更新）
 // ---------------------------------------------------------------------------
 
-// GET /api/settings 實際回的設定形狀；auto＝userscriptAutoUpdate 的值，'missing'＝舊伺服器沒有這欄
 function serverSettings(auto) {
   const s = config.toResponseSettings({ ...config.defaultConfig(), token: 'x'.repeat(32), userscriptAutoUpdate: auto === 'missing' ? false : auto });
   if (auto === 'missing') delete s.userscriptAutoUpdate;
@@ -3827,18 +3683,13 @@ test('自動更新提示：已裝 0.8.0 以上、伺服器上的腳本達門檻 
   assert.equal(autoGateScenario('renderImageGate', '0.8.0', '0.10.0'), `us.imgGateAuto|${JSON.stringify({ latest: '0.10.0', version: '0.8.0' })}`);
   assert.equal(autoGateScenario('renderWriteGate', '0.8.0', '0.10.0'), `us.wrtGateAuto|${JSON.stringify({ latest: '0.10.0', version: '0.8.0' })}`);
   assert.equal(autoGateScenario('renderImageGate', '0_9_5', '0.10.2'), `us.imgGateAuto|${JSON.stringify({ latest: '0.10.2', version: '0.9.5' })}`);
-  // 載入器沒停用（none＝還沒下載、或已存覆蓋版的版本）都算會自動更新
   for (const loader of ['none', '0.10.0', 'invalid']) {
     assert.equal(autoGateScenario('renderImageGate', '0.8.0', '0.10.0', loader), `us.imgGateAuto|${JSON.stringify({ latest: '0.10.0', version: '0.8.0' })}`, loader);
   }
-  // 伺服器上的版本只到寫作輔助的門檻：寫作出柔性提示、圖片照舊
   assert.equal(autoGateScenario('renderWriteGate', '0.8.0', '0.9.0'), `us.wrtGateAuto|${JSON.stringify({ latest: '0.9.0', version: '0.8.0' })}`);
   assert.equal(autoGateScenario('renderImageGate', '0.8.0', '0.9.0'), `us.imgGateOld|${JSON.stringify({ version: '0.8.0' })}`);
-  // 已達門檻 → 不提示
   assert.equal(autoGateScenario('renderImageGate', '0.10.0', '0.10.0'), null);
   assert.equal(autoGateScenario('renderWriteGate', '0.9.0', '0.10.0'), null);
-  // 實際畫面的文字（繁中）：寫出伺服器版本與偵測版本；背景下載（開設定頁就會檢查）、下載完回該網頁重新整理、最晚約 10 分鐘；
-  // 想立即生效或在 X 等網站用就按「重新安裝腳本」。不再寫「重新整理兩次」（一般網站載入時不查新版）
   const zh = (k, v) => I18N['zh-TW'][k].replace(/\{(\w+)\}/g, (m, n) => v[n]);
   const text = zh('us.imgGateAuto', { latest: '0.10.0', version: '0.8.0' });
   assert.match(text, /0\.10\.0/);
@@ -3880,7 +3731,6 @@ test('自動更新提示：沒有載入器的舊安裝（< 0.8.0）、載入器�
     assert.equal(autoGateScenario(fn, '0.8.0', '0.8.5'), `${old}|${JSON.stringify({ version: '0.8.0' })}`, `${fn} 伺服器也太舊`);
     for (const attr of [null, '', 'abc']) assert.equal(autoGateScenario(fn, attr, '0.10.0'), none, `${fn} ${JSON.stringify(attr)}`);
   }
-  // 伺服器版本取自 meta.userscriptVersion、載入器狀態取自 <html data-imt-loader>
   for (const fn of ['renderImageGate', 'renderWriteGate']) {
     assert.match(extractFn(fn), /\(state\.meta \|\| \{\}\)\.userscriptVersion/);
     assert.match(extractFn(fn), /getAttribute\('data-imt-loader'\)/);
@@ -3938,7 +3788,6 @@ test('安裝版較舊的提醒（每個分頁上方）：伺服器上的腳本�
   assert.equal(notice(null, '0.20.2', 'none', true), null, '沒裝：另有「未偵測到」的提示');
   assert.equal(notice('<img src=x>', '0.20.2', 'none', true), null);
   assert.equal(notice('0.20.1', null, 'none', true), null, '伺服器沒有提供腳本');
-  // 畫面：#us-outdated 在各分頁之前（每個分頁都看得到）、帶重新安裝連結；renderUserscript() 一起重畫
   const at = HTML.indexOf('id="us-outdated"');
   assert.ok(at > 0 && at < HTML.indexOf('id="page-general"'), '提醒放在所有分頁之前');
   assert.match(HTML.slice(at, at + 600), /id="us-outdated-text"><\/span> <a href="\/userscript\/translate\.user\.js" target="_blank" rel="noopener" data-i18n="us\.reinstall">/);
@@ -3959,8 +3808,6 @@ test('安裝版較舊的提醒（每個分頁上方）：伺服器上的腳本�
 });
 
 // ---------------------------------------------------------------------------
-// 直播字幕（settings.live；舊伺服器沒有這區時整個藏起來）。模型與逾時沿用 models.live、timeouts.live。
-// 修訂 5：pythonPath 設定頁不能改（只從 /api/status 的 live.pythonPath／pythonFound 唯讀顯示）；whisperModel 只收白名單（下拉）。
 // ---------------------------------------------------------------------------
 
 const LIVE_FNS = ['liveAvailable', 'lv'];
@@ -4107,11 +3954,9 @@ test('直播字幕：開關、行數、快捷鍵、Whisper 模型、翻譯模型
   for (const v of config.WHISPER_MODELS) assert.ok(serverAccepts({ live: { whisperModel: v } }), v);
   assert.ok(!serverAccepts({ live: { whisperModel: 'tiny' } }));
   assert.ok(serverAccepts({ models: { live: 'sonnet' } }));
-  // 修訂 5：pythonPath 不能經設定頁改
   for (const p of ['', 'C:/x/python.exe', 'x']) assert.ok(!serverAccepts({ live: { pythonPath: p } }), p);
   const sent = [...T.LIVE_SWITCHES.flatMap((f) => [f.patch(true), f.patch(false)]), n.patch(3)];
   for (const p of sent) assert.ok(!JSON.stringify(p).includes('pythonPath'));
-  // 三個下拉與存檔（語音辨識的合併下拉另有測試）
   for (const [fn, patch] of [['ddLiveModel', /save\('live', modelPatch\('live', v, state\.settings\)\)/], ['ddLiveAsr', /save\('live', liveAsrPatch\(v, state\.settings\)\)/], ['ddLiveShortcut', /save\('live', \{ live: \{ shortcut: v \} \}\)/]]) {
     const at = mainCode.indexOf(`var ${fn} = createDropdown(`);
     assert.ok(at > 0, fn);
@@ -4135,11 +3980,11 @@ test('直播字幕：renderLive() 依伺服器有沒有 settings.live 藏／顯�
       setSwitch: (b, on) => { switches[b.id] = on; }, syncNumber: (input, v) => { numbers[input.id] = v; },
       route: () => { calls.route++; }, mdl: (s) => (s && s.models) || {},
       ddLiveShortcut: dd('shortcut'),
-      renderLiveModel: () => { calls.model = (calls.model || 0) + 1; }, // 翻譯模型合併下拉另有測試（和「模型」分頁同一套）
-      renderLiveFast: () => {}, // 釋放秒數的列另有測試
-      renderLiveAsr: () => { calls.asr = (calls.asr || 0) + 1; }, // 語音辨識合併下拉另有測試
-      renderLiveInterim: () => {}, // 暫定字幕的列另有測試
-      renderClaudeMarks: () => {}, // 「需要 Claude Code」的標示另有測試
+      renderLiveModel: () => { calls.model = (calls.model || 0) + 1; },
+      renderLiveFast: () => {},
+      renderLiveAsr: () => { calls.asr = (calls.asr || 0) + 1; },
+      renderLiveInterim: () => {},
+      renderClaudeMarks: () => {},
     };
     run({ fns: [...LIVE_FNS, 'renderLive'], vars: ['LIVE_SWITCHES', 'LIVE_NUMBER_FIELDS'], env }, 'renderLive()');
     return { nodes, switches, numbers, values, calls };
@@ -4182,7 +4027,6 @@ test('直播字幕：Python 環境一列唯讀顯示 /api/status 的 live.python
   assert.deepEqual(scenario(null), ['—', '<live.pythonUnknown>']);
   assert.deepEqual(scenario({ pythonPath: 'C:\\Users\\x\\python.exe', pythonFound: true, errorCode: null }), ['C:\\Users\\x\\python.exe', '<live.pythonFound>']);
   assert.deepEqual(scenario({ pythonPath: 'C:\\p.exe', pythonFound: false, errorCode: 'WHISPER_PYTHON_NOT_FOUND' }), ['C:\\p.exe', '<live.pythonMissing><iso.sep>err:WHISPER_PYTHON_NOT_FOUND']);
-  // 讀狀態：成功存 st.live、舊伺服器（沒有 live）或失敗存 null，之後都重畫
   async function refresh(apiImpl) {
     const state = { liveStatus: 'x' };
     let drawn = 0;
@@ -4232,7 +4076,6 @@ test('直播字幕的版本提示：< 0.11.0 顯示太舊、偵測不到顯示�
 
 // ---------------------------------------------------------------------------
 // 直播字幕「快速模式」（plans/imt-lite-live-fast.md）：live.engine、live.releaseAfterSec、live.plamoGlossary。
-// 路徑鍵 plamoServerPath／plamoModelPath 同 pythonPath 不經設定頁；引擎選項依 /api/status 的 plamoServerFound／plamoModelFound。
 // ---------------------------------------------------------------------------
 
 const LIVE_FAST_UI_KEYS = ['live.enginePlamoMissing',
@@ -4320,17 +4163,14 @@ test('快速模式：renderLiveFast() 依伺服器有沒有 live.releaseAfterSec
     run({ fns: ['liveAvailable', 'lv', ...LIVE_FAST_FNS, 'renderLiveFast'], vars: ['LIVE_FAST_NUMBER_FIELDS'], env }, 'renderLiveFast()');
     return { nodes, numbers };
   }
-  // 舊伺服器（live 沒有新鍵）：藏
   let r = scenario(livePublic(), null);
   assert.equal(r.nodes['row-live-release'].hidden, true);
   assert.deepEqual(r.numbers, {});
-  // 新伺服器、預設值
   const fresh = config.toPublicSettings(config.defaultConfig());
   r = scenario(fresh, { plamoServerFound: true, plamoModelFound: true });
   assert.equal(r.nodes['row-live-release'].hidden, false);
   assert.deepEqual(r.numbers, { 'in-live-release': 300 }, 'Whisper 釋放秒數預設 300');
   assert.doesNotMatch(extractFn('renderLiveFast'), /engine|ddLive/, '不再畫翻譯引擎（併進翻譯模型下拉）');
-  // 版面
   const card = HTML.slice(HTML.indexOf('id="h-live"'), HTML.indexOf('id="st-live"'));
   for (const id of ['row-live-release', 'in-live-release']) assert.ok(card.includes(`id="${id}"`), id);
   const page = HTML.slice(HTML.indexOf('id="page-live"'), HTML.indexOf('id="page-models"'));
@@ -4341,15 +4181,12 @@ test('快速模式：renderLiveFast() 依伺服器有沒有 live.releaseAfterSec
   assert.match(extractFn('applyUiLang'), /renderLivePython\(\);\s*renderLiveFast\(\);\s*renderModelsPlamo\(\);/);
 });
 
-// PLaMo 選項變灰（找不到檔或元件沒裝）時的那一列
 const PLAMO_OFF = ['plamo', 'model.plamoMissing', 'disabled'];
-// 假的 GET /api/components：{ 代號: 狀態 }（effective 可另外給）
 function compList(statuses, effective = {}) {
   return { env: {}, components: Object.entries(statuses).map(([id, status]) => ({ id, status, effective: effective[id] || { using: 'managed' } })) };
 }
 
 // ---- 直播分頁的翻譯引擎＋翻譯模型併成一個「翻譯模型」下拉（plans/imt-lite-live-caption-ux.md 包 1）----
-// 選項、值、送出的更新和「模型」分頁的直播那一列是同一套（modelOptions／modelValue／modelPatch）；底層鍵 live.engine／models.live 不變
 const LIVE_MODEL_FNS = ['liveAvailable', 'lv', 'mdl', 'plamoTaskList', 'plamoSelectable', 'modelValue', 'plamoFound', 'plamoFilesFound', 'modelOptions', 'renderLiveModel',
   'plamoUsable', 'gateMissing', 'compAvailable'];
 const LIVE_ENGINE_DELETED_KEYS = ['live.engineTitle', 'live.engineDesc', 'live.engineClaude', 'live.enginePlamo', 'live.enginePlamoMissingLabel'];
@@ -4414,7 +4251,6 @@ test('翻譯模型合併下拉：選項與值——Claude 三個＋PLaMo 3（本
     assert.deepEqual(got.options, tab.live, `${name}：和「模型」分頁的選項相同`);
     assert.equal(got.value, tab._values.live, `${name}：和「模型」分頁的值相同`);
   }
-  // 設定還沒讀到：只畫選項、不設值
   const none = liveModelFor(meta, { settings: null });
   assert.equal(none.value, null);
   assert.deepEqual(none.options, claudeOnly);
@@ -4436,7 +4272,6 @@ test('翻譯模型合併下拉：送出——選 PLaMo 送 live.engine＝plamo�
   assert.match(extractFn('renderLiveOptions'), /renderLiveModel\(\);/, '切換語言時選項文字跟著重畫');
   assert.doesNotMatch(extractFn('renderLiveOptions'), /ddLiveModel/, '不再自己組 Claude 選項');
   assert.doesNotMatch(mainCode, /ddLiveEngine|liveEngineOptions|LIVE_ENGINES|slot-live-engine|row-live-engine/);
-  // 讀完狀態：檔案從在變成不在 → 直播分頁的下拉跟著拿掉 PLaMo
   const meta = { allowedModels: [...config.ALLOWED_MODELS], plamoTasks: [...config.PLAMO_TASKS] };
   assert.deepEqual(liveModelFor(meta, { settings: fresh, plamoStatus: { serverFound: true, modelFound: true } }).options.map((o) => o[2] || o[0]), ['opus', 'sonnet', 'haiku', 'plamo']);
   assert.deepEqual(liveModelFor(meta, { settings: fresh, plamoStatus: { serverFound: false, modelFound: true } }).options.map((o) => o[2] || o[0]), ['opus', 'sonnet', 'haiku', 'disabled'], '檔案不在 → PLaMo 變灰');
@@ -4483,7 +4318,7 @@ test('Codex#2 詞彙表儲存中又編輯：成功回呼不蓋掉新編輯、只
     assert.deepEqual(sent, { k: 'm-plamo-gl', p: { live: { plamoGlossary: [{ source: 'エイム', target: '瞄準' }] } } });
     if (editDuring) ta.value = 'エイム = 瞄準\ncracked = 超強';
     after(true);
-    f.syncGlossary(sent.p.live.plamoGlossary); // 存檔後的重畫（伺服器回的是送出的清單）
+    f.syncGlossary(sent.p.live.plamoGlossary);
     return ta;
   }
   let ta = scenario(false);
@@ -4522,7 +4357,6 @@ test('模型分頁的本機翻譯模型區塊：狀態文字三語（已載入�
   assert.equal(r.glHidden, true, '設定沒有 live.plamoGlossary：詞彙表藏起來');
   r = scenario({ ...base, state: 'loaded', features: ['webpage'] });
   assert.deepEqual([r.hidden, r.text, r.disabled, r.reload, r.missing, r.timers], [false, 'plamo.loaded', true, false, false, [15000]], 'Codex#4：已載入也每 15 秒看一次');
-  // 已載入但實際段數比啟動時要的少（伺服器回報 slotsReduced）：也給「重新載入」（照設定的段數再載入一次）；載入中帶著這個欄位不算
   r = scenario({ ...base, state: 'loaded', slots: 1, slotsReduced: true, features: ['webpage'] });
   assert.deepEqual([r.text, r.reload], ['plamo.loaded', true], '段數被降低：重新載入出現');
   r = scenario({ ...base, state: 'loaded', slots: 3, features: ['webpage'] });
@@ -4543,8 +4377,6 @@ test('模型分頁的本機翻譯模型區塊：狀態文字三語（已載入�
   assert.deepEqual([r.text, r.disabled, r.reload], ['plamo.erroriso.seperr:PLAMO_CRASHED', true, true], 'error：顯示「重新載入」');
   r = scenario({ ...base, state: 'error', errorCode: 'PLAMO_MISSING', modelFound: false, features: ['webpage'] });
   assert.deepEqual([r.missing, r.reload], [true, true], '檔案不在：顯示原因');
-  // A94：伺服器這次沒有實例（/api/status 的 instance.ok=false）＝本機模型不會啟動、按「重新載入」也沒用 →
-  // 狀態改寫原因與做法（重新啟動伺服器），「重新載入」照舊出現但不能按；instance.ok=true 或舊伺服器（沒有這一欄）照舊
   const failed = { ...base, state: 'error', errorCode: 'PLAMO_LOAD_FAILED', features: ['webpage'] };
   r = scenario(failed, { instanceStatus: { ok: false, reasonCode: 'CLEANUP_INCOMPLETE', reason: 'READ_INSTANCE: instance-0123456789ab.json EISDIR' } });
   assert.deepEqual([r.text, r.reload, r.reloadDisabled, r.timers], ['plamo.noInstanceCleanup', true, true, [15000]], '殘留沒清乾淨：寫原因、重新載入不能按、照舊輪詢');
@@ -4560,11 +4392,9 @@ test('模型分頁的本機翻譯模型區塊：狀態文字三語（已載入�
   assert.deepEqual([r.text, r.reloadDisabled], ['plamo.erroriso.seperr:PLAMO_LOAD_FAILED', false], '舊伺服器沒有 instance：照舊');
   r = scenario(failed, { instanceStatus: null, reloadBusy: true });
   assert.equal(r.reloadDisabled, true, '重新載入的請求還在途：重畫不把按鈕打開');
-  // 這兩句的鍵是函式回傳的（測試裡的 t 只回鍵名），字典裡有沒有要另外驗：真機上漏過一次，畫面直接印出鍵名
   for (const lang of LANGS) {
     for (const k of ['plamo.noInstanceCleanup', 'plamo.noInstanceFile']) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].length > 10, `${lang} 缺 ${k}`);
   }
-  // 詞彙表畫進文字框；使用者改了還沒存（沒有焦點也算）不覆蓋
   const withGl = config.toPublicSettings(config.deepMerge(config.defaultConfig(), { live: { plamoGlossary: [{ source: 'エイム', target: '瞄準' }] } }));
   r = scenario({ ...base, state: 'loaded' }, { settings: withGl });
   assert.equal(r.gl, 'エイム = 瞄準');
@@ -4574,7 +4404,6 @@ test('模型分頁的本機翻譯模型區塊：狀態文字三語（已載入�
     return nodes['m-plamo-gl-text'].value;
   })();
   assert.equal(dirty, '打到一半 = x');
-  // 按下「立即釋放」／「重新載入」：POST 後重讀；失敗顯示錯誤（狀態列在 st-m-plamo）
   async function press(fnName, path, ok, code) {
     const calls = [];
     const btn = { disabled: false };
@@ -4597,7 +4426,6 @@ test('模型分頁的本機翻譯模型區塊：狀態文字三語（已載入�
   assert.deepEqual(p.calls, [['POST', '/api/plamo/reload', {}], ['status', 'm-plamo', 'success'], ['refresh']]);
   p = await press('reloadPlamoNow', '/api/plamo/reload', false, 'PLAMO_NOT_WANTED');
   assert.deepEqual(p.calls, [['POST', '/api/plamo/reload', {}], ['error', 'm-plamo', 'PLAMO_NOT_WANTED'], ['refresh']]);
-  // 版面與接線：兩個區塊都在模型分頁、模型選單之後；預設隱藏；按鈕預設灰／藏；詞彙表用 textarea
   const page = HTML.slice(HTML.indexOf('id="page-models"'), HTML.indexOf('id="page-server"'));
   for (const id of ['sec-m-plamo', 'm-plamo-state', 'm-plamo-release', 'm-plamo-reload', 'm-plamo-missing', 'st-m-plamo', 'sec-m-plamo-gl', 'm-plamo-gl-text', 'm-plamo-gl-save', 'st-m-plamo-gl']) {
     assert.ok(page.includes(`id="${id}"`), id);
@@ -4753,26 +4581,21 @@ test('模型分頁的 PLaMo 選項：meta.plamoTasks 的用途（網頁、反白
   for (const task of ['webpage', 'selection', 'input', 'subtitles', 'live']) assert.deepEqual(got[task], [...claudeOnly, ['plamo', 'model.plamo']], task);
   assert.deepEqual(got.write, claudeOnly, '寫作不提供 PLaMo');
   assert.equal(got._note, false, '有 plamoTasks 才顯示說明');
-  // 舊伺服器（沒有 plamoTasks）：都只有 Claude、說明藏起來
   got = modelOptionsFor({ allowedModels: [...config.ALLOWED_MODELS] }, { settings: fresh });
   for (const task of Object.keys(got)) if (task !== 'image') assert.deepEqual(got[task], claudeOnly, task);
   assert.equal(got._note, true);
-  // 檔案不在：一律變灰（A128：看得到但不能選）；已選的照常顯示（值不改）
   const chosen = config.toPublicSettings(config.deepMerge(config.defaultConfig(), { models: { webpage: 'plamo' }, live: { engine: 'plamo' } }));
   got = modelOptionsFor(meta, { settings: chosen, plamoStatus: { state: 'error', errorCode: 'PLAMO_MISSING', serverFound: true, modelFound: false } });
   assert.deepEqual(got.webpage, [...claudeOnly, PLAMO_OFF]);
   assert.deepEqual(got.live, [...claudeOnly, PLAMO_OFF]);
   assert.deepEqual(got.selection, [...claudeOnly, PLAMO_OFF], '沒選的也列出但不能選');
   assert.deepEqual([got._values.webpage, got._values.live, got._values.selection], ['plamo', 'plamo', 'haiku'], '直播下拉顯示 live.engine');
-  // 只有舊的 live.plamoServerFound 也看得懂
   got = modelOptionsFor(meta, { settings: fresh, liveStatus: { plamoServerFound: false, plamoModelFound: true } });
   assert.deepEqual(got.webpage, [...claudeOnly, PLAMO_OFF]);
-  // A128：元件清單說沒裝 → 變灰；元件功能停用 → 不擋
   got = modelOptionsFor(meta, { settings: fresh, plamoStatus: { state: 'stopped', serverFound: true, modelFound: true }, comp: compList({ 'llama-server': 'missing' }) });
   assert.deepEqual(got.subtitles, [...claudeOnly, PLAMO_OFF]);
   got = modelOptionsFor(meta, { settings: fresh, plamoStatus: { state: 'stopped', serverFound: true, modelFound: true }, comp: { manifestError: { code: 'NO_ROOT' } } });
   assert.deepEqual(got.subtitles, [...claudeOnly, ['plamo', 'model.plamo']]);
-  // 送出的部分更新
   const T = run({ fns: ['modelPatch', 'liveAvailable', 'lv', 'mdl'] }, 'modelPatch');
   assert.deepEqual(T('webpage', 'plamo', fresh), { models: { webpage: 'plamo' } });
   assert.deepEqual(T('live', 'plamo', fresh), { live: { engine: 'plamo' } });
@@ -4809,7 +4632,6 @@ test('思考開關：網頁、反白、影片字幕選了 PLaMo 3（本機）或
   assert.match(HTML, /\.imt-switch:disabled \{/, '灰掉的樣式');
 });
 
-// 直播字幕分頁的語音辨識狀態列（A62：Whisper 也要「立即釋放」）
 const WHISPER_FNS = ['liveAvailable', 'plamoBlockedKey', 'whisperStateText', 'whisperEngineLabel', 'whisperCanRelease', 'renderLiveWhisper'];
 const WHISPER_VARS = ['WHISPER_POLL_MS', 'WHISPER_IDLE_POLL_MS', 'WHISPER_STOPPED_POLL_MS', 'LIVE_ASR_NAMES'];
 function whisperNodes() {
@@ -4882,7 +4704,6 @@ test('語音辨識狀態列（A62）：狀態文字（已載入／使用中／�
 });
 
 test('語音辨識狀態列（A62）：/api/status 讀不到時保留上次的 whisper 狀態並標示、照排下一次；讀到了就恢復；按「立即釋放」POST /api/whisper/release 後重讀，失敗顯示錯誤；版面、接線與三語', async () => {
-  // refreshLiveStatus：讀不到 → 保留上次、標讀不到
   const nodes = whisperNodes();
   const timers = [];
   let fail = true;
@@ -4906,7 +4727,6 @@ test('語音辨識狀態列（A62）：/api/status 讀不到時保留上次的 w
   assert.equal(state.whisperStale, false);
   assert.equal(nodes['live-whisper-state'].textContent, 'live.whisperReleasing');
   assert.equal(nodes['live-whisper-release'].disabled, false);
-  // 按「立即釋放」
   async function press(ok, code) {
     const calls = [];
     const btn = { disabled: false };
@@ -4925,20 +4745,17 @@ test('語音辨識狀態列（A62）：/api/status 讀不到時保留上次的 w
   assert.deepEqual(p.state.whisperStatus, { state: 'stopped' });
   p = await press(false, 'WHISPER_IN_USE');
   assert.deepEqual(p.calls, [['POST', '/api/whisper/release', {}], ['error', 'live', 'WHISPER_IN_USE'], ['refresh']]);
-  // 版面：直播分頁卡片裡、釋放秒數那列之後；整列預設藏、按鈕預設灰
   const card = HTML.slice(HTML.indexOf('id="h-live"'), HTML.indexOf('id="st-live"'));
   for (const id of ['row-live-whisper-state', 'live-whisper-state', 'live-whisper-release']) assert.ok(card.includes(`id="${id}"`), id);
   assert.ok(card.indexOf('id="row-live-release"') < card.indexOf('id="row-live-whisper-state"') && card.indexOf('id="row-live-whisper-state"') < card.indexOf('id="row-live-python"'), '在釋放秒數之後、Python 環境之前');
   assert.match(markupTag('row-live-whisper-state'), /\shidden[\s>]/);
   assert.match(markupTag('live-whisper-release'), /\sdisabled[\s>]/);
   assert.equal(attrOf(markupTag('live-whisper-release'), 'data-i18n'), 'live.whisperRelease');
-  // 接線
   assert.match(liveRefreshSrc(), /state\.whisperStatus = st && st\.whisper/);
   assert.match(liveRefreshSrc(), /renderModelsPlamo\(\);\s*renderLiveWhisper\(\);/);
   assert.match(extractFn('applyUiLang'), /renderModelsPlamo\(\);\s*renderLiveWhisper\(\);/);
   assert.match(mainCode, /\$\('live-whisper-release'\)\.addEventListener\('click', releaseWhisperNow\);/);
   assert.match(mainCode, /document\.addEventListener\('visibilitychange', function \(\) \{\s*if \(!document\.hidden && state\.loaded && state\.page === 'live'\) refreshLiveStatus\(\);\s*\}\);/, '直播分頁重新可見時重讀');
-  // 三語
   const keys = ['live.whisperStateTitle', 'live.whisperStateDesc', 'live.whisperLoaded', 'live.whisperInUse', 'live.whisperLoading', 'live.whisperReleasing',
     'live.whisperStopped', 'live.whisperError', 'live.whisperRelease', 'live.whisperUnreachable', 'err.WHISPER_IN_USE', 'err.WHISPER_NOT_LOADED'];
   for (const k of keys) for (const lang of LANGS) assert.ok(typeof I18N[lang][k] === 'string' && I18N[lang][k].trim(), `${lang} 缺 ${k}`);
@@ -4972,7 +4789,6 @@ test('Codex#1 語音辨識狀態列：直播分頁可見時 stopped／error／�
   r = scenario({ ...base, state: 'stopping' });
   assert.deepEqual([r.text, r.disabled, r.timers], ['live.whisperStopping', true, [5000]], '釋放中：灰、5 秒重讀');
   assert.equal(run({ vars: ['WHISPER_STOPPED_POLL_MS'] }, 'WHISPER_STOPPED_POLL_MS'), 30000);
-  // refreshLiveStatus：第一次讀取失敗 → whisperFailed、排重試；之後成功但沒有 whisper → 不再重讀
   const nodes = whisperNodes();
   const timers = [];
   let mode = 'fail';
@@ -5018,8 +4834,7 @@ test('Codex#2 立即釋放的競態：釋放前送出、釋放後才回來的狀
   const names = Object.keys(env);
   const f = new Function(...names, `${src}\nreturn { refreshLiveStatus, releaseWhisperNow, releasePlamoNow, renderLiveWhisper, renderModelsPlamo };`)(...names.map((k) => env[k]));
   const tick = () => new Promise((r) => setImmediate(r));
-  // 語音辨識
-  const stale = f.refreshLiveStatus();                // 釋放前送出的讀取（伺服器回的會是 releasing）
+  const stale = f.refreshLiveStatus();
   const rel = f.releaseWhisperNow();
   assert.deepEqual(pending.map((x) => `${x.m} ${x.p}`), ['GET /api/status', 'POST /api/whisper/release']);
   assert.equal(nodes['live-whisper-release'].disabled, true);
@@ -5036,7 +4851,6 @@ test('Codex#2 立即釋放的競態：釋放前送出、釋放後才回來的狀
   await rel;
   assert.equal(state.whisperStatus.state, 'stopped');
   assert.equal(nodes['live-whisper-release'].disabled, true);
-  // PLaMo
   pending.length = 0;
   state.page = 'models';
   state.plamoStatus = { ...base, state: 'releasing', releaseInMs: 9000, features: [], serverFound: true, modelFound: true };
@@ -5060,8 +4874,6 @@ test('Codex#2 立即釋放的競態：釋放前送出、釋放後才回來的狀
 
 // ---------------------------------------------------------------------------
 // 直播字幕的辨識引擎（plans/imt-lite-live-haas.md 階段 2）：live.asrEngine＝whisper｜haas。
-// A76=b：Haas 沒開就停下來顯示錯誤、不自動改用 Whisper；A77=b：非日文直播照設定走；
-// A79=a：live.haasUrl／live.haasModel 設定頁只顯示（來源是 /api/status 的 haas）、不能改。
 // ---------------------------------------------------------------------------
 
 const ASR_UI_KEYS = ['live.asrTitle', 'live.asrDesc', 'live.asrHaas', 'live.asrHaasDesc', 'live.asrHaasOk', 'live.asrHaasDown',
@@ -5087,7 +4899,6 @@ test('辨識引擎（Haas）：字典三語都有新鍵、佔位符一致；live
     for (const code of ['HAAS_UNAVAILABLE', 'HAAS_MODEL_MISSING', 'HAAS_PORT_IN_USE', 'HAAS_MODEL_MISMATCH', 'HAAS_START_FAILED', 'HAAS_CRASHED', 'HAAS_NOT_WANTED']) {
       assert.ok(typeof d[`err.${code}`] === 'string' && d[`err.${code}`].trim(), `${lang} 缺 err.${code}`);
     }
-    // 主說明白話：不寫指令、不寫設定檔（config.json 只在「你自己開的 speech」那幾行小字提）
     assert.doesNotMatch(d['live.asrHaasDesc'], /speech|config\.json|serve|haasUrl/, `${lang} live.asrHaasDesc 不寫指令與設定檔`);
     assert.ok(d['live.asrHaasDesc'].includes('Whisper'), `${lang} 寫明切回 Whisper`);
     assert.ok(d['gate.haas'].includes('Haas-ja'), `${lang} gate.haas`);
@@ -5105,7 +4916,6 @@ test('辨識引擎（Haas）：字典三語都有新鍵、佔位符一致；live
   for (const lang of LANGS) {
     const d = I18N[lang];
     for (const k of ['only', 'garbled', 'autoOff']) assert.match(d['live.asrHaasDesc'], want[lang][k], `${lang} live.asrHaasDesc：${k}`);
-    // 「裝好元件會自己開關、不用另外開程式」不寫在注意事項（沒裝時 gate.haas 已說、裝了時 live.asrHaasManaged 說），免得同一件事講兩次
     for (const k of ['auto', 'noStart']) {
       assert.doesNotMatch(d['live.asrHaasDesc'], want[lang][k], `${lang} live.asrHaasDesc 不重複：${k}`);
       assert.match(d['live.asrHaasManaged'], want[lang][k], `${lang} live.asrHaasManaged：${k}`);
@@ -5126,8 +4936,6 @@ test('辨識引擎（Haas）：字典三語都有新鍵、佔位符一致；live
 });
 
 // 語音辨識合併下拉（plans/imt-lite-live-caption-ux.md 包 1b）：原本「辨識引擎」與「語音辨識模型」兩列併成一個下拉。
-// 底層鍵不變：選 Whisper 某個大小＝live.asrEngine 'whisper'＋live.whisperModel；選 Haas＝live.asrEngine 'haas'（whisperModel 不動，切回時用）；
-// 舊伺服器沒有 live.asrEngine → 只列 Whisper、只送 whisperModel
 const asrWithEngine = (v, extra = {}) => config.toPublicSettings(config.deepMerge(config.defaultConfig(), { live: { asrEngine: v, ...extra } }));
 const ASR_WHISPER_OPTS = config.WHISPER_MODELS.map((m) => [m, '<ai.tagged>']);
 
@@ -5137,12 +4945,9 @@ test('語音辨識合併下拉：選項（新伺服器＝Whisper 各大小＋Haa
   assert.deepEqual(Object.keys(T.LIVE_ASR_NAMES).sort(), [...config.LIVE_ASR_ENGINES].sort(), '每個引擎都有顯示名稱');
   assert.deepEqual([...config.LIVE_ASR_ENGINES], ['whisper', 'haas'], '伺服器多了引擎要回來改合併下拉');
   const opts = (s) => T.liveAsrOptions(s).map((o) => [o.value, o.label]);
-  // 新伺服器：Whisper 的大小照 config.js 的 WHISPER_MODELS 順序，Haas-ja 在最後
   assert.deepEqual(opts(asrWithEngine('whisper')), [...ASR_WHISPER_OPTS, ['haas', '<live.asrHaas>']]);
   assert.deepEqual(opts(asrWithEngine('haas')), [...ASR_WHISPER_OPTS, ['haas', '<live.asrHaas>']]);
-  // 舊伺服器（live 沒有 asrEngine）、設定還沒讀到：只有 Whisper
   for (const old of [livePublic(), null, { general: {} }]) assert.deepEqual(opts(old), ASR_WHISPER_OPTS, JSON.stringify(old));
-  // 值
   assert.equal(T.liveAsrValue(asrWithEngine('whisper', { whisperModel: 'medium' })), 'medium');
   assert.equal(T.liveAsrValue(asrWithEngine('haas', { whisperModel: 'medium' })), 'haas', '選 Haas：顯示 Haas（whisperModel 留著不顯示）');
   assert.equal(T.liveAsrValue(config.toPublicSettings(config.defaultConfig())), 'large-v3-turbo', '預設');
@@ -5175,7 +4980,6 @@ test('語音辨識合併下拉的短標：Whisper 四個大小都有說明、不
     assert.doesNotMatch(JSON.stringify([list, off]), /undefined/, lang);
     assert.equal(T.liveAsrOptions(fresh)[0].label, turbo, `${lang} 沒有估計表`);
     assert.deepEqual(T.liveAsrOptions(livePublic()).map((o) => o.value), ['large-v3-turbo', 'large-v3', 'medium', 'small'], `${lang} 舊伺服器`);
-    // 短標表裡沒有的大小：只有名稱＋記憶體、不加冒號，按鈕不另給短名
     const U = run({ fns: ['liveAvailable', 'lv', 'liveAsrOptions'], vars: ASR_VARS, env: { tk: tkId, t, LIVE_WHISPER_MODELS: ['unlisted'] } }, '{ liveAsrOptions }');
     assert.deepEqual(U.liveAsrOptions(livePublic(), { vt: { 'whisper:unlisted': { mb: 1024 } } }), [{ value: 'unlisted', label: `Whisper unlisted${sizeOf('1.0')}` }], lang);
   }
@@ -5195,7 +4999,6 @@ test('語音辨識合併下拉：送出——選 Whisper 大小送 asrEngine＋w
     assert.deepEqual(got, want);
     assert.ok(serverAccepts(got), JSON.stringify(got));
   }
-  // 每個看得到的選項（新舊伺服器）送出的內容都過得了驗證，而且不帶 haasUrl／haasModel
   for (const s of [fresh, asrWithEngine('haas'), livePublic()]) {
     for (const o of T.liveAsrOptions(s)) {
       const p = T.liveAsrPatch(o.value, s);
@@ -5252,20 +5055,16 @@ test('語音辨識合併下拉：renderLiveAsr()——畫選項與值；選 Haas
   }
   const ok = { url: 'http://127.0.0.1:8080', model: 'Haas-ja-v1.0', reachable: true, modelFound: true };
   const whisperVals = [...config.WHISPER_MODELS];
-  // 舊伺服器（live 沒有 asrEngine）：只有 Whisper、值＝whisperModel、Haas 三行藏著
   let r = scenario(livePublic(), ok);
   assert.deepEqual([r.values, r.dd.value, r.nodes['live-asr-haas'].hidden], [whisperVals, 'medium', true]);
-  // 沒有 live、設定還沒讀到：只畫選項、不設值
   for (const none of [{ general: {} }, null]) {
     r = scenario(none, ok);
     assert.equal(r.dd.value, undefined, JSON.stringify(none));
     assert.equal(r.nodes['live-asr-haas'].hidden, true);
   }
-  // Whisper：值＝大小，Haas 三行藏著、不畫狀態
   r = scenario(asrWithEngine('whisper', { whisperModel: 'small' }), null);
   assert.deepEqual([r.values, r.dd.value, r.nodes['live-asr-haas'].hidden], [[...whisperVals, 'haas'], 'small', true]);
   assert.equal(r.nodes['live-asr-haas-state'].textContent, '', '沒選 Haas 不畫狀態');
-  // Haas：四種狀態
   r = scenario(asrWithEngine('haas', { whisperModel: 'small' }), ok);
   assert.deepEqual([r.values, r.dd.value, r.nodes['live-asr-haas'].hidden], [[...whisperVals, 'haas'], 'haas', false]);
   assert.deepEqual([r.nodes['live-asr-haas-state'].textContent, r.nodes['live-asr-haas-url'].textContent, r.nodes['live-asr-haas-model'].textContent],
@@ -5279,12 +5078,10 @@ test('語音辨識合併下拉：renderLiveAsr()——畫選項與值；選 Haas
     assert.equal(r.nodes['live-asr-haas-state'].textContent, 'live.asrHaasUnknown', JSON.stringify(none));
     assert.equal(r.nodes['live-asr-haas-model'].textContent, '—');
   }
-  // 舊伺服器的 haas（沒有 host）＝使用者自己開的：位址那幾行顯示、沒有「重新啟動」
   r = scenario(asrWithEngine('haas'), ok);
   assert.deepEqual([r.nodes['live-asr-haas-ext'].hidden, r.nodes['live-asr-haas-restart'].hidden, r.nodes['live-asr-haas-gate'].hidden], [false, true, true]);
   assert.equal(r.nodes['live-asr-haas-managed'].hidden, true, '自己開的：不寫「會自己開關」');
   assert.deepEqual(r.polls, [true]);
-  // 伺服器自己開關（A133）：狀態一行照 host；位址那幾行藏著（不用看位址）
   const managed = (host, extra = {}) => ({ ...ok, reachable: false, modelFound: false, installed: true, host: { errorCode: null, releaseInMs: null, ...host }, ...extra });
   const cases = [
     [{ state: 'ready' }, 'live.asrHaasReady', true, true],
@@ -5293,7 +5090,6 @@ test('語音辨識合併下拉：renderLiveAsr()——畫選項與值；選 Haas
     [{ state: 'stopped' }, 'live.asrHaasIdle', true, true],
     [{ state: 'error', errorCode: 'HAAS_CRASHED' }, 'live.asrHaasError' + 'iso.sep' + 'err:HAAS_CRASHED', true, false],
     [{ state: 'error', errorCode: 'HAAS_START_FAILED' }, 'live.asrHaasError' + 'iso.sep' + 'err:HAAS_START_FAILED', true, false],
-    // 埠被占用、模型名對不上：要改 config.json 或關掉占用的程式，位址那幾行跟著顯示
     [{ state: 'error', errorCode: 'HAAS_PORT_IN_USE' }, 'live.asrHaasError' + 'iso.sep' + 'err:HAAS_PORT_IN_USE', false, false],
     [{ state: 'error', errorCode: 'HAAS_MODEL_MISMATCH' }, 'live.asrHaasError' + 'iso.sep' + 'err:HAAS_MODEL_MISMATCH', false, false],
   ];
@@ -5303,10 +5099,8 @@ test('語音辨識合併下拉：renderLiveAsr()——畫選項與值；選 Haas
       [text, extHidden, restartHidden, true, []], JSON.stringify(host));
     assert.equal(r.nodes['live-asr-haas-managed'].hidden, false, '裝了元件：顯示「會自己開關」 ' + JSON.stringify(host));
   }
-  // 裝了元件但埠上是使用者自己開的 speech（host external）＝自己開的：照舊顯示位址
   r = scenario(asrWithEngine('haas'), managed({ state: 'external' }, { reachable: true, modelFound: true }));
   assert.deepEqual([r.nodes['live-asr-haas-state'].textContent, r.nodes['live-asr-haas-ext'].hidden, r.nodes['live-asr-haas-restart'].hidden, r.nodes['live-asr-haas-managed'].hidden], ['live.asrHaasOk', false, true, true]);
-  // 沒裝元件、也沒有自己開的服務：選項變灰＋「去安裝」那一行；已經選了 Haas 的狀態寫「還沒安裝」、不顯示位址
   const missing = { ...ok, reachable: false, modelFound: false, installed: false, host: { state: 'missing', errorCode: null, releaseInMs: null } };
   r = scenario(asrWithEngine('haas'), missing, { comp: compList({ 'haas-ja': 'missing' }) });
   assert.deepEqual([r.nodes['live-asr-haas-state'].textContent, r.nodes['live-asr-haas-ext'].hidden, r.nodes['live-asr-haas-gate'].hidden, r.disabled, r.dd.value],
@@ -5315,25 +5109,20 @@ test('語音辨識合併下拉：renderLiveAsr()——畫選項與值；選 Haas
   assert.equal(r.dd.options.find((o) => o.value === 'haas').label, 'live.asrHaasNotInstalled');
   r = scenario(asrWithEngine('whisper', { whisperModel: 'small' }), missing, { comp: compList({ 'haas-ja': 'missing' }) });
   assert.deepEqual([r.nodes['live-asr-haas-gate'].hidden, r.nodes['live-asr-haas'].hidden, r.disabled, r.polls], [false, true, ['haas'], [false]]);
-  // 沒裝元件但探到使用者自己開的服務：不擋（舊用法照舊）
   r = scenario(asrWithEngine('whisper'), { ...missing, reachable: true, modelFound: true }, { comp: compList({ 'haas-ja': 'missing' }) });
   assert.deepEqual([r.nodes['live-asr-haas-gate'].hidden, r.disabled], [true, []]);
-  // 還沒讀到元件清單、元件功能停用：不擋
   for (const comp of [null, { manifestError: { code: 'NO_ROOT' } }]) {
     r = scenario(asrWithEngine('whisper'), missing, { comp });
     assert.deepEqual([r.nodes['live-asr-haas-gate'].hidden, r.disabled], [true, []], JSON.stringify(comp));
   }
   r = scenario(asrWithEngine('haas'), missing, { comp: { manifestError: { code: 'NO_ROOT' } } });
   assert.deepEqual([r.nodes['live-asr-haas-state'].textContent, r.nodes['live-asr-haas-ext'].hidden], ['live.asrHaasDown|{"url":"http://127.0.0.1:8080"}', false], '元件功能停用＝只能用自己開的');
-  // 舊伺服器沒有 live.asrEngine：不畫 Haas 也不擋
   r = scenario(livePublic(), missing, { comp: compList({ 'haas-ja': 'missing' }) });
   assert.deepEqual([r.nodes['live-asr-haas-gate'].hidden, r.values.includes('haas')], [true, false]);
-  // 顯示卡記憶體估計加在選項後面（meta.vram）
   r = scenario(asrWithEngine('whisper'), ok, { meta: { vram: { models: { 'whisper:small': { mb: 1024 }, 'haas:ja': { mb: 2048 } } } } });
   assert.equal(r.dd.options.find((o) => o.value === 'small').label, 'ai.tagged|{"model":"Whisper small","tag":"live.asrTagSmall"}' + 'vram.optSuffix|{"gb":"1.0"}');
   assert.equal(r.dd.options.find((o) => o.value === 'haas').label, 'live.asrHaas' + 'vram.optSuffix|{"gb":"2.0"}');
   assert.equal(r.dd.options.find((o) => o.value === 'medium').label, 'ai.tagged|{"model":"Whisper medium","tag":"live.asrTagMedium"}', '表裡沒有的不加');
-  // 位址與模型名只用 textContent 寫進畫面
   assert.doesNotMatch(extractFn('renderLiveAsr'), /innerHTML|setAttribute/);
 });
 
@@ -5364,8 +5153,6 @@ test('語音辨識合併下拉：字典——拿掉的鍵三語都不存在；�
   for (const k of ASR_DELETED_KEYS) for (const lang of LANGS) assert.ok(!(k in I18N[lang]), `${lang} 還有 ${k}`);
   for (const k of ['field.live.asrEngine', 'detail.live.asrEngine', 'field.live.whisperModel', 'detail.live.whisperModel']) for (const lang of LANGS) assert.ok(I18N[lang][k], `${lang} 保留 ${k}`);
   const title = { 'zh-TW': '語音辨識', en: 'Speech recognition', ja: '音声認識' };
-  // 伺服器實際行為（live.js onSettingsChange → live-whisper.js onConfigChange）：whisperModel／asrEngine 一改就停掉辨識程式，
-  // 字幕正開著就馬上用新設定重開（載入完才再收音訊）；沒開著就等下次開始。所以說明寫「馬上生效」，不寫「下次開始時」
   const want = {
     'zh-TW': [/Whisper/, /多國語言/, /建議用 large-v3-turbo/, /越大越吃顯示卡記憶體/, /下載/, /Haas-ja/, /只聽得懂日文/, /馬上生效/, /重新載入/],
     en: [/Whisper/, /many languages/, /large-v3-turbo is recommended/, /bigger sizes use more graphics memory/, /download/, /Haas-ja/, /only Japanese/, /right away/, /reload/],
@@ -5387,16 +5174,13 @@ test('語音辨識合併下拉：字典——拿掉的鍵三語都不存在；�
 });
 
 test('語音辨識合併下拉：三語字典沒有任何一句再指向已經不存在的「辨識引擎」那一列；連不上 Haas 的說明指向「直播字幕」分頁的「語音辨識」；驗證錯誤的欄位名和新列標題一致', () => {
-  // 「語音辨識模型」本身是一般名詞（模型要先下載、載入失敗等說明照用），不在這裡擋；舊列名當欄位名的 field.live.whisperModel 由下面另外鎖
   const oldName = { 'zh-TW': /辨識引擎/, en: /recognition engine/i, ja: /認識エンジン/ };
   for (const lang of LANGS) {
     const d = I18N[lang];
     const stale = Object.keys(d).filter((k) => oldName[lang].test(d[k]));
     assert.deepEqual(stale, [], `${lang} 還有指向舊列名的句子`);
-    // 連不上 Haas：兩條出路——先開 speech serve，或到「直播字幕」分頁把「語音辨識」改成 Whisper 的任一個
     const err = d['err.HAAS_UNAVAILABLE'];
     for (const part of ['speech serve', 'Whisper', d['nav.live'], d['live.asrTitle']]) assert.ok(err.includes(part), `${lang} err.HAAS_UNAVAILABLE 要寫「${part}」`);
-    // 驗證錯誤的欄位名：都包含新列標題（大小寫不計）
     for (const k of ['field.live.asrEngine', 'field.live.whisperModel']) {
       assert.ok(d[k].toLowerCase().includes(d['live.asrTitle'].toLowerCase()), `${lang} ${k}「${d[k]}」要包含「${d['live.asrTitle']}」`);
     }
@@ -5421,7 +5205,6 @@ test('辨識引擎：讀狀態時存下 /api/status 的 haas（沒有或讀不�
   assert.match(liveRefreshSrc(), /renderLiveWhisper\(\);\s*renderLiveAsr\(\);/);
   assert.match(extractFn('applyUiLang'), /renderLiveWhisper\(\);\s*renderLiveAsr\(\);/);
   assert.match(extractFn('renderLive'), /renderLiveFast\(\);[^\n]*\n\s*renderLiveAsr\(\);/, '舊伺服器也要走到（把整列藏起來）');
-  // 狀態列：實際在跑的引擎
   function stateText(whisperStatus) {
     const nodes = whisperNodes();
     const env = {
@@ -5438,7 +5221,6 @@ test('辨識引擎：讀狀態時存下 /api/status 的 haas（沒有或讀不�
   assert.equal(stateText({ ...base, state: 'stopped', engine: 'haas' }), 'Haas-jaiso.seplive.whisperStopped');
   assert.equal(stateText({ ...base, state: 'error', engine: 'haas', errorCode: 'HAAS_UNAVAILABLE' }), 'Haas-jaiso.seplive.whisperErroriso.seperr:HAAS_UNAVAILABLE');
   for (const none of [undefined, null, 'other', 3]) assert.equal(stateText({ ...base, state: 'loaded', engine: none }), 'live.whisperLoaded', `engine=${none}：不標`);
-  // 錯誤代碼真的查得到字典（不是顯示代碼本身）
   for (const lang of LANGS) {
     const env = { I18N, uiLang: lang, hasOwn: (o, k) => Object.prototype.hasOwnProperty.call(o, k) };
     const hasKey = run({ fns: ['hasKey', 't'], env }, 'hasKey');
@@ -5497,7 +5279,6 @@ test('修改快取：source.pageTitle 是字串時 meta 多一段「頁面：…
   for (const [lang, want] of [['zh-TW', '頁面：{title}'], ['en', 'Page: {title}'], ['ja', 'ページ：{title}']]) {
     assert.equal(I18N[lang]['ce.page'], want, lang);
   }
-  // 搜尋框的提示字也說得出能搜頁面標題
   assert.equal(I18N['zh-TW']['ce.search'], '搜尋原文、譯文或頁面標題');
   assert.equal(I18N.en['ce.search'], 'Search original, translation, or page title');
   assert.equal(I18N.ja['ce.search'], '原文・訳文・ページタイトルで検索');
@@ -5513,7 +5294,6 @@ test('修改快取：source.pageTitle 是字串時 meta 多一段「頁面：…
   assert.ok(!/innerHTML/.test(row), '不用 innerHTML');
 });
 
-// 抽出主腳本裡的 async function（extractFn 只認一般 function）
 function extractAsyncFn(name) {
   const head = `\n  async function ${name}(`;
   const a = mainCode.indexOf(head);
@@ -5581,7 +5361,7 @@ test('修改快取：儲存失敗 → 留著草稿與錯誤；送出後已換到
   assert.equal(ed.busy, false);
   assert.deepEqual(h.statuses, []);
   const p = h.ceSave('a');
-  h.ce.editing = null;   // 送出途中被重新搜尋關掉
+  h.ce.editing = null;
   await p;
   assert.deepEqual(h.statuses, [{ key: 'ce', kind: 'error', text: 'ce.badText' }]);
 });
@@ -5593,7 +5373,6 @@ test('修改快取：儲存失敗 → 留著草稿與錯誤；送出後已換到
 const COMPONENTS_SRC = fs.readFileSync(path.join(__dirname, '..', 'components.js'), 'utf8');
 const componentsMod = require('../components');
 
-// 只夠 buildCompRow()／renderCompList() 用的假 DOM（元素、文字節點、data-act 查詢、焦點）
 function fakeDom() {
   const doc = { activeElement: null };
   class FakeNode {
@@ -5651,7 +5430,6 @@ const COMP_ROW_FNS = ['el', 'hasOwn', 'setTitle', 'formatSize', 'compSize', 'com
   'compMetaLine', 'compUsesLine', 'compNotes', 'safeHttpsUrl', 'siteName', 'compButton', 'compLinkLine', 'compExtraLine', 'compRowSig', 'buildCompRow', 'updateCompProgress',
   'compRestoreFocus', 'renderCompList', 'vramModels', 'compTakeover', 'compTakeoverLines', 'compElapsedText', 'scheduleCompTick'];
 const tVars = (k, vars) => (vars ? `${k}|${JSON.stringify(vars)}` : k);
-// 組一個能畫元件列的環境；回傳畫列的函式與假 DOM
 function compHarness({ state = {}, calls = [], recheckBusy = false } = {}) {
   const dom = fakeDom();
   const list = dom.document.createElement('div');
@@ -5723,7 +5501,6 @@ test('可選元件的對照表：代號、狀態、階段、原因碼、功能�
   assert.deepEqual(Object.keys(v.COMP_MANUAL).sort(), [...componentsMod.COMPONENT_IDS].sort());
   const { PLAMO_MODEL_FILES } = require('../live-plamo');
   assert.deepEqual(v.COMP_PLAMO_FILES, { 'plamo-2b': PLAMO_MODEL_FILES['2b'], 'plamo-8b': PLAMO_MODEL_FILES['8b'], 'plamo-31b': PLAMO_MODEL_FILES['31b'] }, '手動放檔的檔名＝live-plamo.js 找的檔名');
-  // 元件列的顯示卡記憶體：每個鍵都在 vram.js 的估計表裡、代號都是真的元件
   const { publicTable } = require('../vram');
   const vt = publicTable().models;
   for (const [id, key] of Object.entries(v.COMP_VRAM_KEYS)) {
@@ -5997,11 +5774,9 @@ test('確認框（漫畫本機翻譯）：按下安裝前多一行說明（內�
     assert.equal(lines.length, 6, '下載大小、占用、來源、授權、說明、另外會下載');
     assert.equal(lines[4], id === 'manga-local' ? 'comp.cfNoteMangaLocal' : 'comp.cfNoteMangaOcrVl');
     assert.match(lines[5], /^comp\.cfExtra/);
-    // 移除的確認框不加
     const h2 = compHarness({ state: { compConfirm: { id, action: 'remove' } } });
     assert.ok(!h2.buildCompRow({ ...c, status: 'installed' }).node.textContent.includes('comp.cfNote'));
   }
-  // 別的元件不加
   const h3 = compHarness({ state: { compConfirm: { id: 'asr', action: 'install' } } });
   assert.ok(!h3.buildCompRow(compBase({ id: 'asr', actions: { install: true, remove: false, cancel: false } })).node.textContent.includes('comp.cfNote'));
   const v = run({ vars: COMP_VARS, env: { tk: tkId } }, '{ COMP_CF_NOTES }');
@@ -6016,7 +5791,6 @@ test('確認框（漫畫本機翻譯）：按下安裝前多一行說明（內�
     assert.match(d['env.gpuDesc'], { 'zh-TW': /圖片翻譯的「漫畫本機翻譯」有顯示卡會快很多、沒有也能用/, en: /"Local manga translation" component for images is much faster with one but works without it/, ja: /「漫画のローカル翻訳」は、あるとずっと速くなります（なくても使えます）/ }[lang], lang);
     assert.ok(d['comp.cfNoteMangaLocal'].includes(d['comp.cfExtra'].replace(/[：:]\s*$/, '')), `${lang} 說明裡指到的「另外會下載」和那一行的標籤同一個詞`);
     assert.ok(/PaddleOCR-VL/.test(d['comp.nameMangaOcrVl']), lang);
-    // PaddleOCR-VL 的說明照實測：整體和內建的差不多準（不說「比較準」），強項是對話框外的字與橫排字；寫出約 4.6 GB
     assert.doesNotMatch(d['comp.cfNoteMangaOcrVl'], /比內建的讀字模型準|more accurately than the built-in|より漫画の文字を正確に/, `${lang} 不說比內建的準`);
     assert.match(d['comp.cfNoteMangaOcrVl'], { 'zh-TW': /差不多準.*不在對話框裡的字、橫排字/, en: /about as accurate.*outside speech bubbles and horizontal text/, ja: /ほぼ同じ.*吹き出しの外の文字や横書きの文字/ }[lang], lang);
     assert.ok(d['comp.cfNoteMangaOcrVl'].includes('4.6 GB'), `${lang} 寫出約 4.6 GB`);
@@ -6317,7 +6091,6 @@ test('找不到 Claude Code 的標示：環境頁、寫作輔助、圖片翻譯�
   assert.deepEqual(marks({ iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' } }), ALL);
   assert.deepEqual(marks({ iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' }, engine: 'plamo' }), ALL.filter((k) => k !== 'live-claude-gate'), '直播選 PLaMo 3（本機）不提示');
   // 各功能都能選 Google（plans/yakuru-google-all-tasks.md）：直播選 Google 不提示；寫作選 Google 不顯示頁首「需要 Claude Code」；
-  // 伺服器的 googleTasks 列了寫作 → 模型分頁的寫作列不再是「只能選 Claude」
   const NEW_META = { plamoTasks: ['webpage', 'selection', 'input', 'subtitles'], googleTasks: ['webpage', 'selection', 'input', 'subtitles', 'write', 'live'] };
   const NF = { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' };
   assert.deepEqual(marks({ iso: NF, meta: NEW_META }), ['env-claude-banner', 'img-claude-gate', 'live-claude-gate', 'm-claude-image', 'wrt-claude-gate']);
@@ -6361,7 +6134,6 @@ test('讀 Claude 狀態：隔離自檢還在跑（ok 是 null）就隔一會再�
   // eslint-disable-next-line no-new-func
   const refresh = new Function(...names, `${src}\nreturn refreshClaudeStatus;`)(...names.map((k) => env[k]));
   const pending = () => ({ isolation: { ok: null, reasonCode: null } });
-  // 計時器觸發的重讀：等它讀完
   async function fire() {
     const t = timers.shift();
     assert.ok(t, '應該排了下一次');
@@ -6379,7 +6151,6 @@ test('讀 Claude 狀態：隔離自檢還在跑（ok 是 null）就隔一會再�
   await fire();
   await fire();
   assert.equal(timers.length, 0, '計時器的重讀最多 CLAUDE_STATUS_TRIES 次');
-  // 再由呼叫端（進環境頁、重新檢查）開始一輪：重新從 0 算
   replies.push(pending());
   await refresh();
   assert.equal(timers.length, 1, '新的一輪又可以重讀');
@@ -6398,7 +6169,6 @@ test('讀 Claude 狀態：隔離自檢還在跑（ok 是 null）就隔一會再�
 const CL_NONE = { webpage: null, selection: null, input: null, subtitles: null, live: null };
 const clState = (state, fallback = CL_NONE, probing = false) => ({ state, since: 1, probing, fallback });
 
-// claudeFallbackText() 配真的字典（某一種介面語言）執行
 function fallbackText(cl, s, lang = 'zh-TW') {
   const dict = I18N[lang];
   const t = (k, vars) => String(dict[k]).replace(/\{(\w+)\}/g, (m, n) => (vars && n in vars ? vars[n] : m));
@@ -6411,7 +6181,7 @@ test('暫時改用的一列：字典三語都有、佔位符一致；只在沒�
   assert.equal(I18N['zh-TW']['env.fallbackUsing'], '目前暫時改用：{list}');
   assert.equal(I18N['zh-TW']['env.fallbackPlamo'], '{task}→本機模型');
 
-  const settings = { ...config.toPublicSettings(config.defaultConfig()) }; // 預設全部用 Claude
+  const settings = { ...config.toPublicSettings(config.defaultConfig()) };
   const fb = { webpage: 'google', selection: 'plamo', input: null, subtitles: null, live: null };
   assert.equal(fallbackText(clState('missing', fb), settings),
     '目前暫時改用：網頁翻譯→Google 翻譯、反白翻譯→本機模型；暫停：輸入框翻譯、影片字幕、直播字幕、寫作輔助、圖片翻譯');
@@ -6419,21 +6189,15 @@ test('暫時改用的一列：字典三語都有、佔位符一致；只在沒�
     'Temporarily using: Web page translation → Google Translate, Selected text → local model; Paused: Input box, Video subtitles, Live captions, Writing assistant, Image translation');
   assert.equal(fallbackText(clState('missing', fb), settings, 'ja'),
     '一時的に切り替え中：Web ページ翻訳→Google 翻訳、選択テキスト翻訳→ローカルモデル；停止中：入力欄翻訳、動画字幕、ライブ字幕、文章作成アシスト、画像翻訳');
-  // 設定不是 Claude 的功能（選了 Google／PLaMo）不算暫停
   const mixed = { ...settings, models: { ...settings.models, input: 'plamo', subtitles: 'plamo', write: 'sonnet', image: 'sonnet' }, live: { ...settings.live, engine: 'plamo' } };
   assert.equal(fallbackText(clState('missing', { ...CL_NONE, webpage: 'google' }), mixed), '目前暫時改用：網頁翻譯→Google 翻譯；暫停：反白翻譯、寫作輔助、圖片翻譯');
-  // 沒有任何備援：只列暫停
   assert.equal(fallbackText(clState('not-logged-in'), settings), '暫停：網頁翻譯、反白翻譯、輸入框翻譯、影片字幕、直播字幕、寫作輔助、圖片翻譯');
-  // 設定還沒讀到又沒有備援：通用一句
   assert.equal(fallbackText(clState('missing'), null), '用到 Claude 的功能目前暫停');
-  // 其他狀態、舊伺服器：沒有這一列
   for (const st of ['ok', 'unusable', null]) assert.equal(fallbackText(clState(st, fb), settings), '', String(st));
   assert.equal(fallbackText(null, settings), '');
-  // 怪值不列成備援
   assert.equal(fallbackText(clState('missing', { webpage: 'bing' }), mixed), '暫停：網頁翻譯、反白翻譯、寫作輔助、圖片翻譯');
 });
 
-// renderEnvInfo() 配假 DOM
 function envInfo({ comp = { env: { node: 'v22', claude: { found: true, version: '2.1.0' }, gpu: null, diskFreeBytes: null } }, iso = { ok: true, reasonCode: null }, claude = null, settings = null } = {}) {
   const nodes = {};
   const $ = (id) => (nodes[id] = nodes[id] || { textContent: '', hidden: false, removeAttribute() {} });
@@ -6460,7 +6224,6 @@ test('環境頁 Claude Code 那一列：沒登入時原因行教登入；沒裝�
   assert.equal(n['env-claude-reason'].textContent, 'iso.reason|{"msg":"isoReason.CLAUDE_NOT_FOUND"}', '沒裝：原因行照舊');
   assert.equal(n['env-claude-fallback'].textContent, 'env.fallbackPaused|{"list":"task.write"}');
 
-  // 舊伺服器（沒有 claude）：沒有新的一列、提示照舊
   n = envInfo({ iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND', reason: '...' } });
   assert.equal(n['env-claude-fallback'].hidden, true);
   assert.equal(n['env-claude-notice'].textContent, 'claude.envNotice');
@@ -6517,7 +6280,6 @@ test('讀 Claude 狀態：noteIsolation 記下 /api/status 的 claude（舊伺�
   assert.equal(state.claude, null, '不是物件就當沒有');
 });
 
-// recheckClaude() 與兩個「重新檢查」按鈕的處理，配假物件執行
 function recheckHarness({ claude = clState('not-logged-in'), reply = { ok: true, claude: clState('ok') }, compBusy = false } = {}) {
   const calls = [];
   const statuses = [];
@@ -6560,19 +6322,16 @@ test('重新檢查（環境頁）：新伺服器先 POST /api/claude/recheck（�
   assert.equal(h.nodes['env-recheck'].disabled, false, '做完按鈕恢復');
   assert.equal(h.busy(), false);
 
-  // 失敗：顯示錯誤（元件讀完也不被蓋掉）、照樣讀狀態與元件
   h = recheckHarness({ reply: Object.assign(new Error('x'), { code: 'REQUEST_TIMEOUT' }) });
   await h.handlers['env-recheck']();
   assert.deepEqual(h.statuses[h.statuses.length - 1], ['env', 'error', 'REQUEST_TIMEOUT']);
   assert.deepEqual(h.state.claude, clState('not-logged-in'), '失敗時保留上次的狀態');
   assert.ok(h.calls.includes('status'));
 
-  // 舊伺服器：不送 POST，照舊重讀元件與狀態
   h = recheckHarness({ claude: null });
   await h.handlers['env-recheck']();
   assert.deepEqual(h.calls, [['components', true], 'status']);
 
-  // 元件的重新檢查在途：不重複送
   h = recheckHarness({ compBusy: true });
   await h.handlers['env-recheck']();
   assert.deepEqual(h.calls, []);
@@ -6618,7 +6377,6 @@ test('審查#1 有裝但不能用（CLAUDE_UNUSABLE）：原因行寫「無法�
   assert.equal(isoReasonText({ ok: false, reasonCode: 'CLAUDE_NOT_FOUND', reason: '找不到…' }), 'isoReason.CLAUDE_NOT_FOUND', '找不到：照舊（細節只放 title）');
   assert.match(extractFn('drawStatus'), /var why = isoReasonText\(iso\);/, '伺服器分頁的狀態卡也走 isoReasonText');
 
-  // 環境頁 Claude 那一列：寫「無法啟動」，不寫「找不到」也不寫「找到了」
   const nodes = {};
   const $ = (id) => (nodes[id] = nodes[id] || { textContent: '', hidden: false, removeAttribute() {} });
   run({ fns: ['isoReasonText', 'claudeMissing', 'setTitle', 'formatSize', 'claudeFallbackText', 'renderEnvInfo'],
@@ -6628,7 +6386,6 @@ test('審查#1 有裝但不能用（CLAUDE_UNUSABLE）：原因行寫「無法�
   assert.equal(nodes['env-claude-reason'].hidden, false);
   assert.ok(nodes['env-claude-reason'].textContent.includes(detail), '原因行看得到細節');
 
-  // 「需要 Claude Code」的標示：不能用≠沒裝
   function marks(iso, comp = null) {
     const ns = {};
     const $$ = (id) => (ns[id] = ns[id] || { hidden: true });
@@ -6666,13 +6423,11 @@ test('審查#2 大小：0 當成不知道（不顯示；確認框寫「不明」
     if (c.status === 'unavailable') assert.ok(!/comp\.bk[A-Z]/.test(text), `${c.id}：不能裝就不列前置條件`);
   }
   assert.deepEqual(h.compNotes(plamo).map((n) => n.text), ['comp.manualPlamo|{"file":"plamo-3-translate-2b-Q4_K_M.gguf"}'], 'unavailable 只留手動放檔說明');
-  // missing 但大小是 0／null：不列；確認框寫「不明」
   const h2 = compHarness({ state: { compConfirm: { id: 'python-env', action: 'install' } } });
   const row = h2.buildCompRow(compBase({ downloadSize: 0, installedSize: null, actions: { install: true, remove: false, cancel: false } })).node;
   assert.ok(!row.textContent.includes('comp.download|'));
   assert.ok(row.textContent.includes('comp.cfDownload|{"size":"comp.cfUnknown"}'));
   assert.ok(row.textContent.includes('comp.cfInstalled|{"size":"comp.cfUnknown"}'));
-  // external／unavailable 就算有大小也不列
   for (const status of ['external', 'unavailable']) {
     const t = h.buildCompRow(compBase({ status, downloadSize: 26214400, installedSize: 104857600 })).node.textContent;
     assert.ok(!t.includes('comp.download') && !t.includes('comp.installedSize'), status);
@@ -6701,7 +6456,7 @@ test('審查#3 重新檢查在途時，一般重讀（切回分頁、進環境�
   replies.push(async () => ({ components: [{ id: 'after' }] }));
   const p1 = refresh(true);
   assert.equal(statusData.env.kind, 'pending');
-  await refresh(false); // visibilitychange 的重讀
+  await refresh(false);
   assert.deepEqual(calls, ['GET /api/components?recheck=1'], '重新檢查在途：一般重讀不發');
   release();
   await p1;
@@ -6711,7 +6466,6 @@ test('審查#3 重新檢查在途時，一般重讀（切回分頁、進環境�
   assert.deepEqual(calls, ['GET /api/components?recheck=1', 'GET /api/components'], '重新檢查回來後補讀一次');
   assert.deepEqual(state.comp, { components: [{ id: 'after' }] });
 
-  // 舊的一般讀取被新的取代時，若 env 還掛著 pending 也清掉
   statusData.env = { kind: 'pending', text: 'env.rechecking' };
   let releaseOld;
   replies.push(() => new Promise((r) => { releaseOld = () => r({ components: [{ id: 'old' }] }); }));
@@ -6787,7 +6541,6 @@ test('審查#6 延後取消：actions.cancel 就可按；不能中途停的階�
   row = h.buildCompRow(compBase({ id: 'asr', status: 'installing', job: { ...job, phase: 'rollback' }, actions: { install: false, remove: false, cancel: true } })).node;
   assert.ok(row.textContent.includes('comp.phRollback'), '失敗後的還原照舊');
 
-  // 送出取消：伺服器回 deferred → 狀態列寫「已要求取消，會在這個步驟結束後停下並還原」
   const statuses = [];
   const state = { compBusy: null, compConfirm: null, comp: null };
   const env = {
@@ -6926,7 +6679,6 @@ test('開始使用：完成標記存在 localStorage 的 yakuru.guideDone（不�
   assert.equal(g.readGuideDone(), false);
   g.storeGuideDone();
   assert.equal(g.readGuideDone(), true, '存不了也不丟例外，這次開著的期間不再顯示');
-  // 不經 API：完成按鈕的處理只寫 localStorage
   const a = mainCode.indexOf("$('gs-done').addEventListener");
   assert.ok(a > 0, '找不到完成按鈕的處理');
   const handler = mainCode.slice(a, mainCode.indexOf('\n  });', a));
@@ -6976,12 +6728,10 @@ test('開始使用：guideEngineState()——新伺服器（/api/status 有 clau
   assert.equal(f({ ok: false, reasonCode: 'CLAUDE_UNUSABLE' }, false, cl('unusable')), 'unusable');
   assert.equal(f({ ok: false, reasonCode: 'NO_INIT' }, false, cl('unusable')), 'failed');
   assert.equal(f(isoOk, false, cl('unusable')), 'failed', '自檢過了但無法確認登入：不說可以用');
-  // 舊伺服器（沒有 claude）：照舊
   assert.equal(f(isoOk, false, null), 'ok');
   assert.equal(f({ ok: false, reasonCode: 'CLAUDE_NOT_FOUND' }, true, null), 'missing');
 });
 
-// renderGuide() 配假 DOM 執行
 function guideRender({ attr = null, served = '0.15.46', autoUpdate = true, iso = null, comp = null, claude = null, busy = false, done = false, settings } = {}) {
   const nodes = {};
   const $ = (id) => (nodes[id] = nodes[id] || { hidden: false, textContent: '', className: '' });
@@ -7034,7 +6784,6 @@ test('開始使用：renderGuide() 依 Claude 狀態畫第 4 步；找不到或�
   n = guideRender({ iso: { ok: false, reasonCode: 'CLAUDE_UNUSABLE' } });
   assert.equal(n['gs-engine'].textContent, 'gs.engineUnusable');
   assert.equal(n['gs-to-env'].hidden, false);
-  // 舊伺服器：沒有「重新檢查」（沒有 POST /api/claude/recheck）；找不到時一樣給官方安裝說明
   assert.equal(guideRender({ iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' } })['gs-recheck'].hidden, true);
   assert.equal(guideRender({ iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' } })['gs-claude-install'].hidden, false);
   assert.equal(guideRender({ iso: { ok: true } })['gs-claude-install'].hidden, true);
@@ -7102,7 +6851,6 @@ test('開始使用：第 4 步的三語文案——沒登入教人在終端機�
   assert.match(I18N.ja['gs.engineLogin'], /ターミナル.*claude.*ログイン.*「再チェック」/);
   assert.match(I18N.en['gs.engineNotFound'], /Models tab/);
   assert.match(I18N.ja['gs.engineNotFound'], /「モデル」タブ.*Google 翻訳.*ローカルモデル/);
-  // 連結：只在腳本裡設網址（標記不放絕對網址），新分頁、不帶來源
   assert.equal(run({ vars: ['GS_CLAUDE_SETUP_URL'] }, 'GS_CLAUDE_SETUP_URL'), 'https://code.claude.com/docs/en/setup');
   const inst = markupTag('gs-claude-install');
   assert.equal(attrOf(inst, 'href'), null);
@@ -7153,13 +6901,10 @@ test('側欄版本：不再寫死 0.1.0；brandVersion() 用程式版本 meta.ap
   const BV = ['validScriptVersion', 'brandVersion'];
   const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   const brandVersion = run({ fns: BV, env: { hasOwn } }, 'brandVersion');
-  // 新伺服器：程式版本優先，和腳本版本不同也照程式版本
   assert.equal(brandVersion({ appVersion: '0.15.50', userscriptVersion: '0.15.49' }), '0.15.50');
   assert.equal(brandVersion({ appVersion: '2.0.0', userscriptVersion: null }), '2.0.0');
-  // 新伺服器但程式版本不明（null、格式不對）：不顯示，不退回腳本版本
   assert.equal(brandVersion({ appVersion: null, userscriptVersion: '0.15.49' }), '');
   assert.equal(brandVersion({ appVersion: '<b>1</b>', userscriptVersion: '0.15.49' }), '');
-  // 舊伺服器（沒有 appVersion 鍵）：照舊用腳本版本
   assert.equal(brandVersion({ userscriptVersion: '0.15.46' }), '0.15.46');
   assert.equal(brandVersion({ userscriptVersion: null }), '');
   assert.equal(brandVersion({}), '');
@@ -7191,7 +6936,6 @@ test('檢查更新：結果 → 說明文字（有新版：公開版叫人在右
   for (const k of ['upd.available', 'upd.availableGit', 'upd.upToDate', 'upd.badResponse', 'upd.checking', 'upd.noRelease', 'upd.failed', 'upd.current', 'upd.currentWithScript', 'upd.currentUnknown']) assert.ok(KEYS.includes(k), k);
   const zh = I18N['zh-TW'];
   assert.match(zh['upd.available'], /右下角/);
-  // 圖示的「更新到 x.y.z」要等圖示自己按過「檢查更新」才會出現（伺服器查到的結果不會通知圖示）：先「檢查更新」再「更新到」
   for (const lang of LANGS) {
     const s = I18N[lang]['upd.available'];
     assert.ok(s.includes('「檢查更新」') || s.includes('"檢查更新"'), `${lang}：要先叫人在圖示選「檢查更新」：${s}`);
@@ -7234,7 +6978,6 @@ test('檢查更新：GitHub 上還沒有發佈任何版本（UPDATE_NO_RELEASE�
   }
   assert.equal(show('zh-TW', { code: 'UPDATE_NO_RELEASE' }).text, '目前沒有新版：GitHub 上還沒有發佈任何版本。');
   assert.equal(show('zh-TW', { code: 'NETWORK' }).text.indexOf('檢查更新失敗：'), 0);
-  // 用錯誤碼判斷，不比對訊息文字：別的錯誤碼帶著同樣的原文也還是失敗
   assert.equal(show('zh-TW', { code: 'UPDATE_CHECK_TIMEOUT', serverMessage: 'GitHub 上還沒有發佈任何版本' }).text.indexOf('檢查更新失敗：'), 0);
 });
 
@@ -7258,14 +7001,10 @@ test('版本一行（renderUpdateRow）：新伺服器同時顯示程式版本�
     assert.deepEqual(placeholders(d['upd.currentWithScript']), ['{script}', '{v}'], `${lang} upd.currentWithScript 的佔位符`);
     assert.deepEqual(placeholders(d['upd.current']), ['{v}'], `${lang} upd.current 的佔位符`);
     assert.ok(d['upd.currentWithScript'].startsWith(d['upd.current'].replace('{v}', '')), `${lang}：兩種寫法的「程式版本」說法一致`);
-    // 新伺服器：兩個版本都在
     assert.equal(line(lang, { appVersion: '0.15.50', userscriptVersion: '0.15.49' }), d['upd.currentWithScript'].replace('{v}', '0.15.50').replace('{script}', '0.15.49'), lang);
-    // 腳本版本讀不到：只顯示程式版本
     assert.equal(line(lang, { appVersion: '0.15.50', userscriptVersion: null }), d['upd.current'].replace('{v}', '0.15.50'), lang);
     assert.equal(line(lang, { appVersion: '0.15.50', userscriptVersion: '<b>1</b>' }), d['upd.current'].replace('{v}', '0.15.50'), lang);
-    // 程式版本不明：不拿腳本版本頂替
     assert.equal(line(lang, { appVersion: null, userscriptVersion: '0.15.49' }), d['upd.currentUnknown'], lang);
-    // 舊伺服器：照舊只顯示一個版本（腳本版本＝舊伺服器的整包版本）
     assert.equal(line(lang, { userscriptVersion: '0.15.49' }), d['upd.current'].replace('{v}', '0.15.49'), lang);
     assert.equal(line(lang, {}), d['upd.currentUnknown'], lang);
     assert.equal(line(lang, null), d['upd.currentUnknown'], `${lang}：還沒讀到設定`);
@@ -7273,7 +7012,6 @@ test('版本一行（renderUpdateRow）：新伺服器同時顯示程式版本�
   assert.equal(line('zh-TW', { appVersion: '0.15.50', userscriptVersion: '0.15.49' }), '程式版本 0.15.50・瀏覽器腳本 0.15.49');
   assert.equal(line('en', { appVersion: '0.15.50', userscriptVersion: '0.15.49' }), 'App version 0.15.50 · Browser script 0.15.49');
   assert.equal(line('ja', { appVersion: '0.15.50', userscriptVersion: '0.15.49' }), 'アプリのバージョン 0.15.50・ブラウザスクリプト 0.15.49');
-  // 腳本相關的判斷（瀏覽器腳本一列、橘色落後提示、開始使用）仍只看 meta.userscriptVersion，不看程式版本
   for (const fn of ['renderUserscript', 'renderOutdated', 'renderGuide']) {
     assert.match(extractFn(fn), /\(state\.meta \|\| \{\}\)\.userscriptVersion/, fn);
     assert.doesNotMatch(extractFn(fn), /appVersion|brandVersion/, fn);
@@ -7504,7 +7242,6 @@ test('快取列表（plans/yakuru-backlog-batch1.md 步驟 3）：有頁面標�
 // 元件沒裝時變灰（plans/yakuru-components-memory.md A128）與顯示卡記憶體卡片（A130／A131）
 // ---------------------------------------------------------------------------
 
-// 假 DOM：createDropdown 用到的最小集合
 function ddHarness() {
   class N {
     constructor(tag) { this.tagName = tag; this.children = []; this.attrs = {}; this.listeners = {}; this.hidden = false; this.id = ''; this.className = ''; this.textContent = ''; this.parentNode = null; this.disabled = false; this._cls = new Set(); }
@@ -7570,14 +7307,12 @@ test('下拉選單：選項可帶 disabled——標 aria-disabled、點了／滑
   assert.deepEqual([changes, dd.getValue(), list.hidden], [[], 'a', false], '點不能選的沒反應、選單不關');
   lis()[2].fire('click');
   assert.deepEqual([changes, dd.getValue(), list.hidden], [['c'], 'c', true]);
-  // 目前值本身不能選（例：已選的 PLaMo 檔案不見了）：顯示照舊，打開時反白第一個能選的
   dd.setValue('b');
   assert.equal(btn.children[0].textContent, 'B', '照常顯示目前值');
-  btn.fire('keydown', { key: 'ArrowDown' }); // 剛選完 400ms 內點按鈕不重開（防連點），改用鍵盤打開
+  btn.fire('keydown', { key: 'ArrowDown' });
   assert.equal(active(), 0);
   list.fire('keydown', { key: 'Enter' });
   assert.deepEqual(changes, ['c', 'a']);
-  // 全部不能選：打開不反白、Enter 不送
   dd.setOptions([{ value: 'x', label: 'X', disabled: true }]);
   dd.setValue('x');
   btn.fire('keydown', { key: 'Enter' });
@@ -7607,13 +7342,11 @@ test('下拉選單：選項可帶 short（plans/yakuru-backlog-batch1.md 步驟 
     assert.deepEqual([dd.getValue(), shown(), btn.getAttribute('title')], ['opus', 'Opus', null], `${lang} 從 google 切走：title 移除`);
   }
   assert.deepEqual(LANGS.map((l) => I18N[l]['model.google.short']), ['Google 翻譯', 'Google Translate', 'Google 翻訳']);
-  // short 改了（例：切介面語言、label 相同）也算選項有變 → 按鈕跟著更新
   const dd = createDropdown({ labelId: 'lbl', onChange() {} });
   dd.setOptions([{ value: 'g', label: 'Same', short: 'S1' }]);
   dd.setValue('g');
   dd.setOptions([{ value: 'g', label: 'Same', short: 'S2' }]);
   assert.equal(dd.el.children[0].children[0].textContent, 'S2');
-  // 模型分頁：Google 選項帶 short（model.google.short），其他選項不帶
   const base = config.defaultConfig();
   const out = modelOptionsFor({ allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: ['webpage'], googleTasks: ['webpage', 'live'] }, { settings: base });
   for (const task of ['webpage', 'live']) {
@@ -7692,7 +7425,6 @@ test('A128 renderCompGates：缺元件的功能變灰（class＋inert，不改�
   r = R({ manifestError: { code: 'NO_ROOT' }, components: [] });
   for (const id of ['live-card-rest', 'img-card-rest', 'm-plamo-card']) assert.deepEqual(r.gated(id), [false, false], `元件功能停用不擋 ${id}`);
   assert.doesNotMatch(extractFn('renderCompGates'), /save\(|api\(|state\.settings\s*=/, '只改畫面、不送設定');
-  // 「去安裝」連結：都是 #env、帶 data-gate；點了記下要捲到的元件（環境頁讀完元件清單時捲過去）
   const links = [...markup.matchAll(/<a href="([^"]*)" data-gate="([^"]+)" data-i18n="gate\.goInstall"><\/a>/g)];
   assert.deepEqual(links.map((m) => m[2]).sort(), ['haas', 'img', 'live', 'live', 'mangaLocal', 'mangaLocal', 'plamo', 'plamo', 'plamo', 'plamoSize']);
   assert.ok(links.every((m) => m[1] === '#env'));
@@ -7723,29 +7455,23 @@ test('元件壓灰保守版：總開關永遠能按；直播卡只有 Python 環
   const all = (status) => Object.fromEntries(componentsMod.COMPONENT_IDS.map((id) => [id, status]));
   const OFF = [false, false];
   const ON = [true, true];
-  // Python 環境有、語音辨識認不出（手動裝的套件、別的大小的 Whisper、只用 Haas）→ 不壓灰，只提醒
   let r = R(compList({ ...all('installed'), asr: 'missing' }));
   assert.equal(r.nodes['live-comp-gate'].hidden, true, '不顯示「設定不能用」那行');
   assert.equal(r.nodes['live-asr-note'].hidden, false, '顯示語音辨識的提醒');
   for (const id of ['live-card', 'row-live-enabled', 'live-card-r1', 'live-card-r2']) assert.deepEqual(r.gated(id), OFF, id);
-  // Python 環境確定沒有 → 其餘列壓灰，總開關那一列照常
   r = R(compList({ ...all('installed'), 'python-env': 'missing' }));
   assert.deepEqual([r.nodes['live-comp-gate'].hidden, r.nodes['live-asr-note'].hidden], [false, true]);
   assert.deepEqual(r.gated('live-card'), OFF, '卡片本身不 inert（不然總開關也按不到）');
   assert.deepEqual(r.gated('row-live-enabled'), OFF, '總開關能按、至少能關掉');
   assert.deepEqual([r.gated('live-card-r1'), r.gated('live-card-r2')], [ON, ON]);
-  // 自訂 Python 路徑找得到 → 不算沒有
   r = R(compList({ ...all('installed'), 'python-env': 'missing', asr: 'missing' }, { 'python-env': { using: 'custom', customFound: true }, asr: { using: 'custom', customFound: true } }));
   assert.deepEqual([r.nodes['live-comp-gate'].hidden, r.gated('live-card-r1')], [true, OFF]);
-  // 圖片翻譯缺套件 → 其餘列壓灰，總開關照樣能按
   r = R(compList({ ...all('installed'), 'image-render': 'missing' }));
   assert.equal(r.nodes['img-comp-gate'].hidden, false);
   assert.deepEqual([r.gated('img-card'), r.gated('row-img-enabled'), r.gated('img-card-r1'), r.gated('img-card-r2')], [OFF, OFF, ON, ON]);
-  // 裝回來 → 全部恢復
   r = R(compList(all('installed')));
   for (const id of ['live-card-r1', 'img-card-r1', 'row-live-enabled', 'row-img-enabled']) assert.deepEqual(r.gated(id), OFF, id);
   assert.equal(r.nodes['live-asr-note'].hidden, true);
-  // 標記：總開關確實在那一列裡；提醒預設隱藏、帶「去安裝」
   assert.match(markup, /<div class="imt-row" id="row-live-enabled">[\s\S]{0,400}id="sw-live-enabled"/);
   assert.match(markup, /<div class="imt-row" id="row-img-enabled">[\s\S]{0,400}id="sw-img-enabled"/);
   assert.match(markupTag('live-asr-note'), /\shidden[\s>]/);
@@ -7818,7 +7544,6 @@ test('A131 顯示卡記憶體卡片：總量／估計／實際已用；估計超
   assert.equal(r.nodes['vram-est-items'].textContent, 'vram.estNone', '沒有要放上顯示卡的模型');
   r = V(s, null, { meta: { plamoTasks: [] } });
   assert.equal(r.nodes['sec-vram'].hidden, true, '舊伺服器（沒有 meta.vram）整段藏起來');
-  // 不定時查：refreshGpu 只在進模型分頁（route）與按「重新整理」時呼叫
   assert.equal([...mainCode.matchAll(/refreshGpu\b/g)].length, 3, '定義＋route＋按鈕，沒有別處');
   assert.match(extractFn('route'), /if \(state\.loaded && changed && page === 'models'\) refreshGpu\(\);/);
   assert.match(mainCode, /\$\('vram-refresh'\)\.addEventListener\('click', refreshGpu\);/);

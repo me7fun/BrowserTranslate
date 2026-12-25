@@ -28,11 +28,9 @@ test('首次啟動自動建檔，含 64 字元隨機 token', async () => {
   assert.deepEqual(onDisk, config);
   assert.equal(onDisk.port, 8787);
   assert.equal(onDisk.claude.command, 'auto');
-  // 第二次讀取沿用同一個 token
   const again = await loadOrCreateConfig(p);
   assert.equal(again.created, false);
   assert.equal(again.config.token, config.token);
-  // 不留暫存檔
   assert.deepEqual(fs.readdirSync(path.dirname(p)), ['config.json']);
 });
 
@@ -67,7 +65,6 @@ test('config.json 語法壞在 token 旁邊：錯誤訊息不含 token 的任何
   const p = freshPath('syntax');
   const secret = '0123456789abcdef'.repeat(4);
   fs.writeFileSync(p, `{ "port": 8787, "token": "${secret}" x, "concurrency": 2 }`);
-  // 先確認 V8 的原始訊息本身就會夾帶原文（這正是要防的）
   let raw = '';
   try { JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { raw = e.message; }
   assert.ok(raw.length > 0);
@@ -205,12 +202,10 @@ test('一筆寫檔失敗後，記憶體與磁碟不變，下一筆仍能成功',
   assert.equal(r.settings.concurrency, 8);
   assert.notDeepEqual(fs.readFileSync(p), before);
   assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).concurrency, 8);
-  // 失敗的那筆沒留下暫存檔
   assert.deepEqual(fs.readdirSync(path.dirname(p)), ['config.json']);
 });
 
 // ---------------------------------------------------------------------------
-// 介面語言 general.uiLang
 // ---------------------------------------------------------------------------
 
 const BAD_UI_LANGS = ['zh-CN', 'fr', '', 123, null];
@@ -255,7 +250,6 @@ test('uiLang：validateSettings 接受三個合法值、拒絕非法值且明細
     assert.equal(r.value, null, JSON.stringify(lang));
     assert.deepEqual(r.errors.map((e) => e.path), ['general.uiLang'], JSON.stringify(lang));
   }
-  // 欄位整個不見也不行（loadOrCreateConfig 先以預設值補齊，所以正常不會走到這裡）
   const missing = deepMerge(base, {});
   delete missing.general.uiLang;
   assert.deepEqual(validateSettings(missing).errors.map((e) => e.path), ['general.uiLang']);
@@ -296,7 +290,6 @@ test('uiLang：store.update 接受三個合法值並寫檔；非法值拒絕、�
 // 介面語言跟著預設目標語言 general.uiLangFollow（plans/yakuru-ui-lang-follow.md）
 // ---------------------------------------------------------------------------
 
-// 寫一個設定檔（general 給 undefined＝整塊不寫）→ 載入
 async function loadWithGeneral(name, general) {
   const p = freshPath(name);
   const text = JSON.stringify(general === undefined ? { token: 'f'.repeat(64) } : { token: 'f'.repeat(64), general });
@@ -333,8 +326,8 @@ test('uiLangFollow 遷移：檔案沒有這個鍵 → 只有介面繁中＋目�
     [{ uiLang: 'zh-TW', targetLang: 'en' }, false, 'zh-TW'],
     [{ uiLang: 'en', targetLang: 'en' }, false, 'en'],
     [{ uiLang: 'ja', targetLang: 'zh-CN' }, false, 'ja'],
-    [{ targetLang: 'zh-TW', theme: 'dark' }, true, 'zh-TW'],     // 舊檔沒有 uiLang（補預設 zh-TW）
-    [undefined, true, 'zh-TW'],                                   // 完全沒有 general
+    [{ targetLang: 'zh-TW', theme: 'dark' }, true, 'zh-TW'],
+    [undefined, true, 'zh-TW'],
   ];
   for (const [general, follow, ui] of cases) {
     const label = JSON.stringify(general);
@@ -344,7 +337,6 @@ test('uiLangFollow 遷移：檔案沒有這個鍵 → 只有介面繁中＋目�
     assert.deepEqual(r.warnings, [], `${label}：缺鍵不算警告`);
     assert.equal(fs.readFileSync(r.p, 'utf8'), r.text, `${label}：載入不寫檔`);
   }
-  // 介面語言不合法 → 先換替代值（zh-TW）再判：目標繁中 → 跟著
   const bad = await loadWithGeneral('follow-migrate-bad-ui', { uiLang: 'fr', targetLang: 'zh-TW' });
   assert.equal(bad.config.general.uiLangFollow, true);
   assert.deepEqual(bad.warnings.map((w) => w.path), ['general.uiLang']);
@@ -353,7 +345,7 @@ test('uiLangFollow 遷移：檔案沒有這個鍵 → 只有介面繁中＋目�
 test('uiLangFollow 遷移：存一次後檔案有這個鍵、之後不再重判；改成固定 zh-TW 重載仍是固定', async () => {
   const r = await loadWithGeneral('follow-migrate-save', { uiLang: 'zh-TW', targetLang: 'zh-TW' });
   const store = createConfigStore(r.p, r.config, { preserved: r.preserved });
-  await store.update({ concurrency: 3 });   // 不相關的存檔
+  await store.update({ concurrency: 3 });
   assert.equal(JSON.parse(fs.readFileSync(r.p, 'utf8')).general.uiLangFollow, true, '遷移結果隨下一次存檔寫入');
   await store.update({ general: { uiLang: 'zh-TW', uiLangFollow: false } });
   const disk = JSON.parse(fs.readFileSync(r.p, 'utf8')).general;
@@ -371,7 +363,6 @@ test('uiLangFollow：載入時跟著開著但 uiLang 和目標語言不符（手
     assert.deepEqual(r.warnings, []);
     assert.equal(fs.readFileSync(r.p, 'utf8'), r.text);
   }
-  // 跟著關著：照檔案
   const fixed = await loadWithGeneral('follow-load-fixed', { uiLang: 'zh-TW', targetLang: 'ja', uiLangFollow: false });
   assert.equal(fixed.config.general.uiLang, 'zh-TW');
 });
@@ -384,7 +375,6 @@ test('uiLangFollow：檔案裡的值不是布林（"yes"）→ 記警告、套�
   const b = await loadWithGeneral('follow-bad-b', { uiLang: 'en', targetLang: 'ja', uiLangFollow: 'yes' });
   assert.equal(b.config.general.uiLangFollow, false, '介面 en：遷移規則判固定（不是直接用預設 true）');
   assert.equal(b.config.general.uiLang, 'en');
-  // 不相關的存檔寫回原值；改到這個鍵的存檔寫新值
   const store = createConfigStore(b.p, b.config, { preserved: b.preserved });
   await store.update({ concurrency: 3 });
   assert.equal(JSON.parse(fs.readFileSync(b.p, 'utf8')).general.uiLangFollow, 'yes');
@@ -396,33 +386,25 @@ test('uiLangFollow：檔案裡的值不是布林（"yes"）→ 記警告、套�
 test('uiLangFollow：store.update 規則——①只送不同的 uiLang → 關掉跟著；送相同值不動 ②跟著時改目標語言 → uiLang 重算 ③同時送 follow:true 與 uiLang → 以跟著為準', async () => {
   const { p, store } = await makeStore('follow-update');
   const disk = () => JSON.parse(fs.readFileSync(p, 'utf8')).general;
-  // ② 跟著（預設）：改目標語言，介面跟著換，磁碟也是
   for (const [target, ui] of [['en', 'en'], ['ja', 'ja'], ['ko', 'en'], ['zh-CN', 'en'], ['zh-TW', 'zh-TW']]) {
     const { settings } = await store.update({ general: { targetLang: target } });
     assert.equal(settings.general.uiLang, ui, target);
     assert.equal(settings.general.uiLangFollow, true);
     assert.equal(disk().uiLang, ui, target);
   }
-  // ① 送和目前相同的 uiLang（整份送回的舊客戶端）→ 跟著不關
   await store.update({ general: { uiLang: 'zh-TW', theme: 'dark' } });
   assert.equal(store.get().general.uiLangFollow, true);
-  // ① 送不同的 uiLang（舊設定頁手動選）→ 固定
   await store.update({ general: { uiLang: 'ja' } });
   assert.deepEqual([store.get().general.uiLang, store.get().general.uiLangFollow], ['ja', false]);
   assert.deepEqual([disk().uiLang, disk().uiLangFollow], ['ja', false]);
-  // 固定時改目標語言：介面不變
   await store.update({ general: { targetLang: 'en' } });
   assert.equal(store.get().general.uiLang, 'ja');
-  // 只送 follow:true → 立即照目標重算
   await store.update({ general: { uiLangFollow: true } });
   assert.deepEqual([store.get().general.uiLang, disk().uiLang], ['en', 'en']);
-  // ③ 同時送：跟著為準
   await store.update({ general: { uiLang: 'ja', uiLangFollow: true } });
   assert.deepEqual([store.get().general.uiLang, store.get().general.uiLangFollow], ['en', true]);
-  // 新設定頁選固定：uiLang＋follow:false
   await store.update({ general: { uiLang: 'zh-TW', uiLangFollow: false } });
   assert.deepEqual([store.get().general.uiLang, store.get().general.uiLangFollow], ['zh-TW', false]);
-  // 非布林 → 拒絕、不落盤
   const before = fs.readFileSync(p);
   await assert.rejects(store.update({ general: { uiLangFollow: 'yes' } }), (err) => err.details.some((d) => d.path === 'general.uiLangFollow'));
   assert.deepEqual(fs.readFileSync(p), before);
@@ -448,7 +430,6 @@ test('uiLangFollow：sanitizePatch 接受新鍵（不驗值）', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 號碼牌總開關 ticketMode（預設關、只收布林）
 // ---------------------------------------------------------------------------
 
 test('ticketMode：預設 false、首次建檔即寫入；舊設定檔缺這欄 → 補 false', async () => {
@@ -496,7 +477,6 @@ test('ticketMode：sanitizePatch 放行（PUT /api/settings 可即時切換）',
 });
 
 // ---------------------------------------------------------------------------
-// 油猴腳本載入器的伺服器開關 userscriptAutoUpdate（頂層布林，預設開；設定檔寫明 false 的照舊關著）
 // ---------------------------------------------------------------------------
 
 test('userscriptAutoUpdate：預設 true、首次建檔即寫入、公開設定帶出', async () => {
@@ -549,7 +529,6 @@ test('userscriptAutoUpdate：sanitizePatch 放行；store.update 可切換並寫
 });
 
 // ---------------------------------------------------------------------------
-// 影片字幕 subtitles 設定區
 // ---------------------------------------------------------------------------
 
 const SUBTITLES_DEFAULT = {
@@ -568,7 +547,6 @@ function validBase() {
   return c;
 }
 
-// 只改一個欄位後驗證：回傳錯誤路徑清單與正規化後的值
 function checkOne(patch) {
   const r = validateSettings(deepMerge(validBase(), { subtitles: patch }));
   return { paths: r.errors.map((e) => e.path), value: r.value, errors: r.errors };
@@ -739,7 +717,6 @@ test('subtitles.thinking：舊設定檔沒有這個鍵 → 記憶體補 true、�
 });
 
 // ---------------------------------------------------------------------------
-// 網頁文字翻譯：models／timeouts 的 webpage、webpage 區塊、floatingBall 區塊
 // ---------------------------------------------------------------------------
 
 const { TASKS, WEBPAGE_SCOPES, BALL_SIDES } = require('../config');
@@ -757,7 +734,6 @@ const WEBPAGE_DEFAULT = {
 };
 const BALL_DEFAULT = { enabled: true, side: 'right', opacity: 85, hiddenSites: [] };
 
-// 只改一個欄位後驗證（任意頂層區塊）
 function checkPatch(patch) {
   const r = validateSettings(deepMerge(validBase(), patch));
   return { paths: r.errors.map((e) => e.path), value: r.value, errors: r.errors };
@@ -773,7 +749,6 @@ test('webpage：TASKS 加入 webpage；預設 models.webpage=haiku、timeouts.we
   assert.equal(d.ticketMode, false);
   assert.deepEqual(d.webpage, WEBPAGE_DEFAULT);
   assert.deepEqual(d.floatingBall, BALL_DEFAULT);
-  // 既有用途的預設值不變
   assert.deepEqual({ ...d.models, webpage: undefined }, { webpage: undefined, selection: 'haiku', input: 'haiku', write: 'sonnet', subtitles: 'sonnet', image: 'opus', live: 'haiku' });
   assert.deepEqual({ ...d.timeouts, webpage: undefined }, { webpage: undefined, selection: 30, input: 30, write: 60, subtitles: 180, image: 120, live: 60 });
   assert.deepEqual(validateSettings(validBase()).errors, []);
@@ -904,7 +879,6 @@ test('floatingBall.hiddenSites：規則同 general.disabledSites（去空白、�
   assert.deepEqual(checkPatch({ floatingBall: { hiddenSites: [...five, ...five] } }).paths, [], '去重後 500 筆');
   assert.deepEqual(checkPatch({ floatingBall: { hiddenSites: [...five, 'one-more.com'] } }).paths, ['floatingBall.hiddenSites']);
 
-  // 兩個清單的錯誤訊息相同
   const a = checkPatch({ general: { disabledSites: ['', 'x'.repeat(257)] } }).errors.map((e) => e.message);
   const b = checkPatch({ floatingBall: { hiddenSites: ['', 'x'.repeat(257)] } }).errors.map((e) => e.message);
   assert.deepEqual(a, b);
@@ -959,7 +933,6 @@ test('webpage／floatingBall：store.update 部分更新只改送來的欄位；
 });
 
 // ---------------------------------------------------------------------------
-// 反白翻譯：models／timeouts 的 selection、selection 區塊
 // ---------------------------------------------------------------------------
 
 const { SELECTION_TRIGGERS } = require('../config');
@@ -1104,7 +1077,6 @@ test('selection：store.update 部分更新只改送來的欄位；非法值拒�
 });
 
 // ---------------------------------------------------------------------------
-// 網頁翻譯與反白翻譯的思考開關 webpage.thinking／selection.thinking（預設 false＝不思考，與字幕相反）
 // ---------------------------------------------------------------------------
 
 for (const section of ['webpage', 'selection']) {
@@ -1148,7 +1120,6 @@ for (const section of ['webpage', 'selection']) {
 }
 
 // ---------------------------------------------------------------------------
-// 輸入框翻譯：models／timeouts 的 input、input 區塊
 // ---------------------------------------------------------------------------
 
 const { INPUT_SHORTCUTS, TARGET_LANGS } = require('../config');
@@ -1306,7 +1277,6 @@ test('input：store.update 部分更新只改送來的欄位；非法值拒絕�
   assert.deepEqual(store.get().input, s.input);
 });
 
-// 0.9.6 拿掉三下空白：input 裡的舊鍵（triggerSpaces）只剩相容處理
 const OLD_KEY = 'triggerSpaces';
 
 test('input 舊鍵（0.9.6）：舊 config.json 帶著 → 正常載入、記憶體與公開設定都沒有、檔案不為此改寫；shortcut:off 原樣保留；通行碼缺了算錯、檔案不動', async () => {
@@ -1319,19 +1289,16 @@ test('input 舊鍵（0.9.6）：舊 config.json 帶著 → 正常載入、記憶
     assert.deepEqual(config.input, { ...INPUT_DEFAULT, targetLang: 'ja', shortcut: 'off' }, `${old}：舊鍵安靜丟掉、shortcut:off 保留`);
     assert.ok(!(OLD_KEY in toPublicSettings(config).input));
     assert.equal(fs.readFileSync(p, 'utf8'), text, `${old}：丟掉舊鍵本身不寫檔`);
-    // 給腳本的回應一律 false；之後隨便存一個無關欄位，磁碟上的舊鍵就清掉
     const store = createConfigStore(p, config);
     assert.equal(require('../config').toResponseSettings(store.get()).input[OLD_KEY], false, `${old}：回應固定 false`);
     await store.update({ concurrency: 3 });
     assert.ok(!(OLD_KEY in JSON.parse(fs.readFileSync(p, 'utf8')).input), `${old}：存檔後磁碟沒有舊鍵`);
   }
-  // 通行碼缺了：3a 起算錯、不自動補發（舊版會補發並寫檔）；檔案原樣
   const p2 = freshPath('input-legacy-notoken');
   const text2 = JSON.stringify({ input: { [OLD_KEY]: true } });
   fs.writeFileSync(p2, text2);
   await assert.rejects(loadOrCreateConfig(p2), (err) => err.details.some((d) => d.path === 'token'));
   assert.equal(fs.readFileSync(p2, 'utf8'), text2);
-  // validateSettings 直接收到也丟掉、不報錯（store.update 不經 sanitizePatch 時也一樣）
   for (const v of [true, false, 1, 'x']) {
     const r = checkPatch({ input: { [OLD_KEY]: v } });
     assert.deepEqual(r.paths, [], JSON.stringify(v));
@@ -1374,7 +1341,7 @@ test('input 舊鍵（0.9.6）：toResponseSettings 在 input 固定補 false（�
   assert.ok(!('claude' in out));
   assert.equal(JSON.stringify(c), before, '不改原物件');
   assert.ok(!(OLD_KEY in toPublicSettings(c).input));
-  const stored = { ...validBase(), input: { ...INPUT_DEFAULT, [OLD_KEY]: true } };   // 就算記憶體裡有（不該發生）也一律回 false
+  const stored = { ...validBase(), input: { ...INPUT_DEFAULT, [OLD_KEY]: true } };
   assert.equal(toResponseSettings(stored).input[OLD_KEY], false);
   const noInput = validBase();
   delete noInput.input;
@@ -1396,7 +1363,6 @@ test('google 舊區塊：預設沒有；舊 config.json 帶 google.apiKey（有�
     await store.update({ concurrency: 3 });
     assert.ok(!('google' in JSON.parse(fs.readFileSync(p, 'utf8'))), `${JSON.stringify(g)}：存檔後磁碟沒有 google`);
   }
-  // validateSettings 直接收到也丟掉、不報錯；toPublicSettings 就算收到也不回（不外洩舊金鑰）
   const r = checkPatch({ google: { apiKey: 'x'.repeat(500) } });
   assert.deepEqual(r.paths, []);
   assert.ok(!('google' in r.value));
@@ -1416,7 +1382,6 @@ test('google 舊區塊：sanitizePatch 對頂層 google（還開著的舊設定�
 });
 
 // ---------------------------------------------------------------------------
-// 寫作輔助：models／timeouts 的 write、write 區塊
 // ---------------------------------------------------------------------------
 
 const { WRITE_SHORTCUTS, WRITE_TARGET_LANGS, WRITE_TONES } = require('../config');
@@ -1521,7 +1486,6 @@ test('write 區塊：enabled／thinking 布林、shortcut／targetLang／tone �
   const missing = validBase();
   delete missing.write;
   assert.deepEqual(validateSettings(missing).errors.map((e) => e.path), ['write']);
-  // input.targetLang 不接受 auto（auto 只屬於寫作輔助）
   assert.deepEqual(checkPatch({ input: { targetLang: 'auto' } }).paths, ['input.targetLang']);
 });
 
@@ -1603,13 +1567,11 @@ test('G3 ALLOWED_MODELS 由強到弱（設定頁所有模型選單照這個順�
 });
 
 // ---------------------------------------------------------------------------
-// 總是自動翻譯的網站 webpage.autoTranslateSites、清單項目正規化 siteHostOf、store.mutate
 // ---------------------------------------------------------------------------
 
 const configModule = require('../config');
 const userscript = require('../userscript/translate.user.js');
 
-// 正規化的共用例子：config.js 與腳本的 siteHostOf 各跑一次，結果必須相同
 const SITE_HOST_CASES = [
   'example.com', 'WWW.Example.COM', '  HTTPS://WWW.PrimeVideo.com/detail/x?y=1#z ', 'primevideo.com:443/path',
   'http://a.b.c:8080/x', 'ftp://files.example.org/pub', '*.amazon.co.jp', '.example.com.', 'example.com.',
@@ -1642,7 +1604,6 @@ test('webpage.autoTranslateSites：預設 []、新建檔寫入、公開設定帶
   const bad = freshPath('auto-sites-bad');
   fs.writeFileSync(bad, JSON.stringify({ token: 'c'.repeat(64), webpage: { autoTranslateSites: 'a.com' } }));
   await loadsWithDefault(bad, 'webpage.autoTranslateSites', ['a.com']);
-  // 清單裡有一筆不合：只丟掉不合的那幾筆，其餘照用
   const badItem = freshPath('auto-sites-bad-item');
   fs.writeFileSync(badItem, JSON.stringify({ token: 'c'.repeat(64), webpage: { autoTranslateSites: ['ok.com', ''] } }));
   await loadsWithDefault(badItem, 'webpage.autoTranslateSites', ['ok.com']);
@@ -1678,7 +1639,6 @@ test('siteHostOf（config.js）：和腳本的 siteHostOf 用同一組例子，�
   for (const c of SITE_HOST_CASES) {
     assert.equal(configModule.siteHostOf(c), userscript.siteHostOf(c), `例子：${JSON.stringify(c)}`);
   }
-  // 幾個代表值（兩邊相同之外，也確認行為本身）
   assert.equal(configModule.siteHostOf('  HTTPS://WWW.PrimeVideo.com/detail/x?y=1#z '), 'www.primevideo.com');
   assert.equal(configModule.siteHostOf('primevideo.com:443/path'), 'primevideo.com');
   assert.equal(configModule.siteHostOf('*.amazon.co.jp'), 'amazon.co.jp');
@@ -1710,7 +1670,6 @@ test('store.mutate：fn 在排隊裡拿到最新設定、回傳的 patch 寫檔�
   assert.ok(Object.isFrozen(store.get().webpage.autoTranslateSites));
   assert.deepEqual(JSON.parse(fs.readFileSync(p, 'utf8')).webpage.autoTranslateSites, ['a.com', 'b.com']);
 
-  // 和 update 交錯：排在 update 後面的 mutate 讀到 update 的結果
   let seen = null;
   await Promise.all([
     store.update({ general: { targetLang: 'ja' } }),
@@ -1739,7 +1698,6 @@ test('store.mutate：fn 丟錯、回傳的不是物件、或混了無效欄位 �
   assert.deepEqual(fs.readFileSync(p), before);
   assert.equal(store.get(), snapshot);
 
-  // token／claude 一樣改不動
   const { settings } = await store.mutate(() => ({ token: '', claude: { command: 'C:\\evil.exe' }, webpage: { autoTranslateSites: ['a.com'] } }));
   assert.equal(settings.token, config.token);
   assert.equal(settings.claude.command, 'auto');
@@ -1750,7 +1708,6 @@ test('store.mutate：fn 丟錯、回傳的不是物件、或混了無效欄位 �
 });
 
 // ---------------------------------------------------------------------------
-// 圖片翻譯（image 區塊；模型與時限沿用 models.image、timeouts.image）
 // ---------------------------------------------------------------------------
 
 const IMAGE_DEFAULT = { enabled: true, minSize: 100, thinking: false, follow: true, translator: 'claude' };
@@ -1915,7 +1872,6 @@ test('image：sanitizePatch 放行已知欄位、拒絕未知欄位（例如網�
 });
 
 // ---------------------------------------------------------------------------
-// 直播字幕（live 區塊）
 // ---------------------------------------------------------------------------
 
 test('live：預設值、白名單常數；缺欄位時 loadOrCreateConfig 補預設', async () => {
@@ -1973,7 +1929,6 @@ test('暫定字幕 live.interim：預設開（true，使用者決定）；只收
   for (const v of ['true', 1, 0, null, {}]) assert.deepEqual(ok({ interim: v }), ['live.interim'], JSON.stringify(v));
   assert.equal(toPublicSettings(defaultConfig()).live.interim, true);
   for (const v of [true, false]) assert.deepEqual(sanitizePatch({ live: { interim: v } }), { errors: [], patch: { live: { interim: v } } });
-  // 壞值：改了預設也不會讓壞值變成開（CONSERVATIVE_KEYS）
   const p = freshPath('live-interim-bad');
   const c = defaultConfig();
   c.token = 'x'.repeat(64);
@@ -1983,7 +1938,6 @@ test('暫定字幕 live.interim：預設開（true，使用者決定）；只收
   assert.equal(config.live.interim, false);
   assert.deepEqual(warnings.map((w) => [w.path, w.fallback]), [['live.interim', 'conservative']]);
   assert.deepEqual(preserved, [{ keys: ['live', 'interim'], value: 'yes' }]);
-  // 升級前的設定檔（live 裡沒有 interim）→ 補預設值（開），不記警告
   const p2 = freshPath('live-interim-missing');
   const c2 = defaultConfig();
   c2.token = 'x'.repeat(64);
@@ -1992,14 +1946,12 @@ test('暫定字幕 live.interim：預設開（true，使用者決定）；只收
   const r2 = await loadOrCreateConfig(p2);
   assert.equal(r2.config.live.interim, true);
   assert.deepEqual(r2.warnings, []);
-  // 明確寫了 false（使用者關掉）→ 照舊關
   const p3 = freshPath('live-interim-off');
   const c3 = defaultConfig();
   c3.token = 'x'.repeat(64);
   c3.live.interim = false;
   fs.writeFileSync(p3, JSON.stringify(c3));
   assert.equal((await loadOrCreateConfig(p3)).config.live.interim, false);
-  // 整塊 live 壞掉 → 整塊用預設值，但暫定字幕跟其他開關一樣退到保守值（關）
   const p4 = freshPath('live-interim-block');
   fs.writeFileSync(p4, JSON.stringify({ token: 'x'.repeat(64), live: 3 }));
   const r4 = await loadOrCreateConfig(p4);
@@ -2014,7 +1966,6 @@ test('直播字幕字級 live.fontPercent（plans/imt-lite-live-caption-ux.md �
   for (const v of [49, 201, 1.5, '100', null, true]) assert.deepEqual(ok({ fontPercent: v }), ['live.fontPercent'], JSON.stringify(v));
   assert.equal(toPublicSettings(defaultConfig()).live.fontPercent, 100);
   assert.deepEqual(sanitizePatch({ live: { fontPercent: 120 } }), { errors: [], patch: { live: { fontPercent: 120 } } });
-  // 升級前的設定檔（live 裡沒有 fontPercent）→ 補 100，不記警告
   const p = freshPath('live-font-missing');
   const c = defaultConfig();
   c.token = 'x'.repeat(64);
@@ -2023,7 +1974,6 @@ test('直播字幕字級 live.fontPercent（plans/imt-lite-live-caption-ux.md �
   const r = await loadOrCreateConfig(p);
   assert.equal(r.config.live.fontPercent, 100);
   assert.deepEqual(r.warnings, []);
-  // 值不合 → 用預設 100（不是保守值），原值記在 preserved
   const p2 = freshPath('live-font-bad');
   const c2 = defaultConfig();
   c2.token = 'x'.repeat(64);
@@ -2033,7 +1983,6 @@ test('直播字幕字級 live.fontPercent（plans/imt-lite-live-caption-ux.md �
   assert.equal(r2.config.live.fontPercent, 100);
   assert.deepEqual(r2.warnings.map((w) => [w.path, w.fallback]), [['live.fontPercent', 'default']]);
   assert.deepEqual(r2.preserved, [{ keys: ['live', 'fontPercent'], value: 300 }]);
-  // 合法值照讀
   const p3 = freshPath('live-font-ok');
   const c3 = defaultConfig();
   c3.token = 'x'.repeat(64);
@@ -2062,8 +2011,6 @@ test('live：pythonPath 只從 config.json 讀——store.update／mutate 帶了
   assert.deepEqual(fs.readFileSync(p), before);
 });
 
-// ---- 快速模式（PLaMo）設定鍵：live.engine、live.releaseAfterSec、live.plamoGlossary；路徑鍵同 pythonPath 不經 API ----
-
 test('live 快速模式：engine 白名單、releaseAfterSec 0–600、詞彙表條數／長度／控制字元／<| 上限與正規化', () => {
   const { LIVE_ENGINES, MAX_PLAMO_GLOSSARY, MAX_PLAMO_TERM_CHARS } = require('../config');
   assert.deepEqual([...LIVE_ENGINES], ['claude', 'plamo', 'google']);
@@ -2073,7 +2020,6 @@ test('live 快速模式：engine 白名單、releaseAfterSec 0–600、詞彙表
   for (const e of ['PLaMo', 'local', '', null, 1]) assert.deepEqual(ok({ engine: e }), ['live.engine'], String(e));
   for (const n of [0, 15, 600]) assert.deepEqual(ok({ releaseAfterSec: n }), []);
   for (const n of [-1, 601, 1.5, '15', null]) assert.deepEqual(ok({ releaseAfterSec: n }), ['live.releaseAfterSec'], String(n));
-  // 詞彙表：去頭尾空白、同原文（不分大小寫）只留第一筆
   const r = run({ plamoGlossary: [{ source: ' エイム ', target: ' 瞄準 ' }, { source: 'Boss', target: '頭目' }, { source: 'boss', target: '老闆' }] });
   assert.deepEqual(r.errors, []);
   assert.deepEqual(r.value.live.plamoGlossary, [{ source: 'エイム', target: '瞄準' }, { source: 'Boss', target: '頭目' }]);
@@ -2092,7 +2038,6 @@ test('live 快速模式：engine 白名單、releaseAfterSec 0–600、詞彙表
   const many = Array.from({ length: MAX_PLAMO_GLOSSARY + 1 }, (_, i) => ({ source: `w${i}`, target: 't' }));
   assert.deepEqual(ok({ plamoGlossary: many }), ['live.plamoGlossary']);
   assert.deepEqual(ok({ plamoGlossary: many.slice(0, MAX_PLAMO_GLOSSARY) }), []);
-  // 路徑鍵同 pythonPath 的字串規則
   for (const k of ['plamoServerPath', 'plamoModelPath']) {
     assert.deepEqual(ok({ [k]: 'D:\\llama\\llama-server.exe' }), []);
     for (const v of ['x'.repeat(513), 'a\nb', null]) assert.deepEqual(ok({ [k]: v }), [`live.${k}`], `${k} ${JSON.stringify(v)}`);
@@ -2123,7 +2068,6 @@ test('live 快速模式：plamoServerPath／plamoModelPath 不在公開設定、
 
 // ---------------------------------------------------------------------------
 // 載入放寬（plans/imt-lite-dist-stage3.md 3a）：新版寫過的設定檔，舊版也要讀得進去
-// 不認得的鍵忽略、但保留在檔裡（存檔不刪）；值不合用預設並記一筆；通行碼缺或格式不對仍然算錯（不自動換通行碼）
 // ---------------------------------------------------------------------------
 
 const { loadConfig } = require('../config');
@@ -2169,7 +2113,6 @@ test('放寬：值不合（含型別錯、整個區塊不是物件、多個鍵�
   assert.deepEqual(warnings.map((w) => w.path).sort(), ['claude.command', 'concurrency', 'floatingBall', 'general.theme', 'models.webpage']);
   for (const w of warnings) assert.ok(typeof w.message === 'string' && w.message.length > 0);
   assert.deepEqual(fs.readFileSync(p), before, '載入不改檔');
-  // 替代值只用在記憶體：之後不相關的存檔，檔案上原本的值照寫回去（新版寫的值退回舊版再升回新版不會弄丟）
   const { preserved } = await loadOrCreateConfig(p);
   const store = createConfigStore(p, config, { preserved });
   await store.update({ general: { targetLang: 'en' } });
@@ -2184,7 +2127,6 @@ test('放寬：值不合（含型別錯、整個區塊不是物件、多個鍵�
 });
 
 // ---------------------------------------------------------------------------
-// 放寬第二輪（審查 S1、S2）：替代值不寫回檔案、清單只丟不合的那幾筆、「關掉／排除」性質的鍵退到保守的那一邊
 // ---------------------------------------------------------------------------
 
 test('S1：不相關的存檔不會把替代值寫進檔案（字串的 port、網站清單、詞彙表）；這次改到的鍵才寫新值', async () => {
@@ -2207,13 +2149,11 @@ test('S1：不相關的存檔不會把替代值寫進檔案（字串的 port、�
   assert.deepEqual(disk.general.disabledSites, raw.general.disabledSites);
   assert.deepEqual(disk.live.plamoGlossary, raw.live.plamoGlossary);
   assert.equal(disk.general.theme, 'dark');
-  // 改到 disabledSites 本身 → 寫新值（之後也不再保留舊值）；port 仍保留
   await store.update({ general: { disabledSites: ['bank.example'] } });
   await store.update({ concurrency: 3 });
   disk = JSON.parse(fs.readFileSync(p, 'utf8'));
   assert.deepEqual(disk.general.disabledSites, ['bank.example']);
   assert.equal(disk.port, '9100');
-  // 改到 port → 寫新值
   await store.update({ port: 9200 });
   assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).port, 9200);
 });

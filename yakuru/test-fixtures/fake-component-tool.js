@@ -1,25 +1,4 @@
 'use strict';
-// 可選元件測試用的假執行檔（components.js 的 spawn 被測試換成「node 本檔 <原本的指令> <參數…>」）。
-// 依原本的指令名稱扮演：
-//   tar.exe            -tf <zip>／-xf <zip> -C <dir> [--strip-components N 前綴]（zip 是假格式：JSON { fakezip: true, entries: { 名稱: 內容｜null(資料夾) } }；
-//                      給了前綴就只解這個前綴底下的、去掉前 N 層；一個都沒有 → 結束碼 1，同 bsdtar）
-//   llama-server.exe   --version → 結束碼 0；-m <模型> …（暖機）→ 一直跑到被結束（不開埠：測試的 HTTP 是假的）
-//   speech.exe         --version → 印 speech.cpp <版本>（FAKE_SPEECH_VERSION，預設 0.17.0）、結束碼 0
-//   whisper-venv（含換環境時的 whisper-venv.imt-new-*、whisper-venv.old-*）裡的 python.exe：
-//     -I [-X imt_instance=…] -m pip list --format=json｜download -r <req> -d <dir>｜install … -r <req>｜uninstall -y <名稱…>
-//     -I -c "import a, b; from c.d import e"（照 venv 裡的 fake-site.json 判斷套件在不在）；
-//     -I -c "…all(u.find_spec(m) for m in ('a', 'b'))…"（漫畫的輕量檢查：只看套件在不在）；
-//     -I -c "import torch, …; print(torch.__version__, torch.cuda.is_available())"（漫畫的安裝 selftest：印「torch 版本 True」）
-//     -I -B -c "…download_model(…)…" <模型>（換環境時比對模型位置）：在 FAKE_TOOL_HF 裡找 models--*--faster-whisper-<模型>\snapshots\<一個>，
-//       印 { path }（和真的一樣不管檔案齊不齊）；沒有 → path 是 null
-//   其他 python.exe（受管的 Python）：-I -m venv <dir> → 建 <dir>\Scripts\python.exe、pyvenv.cfg（home＝這個 python 的資料夾）、fake-site.json
-// 環境變數：
-//   FAKE_TOOL_FAIL＝逗號分隔的失敗點：venv、pip-list、pip-download、pip-install（先裝一個新套件再失敗）、
-//     pip-uninstall、selftest、llama-version、tar-list、tar-extract（解一個檔後失敗）、import-<模組>（自檢時那個模組匯入失敗）、
-//     new-selftest、new-model（只有假 venv 建出來的、有 pyvenv.cfg 的環境才失敗：自檢失敗、找不到模型）、model-probe（比對模型的指令本身失敗）
-//   FAKE_TOOL_DELAY＝「失敗點=毫秒」逗號分隔：動作前先等、不輸出（測取消、關機、沒有進度的逾時）；
-//     pip-download-trickle＝毫秒：pip download 先花這麼久、每 20 毫秒往 -d 資料夾的一個檔追加一個位元組（有進度、沒有輸出）
-//   FAKE_TOOL_LOG＝每次執行追加一行 JSON { tool, cmd, dir（python 所在的環境資料夾名）, args }
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -81,7 +60,6 @@ async function main() {
     return 0;
   }
   if (base === 'speech.exe' || base === 'speech') {
-    // speech.cpp：--version → 「speech.cpp <FAKE_SPEECH_VERSION（預設 0.17.0）>, C API 4.1」、結束碼 0（失敗點 speech-version → 1）
     log('speech');
     if (await step('speech-version')) return 1;
     process.stdout.write(`speech.cpp ${process.env.FAKE_SPEECH_VERSION || '0.17.0'}, C API 4.1\n`);
@@ -90,7 +68,7 @@ async function main() {
   if (base === 'llama-server.exe' || base === 'llama-server') {
     if (args.includes('-m')) {
       log('llama-serve');
-      await new Promise(() => { setInterval(() => {}, 1000); }); // 跑到被結束
+      await new Promise(() => { setInterval(() => {}, 1000); });
     }
     log('llama');
     return (await step('llama-version')) ? 1 : 0;
@@ -139,11 +117,8 @@ async function main() {
       if (await step('selftest')) return 1;
       if (isNew && fail.has('new-selftest')) return 1;
       const has = (m) => MODULES[m] === null || Boolean(MODULES[m] && site[MODULES[m]]);
-      // 輕量檢查「all(u.find_spec(m) for m in ('a', 'b'))」：只看套件在不在（不算匯入，import-<模組> 的失敗點不影響）
       const spec = /find_spec\(m\) for m in \(([^)]*)\)/.exec(a[1]);
       if (spec) return [...spec[1].matchAll(/'([A-Za-z0-9_]+)'/g)].map((x) => x[1]).every(has) ? 0 : 1;
-      // 「import a, b」與「from a.b import c」（模組看最上層的套件名），以 ; 分隔；
-      // 「print(torch.__version__, torch.cuda.is_available())」→ 印 venv 裡 torch 的版本與 FAKE_TOOL_CUDA（預設 True）
       const mods = [];
       const prints = [];
       for (const stmt of a[1].split(';').map((s) => s.trim()).filter(Boolean)) {

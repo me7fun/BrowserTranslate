@@ -1,6 +1,4 @@
 'use strict';
-// 圖片翻譯端點（POST /translate/image/submit、/translate/image/poll）的 HTTP 測試：
-// claude 指向假替身（--input-format stream-json 的圖片模式），下載器用 createServer 的 fetchImage 注入（不連網）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -20,7 +18,6 @@ const { notManga } = require('../test-fixtures/not-manga');
 
 setMangaForTests(notManga());
 
-// 譯圖產生器替身（這個測試檔的行程內換掉預設 renderer；不啟動 Python）
 const RENDERED_B64 = Buffer.from('QZRENDERED-http').toString('base64');
 const renderState = { available: true, error: null, calls: 0 };
 imageRender.setRendererForTests({
@@ -52,7 +49,6 @@ async function until(cond, label, timeoutMs = 8000) {
   }
 }
 
-// 下載器替身：behaviors[url] = 'hang'｜Error｜Buffer（預設 SAMPLE）；hang 的會照 signal 中止
 function fakeFetcher(behaviors = {}) {
   const calls = [];
   const holds = new Map();
@@ -190,7 +186,6 @@ test('ticketMode=false（預設）時圖片端點照常可用（字幕的交件�
   assert.match(launch.prompt, /width=1200, height=800/);
   assert.ok(!launch.prompt.includes('img.example.com') && !launch.prompt.includes('QZ'), '使用者訊息不含網址');
   assert.ok(s.logs.some((l) => /交件 result=pending cached=- urgent=false held=1 task=image/.test(l)), s.logs.join('\n'));
-  // 歷史紀錄
   const st = await s.req({ path: '/api/status', headers: s.auth() });
   assert.equal(st.json.history[0].task, 'image');
   assert.equal(st.json.history[0].count, 8);
@@ -252,7 +247,6 @@ test('名額：8 筆慢圖佔滿 → 第 9 筆 503 QUEUE_FULL 且不佔號碼牌
   const urls = Array.from({ length: 9 }, (_, i) => imgUrl(`slow${i}`));
   for (const u of urls) behaviors[u] = 'hang';
   const fetcher = fakeFetcher(behaviors);
-  // 字幕與網頁的 claude 一律卡住（hold 檔不存在）：交件一定發號碼牌，才看得出號碼牌數
   const s = await startServer(t, { fetcher, ticketMode: true, env: { FAKE_CLAUDE_HOLD_FILE: path.join(root, `never-${Date.now()}`) } });
   const tickets = [];
   for (let i = 0; i < 8; i++) {
@@ -265,14 +259,12 @@ test('名額：8 筆慢圖佔滿 → 第 9 筆 503 QUEUE_FULL 且不佔號碼牌
   assert.equal(full.status, 503);
   assert.deepEqual(full.json, { error: { code: 'QUEUE_FULL', message: '進行中的圖片翻譯太多了，請稍後再試' } });
   assert.equal(imageStats(s.srv.queue).jobs, 8);
-  // 字幕與網頁照常（held 從 8 變 9：第 9 筆圖片沒有佔號碼牌）
   const sub = await s.req({ method: 'POST', path: '/translate/subtitles/submit', headers: s.auth(), body: { cues: [{ id: 'c1', text: 'こんにちは' }], targetLang: 'zh-TW' } });
   assert.equal(sub.status, 202, sub.text);
   assert.ok(s.logs.some((l) => /交件 result=pending cached=- urgent=false held=9$/.test(l)), s.logs.join('\n'));
   const web = await s.req({ method: 'POST', path: '/translate/webpage/submit', headers: s.auth(), body: { items: [{ id: 'w1', text: 'Hello world' }], targetLang: 'zh-TW' } });
   assert.equal(web.status, 202, web.text);
   assert.ok(s.logs.some((l) => /交件 result=pending cached=- urgent=false held=10 task=webpage$/.test(l)), s.logs.join('\n'));
-  // 取件用 drop 丟掉一張 → 取消、名額還回
   const sig = fetcher.calls[0].opts.signal;
   const p = await s.poll({ tickets: [tickets[1]], drop: [tickets[0]], waitMs: 0 });
   assert.equal(p.status, 200);
@@ -346,7 +338,7 @@ test('0.14.4 舊腳本連新伺服器：claude 回 120 塊（精簡格式）→ 
   assert.equal(oldRes.json.result.blocks.length, 80);
   assert.equal(oldRes.json.result.partial, true);
   const us = require('../userscript/translate.user.js');
-  const legacyValidate = (r) => (Array.isArray(r.blocks) && r.blocks.length <= 80 ? r : null);   // 0.14.1 的腳本：超過 80 塊整份不收
+  const legacyValidate = (r) => (Array.isArray(r.blocks) && r.blocks.length <= 80 ? r : null);
   assert.ok(legacyValidate(oldRes.json.result));
   const newRes = await s.submit(req(url, { maxBlocks: 200 }));
   assert.equal(newRes.status, 200, newRes.text);
@@ -483,7 +475,6 @@ test('內容交件：不合法 → 400（兩個都帶、都不帶、壞 base64�
 test('本文上限：圖片交件放寬到 6 MB（約 4.7 MB 的本文可收、超過 6 MB → 413）；圖片取件、網頁交件、字幕交件仍是 2 MB（4 MB → 413）', async (t) => {
   const s = await startServer(t, { submitGraceMs: 3000, ticketMode: true });
   const { DEFAULT_MAX_BYTES } = require('../image-fetch');
-  // 3.5 MB 上限的圖（PNG 標頭＋IEND 之後的填充）：base64 約 4.67 MB
   const big = Buffer.alloc(DEFAULT_MAX_BYTES, 0);
   SAMPLE.copy(big);
   const bigBody = JSON.stringify(contentReq(big));
@@ -511,7 +502,6 @@ test('本文上限：圖片交件放寬到 6 MB（約 4.7 MB 的本文可收、�
     assert.equal(x.status, 413, `${p} ${x.text.slice(0, 120)}`);
     assert.equal(x.json.error.code, 'PAYLOAD_TOO_LARGE');
   }
-  // 網址交件的本文上限也是 6 MB（同一個端點），但 url 照舊限 4096 字元
   const longUrl = await s.submit(req(`https://img.example.com/${'a'.repeat(5000)}.png`));
   assert.equal(longUrl.status, 400);
 });

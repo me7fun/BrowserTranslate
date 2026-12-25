@@ -18,7 +18,6 @@ test('挑 wheel：CPython 3.13／Windows x64 裝得起來的才收（cp313、abi
     'x-1-cp313-cp313-macosx_11_0_arm64.whl', 'x-1-cp313-cp313-win_arm64.whl', 'x-1-cp314-abi3-win_amd64.whl', 'x-1-py2-none-any.whl',
     'x-1-py314-none-any.whl', 'x-1.tar.gz', 'x-1-cp313-win_amd64.whl'];
   for (const f of no) assert.equal(G.wheelRank(f), null, f);
-  // 優先度仿 pip：平台專屬優先於 any；cp313 優先於 abi3，abi3 裡版本越新越優先
   assert.ok(G.wheelRank('x-1-cp313-cp313-win_amd64.whl') < G.wheelRank('x-1-cp312-abi3-win_amd64.whl'));
   assert.ok(G.wheelRank('x-1-cp312-abi3-win_amd64.whl') < G.wheelRank('x-1-cp38-abi3-win_amd64.whl'));
   assert.ok(G.wheelRank('x-1-cp38-abi3-win_amd64.whl') < G.wheelRank('x-1-py3-none-win_amd64.whl'));
@@ -41,7 +40,6 @@ test('selectWheels：裝得起來的全部留下（依優先度排序，第一�
   assert.equal(w[0].size, 40);
   assert.throws(() => G.selectWheels('nvidia-cublas-cu12', '13.0', { urls: [wheel('nvidia_cublas_cu12-13.0-py3-none-manylinux_2_27_x86_64.whl', h('f'))] }), /nvidia-cublas-cu12==13\.0/);
   assert.throws(() => G.selectWheels('x', '1', {}), /x==1/);
-  // 套件名照 pip 正規化比（PyPI 檔名用底線）
   assert.equal(G.selectWheels('typing-extensions', '4', { urls: [wheel('typing_extensions-4-py3-none-any.whl', h('1'))] }).length, 1);
 });
 
@@ -87,7 +85,6 @@ test('漫畫本機翻譯：手動釘選的 CUDA 版 wheel（DIRECT）——索�
   assert.throws(() => G.directWheels('torchvision', '2.11.0+cu128', d), /對不上/);
   assert.throws(() => G.directWheels('torch', '2.11.0+cu128', { ...d, filename: 'torch-2.11.0+cu128-cp313-cp313-linux_x86_64.whl' }), /裝得起來/);
   assert.throws(() => G.directWheels('torch', '2.11.0+cu128', { ...d, sha256: 'x' }), /雜湊或大小/);
-  // 真實的 DIRECT：版本＝PINS、檔名對得上、網址在 PyTorch 官方索引底下
   for (const [name, x] of Object.entries(G.DIRECT)) {
     assert.equal(G.directWheels(name, G.PINS[name], x)[0].sha256, x.sha256, name);
     assert.ok(x.url.startsWith(`${G.MANGA_EXTRA_INDEX}/`), x.url);
@@ -107,7 +104,6 @@ test('漫畫本機翻譯：版本清單——torch／torchvision 是 CUDA 12.8 �
   for (const n of ['fugashi', 'unidic-lite', 'jaconv', 'accelerate', 'psutil', 'opencv-python-headless', 'faster-whisper']) assert.ok(!m.includes(n), n);
   assert.equal(new Set(m).size, m.length, '不重複');
   assert.deepEqual(Object.keys(G.DIRECT).sort(), ['torch', 'torchvision']);
-  // 語音辨識：明列之後的內容和既有鎖定檔相同（漫畫的套件沒有混進來）
   const asrText = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'components', 'requirements-asr.txt'), 'utf8');
   const asrPkgs = parseRequirements(asrText).packages.map((p) => p.name).sort();
   assert.deepEqual([...G.SETS['requirements-asr.txt']].map((n) => n.toLowerCase()).sort(), asrPkgs);

@@ -1,5 +1,4 @@
 'use strict';
-// 端對端 HTTP 測試：一律經 startServer() 建伺服器，claude 指向假替身（不碰真的 claude）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -20,7 +19,6 @@ const FAKE_VERSION = 'fake-9.9.9';
 const FAKE_VERSION_LINE = `${FAKE_VERSION} (Claude Code)`;
 
 const TEST_SCRIPT_VERSION = '9.8.7';
-// 程式版本（git clone 的 package.json）：故意和腳本版本不同；測試資料夾自己寫，不讀 yakuru/package.json 的真檔
 const TEST_APP_VERSION = '3.4.5';
 const userscriptText = (version) => [
   '// ==UserScript==',
@@ -32,7 +30,6 @@ const userscriptText = (version) => [
   '',
 ].join('\n');
 
-// 保證和正確通行碼不同的「錯一個字」通行碼（最後一字是 0 就換成 1）
 const wrongToken = (tok) => tok.slice(0, -1) + (tok.endsWith('0') ? '1' : '0');
 
 let root;
@@ -60,7 +57,6 @@ async function until(cond, label, timeoutMs = 8000) {
   }
 }
 
-// reuse：沿用前一個 startServer 的資料夾與 config.json（模擬重啟），不重寫設定檔
 async function startServer(t, {
   env = {}, settings = {}, maxPending, html = true, versionTtlOkMs, resolveCommand, reuse,
   isolationTimeoutMs, waitIsolation = true, userscriptPath, components, gpuQuery,
@@ -79,10 +75,8 @@ async function startServer(t, {
   }
   const htmlPath = path.join(dir, 'settings.html');
   if (html && !reuse) fs.writeFileSync(htmlPath, '<!doctype html><meta charset="utf-8"><title>測試設定頁</title>');
-  // 預設用測試資料夾裡自己寫的腳本檔，不讀 yakuru/userscript/ 的真檔（版本號會隨開發變動）
   const scriptPath = userscriptPath ?? path.join(dir, 'translate.user.js');
   if (userscriptPath === undefined && !reuse) fs.writeFileSync(scriptPath, userscriptText(TEST_SCRIPT_VERSION));
-  // 程式版本：沒有 release.json（git clone）→ 讀測試資料夾裡的 package.json
   const packageJsonPath = path.join(dir, 'package.json');
   if (!reuse) fs.writeFileSync(packageJsonPath, JSON.stringify({ name: 'yakuru', version: TEST_APP_VERSION }));
   const logFile = path.join(dir, 'fake.log');
@@ -94,7 +88,6 @@ async function startServer(t, {
     configPath, cacheDir: path.join(dir, 'cache'), settingsHtmlPath: htmlPath, userscriptPath: scriptPath, port: 0, log, maxPending,
     versionTtlOkMs, resolveCommand, killTree, shutdownWaitMs, claudeCwd: path.join(dir, 'cwd'), isolationTimeoutMs,
     childEnv: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_VERSION: FAKE_VERSION, ...env },
-    // 固定成「沒裝 PLaMo 檔」：不看這台機器 %LOCALAPPDATA% 裡有沒有裝（有裝的機器 meta.webpageModels 會多一個 plamo）
     livePlamoAvailability: () => ({ serverPath: '', modelPath: '', serverFound: false, modelFound: false }),
     releaseJsonPath: path.join(dir, 'release.json'), packageJsonPath,
     ...(components ? { components } : {}),
@@ -113,7 +106,6 @@ async function startServer(t, {
   };
 }
 
-// 用 http.request（agent:false）送原樣標頭；回傳 { req, done }
 function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } = {}) {
   const hdrs = { Host: `127.0.0.1:${port}`, ...headers };
   let payload = null;
@@ -138,7 +130,7 @@ function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } 
     });
     req.on('error', reject);
   });
-  req.on('error', () => {}); // 中途斷線測試會主動 destroy
+  req.on('error', () => {});
   if (payload) req.write(payload);
   req.end();
   return { req, done };
@@ -196,7 +188,6 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.deepEqual(a.json, { cues: [{ id: '1', text: '譯:おはようございます。' }, { id: '2', text: '譯:今日はいい天気ですね。' }] });
     const [row] = s.launches('json');
     assert.ok(row);
-    // 多行、含反引號與雙引號的真提示詞原樣送到子程序
     const sp = row.argv[row.argv.indexOf('--system-prompt') + 1];
     assert.equal(sp, fs.readFileSync(path.join(__dirname, '..', 'prompts', 'subtitles-v4.md'), 'utf8'));
     assert.equal(row.argv.includes('--json-schema'), false, '字幕不帶 --json-schema（格式只靠驗證器）');
@@ -208,7 +199,6 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.deepEqual(b.json, a.json);
     assert.equal(s.launches('json').length, 1, '命中快取不啟動 claude');
 
-    // 整數 id 原樣回傳
     const c = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody([{ id: 7, text: 'はい' }]) });
     assert.deepEqual(c.json, { cues: [{ id: 7, text: '譯:はい' }] });
 
@@ -288,10 +278,8 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     const wrongTok = await s.req({ path: '/api/settings', headers: { 'X-Token': 'nope' } });
     assert.equal(wrongTok.status, 401);
 
-    // 同源 GET（瀏覽器 GET 同源可不帶 Origin）
     const g1 = await s.req({ path: '/api/settings', headers: { 'Sec-Fetch-Site': 'same-origin' } });
     assert.equal(g1.status, 200);
-    // 同源 PUT 一定要帶正確 Origin
     const p0 = await s.req({ method: 'PUT', path: '/api/settings', headers: { 'Sec-Fetch-Site': 'same-origin' }, body: { concurrency: 3 } });
     assert.equal(p0.status, 403);
     const p1 = await s.req({ method: 'PUT', path: '/api/settings', headers: s.sameOrigin(), body: { concurrency: 3 } });
@@ -315,33 +303,29 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.equal(r.json.settings.general.uiLang, 'zh-TW');
     assert.equal(r.json.settings.general.uiLangFollow, true);
     assert.deepEqual(r.json.meta, {
-      listeningPort: s.port, restartRequired: true, // 測試監聽隨機 port，與設定的 8787 不同
+      listeningPort: s.port, restartRequired: true,
       allowedModels: ['opus', 'sonnet', 'haiku'], plamoTasks: ['webpage', 'selection', 'input', 'subtitles'], googleTasks: ['webpage', 'selection', 'input', 'subtitles', 'write', 'live'], targetLangs: ['zh-TW', 'zh-CN', 'en', 'ja', 'ko'],
       uiLangs: ['zh-TW', 'en', 'ja'], uiLangFollow: true, appVersion: TEST_APP_VERSION, userscriptVersion: TEST_SCRIPT_VERSION, vram: require('../vram').publicTable(),
-      webpageModels: ['opus', 'sonnet', 'haiku', 'google'], // 測試機沒有 PLaMo 檔 → 不列 plamo
-      inlineMinUnits: 1, // 行內重排最少收幾個單位（腳本看到 1 才把單一連結段落送成 units）
-      imageContent: true, // 圖片交件收畫面內容（腳本看到才挑 canvas／blob 圖／blob 背景）
+      webpageModels: ['opus', 'sonnet', 'haiku', 'google'],
+      inlineMinUnits: 1,
+      imageContent: true,
       ai: {
         provider: 'claude', accepted: { gpt: false, gemini: false }, fallback: { webpage: null, selection: null, input: null, write: null, subtitles: null },
         providers: { gpt: { state: null, reasonCode: null, loginMethod: null, probing: false }, gemini: { state: null, reasonCode: null, loginMethod: null, probing: false } },
       },
-      webpageEngine: 'haiku', // 網頁翻譯現在實際會用的引擎（Claude 可用 → 設定值）
-      mangaLocal: { installed: false }, // 漫畫本機元件（測試伺服器沒有元件根目錄 → 沒裝）
+      webpageEngine: 'haiku',
+      mangaLocal: { installed: false },
     });
     assert.deepEqual(r.json.settings.subtitles, defaultConfig().subtitles);
-    // 網頁與反白的思考開關：預設關，公開設定看得到（設定頁靠它決定要不要顯示開關）
     assert.deepEqual(r.json.settings.webpage, defaultConfig().webpage);
     assert.deepEqual(r.json.settings.selection, defaultConfig().selection);
     assert.equal(r.json.settings.webpage.thinking, false);
     assert.equal(r.json.settings.selection.thinking, false);
-    // 輸入框翻譯：設定區塊與模型、逾時都看得到預設值
-    // triggerSpaces：0.9.6 已退役，回應固定補 false（給還沒更新的舊腳本），不在預設值裡
     assert.deepEqual(r.json.settings.input, { enabled: true, targetLang: 'en', shortcut: 'Alt+I', blockedSites: [], triggerSpaces: false });
     assert.deepEqual(r.json.settings.input, { ...defaultConfig().input, triggerSpaces: false });
     assert.ok(!('triggerSpaces' in defaultConfig().input));
     assert.equal(r.json.settings.models.input, 'haiku');
     assert.equal(r.json.settings.timeouts.input, 30);
-    // 寫作輔助：設定區塊與模型、逾時都看得到預設值（meta 不另外列寫作的白名單，比照輸入框翻譯）
     assert.deepEqual(r.json.settings.write, { enabled: true, shortcut: 'Alt+W', targetLang: 'auto', tone: 'neutral', thinking: true, blockedSites: [] });
     assert.deepEqual(r.json.settings.write, defaultConfig().write);
     assert.equal(r.json.settings.models.write, 'sonnet');
@@ -466,10 +450,8 @@ test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 
     assert.equal(a.headers['x-content-type-options'], 'nosniff');
     assert.equal(a.headers['cache-control'], 'no-store');
     assert.ok(!a.text.includes(s.token));
-    // 從別的網站點連結進來也要打得開
     const b = await s.req({ path: '/settings?x=1', headers: { 'Sec-Fetch-Site': 'cross-site', Origin: 'https://evil.example' } });
     assert.equal(b.status, 200);
-    // 改頁面不用重啟
     fs.writeFileSync(s.htmlPath, '<!doctype html><title>第二版</title>');
     assert.match((await s.req({ path: '/settings' })).text, /第二版/);
     fs.unlinkSync(s.htmlPath);
@@ -562,7 +544,6 @@ test('排隊期間把字幕模型改成 haiku → 排隊那筆仍以 sonnet 執�
   assert.equal(entry.model, 'sonnet');
   assert.equal(entry.task, 'subtitles');
 
-  // 之後的新請求用 haiku
   const third = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody(cuesB) });
   assert.equal(third.headers['x-cache'], 'MISS');
   assert.equal(modelOf(s.launches('json')[2]), 'haiku');
@@ -623,7 +604,6 @@ test('找不到 claude → /health ok:false 附白話原因；伺服器照常啟
   assert.equal(h.json.claudeVersion, null);
   assert.match(h.json.error, /找不到 claude/);
   assert.equal((await s.req({ path: '/settings' })).status, 200);
-  // 沒帶腳本版本（或 0.15.61 以前的腳本）：照以前 ISOLATION_CHECK_FAILED
   const tr = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody() });
   assert.equal(tr.status, 503);
   assert.equal(tr.json.error.code, 'ISOLATION_CHECK_FAILED');
@@ -635,10 +615,8 @@ test('找不到 claude → /health ok:false 附白話原因；伺服器照常啟
   assert.equal(st.isolation.ok, false);
   assert.equal(st.isolation.reasonCode, 'CLAUDE_NOT_FOUND');
   assert.match(st.isolation.reason, /找不到 claude/);
-  // 訊息先講白話與做法（安裝或改用其他引擎），原本的細節接在後面
   assert.match(st.isolation.reason, /^找不到 Claude Code。請安裝 Claude Code，或到「模型」改用其他引擎（細節：找不到 claude 可執行檔（測試））$/);
   assert.match(h.json.error, /^找不到 Claude Code。/);
-  // 環境頁的 Claude 那一列：找不到
   const comp = (await s.req({ path: '/api/components', headers: s.auth() })).json;
   assert.deepEqual(comp.env.claude, { found: false, version: null });
 });
@@ -675,7 +653,6 @@ test('隔離自檢過程丟出例外 → /api/status 的 reasonCode 為 CHECK_ER
   const original = claudeModule.checkIsolation;
   claudeModule.checkIsolation = async () => { throw new Error('模擬自檢例外'); };
   try {
-    // 版本查詢失敗：/api/status 不會因「版本與上次自檢不同」再觸發一次自檢，結果才停得住
     const s = await startServer(t, { env: { FAKE_CLAUDE_VERSION_FAIL: '1' } });
     assert.equal(s.srv.getIsolation().reasonCode, 'CHECK_ERROR');
     const st = (await s.req({ path: '/api/status', headers: s.auth() })).json;
@@ -688,7 +665,6 @@ test('隔離自檢過程丟出例外 → /api/status 的 reasonCode 為 CHECK_ER
 });
 
 test('自檢進行中：/api/status 的 ok／reason／reasonCode 都是 null；逾時後 reasonCode 為 NO_INIT', async (t) => {
-  // 假替身永不送 init：第一次自檢要等到 isolationTimeoutMs 才結束
   const s = await startServer(t, { env: { FAKE_CLAUDE_INIT: 'none' }, isolationTimeoutMs: 2000, waitIsolation: false });
   const during = (await s.req({ path: '/api/status', headers: s.auth() })).json;
   assert.equal(during.isolation.ok, null);
@@ -740,18 +716,15 @@ test('general.uiLangFollow（介面語言跟著預設目標語言）：meta 旗�
   assert.equal(g0.json.meta.uiLangFollow, true);
   assert.deepEqual([g0.json.settings.general.uiLang, g0.json.settings.general.uiLangFollow], ['zh-TW', true]);
 
-  // 懸浮球面板改預設目標語言（跟著）
   const old = require(path.join(__dirname, '..', 'test-fixtures', 'translate-0.15.18.user.js'));
   for (const [target, ui] of [['ja', 'ja'], ['ko', 'en'], ['zh-TW', 'zh-TW'], ['en', 'en']]) {
     const r = await a.req({ method: 'PATCH', path: '/api/settings/quick', headers: a.auth(), body: { targetLang: target } });
     assert.equal(r.status, 200, r.text);
     assert.equal(r.json.settings.general.uiLang, ui, target);
     assert.equal(disk().uiLang, ui, target);
-    // 舊版腳本（0.15.18 快照）只認具體語言：照樣讀到換過的介面語言
     assert.equal(old.settingsView(r.json.settings).uiLang, ui, `舊腳本 ${target}`);
   }
 
-  // 新設定頁選「跟著」
   let p = await a.req({ method: 'PUT', path: '/api/settings', headers: a.sameOrigin(), body: { general: { uiLang: 'ja' } } });
   assert.equal(p.status, 200, p.text);
   assert.deepEqual([p.json.settings.general.uiLang, p.json.settings.general.uiLangFollow], ['ja', false], '舊設定頁只送 uiLang → 固定');
@@ -761,7 +734,6 @@ test('general.uiLangFollow（介面語言跟著預設目標語言）：meta 旗�
   p = await a.req({ method: 'PUT', path: '/api/settings', headers: a.sameOrigin(), body: { general: { uiLangFollow: true } } });
   assert.equal(p.status, 200, p.text);
   assert.deepEqual([p.json.settings.general.uiLang, disk().uiLang, disk().uiLangFollow], ['zh-TW', 'zh-TW', true]);
-  // 非布林 → 400、不落盤
   const before = fs.readFileSync(a.configPath);
   const bad = await a.req({ method: 'PUT', path: '/api/settings', headers: a.sameOrigin(), body: { general: { uiLangFollow: 'yes' } } });
   assert.equal(bad.status, 400);
@@ -794,7 +766,7 @@ test('meta.userscriptVersion：讀腳本標頭的 @version；改檔不重啟就�
   };
   assert.equal(await version(), TEST_SCRIPT_VERSION);
 
-  fs.writeFileSync(s.scriptPath, userscriptText('1.2.3').replace(/\n/g, '\r\n')); // CRLF 也要讀得到
+  fs.writeFileSync(s.scriptPath, userscriptText('1.2.3').replace(/\n/g, '\r\n'));
   assert.equal(await version(), '1.2.3');
 
   fs.writeFileSync(s.scriptPath, '// ==UserScript==\n// @name x\n// ==/UserScript==\n// @version 5.5.5\n');
@@ -806,10 +778,9 @@ test('meta.userscriptVersion：讀腳本標頭的 @version；改檔不重啟就�
   fs.unlinkSync(s.scriptPath);
   assert.equal(await version(), null, '檔案不存在');
 
-  fs.mkdirSync(s.scriptPath); // 路徑是資料夾：讀檔丟 EISDIR
+  fs.mkdirSync(s.scriptPath);
   assert.equal(await version(), null, '讀檔失敗');
 
-  // 同源讀取（設定頁的方式）也帶這個鍵；授權規則不變
   const so = await s.req({ path: '/api/settings', headers: { 'Sec-Fetch-Site': 'same-origin' } });
   assert.equal(so.status, 200);
   assert.equal(so.json.meta.userscriptVersion, null);
@@ -922,8 +893,6 @@ test('翻譯 context：不合法 400；有前文時提示詞多一段前文、�
   assert.ok(!sp.includes('行こう'), '前文不進系統提示');
 });
 
-// ---- 同一段同時多筆：共用進行中的工作 ----
-
 const SHARED_LOG = /翻譯共用進行中工作/;
 
 test('同一段同時兩筆 → 只啟動 1 次 claude，兩筆都 200 MISS，紀錄 1 筆', async (t) => {
@@ -991,8 +960,6 @@ test('同一段執行中斷線 → 照常跑完；新來的同一段接上這次
   assert.equal(s.logs.some((l) => /翻譯取消/.test(l)), false, '執行中斷線不算取消');
   assert.equal((await s.req({ path: '/api/status', headers: s.auth() })).json.history.length, 1);
 });
-
-// ---- 人名對照表：POST /translate/glossary（名字都是自編的）----
 
 const GLOSSARY_NAMES = ['ハルカ', 'ジン'];
 const glossaryBody = (extra = {}) => ({ speakers: [...GLOSSARY_NAMES], title: '自編作品', targetLang: 'zh-TW', ...extra });
@@ -1065,7 +1032,6 @@ test('對照表端點：假替身輸出不合法 → 502 且不寫快取；改�
   for (const n of GLOSSARY_NAMES) assert.ok(!r2.json.error.message.includes(n), '錯誤訊息不含名字');
   assert.equal(await cacheFiles(), 0);
 
-  // 對照表的失敗模式只影響對照表請求
   const sub = await s.req({ method: 'POST', path: '/translate/subtitles', headers: s.auth(), body: subsBody() });
   assert.equal(sub.status, 200, sub.text);
   const before = s.launches('json').length;
@@ -1103,8 +1069,8 @@ test('字幕帶 glossary：假替身收到 <glossary>、回應的括號標記等
   const cues = [
     { id: 'g1', text: '（ハルカ）行くよ' },
     { id: 'g2', text: '（ジン）\n待って' },
-    { id: 'g3', text: '（ハルカ）' },        // 整句只有括號
-    { id: 'g4', text: '(リオ)はい' },         // 表外名字
+    { id: 'g3', text: '（ハルカ）' },
+    { id: 'g4', text: '(リオ)はい' },
   ];
 
   for (const bad of ['x', [{ source: 'ハルカ', target: '（遙）' }], [{ source: 'ハルカ', target: '遙' }, { source: 'ハルカ', target: '春' }]]) {
@@ -1135,7 +1101,6 @@ test('字幕帶 glossary：假替身收到 <glossary>、回應的括號標記等
   assert.equal(b.headers['x-cache'], 'HIT');
   assert.deepEqual(b.json, a.json);
 
-  // 舊版腳本（不帶 glossary）照常
   const c = await post(subsBody(cues));
   assert.equal(c.status, 200, c.text);
   assert.equal(c.headers['x-cache'], 'MISS', '有沒有對照表是不同快取');
@@ -1147,12 +1112,10 @@ test('字幕帶 glossary：假替身收到 <glossary>、回應的括號標記等
 });
 
 // ---------------------------------------------------------------------------
-// PATCH /api/settings/quick：給油猴腳本懸浮球面板用的窄權限寫入（只認 X-Token、只收四個鍵）
 // ---------------------------------------------------------------------------
 
 const QUICK = '/api/settings/quick';
 const patchQuick = (s, body, headers = s.auth()) => s.req({ method: 'PATCH', path: QUICK, headers, body });
-// 回應不可含通行碼（收尾那個測試會略過含 "settings" 的回應，所以這裡逐筆自己檢查）
 function assertNoToken(s, r) {
   assert.ok(!r.text.includes(s.token), `回應含通行碼（${r.status}）`);
   if (r.json && r.json.settings) assert.equal(Object.prototype.hasOwnProperty.call(r.json.settings, 'token'), false, 'settings 不可有 token 欄位');
@@ -1186,7 +1149,6 @@ test('PATCH /api/settings/quick：只認通行碼（沒帶／帶錯 401，帶同
     assertNoToken(s, r);
   }
 
-  // 白名單以外的鍵：整筆拒絕（即使同時帶了合法的鍵）、明細指出是哪個鍵
   for (const extra of [
     { port: 9999 }, { token: 'x'.repeat(64) }, { claude: { command: 'evil' } }, { models: { webpage: 'opus' } },
     { timeouts: { webpage: 1 } }, { userscriptAutoUpdate: true }, { ticketMode: true }, { concurrency: 8 },
@@ -1202,13 +1164,11 @@ test('PATCH /api/settings/quick：只認通行碼（沒帶／帶錯 401，帶同
     assertNoToken(s, r);
   }
 
-  // 太大：沿用設定 API 的上限（2 MB）
   const big = JSON.stringify({ targetLang: 'ja', pad: 'x'.repeat(2 * 1024 * 1024) });
   const r413 = await patchQuick(s, big);
   assert.equal(r413.status, 413);
   assert.equal(r413.json.error.code, 'PAYLOAD_TOO_LARGE');
 
-  // 方法：只有 PATCH；既有的 /api/settings 照舊沒有 PATCH
   const g = await s.req({ path: QUICK, headers: s.auth() });
   assert.equal(g.status, 405);
   assert.equal(g.headers.allow, 'PATCH');
@@ -1230,10 +1190,8 @@ test('PATCH /api/settings/quick：targetLang／displayMode／scope 各自與混�
   assertNoToken(s, r);
   assert.equal(r.json.settings.general.targetLang, 'ja');
   assert.equal(disk().general.targetLang, 'ja');
-  // 已退役的 input.triggerSpaces：回應固定補 false（舊腳本會把這份回應寫進設定快照），磁碟上沒有
   assert.equal(r.json.settings.input.triggerSpaces, false);
   assert.ok(!('triggerSpaces' in disk().input));
-  // settings 的形狀和 GET /api/settings 的 settings 相同，只少了 token
   const got = (await s.req({ path: '/api/settings', headers: s.auth() })).json.settings;
   const { token, ...gotNoToken } = got;
   assert.equal(token, s.token);
@@ -1264,13 +1222,11 @@ test('PATCH /api/settings/quick：targetLang／displayMode／scope 各自與混�
   assert.equal(d.webpage.scope, 'main');
   assert.deepEqual(d.webpage.autoTranslateSites, ['example.com']);
   assert.equal(d.token, s.token, '通行碼不變');
-  // 其他設定不受影響
   const def = defaultConfig();
   assert.equal(d.port, def.port);
   assert.deepEqual(d.models, def.models);
   assert.deepEqual(d.floatingBall, def.floatingBall);
 
-  // 值不合法：整筆不收（同一筆裡合法的鍵也不寫）
   const before = fs.readFileSync(s.configPath);
   for (const [body, path] of [
     [{ targetLang: 'fr' }, 'general.targetLang'],
@@ -1289,7 +1245,6 @@ test('PATCH /api/settings/quick：targetLang／displayMode／scope 各自與混�
     assertNoToken(s, r);
   }
   assert.deepEqual(fs.readFileSync(s.configPath), before, '不合法的請求不改 config.json');
-  // 面板只送 main／all，但伺服器照 config 的列舉收 main-and-sidebar（與設定頁一致）
   r = await patchQuick(s, { scope: 'main-and-sidebar' });
   assert.equal(r.status, 200, r.text);
 });
@@ -1299,7 +1254,6 @@ test('PATCH /api/settings/quick：autoTranslateSite 的 host 格式不對 400；
   const sites = () => JSON.parse(fs.readFileSync(s.configPath, 'utf8')).webpage.autoTranslateSites;
   const site = (host, enabled) => patchQuick(s, { autoTranslateSite: { host, enabled } });
 
-  // 形狀與 host 格式
   const before = fs.readFileSync(s.configPath);
   for (const [body, path] of [
     [{ autoTranslateSite: 'example.com' }, 'autoTranslateSite'],
@@ -1321,7 +1275,6 @@ test('PATCH /api/settings/quick：autoTranslateSite 的 host 格式不對 400；
   }
   assert.deepEqual(fs.readFileSync(s.configPath), before, 'host 不合格的請求整筆不落盤（同一筆裡的 targetLang 也不寫）');
 
-  // 新增：正規化後已經在清單裡 → 不重複加（仍回 200）
   let r = await site('example.com', true);
   assert.equal(r.status, 200, r.text);
   assert.deepEqual(sites(), ['https://Shop.Example.com/path', 'example.com', 'other.org']);
@@ -1334,20 +1287,16 @@ test('PATCH /api/settings/quick：autoTranslateSite 的 host 格式不對 400；
   assert.deepEqual(r.json.settings.webpage.autoTranslateSites, ['https://Shop.Example.com/path', 'example.com', 'other.org', 'news.example.jp']);
   assert.deepEqual(sites(), r.json.settings.webpage.autoTranslateSites);
 
-  // 移除：正規化後等於這個主機的全部拿掉（含設定頁手動加的網址形式）；上層網域 example.com 不動
   r = await site('shop.example.com', false);
   assert.equal(r.status, 200, r.text);
   assert.deepEqual(sites(), ['example.com', 'other.org', 'news.example.jp']);
-  // 移除清單裡沒有的主機：不報錯、清單不變
   r = await site('missing.example.net', false);
   assert.equal(r.status, 200, r.text);
   assert.deepEqual(sites(), ['example.com', 'other.org', 'news.example.jp']);
-  // 移除子網域不會動到上層網域的規則
   r = await site('www.other.org', false);
   assert.equal(r.status, 200, r.text);
   assert.deepEqual(sites(), ['example.com', 'other.org', 'news.example.jp']);
 
-  // 兩筆同時新增不同網站 → 兩筆都在
   const [a, b] = await Promise.all([site('a.example', true), site('b.example', true)]);
   assert.equal(a.status, 200, a.text);
   assert.equal(b.status, 200, b.text);
@@ -1410,13 +1359,12 @@ test('收尾：log 與回應都不含 token；所有假替身行程都已結束'
     for (const line of logs) for (const tok of allTokens) assert.ok(!line.includes(tok), `log 含 token：${line}`);
   }
   for (const body of allResponseBodies) {
-    if (body.includes('"settings"')) continue; // GET/PUT /api/settings 本來就回傳 token
+    if (body.includes('"settings"')) continue;
     for (const tok of allTokens) assert.ok(!body.includes(tok), '回應含 token');
   }
   assert.ok(allServerLogs.some((logs) => logs.some((l) => /伺服器已啟動：http:\/\/127\.0\.0\.1:\d+/.test(l))));
   for (const f of allLogFiles) readLaunches(f);
   assert.ok(procs.size() > 5);
-  // 整套測試負載重時 Windows 殺樹可能要好幾秒：放寬到 30 秒（真的漏掉的行程仍會在這裡被抓到）
   await procs.waitAllGone(30000, '所有假替身行程結束');
 });
 

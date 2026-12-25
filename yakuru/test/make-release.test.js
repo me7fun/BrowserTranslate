@@ -1,6 +1,5 @@
 'use strict';
 // 打包工具 tools/make-release.js（plans/imt-lite-dist-stage3.md 3b）：一律在暫存資料夾裡造一個假的 repo 來打包。
-// 壓縮與解壓用 Windows 內建的 tar.exe，所以只在 Windows 跑。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -24,9 +23,6 @@ function write(base, file, content) {
   fs.writeFileSync(p, content);
 }
 
-// 假的 repo：白名單上的每個檔都有（內容是小字串），另外放一堆不該進 zip 的檔
-// version＝腳本的 @version；productVersion＝yakuru/package.json 的 version（程式版本）；
-// pkg＝直接指定 package.json 的內容（null＝不放 package.json）
 function fakeRepo({ version = '1.2.3', productVersion = version, pkg, docs = true } = {}) {
   const repo = fs.mkdtempSync(path.join(root, 'repo-'));
   for (const f of rel.REQUIRED_FILES) write(repo, f.from, `// ${f.to}\n`);
@@ -35,7 +31,6 @@ function fakeRepo({ version = '1.2.3', productVersion = version, pkg, docs = tru
   write(repo, 'yakuru/prompts/b-v2.md', '# b\n');
   write(repo, 'yakuru/userscript/translate.user.js', `// ==UserScript==\n// @version      ${version}\n// ==/UserScript==\nconst VERSION = '${version}';\n`);
   if (!docs) for (const d of rel.DOCS_3C) fs.rmSync(path.join(repo, d), { force: true });
-  // 不該進 zip 的
   write(repo, 'yakuru/config.json', '{"token":"secret-token"}');
   write(repo, 'yakuru/claude-credit.json', '{"keyCipher":"AAAA"}');
   write(repo, 'yakuru/ai-data/agy/pending-conversations.json', '{"ids":[]}');
@@ -79,7 +74,6 @@ test('打包成功：zip 名稱帶版本、內容和白名單完全一致（不�
   const manifest = JSON.parse(fs.readFileSync(path.join(ex, 'release.json'), 'utf8'));
   assert.equal(manifest.version, '1.2.3');
   assert.equal(manifest.scriptVersion, '1.2.3');
-  // 3d：這一版的圖示會處理 staged 交易（install.ps1 已安裝時看目前那一版的這個欄位決定能不能直接更新）
   assert.equal(manifest.updater, 1);
   assert.deepEqual(manifest.files.map((f) => f.path), [...new Set(want)].filter((f) => f !== 'release.json').sort());
   for (const f of manifest.files) assert.equal(fs.statSync(path.join(ex, ...f.path.split('/'))).size, f.size, f.path);
@@ -170,7 +164,6 @@ test('漫畫本機翻譯（plans/yakuru-manga-local.md）：白名單有常駐 w
   const used = new Set([...worker.matchAll(/\bmod\('(\w+)'\)/g)].map((m) => m[1]));
   for (const name of ['detect', 'boxes', 'classify', 'ocr', 'erase', 'draw']) assert.ok(used.has(name), `worker 沒用到 ${name}（清單與 worker 不一致）`);
   for (const name of used) assert.ok(mods.includes(name), `worker 匯入 mangalocal.${name}，白名單沒有`);
-  // 套件裡的模組互相匯入：函式裡的延後匯入也算（縮排不管）。from . import a, b｜from .a import x｜from mangalocal import a｜from mangalocal.a import x｜import mangalocal.a
   const dir = path.join(__dirname, '..', 'render', 'mangalocal');
   const importsOf = (src) => [
     ...[...src.matchAll(/^\s*from\s+(?:\.|mangalocal)\s+import\s+\(?([^\n#)]+)/gm)].flatMap((m) => m[1].split(',').map((s) => s.trim().split(/\s+/)[0]).filter(Boolean)),
@@ -193,7 +186,6 @@ test('擦字網路 lama_net.py 改自 LaMa（Apache-2.0）：一定會打包的 
       assert.ok(text.includes(s), `${name} 缺「${s}」`);
     }
   }
-  // 全文一個字都不能少：比上游 LICENSE（去掉結尾空白）的雜湊
   const full = /```\n( +Apache License\n[\s\S]*?)\n```/.exec(doc);
   assert.ok(full, 'THIRD-PARTY.md 沒有 Apache-2.0 授權全文');
   assert.equal(crypto.createHash('sha256').update(full[1]).digest('hex'), '0d02d0f518d1b068f383b33e5ee100b7e3609e5022b666f827a64135e9ad7a89');
@@ -320,7 +312,6 @@ test('打包時混進 ai-data → 明確報錯、不留下 zip（plans/yakuru-ot
   assert.equal(fs.existsSync(path.join(out, 'yakuru-1.2.3.zip')), false);
 });
 
-// V2：zip 先寫暫時檔名，全部檢查通過才改名；任何失敗都不留新的 zip、暫時檔與雜湊檔，原本就有的同名舊檔維持原狀
 function outEntries(out) {
   return fs.existsSync(out) ? fs.readdirSync(out).sort() : [];
 }
@@ -514,7 +505,6 @@ test('--setup 時 ISCC 失敗（替身：寫出半個 setup.exe 後丟例外）�
   assert.deepEqual(fs.readdirSync(out), [], '不留半成品');
 });
 
-// 真的編譯 setup.exe：需要 Inno Setup 7 的 ISCC.exe（找不到就跳過；開發機裝在 %LOCALAPPDATA%\Programs\Inno Setup 7）
 const ISCC_FOUND = win ? rel.findIscc(process.env) : { error: '不是 Windows' };
 test(`--setup 真的呼叫 ISCC：產出 yakuru-setup-<版本>.exe（不留暫時檔）、SHA256SUMS.txt 兩行（zip 與 setup.exe 的雜湊都對）${ISCC_FOUND.error ? `（跳過：${ISCC_FOUND.error}）` : ''}`, { skip: ISCC_FOUND.error ? `需要 Inno Setup 7 的 ISCC.exe：${ISCC_FOUND.error}` : false, timeout: 240000 }, () => {
   const repo = fakeRepo({ productVersion: '2.0.1' });
@@ -542,9 +532,6 @@ test('不帶 --setup：輸出和以前相同（只有 zip 與一行的 SHA256SUM
   assert.equal(r.setupPath, undefined);
 });
 
-// setup.exe 的結束代碼（installer/yakuru.iss 的 GetCustomSetupExitCode）：用真的 repo 打包、真的 ISCC 編譯，再在隔離環境靜默執行三次——
-// LOCALAPPDATA／TEMP 指到暫存資料夾、IMT_SETUP_TEST_ARGS 帶 -NoStart、暫存的 -StartMenuDir 與 HKCU:\Software\yakuru-test-… 的 -UninstallKey；
-// PATH 最前面放跑測試的這個 node（≥ 24），install.ps1 不會下載 Node。成功＝0、install.ps1 說失敗＝20、沒有拿到結果＝21
 test(`setup.exe 的結束代碼（/VERYSILENT、隔離環境）：裝好＝0、失敗＝20、沒有拿到結果＝21，靜默時不會停下來等人${ISCC_FOUND.error ? `（跳過：${ISCC_FOUND.error}）` : ''}`, {
   skip: ISCC_FOUND.error ? `需要 Inno Setup 7 的 ISCC.exe：${ISCC_FOUND.error}` : (Number(process.versions.node.split('.')[0]) < 24 ? '跑測試的 node 不到 24（install.ps1 會想下載 Node）' : false),
   timeout: 480000,
@@ -576,11 +563,11 @@ test(`setup.exe 的結束代碼（/VERYSILENT、隔離環境）：裝好＝0、�
     const failed = await runSilent('failed', (iso) => `-ImportFrom "${path.join(iso, 'no-such-folder')}"`);
     assert.equal(failed.code, 20, 'install.ps1 說沒裝上＝20');
     assert.equal(fs.existsSync(path.join(failed.iso, 'local', 'Yakuru')), false);
-    const none = await runSilent('none', (iso) => `-ResultFile "${path.join(iso, 'dup.json')}"`);   // 重複的 -ResultFile：PowerShell 綁參數就失敗，install.ps1 沒有執行
+    const none = await runSilent('none', (iso) => `-ResultFile "${path.join(iso, 'dup.json')}"`);
     assert.equal(none.code, 21, '沒有拿到結果＝21');
     assert.equal(fs.existsSync(path.join(none.iso, 'local', 'Yakuru')), false);
   } finally {
-    try { execFileSync('reg.exe', ['delete', `HKCU\\Software\\${keyName}`, '/f'], { stdio: 'ignore', windowsHide: true }); } catch { /* 沒有建過 */ }
+    try { execFileSync('reg.exe', ['delete', `HKCU\\Software\\${keyName}`, '/f'], { stdio: 'ignore', windowsHide: true }); } catch { }
   }
 });
 
