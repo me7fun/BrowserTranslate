@@ -6,7 +6,7 @@ tags: [release, installer, versioning, make-release, inno-setup, worktree, accep
 status: stable
 sources:
   - .claude/state/handoff-home.md 的發版流程段（不進 git）
-  - yakuru/tools/make-release.js 檔頭
+  - yakuru/tools/make-release.js 的白名單與檢查、plans/imt-lite-dist-stage3.md 的 3b 段
   - plans/done/yakuru-rename.md 的 setup.exe 段
   - 分支 dispatch/merge-0.16.30
 ---
@@ -35,6 +35,7 @@ sources:
   - 用舊版本字串搜 `yakuru/test`，命中的全部改成新版本。
   - 「覆蓋版」的假版本（目前版本加一、加二）一起往上推，保持比目前版本高。
   - `userscript-static` 另外檢查「上一版的字串不殘留」，那一行的上一版也要換。
+- **腳本的最低版本不跟著升**：`yakuru/server.js` 的 `MIN_SCRIPT_VERSION` 是「比它舊的腳本，伺服器不再接受翻譯請求」。只有腳本與伺服器之間的請求格式改得不相容時才調高；每次跟著調，還開著舊分頁的使用者就全部被擋下。
 - 升版單獨提交：打包要求工作區乾淨。
 
 ## 4. 測試、打包
@@ -44,6 +45,7 @@ sources:
    - 輸出放主資料夾的 `dist`：預設的 `dist` 在 worktree 裡，worktree 刪掉安裝檔就跟著沒了。
    - `--setup` 要 Inno Setup 7 的 `ISCC.exe`，找不到時打包前就報錯。新電腦先裝：`winget install JRSoftware.InnoSetup.7`（只裝給目前使用者時在 `%LOCALAPPDATA%\Programs\Inno Setup 7`，make-release 會找這裡）。
    - 報 `EndUpdateResource` 或結束代碼 110，多半是防毒軟體卡住檔案，重跑即可。
+   - 要改 `make-release.js` 時：它先寫成暫時檔名，檢查過才改成正式檔名，而兩個工具都會看或改副檔名。Windows 的 tar 用 `-a` 是照副檔名選格式，暫時檔名結尾是 `.tmp` 就會不出聲地寫成 tar 格式，所以要明確寫 `--format zip`；ISCC 的 `/F` 會自己補 `.exe`，給它的檔名不要帶。
 
 ## 5. 拆包核對
 

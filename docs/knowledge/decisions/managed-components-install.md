@@ -8,6 +8,7 @@ sources:
   - plans/done/imt-lite-dist-stage2.md
   - plans/yakuru-env-takeover.md
   - branch dispatch/p13-env-takeover 9cdd400（暫存資料夾真的下載換完兩次；取消、中途結束伺服器、檔案被占用都換回舊的）
+  - pip 的 operations/prepare.py（_check_download_dir）與 cmdoptions.py 的 --isolated 說明（讀已安裝的套件）
   - 真機實測：pip 不加 --no-cache-dir 會在 %LOCALAPPDATA%\pip\Cache 留下 1.48 GB
   - branch dispatch/p3-manga-local 97e0bd1（清單拿掉一個檔，已裝好的仍是「已安裝」、舊檔留著）
 ---
@@ -27,7 +28,8 @@ sources:
 
 ## 操作上定下的規則
 
-- **pip 的 `--no-cache-dir`**（由測試 `components.test.js` 負責）：不加會在使用者的 `%LOCALAPPDATA%\pip\Cache` 留下 1.48 GB。
+- **pip 的 `--no-cache-dir`**（由測試 `components.test.js` 負責）：不加會在使用者的 `%LOCALAPPDATA%\pip\Cache` 留下 1.48 GB。帶了 `--isolated` 也要加：它只是不理環境變數與使用者的 pip 設定，不會關掉 HTTP 快取。
+- **上次失敗留下的 wheels 可以直接沿用**：帶著雜湊下載時（`--require-hashes`），pip 對 `-d` 資料夾裡已經有的檔會先驗雜湊，相符才沿用，不符就刪掉重抓，不必自己先清。
 - **暫存與備份用專用名稱**（`.imt-new-<tag>`、`.imt-old-<tag>`），引擎只動紀錄裡記下的檔與資料夾；既有資料夾沒有紀錄、又不是空的，一律拒絕安裝（`TARGET_EXISTS`），不覆蓋。唯一的例外是使用者自己按了「換成新的」，見下一節。
 - **暖機放在提交之後**（原因與做法見 [gpu-binary-first-run-compile-cache](../pitfalls/gpu-binary-first-run-compile-cache.md)）。
 - **下載只走清單裡的網址**，限 https，轉址後的主機也要在寫死的允許清單內；雜湊或大小不符就丟掉。
