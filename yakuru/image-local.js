@@ -8,6 +8,9 @@
    同內容的一段式正在做時直接接上（image.js 把那把譯圖快取鍵 oneStageKey 傳進來，長圖的帶切段版本）。
  - COMIC_RULE_VERSION：isComicPage 變寬（多收一些圖）一定要換，舊的「一般圖片」紀錄才會失效；變窄時舊的「一般圖片」紀錄仍可用。
    兩種都記，變窄也要換，不然舊的「是漫畫」紀錄會留著。
+   放寬時 worker 的先行判斷（sure_not_comic）也要一起放寬，不然找完字就先被擋掉。
+ - 高 4096 以內、選 claude 時帶 pageGate（plans/yakuru-image-route-gate.md）：worker 找完字就能確定不是漫畫的不讀字、回 gated，這裡當成「不是漫畫」，記不記路線和讀完字的一樣；
+   沒回 gated 就照舊用讀完字的塊跑 isComicPage，以它為準。
  - stacked（版面上有上下緊貼的鄰圖）與沒帶的判斷可能不同，路線紀錄、進行中的工作都分開；做好的譯圖共用（plans/yakuru-webtoon-join.md〈設計二〉）。
  - 韓文切片（isKoreanSlice，同計畫〈設計二〉「高 4096 以內的橫排切片」）：結論跟讀字器有關，所以 stacked 的路線紀錄把 PaddleOCR-VL 與其他讀字器分開；
    這次實際用的讀字器和要求的不同時，判定不是漫畫也不記，不然顯示卡一時不夠用，那張圖就一直由 Claude 讀圖。
@@ -44,7 +47,8 @@
  - PLaMo 逐塊時的前文最多 3 塊：相連的對話框優先、取最近的，其餘照 id 由近到遠，排成由舊到新。
  - 錯誤在這裡記 log 與紀錄並結算，不丟回 runImageJob；取消、關機不記；Claude 那段的失敗由 image.js 的 enqueueClaude 記，這裡不重複記。log 不印圖、原文、譯文。
  - 要一起改的值：MAX_BLOCKS、MAX_SRC_CHARS、MAX_DST_CHARS、MAX_TOTAL_CHARS 同 image.js；MAX_BLOCKS、MAX_PARTS、MAX_NEIGHBORS 同 worker；
-   GOOD_SCORE、GOOD_WIDTH 與 WORD_CHARS（Python 的 \w）同 worker 的 in_good_bubble、comic_text；LOCAL_STAT_KEYS 同 render/mangalocal/draw.py 的 STAT_KEYS 加上擦字與 worker 的計數、計時。
+   GOOD_SCORE、GOOD_WIDTH 與 WORD_CHARS（Python 的 \w）同 worker 的 in_good_bubble、comic_text；MAX_GRAY_COLOR、MIN_VERTICAL_BUBBLES（與緊貼時的 1）、VL_READER 同 worker 的 sure_not_comic；
+   LOCAL_STAT_KEYS 同 render/mangalocal/draw.py 的 STAT_KEYS 加上擦字與 worker 的計數、計時。
  */
 
 const { makeKey } = require('./cache');
@@ -90,6 +94,7 @@ const SEAM_PART_PX = 6;
 const BLOCK_KEYS = new Set(['id', 'box', 'parts', 'kind', 'bubble', 'dir', 'font', 'score', 'neighbors', 'src', 'conf', 'hitLimit', 'skip']);
 const ANALYZE_KEYS = new Set(['ok', 'rid', 'version', 'why', 'reader', 'device', 'color', 'blocks', 'ms', 'degraded', 'edge', 'unread', 'overLimit']);
 const GATE_KEYS = new Set([...ANALYZE_KEYS, 'comic', 'gated']);
+const PAGE_GATE_KEYS = new Set([...ANALYZE_KEYS, 'gated']);
 const LOCAL_STAT_KEYS = [
   'items', 'planned', 'drawn', 'missed', 'unmatched', 'tooLong', 'unrenderable', 'vertical', 'shrunk', 'enlarged', 'free', 'stroked',
   'level2', 'glyphFallback', 'missingGlyphs', 'filled', 'inpainted', 'fallback', 'msFill', 'msLama', 'msPlan', 'msErase', 'msPaint', 'msTotal',
@@ -220,8 +225,13 @@ function checkComic({ comic, gated }, blocks) {
   return { area: comic.area, text: comic.text, gated: gated === true };
 }
 
-function checkAnalyzeOutput(res, wh, { gate = false } = {}) {
-  const allowed = gate ? GATE_KEYS : ANALYZE_KEYS;
+function checkPageGated({ gated = false }, blocks) {
+  if (typeof gated !== 'boolean' || (gated && blocks.length > 0)) throw bad('bad-output');
+  return gated;
+}
+
+function checkAnalyzeOutput(res, wh, { gate = false, pageGate = false } = {}) {
+  const allowed = gate ? GATE_KEYS : (pageGate ? PAGE_GATE_KEYS : ANALYZE_KEYS);
   if (!isPlainObject(res) || !Object.keys(res).every((k) => allowed.has(k))) throw bad('bad-output');
   if (res.version !== LOCAL_VERSION) throw bad('worker-version');
   const why = typeof res.why === 'string' && /^[\w-]{1,40}$/.test(res.why) ? res.why.slice(0, MAX_WHY) : null;
@@ -236,6 +246,7 @@ function checkAnalyzeOutput(res, wh, { gate = false } = {}) {
   return {
     why, reader: res.reader, device: res.device, degraded: res.degraded === true, color: res.color, blocks, ms, edge, unread, overLimit: res.overLimit || 0,
     ...(gate ? { comic: checkComic(res, blocks) } : {}),
+    ...(pageGate ? { pageGated: checkPageGated(res, blocks) } : {}),
   };
 }
 
@@ -648,10 +659,15 @@ function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, stacked,
     }
   }
 
+  const pageGate = byClaude && !long;
+  const gates = () => {
+    if (long) return { comicGate: LONG_COMIC_AREA };
+    return pageGate ? { pageGate: stacked ? 'stacked' : 'single' } : {};
+  };
   const analyze = (signal) => localStep('analyze', async () => {
     const a = checkAnalyzeOutput(
-      await slot('analyzing', (s) => local.host.analyze(long ? { ...image(), comicGate: LONG_COMIC_AREA } : image(), { signal: s, blocked, ...(long ? { needs: LONG_NEEDS } : {}) }), signal),
-      { width, height }, { gate: long },
+      await slot('analyzing', (s) => local.host.analyze({ ...image(), ...gates() }, { signal: s, blocked, ...(long ? { needs: LONG_NEEDS } : {}) }), signal),
+      { width, height }, { gate: long, pageGate },
     );
     if (long && (a.degraded || a.reader !== LONG_NEEDS.reader || a.device !== LONG_NEEDS.device)) throw bad('wrong-worker');
     return a;
@@ -712,11 +728,11 @@ function startLocal(ctx, { keys, cachedText, buffer: buf, header, desc, stacked,
         const skipped = blocks.filter((b) => b.skip !== null).length;
         log.info(`[yakuru] ${ts()} 漫畫本機找字 ${tag} durationMs=${timing.analyzeMs} result=ok${a.why ? ` why=${a.why}` : ''} color=${a.color} blocks=${blocks.length} skipped=${skipped} `
           + `reader=${a.reader} device=${a.device}${a.degraded ? ' degraded=true' : ''} detectMs=${a.ms.detect} ocrMs=${a.ms.ocr}${a.edge ? ` edge=${a.edge}` : ''}${a.unread ? ` unread=${a.unread}` : ''}${a.overLimit ? ` overLimit=${a.overLimit}` : ''}`
-          + `${a.comic ? ` comicArea=${a.comic.area} comicText=${a.comic.text} gated=${a.comic.gated}` : ''}${stacked ? ' stacked=true' : ''}`);
+          + `${a.comic ? ` comicArea=${a.comic.area} comicText=${a.comic.text} gated=${a.comic.gated}` : ''}${a.pageGated ? ' pageGated=true' : ''}${stacked ? ' stacked=true' : ''}`);
         if (a.degraded || a.reader !== local.reader) noCache = true;
         if (rec.ctl.signal.aborted) throw stopped();
         if (byClaude) {
-          const comic = long ? isLongComic(a.comic) : isComicPage({ ...a, width }, { stacked });
+          const comic = long ? isLongComic(a.comic) : !a.pageGated && isComicPage({ ...a, width }, { stacked });
           const sure = !a.degraded && (comic || !stacked || a.reader === local.reader);
           if (sure) await cacheSet(cache, keys.route, comicRouteEntry(comic), log);
           if (!comic) throw oneStage('not-comic');

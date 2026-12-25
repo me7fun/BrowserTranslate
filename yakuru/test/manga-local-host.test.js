@@ -205,6 +205,15 @@ test('needs：worker 啟動後才知道的讀字器、裝置不合 → IMAGE_REN
   assert.equal(ok.reqs()[1].comicGate, 0.2);
 });
 
+test('pageGate 原樣送給 worker，擋下的回應原樣回來（plans/yakuru-image-route-gate.md）', async () => {
+  const t = makeHost({ env: { FAKE_ML_PAGE_GATED: '1' } });
+  const a = await t.host.analyze({ ...IMG, pageGate: 'stacked' });
+  assert.deepEqual([a.gated, a.blocks, a.ms.ocr, 'comic' in a], [true, [], 0, false]);
+  const plain = await t.host.analyze(IMG);
+  assert.deepEqual(['gated' in plain, plain.blocks.length], [false, 3]);
+  assert.deepEqual(t.reqs().map((r) => r.pageGate), [undefined, 'stacked', undefined]);
+});
+
 test('期限：高過 4096 的長圖，找字讀字照像素放寬；同一張圖的兩步加起來留時間給翻譯，不超過腳本等的 150 秒；一般大小不變（plans/yakuru-webtoon.md）', async () => {
   const both = (width, height) => ['analyze', 'render'].map((cmd) => cudaTimeoutMs(cmd, { width, height }));
   for (const [w, h] of [[1200, 800], [2900, 4096], [4096, 2900]]) assert.deepEqual(both(w, h), [60000, 60000], `${w}x${h}`);

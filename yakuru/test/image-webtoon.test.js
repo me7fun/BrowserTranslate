@@ -194,6 +194,61 @@ test('橫排韓文切片只剩文字快取：看得出來就直接用；缺分�
   }
 });
 
+// ---- 高 4096 以內：worker 找完字就能確定不是漫畫的不讀字（plans/yakuru-image-route-gate.md）----
+const pageGated = (extra = {}) => analyzeOk([], { reader: 'paddle', color: 0.5, gated: true, ms: { detect: 5, ocr: 0, total: 6 }, ...extra });
+const gatedDeps = (extra, opts = {}) => koreanDeps({ host: fakeHost({ analyze: () => pageGated(extra), reader: 'paddle' }), ...opts });
+
+test('pageGate：選 Claude 時單獨一張帶 single、上下緊貼的帶 stacked；選 Google、PLaMo 都不帶', async () => {
+  const sent = async (t, r) => { await run(r, t.deps); return t.host.calls.analyze.map((c) => c.payload.pageGate); };
+  assert.deepEqual(await sent(claudeDeps(), req()), ['single']);
+  assert.deepEqual(await sent(claudeDeps(), req({ stacked: true })), ['stacked']);
+  for (const translator of ['google', 'plamo']) {
+    for (const stacked of [false, true]) {
+      const t = makeDeps({ settings: { image: { translator } } });
+      assert.deepEqual([await sent(t, req({ stacked })), 'pageGate' in t.host.calls.analyze[0].payload], [[undefined], false], translator);
+    }
+  }
+});
+
+test('worker 找完字就擋下：由 Claude 讀圖、記住，第二次走路線紀錄、不再叫 worker；沒擋下的 log 不多字', async () => {
+  for (const stacked of [false, true]) {
+    const t = gatedDeps();
+    await run(req({ stacked }), t.deps);
+    assert.deepEqual([counts(t), await routeOf(t, SAMPLE, stacked, 'paddle')], [READ_ONCE, false]);
+    assert.ok(t.logs.some((l) => /漫畫本機找字 .* pageGated=true/.test(l)), t.logs.join('\n'));
+    assert.ok(t.logs.some((l) => /圖片翻譯路線 .* reason=not-comic$/.test(l)), t.logs.join('\n'));
+    await run(req({ stacked, targetLang: 'en' }), t.deps);
+    assert.deepEqual(counts(t), { ...READ_ONCE, image: 2 });
+    assert.ok(t.logs.some((l) => /reason=route-cached/.test(l)));
+    idle(t);
+  }
+  const read = koreanDeps();
+  await run(req({ stacked: true }), read.deps);
+  assert.deepEqual([counts(read), read.logs.some((l) => /pageGated/.test(l))], [LOCAL_ONCE, false]);
+});
+
+test('擋下但退了處理器，或緊貼時讀字器和要求的不同：這次由 Claude 讀圖、不記；單獨一張和讀字器無關，照記', async () => {
+  const cpu = { degraded: true, device: 'cpu', reader: 'manga-ocr' };
+  for (const [extra, stacked, want] of [[cpu, false, null], [cpu, true, null], [{ reader: 'manga-ocr' }, true, null], [{ reader: 'manga-ocr' }, false, false]]) {
+    const t = gatedDeps(extra);
+    await run(req({ stacked }), t.deps);
+    assert.deepEqual([counts(t), await routeOf(t, SAMPLE, stacked, 'paddle')], [READ_ONCE, want], JSON.stringify([extra, stacked]));
+  }
+});
+
+test('擋下卻有塊、gated 不是布林、多帶 comic：當成回應不合，由 Claude 讀圖、不記，下次再試；沒要卻回 gated 的（選 Google）整件失敗', async () => {
+  for (const extra of [{ blocks: [blk(1)] }, { gated: 'yes' }, { comic: { area: 0, text: null } }, { overLimit: 1 }]) {
+    const t = gatedDeps(extra);
+    await run(req(), t.deps);
+    assert.deepEqual([counts(t), await routeOf(t, SAMPLE, false, 'paddle')], [READ_ONCE, null], JSON.stringify(extra));
+    assert.ok(t.logs.some((l) => /reason=analyze-failed/.test(l)), t.logs.join('\n'));
+    await run(req({ targetLang: 'en' }), t.deps);
+    assert.equal(counts(t).analyze, 2);
+  }
+  const g = makeDeps({ host: fakeHost({ analyze: () => pageGated(), reader: 'paddle' }) });
+  await rejectsCode(run(req(), g.deps), 'IMAGE_RENDER_FAILED');
+});
+
 // ---- 長圖（plans/yakuru-webtoon-join.md〈設計二〉「worker 的介面」）----
 const TALL = pngHead(690, 5000);
 const tallReq = (extra = {}) => req({ imageBase64: TALL.toString('base64'), ...extra });
@@ -232,6 +287,7 @@ test('長圖是條漫（橫排、對話框裡的字 ≥ 0.30）：找字帶門�
   assert.equal(t.split.length, 0);
   const { payload, opts } = t.host.calls.analyze[0];
   assert.equal(payload.comicGate, 0.2);
+  assert.equal('pageGate' in payload, false, '兩種先行判斷不會同時帶');
   assert.deepEqual(opts.needs, { reader: 'paddle', device: 'cuda' });
   assert.equal(await routeOf(t, TALL), true);
   assert.equal((await run(tallReq({ stacked: true }), t.deps)).cached, true, '長圖不看 stacked');
@@ -253,7 +309,7 @@ test('長圖不是條漫（找完字就擋下、或對話框裡的字 < 0.30）�
   }
 });
 
-test('長圖的條件不符 → 完全照舊：讀字器不是 PaddleOCR-VL、元件沒裝時不叫 worker；選 Google 與 4096 以下的指令不帶門檻', async () => {
+test('長圖的條件不符 → 完全照舊：讀字器不是 PaddleOCR-VL、元件沒裝時不叫 worker；選 Google 不帶門檻，4096 以下只帶 pageGate', async () => {
   for (const opts of [{ reader: 'manga-ocr' }, { available: false }]) {
     const t = tallDeps(opts);
     await run(tallReq(), t.deps);
@@ -264,7 +320,10 @@ test('長圖的條件不符 → 完全照舊：讀字器不是 PaddleOCR-VL、�
   await run(tallReq(), g.deps);
   const s = claudeDeps({ host: fakeHost({ analyze: plain, reader: 'paddle' }) });
   await run(req(), s.deps);
-  for (const { payload, opts } of [g, s].map((t) => t.host.calls.analyze[0])) assert.deepEqual([Object.keys(payload).sort(), 'needs' in opts], [['height', 'imageBase64', 'mediaType', 'width'], false]);
+  for (const [t, extra] of [[g, []], [s, ['pageGate']]]) {
+    const { payload, opts } = t.host.calls.analyze[0];
+    assert.deepEqual([Object.keys(payload).sort(), 'needs' in opts], [['height', 'imageBase64', 'mediaType', ...extra, 'width'], false]);
+  }
 });
 
 test('長圖找字失敗、裝置不對、途中退處理器、回應少了 comic、貼字失敗：這次改由 Claude 讀圖，不記判定，下次再試', async () => {

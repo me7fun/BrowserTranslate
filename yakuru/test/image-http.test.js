@@ -412,6 +412,7 @@ test('選 Claude、元件裝了、漫畫頁：真的啟動 claude 行程只送�
   assert.equal(sent.thinkingTokens, '0');
   const cmds = fs.readFileSync(workerLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   assert.deepEqual(cmds.map((c) => c.cmd), ['hello', 'analyze', 'render']);
+  assert.equal(cmds[1].pageGate, 'single');
   assert.deepEqual(cmds[2].items, [1, 2, 3].map((id) => ({ id, dst: `譯:原文${id}` })));
   assert.equal(renderState.calls, rendersBefore, '一段式的畫圖沒用到');
   assert.ok(!/原文\d/.test(s.logs.join('\n')), 'log 不印原文與譯文');

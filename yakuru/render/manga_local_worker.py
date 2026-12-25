@@ -26,6 +26,8 @@
 #       瘦長圖分段找字、韓文圖由左到右、「第1話」併成一塊、碰到上下緣的塊標 skip:'edge'：plans/yakuru-webtoon.md。
 #       選填 comicGate（0～1）：讀字前先看像不像條漫，多回 comic:{area, text}；area 不到 comicGate 就不讀字，回 blocks:[]、gated:true
 #         （見 comic_area、comic_text；plans/yakuru-webtoon-join.md〈設計二〉）。
+#       選填 pageGate（'single'｜'stacked'，不能和 comicGate 同時帶）：找完字就能確定不是漫畫的不讀字，回 blocks:[]、gated:true；沒擋下的回應不變
+#         （見 sure_not_comic；plans/yakuru-image-route-gate.md）。
 #       沒翻到、要提示使用者的才多這幾個欄位：edge、unread＝標那個 skip 的塊數；overLimit＝超過 MAX_BLOCKS 截掉的塊數。src 超過 MAX_SRC_CHARS 截斷並標 skip:'runaway'。
 #   - {cmd:'render', imageBase64, mediaType, width, height, targetLang, blocks, items:[{id, dst}]}
 #       blocks＝Node 驗證過的 analyze 結果（這裡再做一次形狀檢查：框在圖內、id 唯一）；worker 不存狀態、不重找字、不重讀字。
@@ -68,6 +70,8 @@ MAX_LONG_WIDTH = 1456            # 長圖的寬、高上限：同 image-render.j
 MAX_LONG_HEIGHT = 13000
 GOOD_SCORE = 0.85                # 好對話框：找字分數夠高……
 GOOD_WIDTH = 0.8                 #   ……框寬不超過圖寬的八成（更寬的是滿版色塊）
+MAX_GRAY_COLOR = 0.05            # 先行判斷（sure_not_comic）：這三個數字和上面兩個都同 image-local.js 的 isComicPage；那邊放寬，這裡要一起放寬
+PAGE_GATES = {'single': 2, 'stacked': 1}   # pageGate 的值：彩色頁至少要幾塊直排對話框才可能是漫畫
 GB = 1024 ** 3
 # 實測（44 頁跑找字＋manga-ocr＋擦字，另加 1280×1280 的最大 crop；擦字網路 lama_net.py）：真正用到的峰值 2.2 GB。不限制時 torch 會
 #   保留到 3.5 GB（多的是快取，不夠時自己還）；把這個行程限制在 3 GB 全部跑得完，沒有一個 crop 退 CPU
@@ -641,8 +645,31 @@ def check_gate(gate):
     return gate
 
 
+def check_page_gate(req):
+    gate = req.get('pageGate')
+    if gate is not None and (gate not in tuple(PAGE_GATES) or req.get('comicGate') is not None):
+        raise WorkerError('RENDER_FAILED', 'page-gate')
+    return gate
+
+
+def sure_not_comic(blocks, color, W, reader, gate):
+    """讀字前：能不能確定讀完字後 image-local.js 的 isComicPage 會說不是漫畫。判斷以那邊為準，這裡只擋一定不是的，寧可少擋。
+    讀完字後直排只會變少（韓文改回橫排），塊數只會因為併「第1話」變少，對話框、分數、顏色不變。color 是回應裡四捨五入過的值。"""
+    vertical = [b for b in blocks if b['dir'] == 'v']
+    bubbles = sum(b['kind'] == 'bubble' for b in vertical)
+    free = sum(b['kind'] == 'free' for b in blocks)
+    # 併一次少 2 塊，併好的還能再併下一組：一列框外塊最多併到剩 1 塊
+    least = len(blocks) - (2 * ((free - 1) // 2) if free else 0)
+    not_page = not vertical or (color >= MAX_GRAY_COLOR and bubbles < PAGE_GATES[gate]) or 2 * len(vertical) < least
+    if gate == 'single' or not not_page:
+        return not_page
+    # 韓文切片只有 PaddleOCR-VL 判得出來，而且至少要有一塊好對話框。分數用回應裡的四位小數比
+    return reader != 'paddle' or not any(in_good_bubble(dict(b, score=round(b['score'], 4)), W) for b in blocks)
+
+
 def analyze(models, req):
     t0 = time.perf_counter()
+    page_gate = check_page_gate(req)
     gate = check_gate(req.get('comicGate'))
     _fmt, _rgb, _alpha, work, W, H = decode_image(req)
     t1 = time.perf_counter()
@@ -652,22 +679,26 @@ def analyze(models, req):
     blocks = blocks[:MAX_BLOCKS]
     area = None if gate is None else comic_area(blocks, W)
     gated = area is not None and area < gate
+    t_det = ms_since(t1)
+    color = round(manga_render().detector().colorful_frac(work), 4)
+    if page_gate is not None:
+        gated = sure_not_comic(blocks, color, W, models.reader_name or models.want_reader, page_gate)
     if gated:
         blocks, over_limit = [], 0
-    t_det = ms_since(t1)
     t2 = time.perf_counter()
     blocks, joined, ltr = read_blocks(models, work, blocks, strip, over_limit)
-    t_ocr = ms_since(t2)
+    t_ocr = 0 if gated else ms_since(t2)
     if ltr or joined:
         blocks = mod('boxes').reorder(blocks, W, H, ltr)
-    comic = {} if gate is None else {'comic': {'area': round(area, 4), 'text': None if gated else round(comic_text(blocks, W), 4)},
-                                     **({'gated': True} if gated else {})}
+    comic = {} if gate is None else {'comic': {'area': round(area, 4), 'text': None if gated else round(comic_text(blocks, W), 4)}}
+    if gated:
+        comic['gated'] = True
     unseen = {**{k: sum(b['skip'] == k for b in blocks) for k in ('edge', 'unread')}, 'overLimit': over_limit}
     return {
         **{k: n for k, n in unseen.items() if n}, **comic,
         # 沒有塊時不碰讀字器：退 CPU 那組的讀字器可能還沒載入、reader_name 是 None，改回它會用的那個（Node 只收已知的名字）
         'ok': True, 'version': VERSION, 'why': why_of(det), 'reader': models.reader_name or models.want_reader, 'device': models.device,
-        'color': round(manga_render().detector().colorful_frac(work), 4),
+        'color': color,
         'blocks': blocks_out(blocks, W, H), 'ms': {'detect': t_det, 'ocr': t_ocr, 'total': ms_since(t0)},
     }
 

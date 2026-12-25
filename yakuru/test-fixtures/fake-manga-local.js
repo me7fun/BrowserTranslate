@@ -12,6 +12,7 @@
    join-no：join-analyze 回 joined:false、why:'rows'（接縫的協定見 plans/yakuru-webtoon-join.md 第 8 節；平常回一塊跨縫的，join-render 回上下各一片）
    bad-analyze（框超出圖片）｜bad-version｜bad-drawn（drawnIds 有不認得的 id）
  analyze 帶 comicGate 就多回 comic（plans/yakuru-webtoon-join.md〈設計二〉「worker 的介面」）：area、text 都是 FAKE_ML_COMIC（預設 0.5）；小於門檻回 gated:true、blocks:[]。
+ analyze 帶 pageGate（plans/yakuru-image-route-gate.md）：FAKE_ML_PAGE_GATED=1 時回 gated:true、blocks:[]；沒設就照常讀字。
  FAKE_ML_DEVICE：hello 回的裝置（預設 cuda）。FAKE_ML_READER：蓋掉 --reader，模擬退到別的讀字器。
  FAKE_ML_HANG_MS：hang 改成那麼久之後才回。FAKE_ML_LOG：每個請求追加一行 JSON。FAKE_ML_PIDFILE：啟動時寫 pid。
  */
@@ -73,7 +74,7 @@ function handle(req) {
     const image = typeof req.imageBase64 === 'string' ? Buffer.from(req.imageBase64, 'base64') : null;
     fs.appendFileSync(process.env.FAKE_ML_LOG, `${JSON.stringify({
       pid: process.pid, cmd, rid, width: req.width, height: req.height, targetLang: req.targetLang,
-      items: req.items, blocks: Array.isArray(req.blocks) ? req.blocks.length : undefined, imageBytes: image ? image.length : undefined, comicGate: req.comicGate,
+      items: req.items, blocks: Array.isArray(req.blocks) ? req.blocks.length : undefined, imageBytes: image ? image.length : undefined, comicGate: req.comicGate, pageGate: req.pageGate,
     })}\n`);
   }
   if (has('garbage')) {
@@ -100,13 +101,15 @@ function handle(req) {
       const version = has('bad-version') ? 'manga-local-v0' : 'manga-local-v6';
       const share = Number(process.env.FAKE_ML_COMIC || 0.5);
       const gated = req.comicGate !== undefined && share < req.comicGate;
-      const blocks = gated ? [] : blocksFor(Number(process.env.FAKE_ML_BLOCKS || 3), req.width, req.height);
+      const pageGated = req.pageGate !== undefined && process.env.FAKE_ML_PAGE_GATED === '1';
+      const blocks = gated || pageGated ? [] : blocksFor(Number(process.env.FAKE_ML_BLOCKS || 3), req.width, req.height);
       if (has('bad-analyze') && blocks.length) blocks[0].box = [0, 0, req.width + 5, 10];
       out({
         rid, ok: true, version, why: blocks.length ? 'bubble-text' : 'no-bubble', reader: process.env.FAKE_ML_READER || wantReader,
-        device: has('degraded') ? 'cpu' : (process.env.FAKE_ML_DEVICE || 'cuda'), color: 0, blocks, ms: { detect: 5, ocr: 7, total: 15 },
+        device: has('degraded') ? 'cpu' : (process.env.FAKE_ML_DEVICE || 'cuda'), color: 0, blocks, ms: { detect: 5, ocr: pageGated ? 0 : 7, total: 15 },
         ...(has('degraded') ? { degraded: true } : {}),
         ...(req.comicGate === undefined ? {} : { comic: { area: share, text: gated ? null : share }, ...(gated ? { gated: true } : {}) }),
+        ...(pageGated ? { gated: true } : {}),
       });
     };
     if (has('analyze-hang')) { later(reply); return; }
