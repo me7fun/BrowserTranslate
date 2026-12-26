@@ -132,7 +132,7 @@ function getHeader(rawHeaders, name) {
 }
 
 // 送往本機伺服器的請求要真的並行（plans/imt-lite-speed.md 項目 A）：Tampermonkey 5.3.2 起，GM_xmlhttpRequest 帶 redirect:'manual' 才不會把同時送出的請求排成一筆一筆；網址完全相同的仍會排隊，所以每筆再加不重複的 _r 參數。
-// 這裡也是各功能送往伺服器的請求的共用出口（載入器查新版不經這裡），所以腳本相容下限（plans/imt-lite-dist-stage3.md 3a）也做在這裡。
+// 這裡也是各功能送往伺服器的請求的共用出口（載入器查新版、設定頁讀設定不經這裡），所以腳本相容下限（plans/imt-lite-dist-stage3.md 3a）也做在這裡。
 let parallelXhrSeq = 0;
 function makeParallelXhr(raw, gate = SCRIPT_GATE, notice = CREDIT_NOTICE) {
   return function parallelXhr(details) {
@@ -18262,7 +18262,7 @@ function startWebpage(diag, loaderHost, live) {
       hosts.push(host);
     }
     // 引擎是 Google／PLaMo、而且伺服器接受只有 1 個單位的段落（inlineMin 是 1）時，1 個單位也用新格式（Claude 不變：照順序寫得好，放寬只會讓快取鍵變、不用預熱池；plans/imt-lite-web-inline-single.md）
-    // 同樣只限 Google／PLaMo：只有原樣單位的段落也用新格式：舊格式下 Google 會把字挪進程式碼那一格（`body` 變「正文」、`fetch()` 被拆開）；新格式的原樣單位不寫、只跟著搬（plans/imt-lite-web-inline-code.md）
+    // 同樣只限 Google／PLaMo：只有原樣單位的段落也用新格式，因為舊格式下 Google 會把字挪進程式碼那一格（`body` 變「正文」、`fetch()` 被拆開）；新格式的原樣單位不寫、只跟著搬（plans/imt-lite-web-inline-code.md）
     if (inlineMin === 1 && (wm === 'google' || wm === 'plamo') ? els.length < 1 : words < 2) return no('few');
     if (els.length > WEB_MARK_MAX) return no('long');
     // 帶內容的子節點之間夾著別的元素（圖片、<br> 等）就不用新格式；例外（plans/imt-lite-web-inline-filler.md）：不佔畫面的元素（display:none，如維基段落裡的 <link>）留在原本的位置；只裝空白、沒有底色或邊框等樣式的行內元素也可以夾著
