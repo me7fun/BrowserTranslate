@@ -17,9 +17,6 @@ const SYNC = '/translate/webpage';
 const SUBMIT = '/translate/webpage/submit';
 const POLL = '/translate/webpage/poll';
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function makeDom() {
   let hook = () => {};
   const notify = (rec) => hook(rec);
@@ -323,9 +320,6 @@ async function settle(env, rounds = 6) {
     env.clock.runTimers(250);
   }
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
 
@@ -1969,9 +1963,6 @@ test('每頁用量上限：剛好超過但已全部送完 → 點一下是還原
   assert.equal(old.by('web-nav').length, 0);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const sentTexts = (env) => env.syncs().flatMap((r) => r.body.items.map((it) => it.text));
 
 test('findMain：藏起來的 main（自己 hidden／在 display:none 容器裡）跳過，取第一個看得到的 main；都藏起來就照「沒有 main」整頁掃', async () => {
@@ -2135,9 +2126,6 @@ test('按住 Alt+A（鍵盤自動重複 repeat: true）只切換一次', async (
   assert.ok(nextTr(byId(env, 'p1')), '翻好後的重複鍵也不切換');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('body 或 <html> 本身被藏起來（display:none／hidden／aria-hidden）：有 main、沒有 main 都不送任何段落；兩者正常時照常送', async () => {
   const withMain = (hide) => (h, dom) => {
     dom.html.setAttribute('lang', 'en');
@@ -2203,9 +2191,6 @@ test('排隊中的重試：重試到期時名額全滿 → 段落被移除 → �
   const all = env.syncs().slice(2).flatMap((r) => r.body.items.map((it) => it.text));
   assert.ok(!all.includes(gone.text), `被移除段落的字不送：${gone.text}`);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('body／<html> 同時有 translate="no"（或 .notranslate）和「藏起來」：仍不送任何段落；只標 translate="no" 沒藏的照常送', async () => {
   const page = (mark) => (h, dom) => {
@@ -2286,9 +2271,6 @@ test('重試計時器到期那一刻段落不在頁面上、在變動合併前�
   assert.equal(nextTr(el) && nextTr(el).textContent, `譯:${gone.text}`, '寫回譯文');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('巢狀清單裡的段落被 pump 濾掉後原樣放回：外層 <li> 有登記也不擋，捲到仍會送去翻並寫回', async () => {
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'en');
@@ -2365,9 +2347,6 @@ test('被 pump 改回閒置的段落：沒放回 → 變動合併後清掉、捲
   await answerAll(s2.env);
   assert.equal(nextTr(s2.el) && nextTr(s2.el).textContent, '譯:Changed while detached text', '最後寫回的是新文字的譯文');
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function nhkPage(h, dom) {
   dom.html.setAttribute('lang', 'en');
@@ -2680,9 +2659,6 @@ test('F4(b) 每頁用量上限暫停期間才回 INVALID_MODEL_JSON：拆出來�
   assert.deepEqual(next.slice(0, 2).map(itemsOf), held.body.items.map((it) => [it.text]), '繼續後先送拆出來的單段');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('審查 #1 拆批時段落文字已被網頁改掉：不送舊文字、不拿舊文字查對照表；照「內容已變」重翻新文字', async () => {
   const env = makeEnv({ gmStore: paired(), page: manyPage(3) });
   await trigger(env);
@@ -2774,9 +2750,6 @@ test('審查 #3 按鈕已單獨成段後，網頁把同層的區塊換成行內�
   assert.ok(!sent.includes('予約する'), `按鈕不再單獨送：${JSON.stringify(sent)}`);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('驗收 #1 外層區塊被收成一段但被略過（太長）：不丟底下已翻好的按鈕段落與譯文', async () => {
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'ja');
@@ -2820,9 +2793,6 @@ test('驗收 #2 原文自己有背景、父層字色透明：仍帶原文的字�
     assert.equal(nextTr(byId(env, 'op')).style.props.color, undefined, `${displayMode}：父層不透明 → 照舊不帶`);
   }
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const lum = (c) => {
   const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(String(c));
@@ -2946,9 +2916,6 @@ test('0.9.2 按鈕被翻兩次的剩餘情況：外層因太長被略過、之�
   assert.equal(trs.filter((t) => t.includes('カートに追加する')).length, 1, JSON.stringify(trs));
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('0.9.2 審查 #1 半透明的外層（rgba(0,0,0,0.05)）疊在白底上算成近白：段落自己深底白字時，雙語譯文不帶白字', async () => {
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'en');
@@ -3021,9 +2988,6 @@ test('0.9.2 審查 #3 長 → 短 → 再變長：外層再度變成略過時，
   assert.ok(trOf(btn), '按鈕的譯文回來');
   assert.equal(trOf(btn).textContent, '譯:カートに追加する');
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function formWith(h, n, button) {
   return h('div', { css: { display: 'flex' } },
@@ -4322,9 +4286,6 @@ test('0.9.8→原地換字 翻譯因後續請求失敗停下（halt）後：已�
   assert.equal(pageSnap(env), before);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('0.9.9 不會呈現的元素（STYLE、LINK、SCRIPT、META、TEMPLATE、NOSCRIPT）跳過、內容不收；僅譯文只換段落裡的文字節點（這些元素與一般 display:none 的元素原樣）；雙語不變', async () => {
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'en');
@@ -5556,9 +5517,6 @@ test('原地換字：外層區塊收成一整段時，底下先前單獨成段�
   assert.ok(sentDeep.every((it) => !/譯:/.test(it.text)), '送的都是原文');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const KIND_LONG = 'この商品は天然素材を使用しており、毎日の暮らしに寄り添う丈夫で長持ちする設計になっています。';
 function kindPage(h, dom) {
   dom.html.setAttribute('lang', 'ja');
@@ -6213,9 +6171,6 @@ test('0.15.2 halt（後續請求失敗停下）：已換的選項、提示字、
   assert.deepEqual(env.by('web-error'), []);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function slotPage(h, dom) {
   dom.html.setAttribute('lang', 'en');
   const refs = {};
@@ -6410,9 +6365,6 @@ test('0.15.3 slotchange 監聽的清單不會一直長：聽的 shadow root 到 
   assert.equal([fresh, ...hosts].filter((x) => count(x) !== 0).length, 0, '還原後全部解除');
   assert.deepEqual(env.by('web-error'), []);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function fallbackPage(h, dom) {
   dom.html.setAttribute('lang', 'en');
@@ -6973,9 +6925,6 @@ test('0.15.6 框架由覆蓋版啟動（外層交來 host.frame）：照樣只�
   assert.equal(f.menu.length, 0);
   assert.deepEqual(f.by('web-error'), []);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function iconPage(h, dom) {
   dom.html.setAttribute('lang', 'en');

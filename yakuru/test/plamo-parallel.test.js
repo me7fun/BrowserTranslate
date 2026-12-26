@@ -81,9 +81,6 @@ async function setup(t, { np, env = {}, limits = {} } = {}) {
 const overlap = (a, b) => a.startedAt < b.endedAt && b.startedAt < a.endedAt;
 const peakAtStarts = (rows) => Math.max(...rows.map((r) => rows.filter((o) => o.startedAt <= r.startedAt && r.startedAt < o.endedAt).length));
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('啟動參數：-np＝plamo.parallel、-c＝4096×格數（每格仍是 4096）；沒有這一欄或不合法 → 1 格；opts.np 強制格數；回傳帶 np', () => {
   assert.equal(config.DEFAULT_PLAMO_PARALLEL, 3);
   assert.deepEqual([config.PLAMO_PARALLEL_MIN, config.PLAMO_PARALLEL_MAX, plamoMod.PLAMO_MAX_PARALLEL, plamoMod.SLOT_CTX], [1, 4, 4, 4096]);
@@ -103,9 +100,6 @@ test('啟動參數：-np＝plamo.parallel、-c＝4096×格數（每格仍是 409
   const c = cmdFor(withParallel(3));
   assert.deepEqual(c.args.slice(c.args.indexOf('--host')), ['--host', '127.0.0.1', '--port', '5555', '--no-webui']);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('1 格（命令沒帶 np）：同時只送一筆，和以前相同；queueStats 的容量是 1', async (t) => {
   const s = await setup(t, { env: { FAKE_LLAMA_SLOW_MS: '150' } });
@@ -181,9 +175,6 @@ test('多格時優先權照舊：兩格都忙時進來的直播 > 反白 > 字�
   for (const l of [w1, w2, sub, sel]) l.close();
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('直播會話開著（2 格）：直播以外同時只用 1 格；直播句不用等網頁那一段；會話結束後等著的馬上補上、用滿 2 格', async (t) => {
   const s = await setup(t, { np: 2, env: { FAKE_LLAMA_SLOW_MS: '400' } });
   s.m.setLiveActive(true);
@@ -253,9 +244,6 @@ test('直播句的先後順序不亂：直播自己仍一次一句（多格也�
   web.close();
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('取消一個請求只中止它自己在途的推論：另一格的照常做完；停掉行程（stop）兩筆都中止', async (t) => {
   const s = await setup(t, { np: 2, env: { FAKE_LLAMA_SLOW_MS: '400' } });
   const ctl = new AbortController();
@@ -293,9 +281,6 @@ test('行程掛掉：兩筆在途的都得到 PLAMO_CRASHED（不是一筆錯、
   a.close();
   b.close();
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('啟動後檢查：/props 的格數不對、每格 context 太小、或沒有這個端點 → 記警告、容量當 1（一次送一筆）；合格才用多格', async (t) => {
   const cases = [
@@ -376,9 +361,6 @@ test('啟動後檢查：/props 第一次讀不到會再試一次（一次暫時�
   assert.equal(twice.m.slots(), 1);
   assert.ok(twice.logs.some((l) => /event=plamo-props-mismatch np=3 status=500 capacity=1/.test(l)));
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('退回 1 格之後：存設定不會一直重載；按「重新載入」（host.reload）會先停再照設定的格數載入，回到多格', async (t) => {
   const dir = fs.mkdtempSync(path.join(root, 'fb-'));
@@ -525,9 +507,6 @@ test('直播會話的 hold／release 會通知排程層：hold(live) 期間其�
   await h2.close();
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('設定：plamo.parallel 預設 3、只收 1–4 的整數（0、5、小數、字串、null 都拒絕）；設定頁看得到、PUT 可改；舊 config.json 沒有這一欄時補預設', async () => {
   assert.deepEqual(defaultConfig().plamo, { size: '2b', parallel: 3 });
   const base = deepMerge(defaultConfig(), { token: 'x'.repeat(64) });
@@ -545,9 +524,6 @@ test('設定：plamo.parallel 預設 3、只收 1–4 的整數（0、5、小數
   fs.writeFileSync(p, JSON.stringify(old));
   assert.deepEqual((await loadOrCreateConfig(p)).config.plamo, { size: '8b', parallel: 3 });
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } = {}) {
   const hdrs = { Host: `127.0.0.1:${port}`, ...headers };
@@ -645,9 +621,6 @@ test('HTTP：PUT plamo.parallel 只收 1–4 的整數（其他 400）；寫得�
   const r = await s.post('/translate/webpage', { items: [{ id: 1, text: '一句' }] });
   assert.deepEqual(r.json.items, [{ id: 1, text: '譯:一句' }], '重載後照常翻');
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const HTML = fs.readFileSync(path.join(__dirname, '..', 'settings.html'), 'utf8');
 const LANGS = ['zh-TW', 'en', 'ja'];

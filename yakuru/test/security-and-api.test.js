@@ -143,8 +143,6 @@ function request(port, opts) {
 const CUES = [{ id: '1', text: 'おはようございます。' }, { id: '2', text: '今日はいい天気ですね。' }];
 const subsBody = (cues = CUES, extra = {}) => ({ cues, targetLang: 'zh-TW', ...extra });
 
-// ---------------------------------------------------------------------------
-
 test('主要情境：安全矩陣、/health、翻譯、快取、紀錄、設定 API、/settings', async (t) => {
   const s = await startServer(t);
 
@@ -1110,9 +1108,6 @@ test('字幕帶 glossary：假替身收到 <glossary>、回應的括號標記等
   assert.equal(d.headers['x-cache'], 'HIT', '空陣列等同沒帶');
   assert.equal(s.launches('json').length, 2);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const QUICK = '/api/settings/quick';
 const patchQuick = (s, body, headers = s.auth()) => s.req({ method: 'PATCH', path: QUICK, headers, body });

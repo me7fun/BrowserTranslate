@@ -13,9 +13,6 @@ const {
 const SAMPLE = fs.readFileSync(path.join(__dirname, 'fixtures', 'image-sample.png'));
 const PUBLIC_V4 = '93.184.216.34';
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function pngHeader(w, h) {
   const b = Buffer.alloc(33);
   Buffer.from('89504e470d0a1a0a', 'hex').copy(b, 0);
@@ -87,9 +84,6 @@ function webpVp8x(w, h) {
   return riff('VP8X', p);
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('isBlockedIp：IPv4 的回送／私網／CGNAT／連結本機／保留／文件／基準測試／群播／240/4（含廣播）全擋', () => {
   for (const ip of [
     '127.0.0.1', '127.255.255.254', '0.0.0.0', '0.1.2.3', '10.0.0.1', '10.255.255.255',
@@ -128,9 +122,6 @@ test('isBlockedIp：不是 IP 的字串一律當成封鎖（寧可擋）', () =>
     assert.equal(isBlockedIp(v), true, String(v));
   }
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('parseImageHeader：自製測試圖（PNG 1200×800）', () => {
   assert.deepEqual(parseImageHeader(SAMPLE), { mediaType: 'image/png', width: 1200, height: 800 });
@@ -188,9 +179,6 @@ test('parseImageHeader：寬超過 4096、高超過 13000 或總像素超過 16,
   assert.deepEqual(parseImageHeader(pngHeader(1230, 13000)), { mediaType: 'image/png', width: 1230, height: 13000 });
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('normalizeOrigin：只取 http／https 的來源（去掉路徑與查詢字串）；其他一律 null', () => {
   assert.equal(normalizeOrigin('https://page.example'), 'https://page.example');
   assert.equal(normalizeOrigin('https://Page.Example:443/a/b?q=secret#x'), 'https://page.example');
@@ -199,9 +187,6 @@ test('normalizeOrigin：只取 http／https 的來源（去掉路徑與查詢字
     assert.equal(normalizeOrigin(v), null, String(v));
   }
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 let upstream;
 let upstreamPort;
@@ -259,8 +244,6 @@ const isCode = (code) => (e) => {
   assert.equal(e.code, code);
   return true;
 };
-
-// ---------------------------------------------------------------------------
 
 test('fetchImage：成功——連到驗過的 IP、保留 Host、https 帶 servername；不帶 cookie；Referer 只有來源；回傳寬高與主機名', async () => {
   const p = uniq('ok');

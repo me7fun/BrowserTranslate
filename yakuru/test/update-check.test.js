@@ -85,9 +85,6 @@ async function startServer(t, { release = '1.0.0', releaseText, pkg = JSON.strin
   return s;
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('compareVersions：數字逐段比（1.10.0 比 1.9.0 新、0.15.100 比 0.15.46 新）；格式不對丟例外', () => {
   assert.equal(U.compareVersions('1.10.0', '1.9.0'), 1);
   assert.equal(U.compareVersions('0.15.100', '0.15.46'), 1);
@@ -126,9 +123,6 @@ test('parseLatest：只讀版本號與兩個附件的網址；主機不對或不
   assert.equal(code(() => U.parseLatest(latest('1.2.3', { tag: 'nightly' }).toString())), 'UPDATE_BAD_RESPONSE');
   assert.equal(code(() => U.parseLatest('<html>')), 'UPDATE_BAD_RESPONSE');
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('有新版：回 { current, latest, hasUpdate: true, isRelease: true }；查的是寫死的網址；回應不含通行碼', async (t) => {
   fake.routes.set(API_KEY, { body: latest('1.2.0') });

@@ -61,9 +61,6 @@ const defaultLog = { info: (...a) => console.log(...a), warn: (...a) => console.
 const isFile = (p) => { try { return typeof p === 'string' && p !== '' && fs.statSync(p).isFile(); } catch { return false; } };
 const isDir = (p) => { try { return typeof p === 'string' && p !== '' && fs.statSync(p).isDirectory(); } catch { return false; } };
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function interpreterOf(root) {
   return typeof root === 'string' && root ? path.join(path.resolve(root), 'whisper-venv', 'Scripts', 'python.exe') : null;
 }
@@ -105,9 +102,6 @@ function defaultWorkerCommand(setup, { reader }) {
   args.push('--reader', reader, '--device', 'auto');
   return { command: setup.python, args };
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function createMangaLocalHost({
   root = null, testJson = null, log = defaultLog, track, killTree = claude.killTree, env, childMarker,

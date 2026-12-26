@@ -20,9 +20,6 @@ const SID = 'ab'.repeat(16);
 const NOW = 1750000000000;
 const hmac = (key, text) => crypto.createHmac('sha256', key).update(text, 'utf8').digest('hex');
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function cleanRig({ size = { w: 300, h: 150 }, readyState = 'complete', ancestors = [TOP_ORIGIN], store = {}, realTop = null, origin, topOrigin, topSize = { w: 1200, h: 800 } } = {}) {
   const posted = [];
   const top = { postMessage: (data, to) => posted.push({ data: JSON.parse(JSON.stringify(data)), to }) };
@@ -302,9 +299,6 @@ test('片段與內建退路是同一份程式：片段原始碼＝兩個函式�
   assert.equal((SOURCE.match(/^function frameMsgOf\(|^  function frameMsgOf\(/gm) || []).length, 1, 'frameMsgOf 全檔只寫一次');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const BANNED = ['addEventListener', 'removeEventListener', 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval',
   'requestAnimationFrame', 'requestIdleCallback', 'MutationObserver', 'ResizeObserver', 'IntersectionObserver', 'onmessage', 'onload', 'onresize'];
 const GLOBAL_BASES = new Set(['window', 'document', 'self', 'globalThis', 'top', 'parent', 'host']);
@@ -471,9 +465,6 @@ test('禁用名稱檢查（反向）：各種繞過寫法都被擋；一般的�
   for (const src of allowed) assert.deepEqual(bannedUses(`function x(host) { ${src} }`), [], src);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function frameBootRecord(patch = {}, { secret = SECRET, sign = true } = {}) {
   const rec = { schema: 1, version: '0.15.41', code: us.frameBootSource(), origin: ORIGIN, savedAt: 1, ...patch };
   if (sign && rec.signature === undefined) rec.signature = hmac(secret, `${rec.version}\n${rec.code}`);
@@ -524,9 +515,6 @@ test('validateFrameBoot：每一種不合格的原因；只有「版本不比安
   assert.equal(check(frameBootRecord({ code: `//${'x'.repeat(pad)}` })).ok, true);
   assert.deepEqual(us.validateFrameBoot(JSON.stringify(rec)), { ok: false, reason: 'not-newer', keep: true }, '沒給選項：不通過');
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function oldFrameTools() {
   assert.match(OLD_SOURCE, /^const VERSION = '0\.15\.18';$/m, '夾具是 0.15.18 的原檔');
@@ -579,9 +567,6 @@ for (const [mode, run] of Object.entries(RUNNERS)) {
     assert.deepEqual(pair.boots.map((b) => [b.n, us.frameCapsHas(b.caps, 'caps')]), [[1, true]], '收到帶 caps 的 sid 之後才啟用');
   });
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const SHELL_HISTORY = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'shell-hash.json'), 'utf8'));
 

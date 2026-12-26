@@ -211,9 +211,6 @@ function runRegister(L, { dirName = '1.2.3', version = '1.2.3', extra = [] } = {
     '-AppDir', L.app, '-VersionDir', dirName, '-Version', version, '-StartMenuDir', L.sm, '-UninstallKey', L.key, ...extra], { env: baseEnv({ LOCALAPPDATA: L.local }) });
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('install.ps1、uninstall.ps1、register.ps1、uninstall-entry.ps1 是 UTF-8 BOM、LF 換行（Windows PowerShell 5.1 用系統字碼頁讀沒有 BOM 的檔）、launch.vbs 只有 ASCII', () => {
   for (const f of [INSTALL, UNINSTALL, REGISTER, ENTRY]) assert.ok(!fs.readFileSync(f).includes(0x0d), `${f} 用 LF 換行`);
   for (const f of [INSTALL, UNINSTALL, REGISTER, ENTRY]) assert.deepEqual([...fs.readFileSync(f).subarray(0, 3)], [0xef, 0xbb, 0xbf], f);
@@ -234,9 +231,6 @@ test('install.ps1 寫死的 Node 是 v24.24.0 的 Windows x64 免安裝 zip（no
   assert.match(s, /97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc/);
   assert.match(s, /\$MinNodeMajor = 24\b/);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('Get-NodeMajor／Select-NodePlan：PATH 上的 node 夠新就用；不夠新或沒有 → 看 app\\node；都不行才下載', { skip: !win, timeout: 60000 }, async () => {
   const out = await lib(INSTALL, `
@@ -411,9 +405,6 @@ $m2 = (Start-Installed $p '${wrong}' -StartTray $tray -OpenUrl $open -MaxWaitSec
   } finally { srv.close(); }
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('第一次安裝：版本資料夾＝版本號、檔案清單完整、寫 launch.vbs 與 current.json；開始功能表的 Yakuru 資料夾有啟動與移除兩個捷徑、固定移除入口與登記都在、沒有單一捷徑；不留暫存', { skip: !win, timeout: 180000 }, async () => {
   const { dir, files } = fakeRelease('1.2.3');
   const L = newLocal();
@@ -468,9 +459,6 @@ test('改名成正式資料夾之後、寫 current.json 之前中斷：重跑不
   assert.equal(fs.readFileSync(path.join(L.app, 'versions', '1.2.3', 'server.js'), 'utf8'), '// orphan', '舊資料夾原封不動');
   assert.equal(fs.statSync(path.join(L.app, 'versions', '1.2.3', 'server.js')).mtimeMs, before);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function installed(L, version = '1.2.3', { updater = 1 } = {}) {
   write(L.app, 'current.json', `{"version":"${version}","dir":"${version}"}`);
@@ -642,9 +630,6 @@ test('-ImportFrom 指到沒有 config.json 也沒有 cache 的資料夾：開始
   assert.deepEqual(snapshot(L.local, L.sm), []);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function appLayout({ node = false, current = '{ "version": "1.2.3", "dir": "1.2.3" }' } = {}) {
   const app = path.join(fs.mkdtempSync(path.join(root, 'la-')), 'app');
   fs.mkdirSync(app, { recursive: true });
@@ -678,9 +663,6 @@ test('launch.vbs：沒有 current.json、dir 有 .. 或斜線、那一版沒有 
     assert.doesNotMatch(r.stdout, /wscript\.exe "/, String(current));
   }
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('Select-ImtProcesses：只挑這個安裝的系統匣（命令列在 app\\versions\\ 底下的 powershell）、它的 node 子行程與子孫、app\\node 的 node；git clone 的圖示與伺服器不碰', { skip: !win, timeout: 60000 }, async () => {
   const out = await lib(UNINSTALL, `
@@ -811,9 +793,6 @@ test('安裝→移除→再安裝：移除後可以重新安裝（current.json �
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assertInstalled(L.app, '1.2.3', '1.2.3', files);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function startPaused(file, invoke, phase, env) {
   const d = fs.mkdtempSync(path.join(root, 'pause-'));
@@ -1095,9 +1074,6 @@ test('已經安裝、再執行新版的 install.ps1（staged）：不執行 regi
   assert.deepEqual(['uninstall.cmd', 'uninstall.ps1'].map((n) => `${n}|${fs.statSync(path.join(L.app, n)).mtimeMs}|${fs.readFileSync(path.join(L.app, n)).toString('base64')}`), entryBefore, '固定入口沒動');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('移除：新舊三個捷徑（舊的單一捷徑、資料夾裡的啟動與移除）與登記都清掉、空的資料夾刪掉', { skip: !win, timeout: 180000 }, async () => {
   const { dir } = fakeRelease('1.2.3');
   const L = newLocal();
@@ -1141,9 +1117,6 @@ test('移除：app\\ 已經被手動刪掉 → 仍清掉屬於這個安裝的捷
   assert.deepEqual(fs.readdirSync(L.sm), [], '捷徑與資料夾刪掉');
   assert.equal(await regGet(L.key), null, '登記刪掉');
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const FAKE_TARGET = `param([string]$Components = 'ask', [string]$Data = 'ask', [string]$StartMenuDir = 'def', [string]$RunKey = 'def', [string]$UninstallKey = 'def')
 "Components=$Components;Data=$Data;StartMenuDir=$StartMenuDir;RunKey=$RunKey;UninstallKey=$UninstallKey" | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot 'called.txt')

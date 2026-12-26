@@ -16,9 +16,6 @@ const INPUT_PATH = '/translate/input';
 const HOST_ID = 'yakuru-input';
 const KNOWN_TYPES = ['password', 'email', 'number', 'tel', 'url', 'search', 'text', 'hidden', 'date', 'checkbox'];
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function makeTarget(obj) {
   obj.ls = [];
   obj.addEventListener = function add(type, fn, opts) {
@@ -268,9 +265,6 @@ async function settle(env, rounds = 4) {
     env.clock.runTimers(250);
   }
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
 

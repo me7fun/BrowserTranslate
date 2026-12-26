@@ -1,6 +1,5 @@
 'use strict';
 // 網頁、反白、輸入框、影片字幕選「PLaMo 3（本機）」時共用的翻譯層（plans/imt-lite-plamo-all.md 修訂 3–5、8）。
-//
 //   html:true 時另外處理 PLaMo 把 < 和「〈」搞混的輸出（repairAngleTags／dropStrayAngles／angleContext，plans/yakuru-backlog-batch4.md）。
 
 const crypto = require('node:crypto');

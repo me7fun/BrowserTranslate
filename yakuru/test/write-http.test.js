@@ -138,8 +138,6 @@ function para() {
 }
 const promptInput = (row) => JSON.parse(row.prompt.match(/<input>\n([\s\S]*?)\n<\/input>/)[1]);
 
-// ---------------------------------------------------------------------------
-
 test('安全：沒通行碼／錯通行碼／只帶同源標頭／跨站來源 → 401；偽造 Host → 403；非 JSON → 415；GET → 405；帶通行碼時 Origin 不影響；不加 CORS；沒有交件／取件端點', async (t) => {
   const s = await startServer(t);
   const crossSite = { Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' };

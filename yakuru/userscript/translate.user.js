@@ -4068,7 +4068,6 @@ function frameToggleFresh(proof, now) {
   return !!proof && now - proof.ts >= 0 && now - proof.ts <= FRAME_TOGGLE_FRESH_MS;
 }
 
-//
 function frameProto() {
   const FRAME_SESS_PREFIX = 'webFrameSess:';
   const FRAME_MAX = 6;
@@ -7004,7 +7003,6 @@ function createDialogHome({ doc, computed, host: hostOf, diag, name, onLost, top
 }
 
 // 框架裡（plans/imt-lite-web-embedded.md 第 4 項）：平常只向最上層打一聲招呼、聽它的回覆，其他什麼都不做
-//
 function frameBootMain(host, proto) {
   const { frameMsg, frameMsgOf, frameSizeOk, frameTopOrigin, parseFrameSession, frameSessionLive, frameSessKey, FRAME_RESIZE_MS } = proto;
   const { frameAreaOk, isWebOrigin, FRAME_NULL_SID, isChatPath } = proto;

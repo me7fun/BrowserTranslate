@@ -142,8 +142,6 @@ function word(label = 'Wd') {
 }
 const expectedText = (body) => ({ kind: 'text', translation: `譯:${body.text}` });
 
-// ---------------------------------------------------------------------------
-
 test('安全：三個端點都要通行碼（401）、偽造 Host 403、非 JSON 415、GET 405；id 不合法 400、不認得 404 UNKNOWN_TICKET、cancel 不認得也 200；都不啟動 claude', async (t) => {
   const s = await startServer(t);
   for (const p of [START, POLL, CANCEL]) {

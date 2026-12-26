@@ -305,9 +305,6 @@ test('元件根目錄只解析一次：語音辨識用的是同一個根目錄�
   await s.req({ method: 'POST', path: '/translate/live/stop', headers: s.auth(), body: { sessionId: live.json.sessionId } });
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const { mangaLocalOptionsFromEnv } = require('../server');
 const { PA_ENDPOINT } = require('../google-translate');
 

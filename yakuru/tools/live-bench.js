@@ -1,7 +1,5 @@
 'use strict';
 // 直播字幕延遲重播工具（開發用；plans/imt-lite-live-interim.md 修訂 2 第 5 條）：把同一個 WAV 照真實速度切成 0.5 秒一塊，
-//
-//
 // 快速模式另記沿用暫定（plans/imt-lite-plamo-quality.md 包 5）：伺服器在 metrics:true 的會話給定稿項目 reused／plamoMs，
 
 const fs = require('node:fs');
@@ -13,9 +11,6 @@ const CHUNK_SAMPLES = SAMPLE_RATE / 2;
 const POLL_WAIT_MS = 1500;
 const READY_TIMEOUT_MS = 10 * 60 * 1000;
 const GATE = Object.freeze({ endP50: 150, endP90: 400, firstCharSaving: 1000 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function parseWav(buf) {
   if (buf.length < 12 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') throw new Error('不是 WAV 檔（RIFF/WAVE）');
@@ -202,9 +197,6 @@ function formatCompare(c) {
   ].join('\n');
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function request({ port, token, method = 'POST', pathname, body, timeoutMs = 15000 }) {
   return new Promise((resolve, reject) => {
     const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
@@ -287,9 +279,6 @@ async function runOnce({ port, token, chunks, interim, targetLang = 'zh-TW', spe
     await request({ port, token, pathname: '/translate/live/stop', body: { sessionId } }).catch(() => {});
   }
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function parseArgs(argv) {
   const o = { runs: ['off', 'on'], target: 'zh-TW', speed: 1, tailSec: 3, settleSec: 8 };

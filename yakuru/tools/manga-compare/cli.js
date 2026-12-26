@@ -34,9 +34,6 @@ const DETECT_MS_NOTE = '每頁一個 Python 行程，含行程啟動';
 class UsageError extends Error {}
 class CheckError extends Error {}
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const VALUE_OPTS = new Set(['set', 'only', 'run', 'runs', 'step', 'out', 'from', 'python']);
 
 function parseArgs(argv) {
@@ -131,9 +128,6 @@ function loadRunInfo(root, name) {
   return v.ok ? { info: doc } : { info: null, error: v.errors.join('；') };
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function strWidth(s) {
   let w = 0;
   for (const ch of String(s)) {
@@ -155,9 +149,6 @@ function table(rows, right = new Set()) {
 const pct = (x) => (typeof x === 'number' && Number.isFinite(x) ? `${(x * 100).toFixed(1)}%` : '—');
 const num = (x) => (typeof x === 'number' && Number.isFinite(x) ? String(Math.round(x)) : '—');
 const idList = (a) => a.map((x) => `#${x}`).join(' ');
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function cmdList(root) {
   const pages = loadPages(root);
@@ -218,9 +209,6 @@ function cmdList(root) {
   console.log('\n全部檢查通過');
   return 0;
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function runDetect(python, input) {
   return new Promise((resolve, reject) => {
@@ -296,9 +284,6 @@ async function cmdDetectCurrent(root, opts) {
   console.log(`\n寫到 ${outDir}（${pages.length - bad}/${pages.length} 頁）`);
   return bad ? 1 : 0;
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function buildScoreFor(root, opts) {
   const runNames = runList(opts.runs);
@@ -444,9 +429,6 @@ function cmdPage(root, opts) {
   return warnings.length || problems.length ? 1 : 0;
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function sourceOf(root, from) {
   if (from === 'ref') return { dir: path.join(root, 'ref'), isRef: true, draft: false };
   const m = /^ref-draft\/(.+)$/.exec(String(from || ''));
@@ -535,8 +517,6 @@ function cmdUnion(root, opts) {
   console.log(`\n寫到 ${outDir}（${rows.length - 1} 頁）`);
   return bad ? 1 : 0;
 }
-
-// ---------------------------------------------------------------------------
 
 async function main(argv) {
   const { cmd, opts } = parseArgs(argv);

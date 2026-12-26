@@ -131,9 +131,6 @@ function assertWaits(r, label = '') {
   assert.doesNotMatch(r.stdout + r.stderr, TIMEOUT_TRACE, `${label}失敗時不倒數：${r.stdout}${r.stderr}`);
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('install.cmd、uninstall.cmd：CRLF 換行、沒有 BOM；中文只出現在 :noscript 之後（合法的 UTF-8），前面的指令全是 ASCII', () => {
   for (const f of [INSTALL_CMD, UNINSTALL_CMD]) {
     const b = fs.readFileSync(f);
@@ -148,9 +145,6 @@ test('install.cmd、uninstall.cmd：CRLF 換行、沒有 BOM；中文只出現�
     assert.ok(text.includes(UNZIP_HINT), f);
   }
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('install.cmd、uninstall.cmd 單獨放在空資料夾：印出「請先把 zip 全部解壓縮」的說明（不是亂碼）、結束代碼非 0、不建任何東西', { skip: !win, timeout: 60000 }, async () => {
   for (const f of [INSTALL_CMD, UNINSTALL_CMD]) {
@@ -189,9 +183,6 @@ test('沒有 ps1 的說明：主控台字碼頁是 950（繁中）、437（英�
   });
   assert.match(r.trim().split(/\r?\n/).pop(), /\b950\b/, `執行後字碼頁要回到 950：${r}`);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('install.cmd：在解壓縮的資料夾按兩下（目前目錄＝那個資料夾）→ 裝進暫存的 LOCALAPPDATA，版本資料夾裡有 uninstall.cmd、結束代碼 0；參數原樣轉交（-NoStart、-StartMenuDir）', { skip: !win, timeout: 180000 }, async () => {
   const { dir, files } = fakeRelease('1.2.3');
@@ -267,9 +258,6 @@ test('成功時的倒數用系統內建的 timeout（完整路徑）：PATH 最�
   assertAutoClose(u, 'uninstall.cmd：');
   assert.equal(fs.existsSync(path.join(L.local, 'Yakuru')), false);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('結束代碼傳回來、失敗時停住不倒數：更新鎖被佔住時 install.cmd 與（已安裝位置的）uninstall.cmd 都回 2、不動檔；來源不完整時 install.cmd 回 1', { skip: !win, timeout: 240000 }, async () => {
   const { dir } = fakeRelease('1.2.3');
@@ -372,9 +360,6 @@ test('從固定移除入口移除、拿不到更新鎖 → 結束代碼 2、什�
   } finally { fs.closeSync(fd); }
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function runPs1(file, args, L, envExtra = {}) {
   assert.ok(L.local && path.resolve(L.local).startsWith(root + path.sep), `LOCALAPPDATA 必須在暫存資料夾裡：${L.local}`);
   return new Promise((resolve) => {
@@ -442,9 +427,6 @@ test('移除成功但有警告（開始功能表舊位置有一個不是這個�
     assert.ok(fs.existsSync(lnk), `${via}：別人的捷徑不動`);
   }
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('兩個 .cmd 成功時都用完整路徑叫系統的 timeout.exe 倒數 5 秒（一字不差），而且這台的 %SystemRoot%\\System32\\timeout.exe 存在', () => {
   for (const f of [INSTALL_CMD, UNINSTALL_CMD]) {

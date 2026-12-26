@@ -1,5 +1,4 @@
 'use strict';
-//
 
 const net = require('node:net');
 const dns = require('node:dns');
@@ -36,9 +35,6 @@ class ImageError extends Error {
     if (reason) this.reason = String(reason);
   }
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const BLOCKED_V4 = [
   ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
@@ -112,9 +108,6 @@ function isBlockedIp(ip) {
   return true;
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const SOF_MARKERS = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
 
@@ -183,9 +176,6 @@ function parseImageHeader(buf) {
   return { mediaType, width: size.width, height: size.height };
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const stripBrackets = (h) => (h.startsWith('[') && h.endsWith(']') ? h.slice(1, -1) : h);
 
 // 網頁的來源（只有 http／https、不帶帳密）→ 'https://example.com'；其他一律 null
@@ -210,9 +200,6 @@ function checkUrl(value) {
 
 const defaultLookup = (host) => dns.promises.lookup(host, { all: true, verbatim: true });
 const defaultRequest = (opts) => (opts.protocol === 'https:' ? https : http).request(opts);
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 async function fetchImage(rawUrl, {
   pageOrigin = null, timeoutMs = DEFAULT_TIMEOUT_MS, maxBytes = DEFAULT_MAX_BYTES, maxRedirects = MAX_REDIRECTS,

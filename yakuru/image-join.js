@@ -43,9 +43,6 @@ const bad = (reason) => renderError('IMAGE_RENDER_FAILED', reason);
 const hasExactKeys = (o, keys) => isPlainObject(o) && Object.keys(o).length === keys.length && keys.every((k) => Object.prototype.hasOwnProperty.call(o, k));
 const bothSides = (fn) => ({ above: fn('above'), below: fn('below') });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function createRecentBytes({ ttlMs = RECENT_TTL_MS, maxBytes = RECENT_MAX_BYTES, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   const items = new Map();
   let total = 0;
@@ -96,9 +93,6 @@ function createRecentBytes({ ttlMs = RECENT_TTL_MS, maxBytes = RECENT_MAX_BYTES,
   };
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function validateJoinRequest(body, { badRequest, tooLarge, validateSource, maxContentChars }) {
   if (body.url !== undefined || body.imageBase64 !== undefined) throw badRequest('join 不能和 url、imageBase64 一起帶');
   const { join, needBase = [] } = body;
@@ -116,9 +110,6 @@ function validateJoinRequest(body, { badRequest, tooLarge, validateSource, maxCo
   };
   return { join: bothSides(sourceOf), needBase: SIDES.filter((s) => needBase.includes(s)) };
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function checkCanvas(c, { above, below }) {
   if (!hasExactKeys(c, ['width', 'height', 'seam']) || ![c.width, c.height, c.seam].every(isInt)) return null;
@@ -183,9 +174,6 @@ function checkJoinRender(res, { above, below, items }) {
   return { patches, originals, drawnIds, degraded: res.degraded === true, stats: imageRender.cleanStats(res.stats, LOCAL_STAT_KEYS) };
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function joinCacheKeys({ above, below, fonts, ...rest }) {
   const { imageHash, ...engine } = imageLocal.localInput(rest);
   const input = {
@@ -215,9 +203,6 @@ function parseCachedJoinText(data, sizes) {
 }
 
 const crossesSeam = (b, seam) => [b.box, b.bubble].some((r) => r && r[1] < seam && r[3] > seam);
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 async function loadSide(entry, { state, fetchImageFn, req, log }, source, check) {
   let { buffer } = source;
@@ -391,9 +376,6 @@ async function runJoinJob(entry, ctx) {
     settleEntry(state.joins, entry, false, pub);
   }
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function copyJoinResult({ join, sides }, needBase) {
   if (!join.joined) return { joined: false, why: join.why };

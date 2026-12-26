@@ -12,9 +12,6 @@ function mkCues(n, textOf = (i) => `句${i}`) {
   return Array.from({ length: n }, (_, i) => ({ id: `c${i + 1}`, begin: i * 1000, end: i * 1000 + 800, text: textOf(i), vertical: false }));
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('常數：與計畫 4.5 一致', () => {
   assert.equal(us.CHUNK_MAX_CUES, 30);
   assert.equal(us.CHUNK_MAX_CHARS, 6000);
@@ -97,9 +94,6 @@ test('chunkCues：決定性——同樣輸入一定同樣輸出；不改動輸�
   assert.equal(us.chunkCues(sample).chunks.length, 1);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('chunkIndexAt：段內、兩段之間 → 下一段、超過最後 → 最後一段、在第一段之前 → 0、沒有段 → -1', () => {
   const chunks = [{ begin: 1000, end: 5000 }, { begin: 8000, end: 12000 }, { begin: 12000, end: 20000 }];
   assert.equal(us.chunkIndexAt(chunks, 0), 0);
@@ -168,9 +162,6 @@ test('planOrder：目前 → 最後 → 回頭；超出範圍夾住；0 段 → 
   assert.deepEqual(us.planOrder(Infinity, 0), []);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('classifyError：每一類（先看 kind，再看代碼，最後看狀態）', () => {
   const cases = [
     [{ kind: 'http', status: 503, code: 'QUEUE_FULL' }, 'backoff'],
@@ -220,9 +211,6 @@ test('backoffDelay：第 1–6 次 5／10／20／30／30／30 秒＋0–20% 抖�
   assert.equal(us.backoffDelay(1, () => 5), 6000, 'random 超出範圍夾住');
   assert.equal(us.backoffDelay(1), 5000);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function mkChunks(n) {
   return us.chunkCues(mkCues(n * 30)).chunks;
@@ -779,9 +767,6 @@ test('排程器：send 同步丟例外或回傳格式不對 → 該段失敗（s
   assert.deepEqual(events, [[0, { ok: false, reason: 'send-error' }], [1, { ok: false, reason: 'send-error' }]]);
   assert.deepEqual(s.getState().inFlight, [2, 3]);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('排程器：只有 seek() 的目標段帶 urgent；start() 的第一段、正常往後翻、被取消後重送、retryFailed() 都不帶', async () => {
   const h = harness();

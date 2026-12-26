@@ -123,9 +123,6 @@ test('shutdown：排隊中全部 SHUTTING_DOWN、之後的 enqueue 拒絕、等�
   assert.equal(drained, true);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function gatedQueue(n, maxPending = 20) {
   const q = new TaskQueue({ maxConcurrency: n, maxPending });
   const started = [];

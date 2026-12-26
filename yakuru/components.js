@@ -1,6 +1,5 @@
 'use strict';
 // 可選元件的「有沒有／安裝／移除」（plans/imt-lite-dist-stage2.md 第 1 包「2a 引擎與 API」）。
-//
 // 可選元件之一 haas-ja：speech.cpp 的 speech.exe＋speech.dll 放 haas\speech\、Haas-ja 的 GGUF 放 haas\models\（plans/yakuru-components-memory.md）；全部代號見 COMPONENT_IDS。
 // - 漫畫本機翻譯（plans/yakuru-manga-local.md 第 6 節）：
 // - 換環境（action takeover，只收 python-env；plans/yakuru-env-takeover.md）：沒有紀錄的 whisper-venv\（F）換成這裡裝的，舊的改名保留。
@@ -146,9 +145,6 @@ class ComponentError extends Error {
   }
 }
 const CRASH = Symbol('yakuru.components.crash');
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function hostAllowed(host) {
   const h = String(host || '').toLowerCase();
@@ -348,9 +344,6 @@ function badArchiveEntry(e) {
   return e.split(/[\\/]+/).some((s) => s === '..');
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function createMaintenance() {
   const held = new Map();
   const listeners = new Set();
@@ -371,9 +364,6 @@ function createMaintenance() {
     held: () => [...held.keys()],
   };
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function defaultExecGpu({ timeoutMs = DEFAULT_LIMITS.gpuMs } = {}) {
   return new Promise((resolve) => {
@@ -410,9 +400,6 @@ function defaultDiskFree(dir) {
 function defaultTarCommand(env = process.env) {
   return process.platform === 'win32' ? path.join(env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const exists = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } };
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
@@ -497,9 +484,6 @@ function hasLink(dir) {
   }
   return false;
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function createComponents(opts = {}) {
   const {
@@ -1091,9 +1075,6 @@ function createComponents(opts = {}) {
       components: comps,
     };
   }
-
-  // ---------------------------------------------------------------------------
-  // ---------------------------------------------------------------------------
 
   const httpErr = (status, code, message, details) => new HttpError(status, code, message, details);
   const busyError = () => httpErr(409, 'COMPONENT_BUSY', '已經有一個安裝或移除在進行，請等它結束');

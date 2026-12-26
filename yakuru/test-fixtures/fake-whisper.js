@@ -1,6 +1,4 @@
 'use strict';
-//
-//
 // 暫定字幕（plans/imt-lite-live-interim.md）：音訊帶 interim:true、語音累積到 ≥ 500 ms 還沒切句 → 模擬一次暫定：
 // 一般影片（plans/imt-lite-vod-speech.md）：音訊帶 vod:true 的會話（或 FAKE_WHISPER_SPAN=1）的 transcribing／result／error 帶
 // 目標繁中（plans/yakuru-live-hant-retry.md）：最近一塊音訊帶 hant:true、而且文字含 HANS 時，result／interim 多 hantRetry：

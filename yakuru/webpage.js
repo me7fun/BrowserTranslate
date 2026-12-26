@@ -1,6 +1,4 @@
 'use strict';
-//
-//
 //   Google（server.js 給 deps.engine＝'google'，plans/yakuru-claude-onboarding.md）時，段落文字會送到 Google 翻譯（設定頁有說明）。
 //   其他功能選 Google 的路線在各自的模組（共用 google-text.js，plans/yakuru-google-all-tasks.md）；Google 的錯誤表兩邊共用 GOOGLE_PUBLIC。
 

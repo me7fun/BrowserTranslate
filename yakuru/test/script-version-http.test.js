@@ -77,8 +77,6 @@ function request(port, { method = 'GET', path: p = '/', headers = {}, body } = {
 
 const featurePost = (s, p, extra = {}) => s.req({ method: 'POST', path: p, headers: { ...extra }, body: '[]' });
 
-// ---------------------------------------------------------------------------
-
 test('常數：下限＝引進這個機制的腳本版本 0.15.46', () => {
   assert.equal(SCRIPT_VERSION_INTRODUCED, '0.15.46');
   assert.equal(MIN_SCRIPT_VERSION, '0.15.46');

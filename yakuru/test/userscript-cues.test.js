@@ -7,9 +7,6 @@ const us = require('../userscript/translate.user.js');
 const cue = (id, begin, end) => ({ id, begin, end, text: id, vertical: false });
 const ids = (list) => list.map((c) => c.id);
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('activeCues：剛好等於 begin 算、等於 end 不算；兩句之間沒有句子；第一句之前；空索引', () => {
   const idx = us.buildCueIndex([cue('a', 1000, 2000), cue('b', 3000, 4000)]);
   assert.deepEqual(ids(us.activeCues(idx, 1000)), ['a']);
@@ -60,9 +57,6 @@ test('activeCues：與暴力解比對（隨機資料）', () => {
   }
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('renderKey：譯文到達前後不同；設定版本不同就不同；同樣句子與狀態則相同；Map 與物件都可', () => {
   const active = [cue('c1', 0, 1), cue('c2', 0, 1)];
   const before = us.renderKey(active, new Map(), 1);
@@ -109,9 +103,6 @@ test('pickTitle：先 h1 再播放器標題；壓空白；最長 200 字元；�
   assert.equal(emoji, 'a'.repeat(199));
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('shouldSkipTranslation：開關、主語言比對、字幕語言空', () => {
   assert.equal(us.shouldSkipTranslation('zh', 'zh-TW', true), true);
   assert.equal(us.shouldSkipTranslation('zh-Hans', 'zh-TW', true), true);
@@ -141,9 +132,6 @@ test('nativeCaptionsNext：每個分支', () => {
   assert.equal(N('on', undefined), 'on');
   assert.equal(N(undefined, {}), 'on');
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('createLifecycle：teardown 只執行一次；guard 接住例外並 teardown；之後被包的函式不執行；onTeardown 丟例外不外洩；reset', async () => {
   const torn = [];
@@ -209,9 +197,6 @@ test('createLifecycle：guard 的回呼裡 teardown 執行收尾（模擬：插�
   lc.guard(() => { throw new Error('畫面更新出錯'); })();
   assert.equal(page.hideStyle, false);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const REQUIRED_KEYS = ['needSubtitles', 'serverDown', 'badToken', 'notPaired', 'isolationFailed', 'translating', 'partialFailed',
   'unreadable', 'scriptError', 'menuOpenSettings', 'menuToggle', 'menuSetToken', 'toggledOn', 'toggledOff'];

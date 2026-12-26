@@ -63,9 +63,6 @@ function modelStub(inlineOut = () => OK) {
 }
 const unitsKey = (deps, text, units, extra = {}) => paragraphKey({ model: modelOf(deps), targetLang: 'zh-TW', text, units, ...extra });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('splitInline：單位、標記外的字、出現的先後；模型輸出可以調換先後，送來的段落（strict）要由小到大', () => {
   assert.deepEqual(splitInline(SRC, 3, true), { units: ['Marie Curie', 'Nobel Prize', 'Stockholm'], free: ['', ' received the ', ' in ', ' in 1903.'], order: [1, 2, 3] });
   assert.deepEqual(splitInline(OK, 3, false), { units: ['瑪麗・居禮', '諾貝爾獎', '斯德哥爾摩'], free: ['', '於 1903 年在', '獲頒', '。'], order: [1, 3, 2] });
@@ -237,9 +234,6 @@ test('inline 規則 webpage-inline-v1：自己一節、只適用於帶 "inline":
   assert.ok(!MARK_PROMPT.includes('inline'));
   assert.ok(!FRAG_PROMPT.includes('inline'));
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('整合：帶 units 的段落——實際 prompt 的 item 帶 "inline":true、系統提示＝一般＋inline（不含標記規則）、不用預熱池；合格的調換順序 → 回應帶 inline:true、寫快取；第二次命中快取仍帶 inline:true', async () => {
   const m = modelStub((n, it) => (it.text === SRC ? OK : OK2));
@@ -428,9 +422,6 @@ test('部分結果：帶 units 的段落一律不先給（模型寫完了、快�
   const out = await job.promise;
   assert.deepEqual(out.items, [{ id: 'hit', text: OK, inline: true }, { id: 'plainHit', text: '快取:Cached' }, { id: 'u', text: OK2, inline: true }, { id: 'p', text: '譯:Plain' }]);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function plamoStub(out = (text) => `譯:${text}`) {
   const sent = [];
@@ -665,9 +656,6 @@ test('設定 webpage.inlineReorder 關著（Claude 路徑）：帶 units 的段�
   assert.deepEqual(ok.items, [{ id: 'a', text: OK, inline: true }]);
   assert.ok(!('noInline' in ok));
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('快取編輯：source 帶 units、可以改；改過的譯文用 inlineOk 驗（先後可以調換），訊息不回填送出的文字', () => {
   assert.deepEqual(sourceOf({ text: SRC, units: 3 }, 'zh-TW'), { text: SRC, targetLang: 'zh-TW', units: 3 });

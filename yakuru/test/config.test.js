@@ -205,9 +205,6 @@ test('一筆寫檔失敗後，記憶體與磁碟不變，下一筆仍能成功',
   assert.deepEqual(fs.readdirSync(path.dirname(p)), ['config.json']);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const BAD_UI_LANGS = ['zh-CN', 'fr', '', 123, null];
 
 test('uiLang：UI_LANGS 固定三個、預設 zh-TW、首次建檔即寫入', async () => {
@@ -429,9 +426,6 @@ test('uiLangFollow：sanitizePatch 接受新鍵（不驗值）', () => {
   }
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('ticketMode：預設 false、首次建檔即寫入；舊設定檔缺這欄 → 補 false', async () => {
   assert.equal(defaultConfig().ticketMode, false);
   const p = freshPath('ticket-create');
@@ -475,9 +469,6 @@ test('ticketMode：sanitizePatch 放行（PUT /api/settings 可即時切換）',
   assert.deepEqual(r.errors, []);
   assert.deepEqual(r.patch, { ticketMode: true });
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('userscriptAutoUpdate：預設 true、首次建檔即寫入、公開設定帶出', async () => {
   assert.equal(defaultConfig().userscriptAutoUpdate, true);
@@ -527,9 +518,6 @@ test('userscriptAutoUpdate：sanitizePatch 放行；store.update 可切換並寫
   await store.update({ userscriptAutoUpdate: false });
   assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).userscriptAutoUpdate, false);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const SUBTITLES_DEFAULT = {
   primeVideo: true,
@@ -715,9 +703,6 @@ test('subtitles.thinking：舊設定檔沒有這個鍵 → 記憶體補 true、�
   assert.deepEqual(fs.readFileSync(p), beforeDisk);
   assert.equal(store.get().subtitles.thinking, false);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const { TASKS, WEBPAGE_SCOPES, BALL_SIDES } = require('../config');
 
@@ -932,9 +917,6 @@ test('webpage／floatingBall：store.update 部分更新只改送來的欄位；
   assert.deepEqual(store.get().webpage, s.webpage);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const { SELECTION_TRIGGERS } = require('../config');
 
 const SELECTION_DEFAULT = { enabled: true, trigger: 'click', blockedSites: [], translateSameLang: false, thinking: false };
@@ -1076,9 +1058,6 @@ test('selection：store.update 部分更新只改送來的欄位；非法值拒�
   assert.deepEqual(store.get().selection, s.selection);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 for (const section of ['webpage', 'selection']) {
   const DEFAULT = section === 'webpage' ? WEBPAGE_DEFAULT : SELECTION_DEFAULT;
   test(`${section}.thinking：預設 false；舊設定檔有 ${section} 但沒有這個鍵 → 記憶體補 false、檔案不改寫；部分更新放行、寫檔；非布林拒絕且磁碟與記憶體不變`, async () => {
@@ -1118,9 +1097,6 @@ for (const section of ['webpage', 'selection']) {
     assert.deepEqual(store.get()[section], DEFAULT, '切回 false');
   });
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const { INPUT_SHORTCUTS, TARGET_LANGS } = require('../config');
 
@@ -1381,9 +1357,6 @@ test('google 舊區塊：sanitizePatch 對頂層 google（還開著的舊設定�
   assert.deepEqual(nested.errors.map((e) => e.path), ['input.google']);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const { WRITE_SHORTCUTS, WRITE_TARGET_LANGS, WRITE_TONES } = require('../config');
 
 const WRITE_DEFAULT = { enabled: true, shortcut: 'Alt+W', targetLang: 'auto', tone: 'neutral', thinking: true, blockedSites: [] };
@@ -1566,9 +1539,6 @@ test('G3 ALLOWED_MODELS 由強到弱（設定頁所有模型選單照這個順�
   assert.match(bad.message, /opus、sonnet、haiku/);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const configModule = require('../config');
 const userscript = require('../userscript/translate.user.js');
 
@@ -1706,9 +1676,6 @@ test('store.mutate：fn 丟錯、回傳的不是物件、或混了無效欄位 �
   assert.equal(r.settings.concurrency, 3);
   assert.deepEqual(r.settings.webpage.autoTranslateSites, ['a.com']);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const IMAGE_DEFAULT = { enabled: true, minSize: 100, thinking: false, follow: true, translator: 'claude' };
 
@@ -1870,9 +1837,6 @@ test('image：sanitizePatch 放行已知欄位、拒絕未知欄位（例如網�
   }
   assert.deepEqual(fs.readFileSync(p), beforeDisk);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('live：預設值、白名單常數；缺欄位時 loadOrCreateConfig 補預設', async () => {
   const { LIVE_SHORTCUTS, WHISPER_MODELS } = require('../config');
@@ -2125,9 +2089,6 @@ test('放寬：值不合（含型別錯、整個區塊不是物件、多個鍵�
   assert.equal(disk.general.targetLang, 'en', '這次改的鍵照寫');
   assert.equal(store.get().concurrency, d.concurrency, '記憶體照用替代值');
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('S1：不相關的存檔不會把替代值寫進檔案（字串的 port、網站清單、詞彙表）；這次改到的鍵才寫新值', async () => {
   const p = freshPath('s1-preserve');

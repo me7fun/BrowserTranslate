@@ -1,6 +1,5 @@
 'use strict';
 // 顯示卡記憶體（顯存）的估計與目前用量（plans/yakuru-components-memory.md 的 A130／A131、修訂 R6／R7）。
-//
 
 const childProcess = require('node:child_process');
 const { plamoWanted } = require('./plamo-host');

@@ -141,9 +141,6 @@ function seedOptional(L) {
   return r;
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('uninstall.vbs 只有 ASCII（wscript 用系統字碼頁讀）；installer/yakuru.iss 存在、帶 Uninstallable=no、CreateAppDir=no、PrivilegesRequired=lowest 與測試掛鉤 IMT_SETUP_TEST_ARGS', () => {
   assert.ok(fs.readFileSync(SRC('uninstall.vbs')).every((x) => x < 0x80), 'uninstall.vbs 只能有 ASCII');
   const iss = fs.readFileSync(SRC('installer/yakuru.iss'), 'utf8');
@@ -164,9 +161,6 @@ test('install.ps1、uninstall.ps1、uninstall-entry.ps1 仍是 UTF-8 BOM、LF、
     assert.equal(r.stdout.trim(), '', f);
   }
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('安裝結果檔：第一次安裝（-NoStart）＝installed、settingsOpened false、warnings 空、error null；旁邊的 .txt 一行一項；結束代碼照舊 0', { skip: !win, timeout: 180000 }, async () => {
   const dir = fakeRelease();
@@ -280,9 +274,6 @@ $t2 = ConvertTo-ResultLines ([ordered]@{ outcome = 'staged'; warnings = @(); err
   assert.equal(out, 'outcome=failed|settingsOpened=1|warning=a b|warning=c|error=x y|#outcome=staged|settingsOpened=0|');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('移除結果檔：removed（warnings 空）；有不是這個安裝的舊捷徑 → removed＋warnings；拿不到更新鎖 → locked（結束代碼 2）；直接執行（不能互動）不開「最後一步」頁', { skip: !win, timeout: 300000 }, async () => {
   const dir = fakeRelease();
   const L1 = newLocal();
@@ -365,9 +356,6 @@ $b = Complete-Uninstall -Code 0 -FinalPage skip -CanAsk { $true } -OpenUrl { $gl
   assert.equal(fs.existsSync(path.join(L2.tmp, 'yakuru-removed.html')), false);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const RECORD_TARGET = `[CmdletBinding()]
 param([string]$Components, [string]$Data, [string]$StartMenuDir, [string]$RunKey, [string]$UninstallKey, [string]$ResultFile, [string]$FinalPage)
 $o = $PSBoundParameters
@@ -434,9 +422,6 @@ test('固定入口：找不到目標（current.json 壞掉）→ failed＋說明
   assert.equal(j.outcome, 'failed');
   assert.match(j.error, /uninstall\.cmd/);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('-Gui 的選項 → 轉交給 uninstall.ps1 的參數：勾＝remove、不勾＝keep；一定帶結果檔，FinalPage 預設 show；原本的參數照轉', { skip: !win, timeout: 60000 }, async () => {
   const out = await lib(SRC('uninstall-entry.ps1'), `$r = @()
@@ -536,9 +521,6 @@ $c = Invoke-UninstallGui -AppDir '${L.app}' -Ui $ui
   assert.ok(!out.includes('confirm'));
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('uninstall.vbs（IMT_LAUNCH_DRYRUN=1）：隱藏執行同資料夾的 uninstall.ps1 -Gui（完整路徑的 powershell、-STA、-WindowStyle Hidden），其他參數原樣往下傳、值加引號', { skip: !win, timeout: 60000 }, async () => {
   const d = path.join(fs.mkdtempSync(path.join(root, 'vbs-')), 'A B');
   fs.mkdirSync(d);
@@ -607,9 +589,6 @@ test('用新捷徑（uninstall.vbs）登記後移除：「移除 Yakuru」捷徑
   assert.deepEqual(readResult(L2.rf).warnings, []);
   assert.deepEqual(fs.readdirSync(L2.sm), []);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const BOGUS = /Bogus/;
 

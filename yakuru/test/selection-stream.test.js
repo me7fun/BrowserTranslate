@@ -103,9 +103,6 @@ test('partialTranslation：譯文最多解到上限的量級（失控的輸出�
   assert.ok(r.length >= MAX_TRANSLATION_CHARS && r.length <= MAX_TRANSLATION_CHARS + 1, String(r.length));
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function makeDeps(overrides = {}) {
   const settings = Object.freeze({ ...defaultConfig(), token: 't'.repeat(64) });
   const logs = [];
@@ -178,9 +175,6 @@ test('translateSelection：kind 是 word → 一直沒有半截；注入的 runC
   assert.deepEqual((await plain.promise).result, { kind: 'text', translation: '梨樹' });
   assert.deepEqual(plain.progress(), { rev: 0, text: null });
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function fakeJob() {
   let resolve;

@@ -54,9 +54,6 @@ function createBoundedSet(max) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function validateRegions(regions, { width, height }) {
   if (!Array.isArray(regions) || regions.length === 0 || regions.length > MAX_REGIONS) throw new Error(`regions 必須是 1 到 ${MAX_REGIONS} 塊`);
   return regions.map((r, i) => {
@@ -91,9 +88,6 @@ function checkDetectOutput(res, { width, height, maxMarkedBase64 = MAX_MARKED_BA
   if (hdr.mediaType !== m.mediaType || hdr.width !== width || hdr.height !== height) throw renderError('IMAGE_RENDER_FAILED', 'bad-marked');
   return { manga: true, why, regions, marked: { mediaType: m.mediaType, base64: m.base64 }, ms };
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function decodeMangaOutput(raw, regions, limits = {}) {
   const maxItems = Math.min(Number.isInteger(limits.maxItems) ? limits.maxItems : MAX_REGIONS, regions.length, MAX_REGIONS);
@@ -164,9 +158,6 @@ function buildMangaPrompt({ width, height, targetLang, langName, count }) {
   ].join('\n');
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const ROUTE_TASK = 'image-route';
 const ROUTE_MODEL = 'local';
 const ROUTE_PROMPT_VERSION = 'image-route-v1';
@@ -184,9 +175,6 @@ function mangaRenderCacheKey({ imageHash, targetLang, model, thinking = false, d
     input: { imageHash, targetLang, thinking: thinking === true ? true : undefined, detector, renderVersion },
   });
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function createDetector({
   command, args = [], env, timeoutMs = DETECT_TIMEOUT_MS, maxStdoutBytes = imageRender.MAX_STDOUT_BYTES,

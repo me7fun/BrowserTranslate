@@ -119,9 +119,6 @@ function ensureWorkDir(dir) {
   return dir;
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const WRAPPER_TARGET_RE = /(?:%dp0%|\$basedir)[\\/]+([^"\s]+?\.(?:exe|js|cjs|mjs))/i;
 
 function defaultFindCandidates() {
@@ -200,9 +197,6 @@ function resolveClaudeCommand(config, deps = {}) {
   throw new ClaudeError('SPAWN_ERROR', '找不到 claude 可執行檔。請先安裝 Claude Code，或設定環境變數 CLAUDE_BIN 指向 claude.exe 的完整路徑', { notFound: true });
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function buildArgs({ model, systemPrompt, jsonSchema, outputFormat = 'json', partial = false, inputFormat, env, bare = false }) {
   if (!ALLOWED_MODELS.includes(model)) throw new ClaudeError('SPAWN_ERROR', `不允許的模型：${model}`);
   if (typeof systemPrompt !== 'string' || systemPrompt === '') throw new ClaudeError('SPAWN_ERROR', '缺少系統提示');
@@ -222,9 +216,6 @@ function buildArgs({ model, systemPrompt, jsonSchema, outputFormat = 'json', par
   if (jsonSchema) args.push('--json-schema', JSON.stringify(jsonSchema));
   return args;
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function waitForClose(child, ms) {
   return new Promise((resolve) => {
@@ -393,9 +384,6 @@ async function killTree(child, {
   return { clean: true, descendants: descendants.length };
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function spawnChild({ resolved, args, env, cwd }) {
   const workDir = ensureWorkDir(cwd || WORK_DIR);
   const spawnedAt = Date.now();
@@ -539,9 +527,6 @@ function spawnOnce({
     }
   });
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function snippet(s, n = 300) {
   const t = String(s || '').trim();
@@ -712,9 +697,6 @@ function interpretEnvelope(envelope, validate) {
 function retryPrompt(prompt, hint) {
   return `${prompt}\n\n${RETRY_MARKER}\n上一次的回覆有問題：${hint}\n請修正後重新回覆，只輸出符合要求的 JSON，不要加任何說明或程式碼圍欄。`;
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 async function runClaudeJson(opts) {
   const { model, systemPrompt, jsonSchema, validate } = opts;
@@ -1081,9 +1063,6 @@ async function attemptLoop({
   throw new ClaudeError(lastFailure.code, `重試後仍失敗：${lastFailure.message}`, extra);
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 async function getClaudeVersion({
   config, resolveCommand = resolveClaudeCommand, cache, timeoutMs = VERSION_TIMEOUT_MS,
   killTree: killFn = killTree, log = defaultLog, env, track, signal, force = false,
@@ -1116,9 +1095,6 @@ async function getClaudeVersion({
     cache.inflight = null;
   }
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const ISOLATION_REASON_CODES = Object.freeze([
   'CLAUDE_NOT_FOUND', 'CLAUDE_UNUSABLE', 'NO_INIT', 'EXITED_BEFORE_INIT', 'OUTPUT_TOO_LARGE', 'ABORTED',
@@ -1169,9 +1145,6 @@ async function checkIsolation({
   if (problems.length) return fail(problems[0][0], `隔離自檢不通過：${problems.map((p) => p[1]).join('；')}`, init);
   return { ok: true, reason: null, reasonCode: null, checkedVersion: version, init };
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const PLAN_FIELD_RE = /^[\w.-]{1,40}$/;
 

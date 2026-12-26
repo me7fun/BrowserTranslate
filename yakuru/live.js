@@ -1,19 +1,13 @@
 'use strict';
-//
-//
 // - 目標繁中（plans/yakuru-live-hant-retry.md）：會話目標是 zh-TW 時（直播與一般影片都是）送音訊多帶 { hant: true }，worker 對
 // - 辨識引擎（plans/imt-lite-live-haas.md）：live.asrEngine＝whisper（預設）｜haas（使用者自己執行的 speech.cpp，只有日文）。
-//
 // - 翻譯引擎（快速模式，plans/imt-lite-live-fast.md 修訂 1）：會話建立時讀 live.engine 並固定在會話上。
 //   Claude Code 沒裝／沒登入（plans/yakuru-claude-onboarding.md）：server.js 在會話開始時判斷，start(body, ctx) 的 ctx.engine
 // - Google 翻譯引擎（live.engine＝'google'，plans/yakuru-google-all-tasks.md 3.5）：使用者自己選的才用（Claude 不能用時的備援不會換成 Google）。
 // - 每一句的實際引擎（plans/yakuru-engine-hint.md H1）：真的翻出來的項目（不是略過、不是失敗、不是退回原文）在內部記下這句實際用的引擎
-//
 // - 暫定字幕（plans/imt-lite-live-interim.md 包 4、修訂 2）：會話開始時 /start 帶 interim:true（腳本宣告支援）而且 live.interim 開著
 //     快速模式的定稿項目另帶 reused（沿用了暫定的譯文，plans/imt-lite-plamo-quality.md 第 2 樣）與 plamoMs——只有明確帶 metrics:true
-//
 // - YouTube 一般影片（plans/imt-lite-vod-speech.md 包 3、修訂 1）：/start 帶 mode:'vod' 的會話（s.mode；不帶或 'live'＝直播，
-//
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');

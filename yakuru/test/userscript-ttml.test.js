@@ -250,9 +250,6 @@ test('normalizeLang', () => {
   for (const v of ['', '  ', null, undefined, 42, '-x', '12']) assert.equal(us.normalizeLang(v), '', String(v));
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const cue = (text, id = 'x') => ({ id, begin: 0, end: 1000, text });
 const speakersOf = (...texts) => us.extractSpeakers(texts.map((t, i) => cue(t, `c${i + 1}`)));
 

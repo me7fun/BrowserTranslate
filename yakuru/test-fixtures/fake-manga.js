@@ -1,5 +1,4 @@
 'use strict';
-//
 const fs = require('node:fs');
 
 const role = process.argv[2] === 'render' ? 'render' : 'detect';

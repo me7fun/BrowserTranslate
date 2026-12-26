@@ -1,5 +1,4 @@
 'use strict';
-//
 //   譯文檢查（plans/imt-lite-plamo-quality.md 包 2；原文要另外帶平假名，檢查的原文條件才會成立，例：QZCOPYこれはテストです）：
 
 const http = require('node:http');

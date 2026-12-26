@@ -11,9 +11,6 @@ const DEFAULT_VIEW = {
   timeoutMs: 45000, model: '',
 };
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('常數：路徑、上限與伺服器一致；預設值與 config.js 的 selection 區塊相同', () => {
   assert.equal(us.SELECTION_PATH, '/translate/selection');
   assert.equal(us.SELECTION_MAX_CHARS, 2000);
@@ -98,9 +95,6 @@ test('selectionTriggerAllowed：點圖示一律准；hover 要設定是 hover；
   assert.equal(us.selectionTriggerAllowed('hover', 'direct'), false);
   assert.equal(us.selectionTriggerAllowed('click', 'other'), false);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('normalizeSelectionText：保留換行、行內空白壓成一個、每行去頭尾、連續空行最多一行', () => {
   assert.equal(us.normalizeSelectionText('  hello \t  world  '), 'hello world');
@@ -187,9 +181,6 @@ test('B12 isSelectionTargetLang（plans/yakuru-backlog-batch2.md）：中文目�
   assert.equal(ja('日本語の文'), true);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('buildSelectionContext：段落含選取文字 → 整段；找不到、段落就是選取文字、空的 → null', () => {
   const para = 'The bank of the river was steep and muddy.';
   assert.equal(us.buildSelectionContext(para, 'bank'), para);
@@ -264,9 +255,6 @@ test('buildSelectionContext：截斷不切在代理對中間（頭尾都試）',
   }
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('validateSelectionResult：word／text 只取白名單字串欄位；senses 最多 3 筆、壞的筆略過；形狀不對 → null', () => {
   const w = us.validateSelectionResult({
     kind: 'word', translation: '銀行', reading: 'bæŋk', extra: '<b>x</b>',
@@ -327,9 +315,6 @@ test('MESSAGES：反白翻譯的新鍵三語都有、沒有佔位符', () => {
   assert.match(us.t('selCopied', 'en'), /Copied/);
   assert.equal(us.t('selCopy', 'ja'), us.MESSAGES.ja.selCopy);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('selectionAnchorPos：放在下方左緣對齊；下面放不下就放上面；夾在可視範圍內（四邊留邊）', () => {
   const rect = { left: 100, top: 200, right: 300, bottom: 220 };

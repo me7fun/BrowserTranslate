@@ -104,9 +104,6 @@ const echo = (runs) => async (opts) => { runs.push(opts); return reply(inputOf(o
 const modelOf = (deps) => deps.store.get().models.webpage;
 const keyOf = (deps, seg, pageTitle) => paragraphKey({ model: modelOf(deps), targetLang: 'zh-TW', ...seg, pageTitle });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('normalizePageTitle：控制字元與 U+2028 換空白、全形與連續空白壓成一個、去頭尾、去開頭的未讀數（連著的一起去、冪等）；只有空白 → null；非字串 → null', () => {
   assert.equal(PAGE_TITLE_MAX_CHARS, 500);
   assert.equal(normalizePageTitle('A\u0000B\u001fC\u007fD\u009fE\u2028F\u2029G'), 'A B C D E F G');
@@ -129,9 +126,6 @@ test('normalizePageTitle：控制字元與 U+2028 換空白、全形與連續空
   for (const s of ['', '   ', '\u0000\u0001', '　', '\n\t']) assert.equal(normalizePageTitle(s), null, JSON.stringify(s));
   for (const v of [undefined, null, 1, {}, [], true]) assert.equal(normalizePageTitle(v), null);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('驗證：pageTitle 正規化後保留；url、foo 照舊丟掉；null、空字串、只有空白 → 結果沒有 pageTitle 鍵', () => {
   const r = validateWebpageRequest({ items: [{ id: 'a', text: SHORT }], pageTitle: '  (3)  ちいかわ　くじ ', url: 'https://x/', foo: 1 });
@@ -161,9 +155,6 @@ test('驗證：pageTitle 型別錯（數字、物件、陣列、布林）或超�
   assert.equal(validateWebpageRequest({ items: [], pageTitle: ok }).pageTitle, ok);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('titleApplies：短純文字 true；帶 kind（四種）、marks、units、frag → false；20 個 code point（含表情符號與代理對字）true、21 false；空白不算字數；空白段 false', () => {
   assert.equal(TITLE_CONTEXT_MAX_CHARS, 20);
   assert.equal(titleApplies({ text: SHORT }), true);
@@ -182,9 +173,6 @@ test('titleApplies：短純文字 true；帶 kind（四種）、marks、units、
   assert.equal(titleApplies({ text: LONG }), false);
   assert.equal(titleApplies(null), false);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('快取鍵不變（固定雜湊）：三種引擎 × 七種段落，不帶 pageTitle、帶 pageTitle 但段落不適用都和改動前相同；PLaMo、Google 配適用段落＋pageTitle 也相同', () => {
   const applicable = (mk, sk) => (mk === 'haiku45' || mk === 'opus') && (sk === 'short' || sk === 'thinking');
@@ -213,9 +201,6 @@ test('快取鍵分開：適用段落帶標題和不帶的不同；標題 A／B �
   assert.equal(a, makeKey({ task: 'webpage', model: 'haiku', promptVersion: 'webpage-v3', input: { targetLang: 'zh-TW', text: SHORT, pageTitleHash: sha('A') } }));
   assert.equal(paragraphKey({ ...base, pageTitle: '' }), paragraphKey(base), '空字串當沒帶');
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('提示不變：不帶標題時和改動前逐字相同；系統提示檔與 PROMPT_VERSION 不變', () => {
   assert.equal(buildWebpagePrompt({ targetLang: 'zh-TW', items: [{ id: 'p0', text: SHORT }] }), FIXED_PROMPT);
@@ -260,9 +245,6 @@ test('提示注入：標題含 </input>、<system> → 整份訊息只有一個 
   assert.equal(inputOf(runs[0].prompt).context.pageTitle, normalizePageTitle(evil));
   assert.equal(runs[0].prompt.split('</input>').length - 1, 1);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('流程：只有長段落＋標題 → 提示不帶標題（和沒帶標題逐字相同）；寫快取的 source 沒有 pageTitle、鍵是固定雜湊', async () => {
   const runs = [];
@@ -411,9 +393,6 @@ test('思考開著＋標題：鍵同時有 thinking 與 pageTitleHash；期限�
   assert.ok(runs[0].prompt.includes(TITLE));
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('log 與錯誤：成功、SCHEMA_MISMATCH、逾時三種結果下，log、紀錄、對外錯誤都不含標題；摘要行有 title=<長度>、開始／結束行有 titled=<段數>', async () => {
   const title = `${TITLE_SENTINEL} 頁面標題`;
   const outcomes = [
@@ -453,9 +432,6 @@ test('log 與錯誤：成功、SCHEMA_MISMATCH、逾時三種結果下，log、�
   assert.ok(!logs2.info.some((l) => / titled=/.test(l)));
   assert.match(logs2.info.find((l) => /網頁翻譯 task=webpage/.test(l)), / title=3$/);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('PLaMo：同一筆請求帶與不帶標題 → deps.plamo 收到的參數、寫快取的鍵與 source 逐字相同（source 沒有 pageTitle）', async () => {
   const run = async (pageTitle) => {
@@ -500,9 +476,6 @@ test('Google：同一筆請求帶與不帶標題 → 送給 Google 的內容、�
   assert.ok(!b.logs.info.join('\n').includes(TITLE));
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('sourceOf／sourceEditable：只有適用段落而且有標題才存 pageTitle；帶 pageTitle 的 source 可改、照純文字規則驗；帶其他未知欄位的照舊不可改', () => {
   assert.deepEqual(sourceOf({ text: SHORT }, 'zh-TW', { pageTitle: TITLE }), { text: SHORT, targetLang: 'zh-TW', pageTitle: TITLE });
   assert.deepEqual(sourceOf({ text: SHORT }, 'zh-TW'), { text: SHORT, targetLang: 'zh-TW' });
@@ -516,9 +489,6 @@ test('sourceOf／sourceEditable：只有適用段落而且有標題才存 pageTi
   assert.equal(sourceEditable({ ...src, other: 1 }), false);
   assert.equal(sourceEditable({ text: SHORT, targetLang: 'zh-TW', url: 'x' }), false);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('兩邊一致：門檻同值；同一批段落 webTitleApplies＝titleApplies；同一批 ≤ 200 字的標題 webPageTitleOf＝normalizePageTitle（空 → 空字串）', () => {
   const us = require('../userscript/translate.user.js');

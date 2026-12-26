@@ -164,9 +164,6 @@ test('每次請求從磁碟讀：改檔不用重啟；port 只換兩個標頭行
   assert.ok(b.text.includes('// 第二版'));
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const LATEST = '/userscript/latest';
 const hmac = (key, text) => crypto.createHmac('sha256', key).update(text, 'utf8').digest('hex');
 const scriptWith = (version, body = "'use strict';\n") => [

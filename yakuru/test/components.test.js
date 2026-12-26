@@ -57,9 +57,6 @@ const CRASH = () => { throw C.CRASH; };
 const engineTemps = (dir, base) => { try { return fs.readdirSync(dir).filter((x) => x.startsWith(`${base}.imt-`)); } catch { return []; } };
 const noEngineTemp = (full) => engineTemps(path.dirname(full), path.basename(full)).length === 0;
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const REAL_MANIFEST = path.join(__dirname, '..', 'components-manifest.json');
 const REAL_REQ_DIR = path.join(__dirname, '..', 'components');
 const readRealReq = (n) => fs.readFileSync(path.join(REAL_REQ_DIR, n), 'utf8');
@@ -231,9 +228,6 @@ test('清單驗不過：元件功能停用（describe 回 manifestError、沒有
   await expectHttp(comp.request('install', { id: 'plamo-2b', confirm: true }), 503, 'COMPONENTS_DISABLED');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('狀態：空的根目錄 → missing／依賴不在 blocked；清單 available:false → unavailable；回應欄位齊全', async (t) => {
   const { make } = setup(t);
   const comp = make();
@@ -372,9 +366,6 @@ test('effective：設定檔的自訂路徑有效／失效時分開回報（不�
   assert.ok(!JSON.stringify(by).includes(env0.dir), '回應裡沒有路徑');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('安裝與移除：Python 環境 → 譯圖套件 → 語音辨識；移除語音辨識後譯圖仍可用；套件歸屬、pip 參數、交易紀錄與暫存都收乾淨', async (t) => {
   const { env, make, ctl, maintenance } = setup(t, { childMarker: () => 'imt-inst-0123456789ab' });
   const comp = make();
@@ -455,9 +446,6 @@ test('安裝與移除：llama-server（兩個 zip 解到同一個資料夾）＋
   assert.ok(downloadsEmpty(env));
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function withRoutes(t, entries) {
   for (const [k, v] of entries) fake.routes.set(k, v);
   t.after(() => {
@@ -534,9 +522,6 @@ test('下載：取消（可取消的階段立刻停）→ 沒有 .part 殘檔、
   assert.deepEqual(maintenance.held(), []);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('解壓：壓縮檔裡有 .. 或絕對路徑 → COMPONENT_BAD_ARCHIVE，什麼都不解、舊資料夾不動', async (t) => {
   const { env, make } = setup(t);
   for (const evil of ['../escape.txt', 'C:/escape.txt', '/abs.txt']) {
@@ -562,9 +547,6 @@ test('解壓：壓縮檔裡有 .. 或絕對路徑 → COMPONENT_BAD_ARCHIVE，�
   assert.equal(fs.readFileSync(P(env, 'plamo', 'llama', 'keep.txt'), 'utf8'), 'old');
   assert.ok(noEngineTemp(P(env, 'plamo', 'llama')) && noEngineTemp(P(env, 'plamo', 'llama')));
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 async function withPython(t, extra) {
   const s = setup(t, extra);
@@ -723,9 +705,6 @@ test('Python（NuGet 套件）：解壓失敗、建 venv 失敗 → 還原（pyt
   assert.ok(!fs.existsSync(P(env, 'python')) && noEngineTemp(P(env, 'python')));
   assert.ok(!fs.existsSync(jobPath(env)));
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 async function crashThenRecover(t, s, id, phase, { prep, action = 'install', onCrashed } = {}) {
   if (prep) await prep(s.make({ maintenance: C.createMaintenance() }));
@@ -902,9 +881,6 @@ test('啟動時沒有交易紀錄：清掉殘留的 .part、pip 暫存與引擎�
   assert.ok(noEngineTemp(P(s.env, 'plamo', 'llama')) && noEngineTemp(P(s.env, 'models', 'whisper', 'large-v3-turbo')) && noEngineTemp(P(s.env, 'python')), '引擎專用名稱的殘留清掉');
   assert.ok(fs.existsSync(P(s.env, 'plamo', 'llama', 'llama-server.exe')));
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('不能取消的階段（pip install）收到取消 → 記下來，到安全點才停並還原', async (t) => {
   const { env, ctl, comp } = await withPython(t);
@@ -1094,9 +1070,6 @@ test('log 只寫代號、階段、大小、錯誤碼（不寫路徑、網址）'
   assert.ok(text.includes('id=llama-server') && text.includes('code=COMPONENT_HASH_MISMATCH'));
   assert.ok(!text.includes(s.env.root) && !text.includes('https://') && !text.includes('huggingface.co'), text);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('F3 語音辨識的自檢涵蓋 worker 真的會用到的匯入：onnxruntime 匯入失敗 → 不顯示「已安裝」、照失敗還原', async (t) => {
   const { env, ctl, comp } = await withPython(t);
@@ -1427,9 +1400,6 @@ test('F8 沒有實例 marker（childMarker 回空值）→ 不啟動暖機行程
   assert.match(w.warmLines().pop(), /ok=false reason=no-instance/);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('R1 使用者自己的 plamo\\llama.old（沒有紀錄）：裝 llama-server 失敗、成功各一次，那個資料夾都原封不動', async (t) => {
   const { env, make, ctl } = setup(t);
   const old = P(env, 'plamo', 'llama.old');
@@ -1634,9 +1604,6 @@ test('R9 Python 環境安裝到一半（venv 已建、還沒提交）時讀狀�
   }
   assert.equal((await statusOf(comp, 'image-render')).status, 'missing', '裝完後照常');
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('T1 舊格式的交易紀錄（targets 沒有 tmp／bak）：提交前、cleanup 階段的復原都能做完', async (t) => {
   const s = setup(t);

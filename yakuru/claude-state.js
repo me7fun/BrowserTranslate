@@ -1,6 +1,5 @@
 'use strict';
 // Claude Code 的可用狀態與「暫時改用別的引擎」（plans/yakuru-claude-onboarding.md）。
-//
 //   使用者自己選的 Google（models.<用途>＝'google'、live.engine＝'google'，plans/yakuru-google-all-tasks.md）不算 Claude、也不算備援：
 
 const { ALLOWED_MODELS, PLAMO_MODEL, GOOGLE_MODEL, providerOfModel } = require('./config');

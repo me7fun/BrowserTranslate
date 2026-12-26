@@ -105,9 +105,6 @@ const isInt = (v) => Number.isInteger(v);
 const strip = (s) => String(s).replace(/^[\s\x1c-\x1f\x85]+|[\s\x1c-\x1f\x85]+$/g, '');
 const bad = (reason) => renderError('IMAGE_RENDER_FAILED', reason);
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function checkBox(b, { width, height }) {
   if (!Array.isArray(b) || b.length !== 4 || !b.every(isInt)) return null;
   const [x1, y1, x2, y2] = b;
@@ -259,9 +256,6 @@ function checkRenderOutput(res, { width, height, itemIds }) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const HANGUL_CHARS = /[\uac00-\ud7a3]/gu;
 const LETTER_CHARS = /[\p{L}\p{Nl}\p{No}]/gu;
 const WORD_CHARS = /[\p{L}\p{N}_]/gu;
@@ -301,9 +295,6 @@ function localTextCacheKey(a) {
 function localRenderCacheKey({ renderVersion = LOCAL_RENDER_VERSION, ...a }) {
   return makeKey({ task: 'image', model: LOCAL_MODEL, promptVersion: LOCAL_VERSION, input: { ...localInput(a), renderVersion } });
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function historyFor(block, done) {
   const picked = [];
@@ -451,9 +442,6 @@ async function translateBlocks(blocks, { translator, google, plamo, claude, targ
   return out;
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function resultBlocks(blocks, items, drawnIds) {
   const dstOf = new Map(items.map((it) => [it.id, it.dst]));
   const out = [];
@@ -468,9 +456,6 @@ function resultBlocks(blocks, items, drawnIds) {
   }
   return { blocks: out, over };
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 async function cacheSet(cache, key, entry, log) {
   try { await cache.set(key, entry); } catch (e) {
@@ -497,9 +482,6 @@ function parseCachedText(data, wh, skips = SKIPS) {
     return null;
   }
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const installed = (local) => Boolean(local.host && local.host.available());
 const canJudgeLong = (local) => installed(local) && local.reader === LONG_NEEDS.reader;

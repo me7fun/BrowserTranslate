@@ -1,5 +1,4 @@
 'use strict';
-//
 // - 辨識引擎（plans/imt-lite-live-haas.md）：live.asrEngine 是 haas 時，同一個 worker 以 --engine haas --haas-url … --haas-model … 啟動
 // - 暫定字幕（plans/imt-lite-live-interim.md）：sendAudio 的第 6 個參數 { interim: true } 才在送給 worker 的那一行加 interim:true
 // - YouTube 一般影片（plans/imt-lite-vod-speech.md 包 2、修訂 1）：sendAudio 的第 6 個參數多收 { vod: true, seg: <非負整數> }

@@ -38,9 +38,6 @@ async function until(cond, label, timeoutMs = 10000) {
 const withSize = (size, patch = {}) => deepMerge(deepMerge(defaultConfig(), patch), { plamo: { size } });
 const codeOf = (p) => p.then(() => 'OK', (e) => e.code);
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('設定：plamo.size 預設 2b、白名單 2b｜8b｜31b；缺 plamo 區塊報錯；設定頁看得到、PUT 可改；舊 config.json 沒有這區塊時補預設', async () => {
   assert.deepEqual([...config.PLAMO_SIZES], ['2b', '8b', '31b']);
   assert.deepEqual(defaultConfig().plamo, { size: '2b', parallel: 3 });
@@ -63,9 +60,6 @@ test('設定：plamo.size 預設 2b、白名單 2b｜8b｜31b；缺 plamo 區塊
   fs.writeFileSync(p, JSON.stringify(old));
   assert.deepEqual((await loadOrCreateConfig(p)).config.plamo, { size: '2b', parallel: 3 });
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('路徑：大小決定模型檔名（2b／8b／31b）；config.json 手動覆寫 live.plamoModelPath 仍優先；未知值退回 2b', () => {
   const env = { LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' };
@@ -104,9 +98,6 @@ test('可用性：modelFound 依所選大小檢查；另回 sizes（各大小的
   assert.deepEqual([a.modelFound, a.sizes], [true, { '2b': true, '8b': true, '31b': true }]);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('快取指紋區分模型：2b 與既有指紋相同（舊快取照用）；8b 不同；手動覆寫指到哪個檔就算哪個模型', () => {
   const userOnly = (list) => crypto.createHash('sha256').update(JSON.stringify({ user: list.map((g) => [g.source, g.target]) })).digest('hex').slice(0, 16);
   const gl = { live: { plamoGlossary: [{ source: 'エイム', target: '瞄準' }] } };
@@ -141,9 +132,6 @@ test('Codex#3 手動覆寫的模型檔用完整路徑當身分：和官方同名
     assert.equal(over(official8b.toUpperCase()), fp8, '覆寫指到官方 8B 路徑＝官方 8B');
   }
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function rig(t, { size = '2b', engine = 'plamo', env = {}, killDelayMs = 250, releaseMs = 60000 } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'rig-'));
@@ -292,9 +280,6 @@ test('Codex#1 直播句子推論中切換大小：管理器回專屬的 PLAMO_SW
   assert.deepEqual(items.map((it) => [it.src, it.dst]), [['QZSLOW二', 'QZSLOW二'], ['三', '譯[M-2b]:三']], '被切換打斷的那句顯示原文');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body } = {}) {
   const hdrs = { Host: `127.0.0.1:${port}`, ...headers };
   let payload = null;
@@ -426,9 +411,6 @@ test('HTTP：所選大小缺檔 → modelFound false、sizes 標出缺哪個', a
   const st = await s.status();
   assert.deepEqual([st.plamo.serverFound, st.plamo.modelFound, st.plamo.sizes], [true, false, { '2b': true, '8b': false }]);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const HTML = fs.readFileSync(path.join(__dirname, '..', 'settings.html'), 'utf8');
 const LANGS = ['zh-TW', 'en', 'ja'];

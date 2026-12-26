@@ -1,5 +1,4 @@
 'use strict';
-//
 
 const { spawn } = require('node:child_process');
 const { StringDecoder } = require('node:string_decoder');

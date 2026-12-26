@@ -480,7 +480,6 @@ async function main() {
   }
 }
 
-// ---------------------------------------------------------------------------
 function stdinLines() {
   let buf = '';
   const lines = [];
@@ -614,7 +613,6 @@ async function imageMain() {
   process.exit(exitCode);
 }
 
-// ---------------------------------------------------------------------------
 async function residentMain(reader, firstLine) {
   const thinkingTokens = env.MAX_THINKING_TOKENS === undefined ? null : env.MAX_THINKING_TOKENS;
   const initSpec = env.FAKE_CLAUDE_LIVE_INIT || 'once';

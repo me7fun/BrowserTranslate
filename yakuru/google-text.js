@@ -1,6 +1,5 @@
 'use strict';
 // Google 翻譯的純文字共用層（plans/yakuru-google-all-tasks.md）：反白、輸入框、寫作輔助的「翻譯」、影片字幕、直播字幕
-//
 
 const { toHtml, fromHtml, looksSimplified } = require('./google-html');
 

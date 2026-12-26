@@ -1,9 +1,6 @@
 'use strict';
 //   翻譯引擎（image.translator）與本機那一套（image-local.js）怎麼分流：plans/yakuru-image-one-pipeline.md 第 1 節
-//
 // 交件帶 join（上下相鄰的兩張）是另一種工作「接縫」，整件在 image-join.js（plans/yakuru-webtoon-join.md〈設計一〉），名額也另計。
-//
-//
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -57,9 +54,6 @@ const badRequest = (message) => new HttpError(400, 'INVALID_REQUEST', message);
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const defaultLog = { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a) };
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function decodeImageContent(s) {
   if (typeof s !== 'string' || s === '') throw badRequest('imageBase64 必須是非空字串');
@@ -267,9 +261,6 @@ function imageRenderCacheKey({ imageHash, targetLang, model, thinking = false, s
 const urlKeyOf = (url, pageOrigin) => sha256(`${pageOrigin || ''}\n${url}`);
 const contentKeyOf = (buf) => `content:${sha256(buf)}`;
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const PUBLIC_ERRORS = Object.freeze({
   CANCELLED: [undefined, '排隊中的翻譯已取消（用戶端已中斷連線）'],
   FEATURE_DISABLED: [403, '圖片翻譯已在設定裡關閉'],
@@ -343,9 +334,6 @@ const copyResult = (r, limit = MAX_BLOCKS) => {
 function hostOf(url) {
   try { return new URL(url).hostname || '-'; } catch { return '-'; }
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function createSemaphore(max) {
   let active = 0;
@@ -474,9 +462,6 @@ async function readCacheData(cache, key, log) {
   }
   return hit && isPlainObject(hit.data) ? hit.data : null;
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 async function runImageJob(entry, ctx) {
   const { req, model, thinking, history, log, ensureIsolation, fetchImageFn, state, cache, renderer } = ctx;

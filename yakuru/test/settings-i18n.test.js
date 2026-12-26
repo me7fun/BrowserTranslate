@@ -13,9 +13,6 @@ const CJK = /[　-〿぀-ヿ㐀-䶿一-鿿가-힯豈-﫿＀-￯]/;
 const I18N_START = '/* I18N_START */';
 const I18N_END = '/* I18N_END */';
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function splitHtml(src) {
   const scripts = [];
   const styles = [];
@@ -118,9 +115,6 @@ function cjkLines(label, text) {
     .map(({ line, i }) => `${label}:${i + 1}: ${line.trim().slice(0, 120)}`);
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const parts = splitHtml(HTML);
 const markup = stripHtmlComments(parts.markup);
 const styles = parts.styles.map(stripCssComments);
@@ -129,9 +123,6 @@ const { dict: I18N, rest: mainWithoutDict } = extractDict(parts.scripts[mainIdx]
 const scriptsCode = parts.scripts.map((s, i) => stripJsComments(i === mainIdx ? mainWithoutDict : s));
 const mainCode = scriptsCode[mainIdx];
 const KEYS = Object.keys(I18N['zh-TW']);
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('對照組：去註解保留字串與正則、去掉註解；中日韓字元會被抓到', () => {
   const sample = "var a = 'http://x'; // 註解\nvar b = \"/*不是註解*/\"; /* 註解 */ var r = /\\/\\/[a]/g; var q = a / 2 / 1;\nreturn /x/.test(a);";
@@ -147,9 +138,6 @@ test('對照組：去註解保留字串與正則、去掉註解；中日韓字�
   assert.ok(!CJK.test('— … “ ” – •'));
   assert.throws(() => stripJsComments("var s = 'abc"));
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('字典：語言恰為 zh-TW／en／ja，三者鍵集合完全一致', () => {
   assert.deepEqual(Object.keys(I18N).sort(), [...LANGS].sort());
@@ -186,9 +174,6 @@ test('字典：隔離自檢的每個 reasonCode 都有說明（清單取自 clau
   assert.deepEqual(have, [...ISOLATION_REASON_CODES].sort());
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const htmlKeys = [...markup.matchAll(/\sdata-i18n(?:-aria-label|-placeholder|-title)?="([^"]*)"/g)].map((m) => m[1]);
 const callMatches = [...mainCode.matchAll(/\b(?:t|msg|tk)\(\s*'([^']*)'\s*([,)+])/g)];
 const callKeys = callMatches.filter((m) => m[2] !== '+').map((m) => m[1]);
@@ -216,9 +201,6 @@ test('掛 data-i18n 的元素在 HTML 裡沒有殘留文字', () => {
   assert.deepEqual(stale, []);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('去掉字典與註解後，HTML 標記、樣式、腳本都沒有中日韓文字', () => {
   const hits = [
     ...cjkLines('markup', markup),
@@ -227,9 +209,6 @@ test('去掉字典與註解後，HTML 標記、樣式、腳本都沒有中日韓
   ];
   assert.deepEqual(hits, []);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('不使用 innerHTML／outerHTML／insertAdjacentHTML／document.write', () => {
   for (const code of [markup, ...scriptsCode]) {
@@ -261,9 +240,6 @@ test('腳本只用 fetch 連同源的相對路徑；不用其他連線方式', (
     assert.match(target, /^'\/[^/'][^']*'( \+ .+)?$/, `api('${m[1]}', ${target}) 的對象必須是以單一 / 開頭的字面路徑`);
   }
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function uiLangOptionsFor(meta, currentLang, opts = {}) {
   const head = '  function renderOptions() {';
@@ -394,9 +370,6 @@ test('跟著預設目標語言：renderAll 先設目標語言下拉再套語言�
   assert.match(src, /storeLang\(lang\);/, '記下的是實際語言（重新整理前的畫面不會閃成別的語言）');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function assertJapaneseFirst(stackText) {
   const stack = stackText.split(',').map((f) => f.trim().replace(/^["']|["']$/g, '').toLowerCase());
   const jpIdx = stack.findIndex((f) => ['yu gothic ui', 'yu gothic', 'meiryo', 'meiryo ui', 'hiragino sans'].includes(f));
@@ -415,9 +388,6 @@ test('字體：介面語言為日文時另有字體規則，日文字體排在 M
   assert.ok(font, 'html[lang="ja"] 規則裡沒有設定 --font');
   assertJapaneseFirst(font[1]);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function extractFn(name) {
   const head = `\n  function ${name}(`;
@@ -700,9 +670,6 @@ test('瀏覽器腳本列：安裝連結是相對路徑、新分頁開啟；用 M
   assert.match(extractFn('applyUiLang'), /renderUserscript\(\);/);
   assert.match(extractFn('renderUserscript'), /\$\('us-state'\)\.textContent = t\(st\.key, st\.vars\);/);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function fakeSessionStorage({ broken = false } = {}) {
   const mem = {};
@@ -1040,9 +1007,6 @@ test('既有文字：不再寫「等字幕功能上線／公開後才生效」�
   assert.match(I18N.en['reading.learningDesc'], /not active yet/);
   assert.match(I18N.ja['reading.learningDesc'], /まだ機能しません/);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const config = require('../config');
 
@@ -1413,9 +1377,6 @@ test('兩段 <script> 都能通過語法檢查（只編譯、不執行）', () =
   }
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const GATE_IDS = ['wp-us-gate', 'ball-us-gate'];
 
 test('腳本版本提示：三語都有新字典鍵、佔位符一致；舊版文字帶 {version}，沒偵測到的文字不帶', () => {
@@ -1489,9 +1450,6 @@ test('腳本版本提示：renderScriptGate() 依 <html data-imt-userscript> 顯
   assert.match(extractFn('renderUserscript'), /renderScriptGate\(\);/);
   assert.doesNotMatch(extractFn('renderScriptGate'), /disabled|sec-webpage|page-floating-ball|nav-floating-ball/);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const SUB_FNS = ['subtitlesAvailable', 'subs', 'subStyle', 'subThinkingAvailable', 'markThinkingNA', 'mdl'];
 const SUB_TABLES = ['SUB_SWITCHES', 'SUB_NUMBER_FIELDS', 'SUB_COLOR_FIELDS'];
@@ -1577,9 +1535,6 @@ test('思考開關：三語文案——開＝照預設、關＝不思考；不�
   assert.equal(formatDetail({ path: 'subtitles.thinking', message: 'x' }),
     `${I18N['zh-TW']['field.subtitles.thinking']}：必須是布林值（true 或 false）`);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const SEL_FNS = ['selectionAvailable', 'sel', 'selThinkingAvailable', 'markThinkingNA', 'mdl'];
 const SEL_SAMPLE = { enabled: false, trigger: 'hover', blockedSites: ['x.com'], translateSameLang: true, thinking: true };
@@ -1874,9 +1829,6 @@ test('反白翻譯的版本提示：< 0.7.0 顯示太舊、偵測不到顯示沒
   assert.ok(page.indexOf('id="sel-us-gate"') < page.indexOf('class="imt-card"'), '提示要在卡片上方');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const THINKING_ROWS = [
   {
     section: 'webpage', row: 'row-wp-thinking', sw: 'sw-wp-thinking', lbl: 'lbl-wp-thinking', keyPrefix: 'webpage',
@@ -2027,9 +1979,6 @@ test('網頁／反白思考開關：三語文案寫明預設關、開著照 Clau
   assert.equal(formatDetail({ path: 'webpage.thinking', message: 'x' }), `${I18N['zh-TW']['field.webpage.thinking']}：必須是布林值（true 或 false）`);
   assert.equal(formatDetail({ path: 'selection.thinking', message: 'x' }), `${I18N['zh-TW']['field.selection.thinking']}：必須是布林值（true 或 false）`);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const INP_FNS = ['inputAvailable', 'inp'];
 const INP_SAMPLE = { enabled: false, targetLang: 'ja', shortcut: 'Alt+K', blockedSites: ['x.com'] };
@@ -2326,9 +2275,6 @@ test('輸入框翻譯的版本提示：< 0.8.0 顯示太舊、偵測不到顯示
   assert.ok(page.indexOf('id="inp-us-gate"') < page.indexOf('class="imt-card"'), '提示要在卡片上方');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const WRT_FNS = ['writeAvailable', 'wrt'];
 const WRT_SAMPLE = { enabled: false, shortcut: 'Alt+J', targetLang: 'ja', tone: 'formal', thinking: false, blockedSites: ['x.com'] };
 const wrtPublic = (write = WRT_SAMPLE) => config.toPublicSettings({ ...config.defaultConfig(), write });
@@ -2613,9 +2559,6 @@ test('寫作輔助的版本提示：< 0.9.0 顯示太舊、偵測不到顯示沒
   assert.ok(page.indexOf('id="wrt-us-gate"') < page.indexOf('class="imt-card"'), '提示要在卡片上方');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const MODEL_OPT_FNS = ['renderModelOptions', 'modelOptions', 'modelValue', 'modelPatch', 'plamoSelectable', 'plamoTaskList', 'plamoFound', 'plamoFilesFound', 'liveAvailable', 'lv', 'mdl', 'renderPlamoSize', 'plamoSizeOptions', 'renderPlamoParallel',
   'plamoUsable', 'gateMissing', 'compAvailable', 'renderGoogleNote', 'imageAvailable', 'img', 'mangaLocalInstalled', 'imgTranslatorOptions', 'renderMangaGate'];
 const GATE_VARS = ['GATE_NEEDS', 'GATE_PLAMO_MODELS'];
@@ -2816,9 +2759,6 @@ test('G4 三個思考開關（網頁、反白、寫作）三語都提醒 Haiku �
     assert.doesNotMatch(d['sub.thinkingDesc'], /Haiku/, `${lang} 字幕那則不動`);
   }
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const AUTO_SITE_KEYS = ['webpage.sitesTitle', 'webpage.sitesDesc', 'webpage.sitesEmpty'];
 
@@ -3126,9 +3066,6 @@ test('save()：「執行當下才組的部分更新」回傳 false ＝ 它自己
   assert.equal(r.calls.put, 0);
   assert.deepEqual(r.status, [['wp-sites', 'pending'], ['wp-sites', '']], 'null 照舊清掉狀態');
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const IMG_FNS = ['imageAvailable', 'img'];
 const IMG_SAMPLE = { enabled: false, minSize: 240, thinking: true };
@@ -3657,9 +3594,6 @@ test('圖片翻譯的版本提示：< 0.10.0 顯示太舊、偵測不到顯示�
   assert.ok(pageHtml.indexOf('id="img-us-gate"') < pageHtml.indexOf('class="imt-card"'));
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function serverSettings(auto) {
   const s = config.toResponseSettings({ ...config.defaultConfig(), token: 'x'.repeat(32), userscriptAutoUpdate: auto === 'missing' ? false : auto });
   if (auto === 'missing') delete s.userscriptAutoUpdate;
@@ -3806,9 +3740,6 @@ test('安裝版較舊的提醒（每個分頁上方）：伺服器上的腳本�
     assert.match(d['us.outdatedAuto'], /\bX\b/, `${lang} us.outdatedAuto 要點名 X`);
   }
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const LIVE_FNS = ['liveAvailable', 'lv'];
 const LIVE_SAMPLE = { enabled: false, whisperModel: 'medium', displayLines: 2, bilingual: false, shortcut: 'Alt+Shift+L' };

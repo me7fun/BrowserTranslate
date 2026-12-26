@@ -43,9 +43,6 @@ function rig(transportOpts, senderOpts = {}) {
 const WEB_TRANSPORT = { submitPath: us.WEB_SUBMIT_PATH, pollPath: us.WEB_POLL_PATH, resultField: us.WEB_RESULT_FIELD };
 const BODY = (n) => ({ items: [{ id: `p${n}`, text: `Hello ${n}` }], targetLang: 'zh-TW' });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('常數：網頁端點路徑與結果欄位', () => {
   assert.equal(us.WEB_SYNC_PATH, '/translate/webpage');
   assert.equal(us.WEB_SUBMIT_PATH, '/translate/webpage/submit');
@@ -110,9 +107,6 @@ test('createTicketTransport：網頁路徑的交件 404 → unsupported（與字
   assert.deepEqual(a.value, { kind: 'unsupported' });
   assert.equal(h.transport.supported(), false);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('createWebSender：交件／取件成功 → { items, cached, via: ticket }；promote 轉給傳輸層', async () => {
   const h = rig(WEB_TRANSPORT);
@@ -255,9 +249,6 @@ test('matchWebItems：數量、順序、id 都要對上；text 要是字串', ()
   assert.deepEqual(us.matchWebItems([], []), []);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('normalizeWebText：連續空白（換行、全形空白、不換行空白）壓成一個半形空白、去頭尾', () => {
   assert.equal(us.normalizeWebText('  Hello\n\t  world\u00a0\u3000again  '), 'Hello world again');
   assert.equal(us.normalizeWebText(''), '');
@@ -361,9 +352,6 @@ test('webTextSkipReason：純表情符號序列（含 Unicode 歸為字母的 �
   assert.equal(us.webTextSkipReason('今日は楽しかった\u{1F60A}', opt), null, '日文＋😊 要翻');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const P = (id, chars, urgent) => (urgent === undefined ? { id, chars } : { id, chars, urgent });
 
 test('planWebBatches：預設每批最多 8 段、合計 1600 字元、標記 24 個（單段上限仍是 4000）', () => {
@@ -422,9 +410,6 @@ test('planWebBatches：maxItems／maxChars 可調；不合法用預設；沒給 
   assert.deepEqual(us.planWebBatches(null), { batches: [], skipped: [] });
   assert.deepEqual(us.planWebBatches([null, 3, 'x']), { batches: [], skipped: [] });
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const A = 'https://example.com';
 
@@ -521,9 +506,6 @@ test('activeSites：壞資料當成空的；JSON 字串也能讀；壞的筆略�
   assert.equal(us.isWebOrigin('https://user@example.com'), false);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('createPageBudget：累計剛好 100000 不暫停、超過就暫停；再點（resume）重新計數', () => {
   assert.equal(us.WEB_PAGE_BUDGET_CHARS, 100000);
   const b = us.createPageBudget();
@@ -549,9 +531,6 @@ test('createPageBudget：自訂上限；不合法的字元數不計', () => {
   assert.equal(b.add(1), true);
   assert.equal(us.createPageBudget({ limit: 0 }).add(100000), false, '不合法的上限用預設 100000');
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('懸浮球：百分比夾在 0–100，不合法用預設 50', () => {
   assert.equal(us.clampBallPercent(30), 30);
@@ -591,9 +570,6 @@ test('懸浮球：位移超過 5px 才算拖曳，剛好 5px 是點擊', () => {
   assert.equal(us.isBallDrag(0, -6), true);
   assert.equal(us.isBallDrag(NaN, undefined), false);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const DEFAULT_WEB_VIEW = {
   targetLang: 'zh-TW', uiLang: '', displayMode: 'dual', disabledSites: [], concurrency: 2, webpageModel: null,
@@ -725,9 +701,6 @@ test('webSiteDecision：停用網站不掛球也不聽快捷鍵；不顯示懸�
   assert.equal(us.webSiteDecision('x.com', both).reason, 'site-disabled');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('MESSAGES：網頁翻譯的新鍵三語都有', () => {
   const keys = ['webTranslating', 'webTranslated', 'webShowOriginal', 'serverOutdated', 'webBudgetPaused', 'menuTranslatePage', 'menuShowOriginal'];
   for (const lang of ['zh-TW', 'en', 'ja']) {
@@ -741,9 +714,6 @@ test('MESSAGES：網頁翻譯的新鍵三語都有', () => {
   assert.match(us.t('webBudgetPaused', 'zh-TW'), /再點一下繼續/);
   assert.equal(us.t('menuTranslatePage', 'ja'), us.MESSAGES.ja.menuTranslatePage);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('isTransparentColor：transparent、第四個值是 0 的 rgba／rgb(… / 0)／hsla 算透明；三個值結尾是 0、半透明、壞輸入不算', () => {
   for (const c of ['transparent', 'TRANSPARENT', 'rgba(0, 0, 0, 0)', 'rgba(255,255,255,0)', 'rgba(1, 2, 3, 0.0)', 'rgb(0 0 0 / 0)', 'rgb(0 0 0 / 0%)', 'hsla(0, 0%, 0%, 0)']) {
@@ -979,9 +949,6 @@ test('planWebBatches：n（一段實際送幾筆，逐節點退路用）算進�
   assert.deepEqual(q.batches.map((b) => b.ids), [['x', 'y']], '沒給 n 照舊一段算一筆');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const el = (tag, extra = {}) => ({ tag, role: null, cls: null, label: null, link: false, ...extra });
 
 test('webKindOf：四種類別各自的判斷（標籤、role、麵包屑的 class／aria-label、連結）', () => {
@@ -1039,9 +1006,6 @@ test('webKindOf：一般內文、太長的文字、空白、超過層數上限�
   }
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('webPlaceholderWanted：只收 <input>／<textarea> 的非空提示字；密碼、隱藏與沒有文字框的類型不收（屬性或 .type 任一個是就不收）', () => {
   const want = (meta) => us.webPlaceholderWanted({ tag: 'INPUT', placeholder: 'メールアドレスを入力してください', ...meta });
   assert.equal(want({}), true, '沒有 type');
@@ -1072,9 +1036,6 @@ test('webPlaceholderWanted：名稱像敏感欄位（name／id／placeholder／a
   }
   assert.equal(want({ autocomplete: 'shipping street-address' }), true);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('框架訊息：frameMsg／frameMsgOf 只認四種形狀（A126 多了 frame-toggle）；sid、nonce 是 32 個十六進位字元、序號 1–6', () => {
   const sid = 'ab'.repeat(16);
@@ -1202,9 +1163,6 @@ test('框架狀態與索引：parseFrameStat 清成空字串＝沒有；frameInd
   assert.equal(m.keep.length, 40);
   assert.deepEqual(m.drop, many.slice(40).map((e) => e.sid));
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('圖示字型：webIconClass 認 material-icons／material-symbols（含變體）；webIconFamily 只看第一個字族；webIconTextShape 只是量樣式前的篩子', () => {
   for (const c of ['material-icons', 'material-icons SearchKeywordClick', 'btn  material-icons-outlined', 'material-icons-round', 'material-icons-two-tone',

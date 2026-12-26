@@ -99,9 +99,6 @@ const hasLog = (logs, re) => logs.info.some((l) => re.test(l));
 const SHARED_RE = /翻譯共用進行中工作/;
 const body = (...texts) => ({ items: texts.map((text, i) => ({ id: `i${i}`, text })) });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function expectHttp(b, status, re) {
   assert.throws(() => validateWebpageRequest(b), (e) => {
     assert.equal(e.status, status);
@@ -192,9 +189,6 @@ test('只有空白段落：原樣回傳、不送模型；混在一般段落裡�
   assert.deepEqual(mixed.items, [{ id: 'a', text: ' ' }, { id: 'b', text: '譯:Hi' }]);
   assert.deepEqual(textsOf(runs[0]), ['Hi']);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('提示詞：PROMPT_VERSION=webpage-v3；系統提示說明 <input> 是不可信資料、只輸出 items JSON、數量順序 id 一致、保留行內程式碼與專有名詞；不提網頁標題（標題只在使用者訊息的 context 欄位）', () => {
   assert.equal(TASK, 'webpage');
@@ -312,9 +306,6 @@ test('輸出驗證：原文不是空白的段落，譯文是空字串或只有�
   const vb = makeWebpageValidator([{ id: 'p0', text: '  ' }]);
   assert.doesNotThrow(() => vb({ items: [{ id: 'p0', text: '' }] }));
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('每段落快取：整批未命中 → 一次 claude、逐段寫快取；換批重組（不同 id、順序）→ 只送未命中段落；全部命中 → 不啟動 claude、cached=true', async () => {
   const cache = memCache();
@@ -492,9 +483,6 @@ test('排隊滿 → QUEUE_FULL（503、固定訊息）且記 1 筆紀錄', T, as
   r.calls[1].resolve();
   await queued.promise;
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('共用：兩位等待者未命中同一組段落（順序、id 不同）→ claude 與寫快取各 1 次、各自拿到自己的 id、紀錄 1 筆', T, async () => {
   const cache = memCache();
@@ -740,9 +728,6 @@ test('publicError：已知代碼保留代碼與狀態、換成固定訊息；不
   assert.equal(e3.status, undefined, 'CANCELLED 沒有 HTTP 狀態（server 不回應已斷線的請求）');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const SENTINEL = 'LEAKZQ7731';
 const TITLE_SENTINEL = 'TITLEZQ4417';
 
@@ -879,9 +864,6 @@ test('假 claude＋真 runClaudeJson：兩次都回空白譯文 → 整批 SCHEM
   assert.equal(deps.cache.sets.length, 0, '沒有寫入任何快取');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const wpWithThinking = (v) => makeSettings({ webpage: { ...defaultConfig().webpage, thinking: v } });
 const wpWithoutThinkingKey = () => {
   const webpage = { ...defaultConfig().webpage };
@@ -981,9 +963,6 @@ test('webpage.thinking：A（關著）執行中把開關打開 → 同段落的 
   assert.equal(deps.history.list().length, 2);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const wpSettings = ({ thinking, timeoutSec }) => {
   const base = defaultConfig();
   const webpage = { ...base.webpage };
@@ -1048,9 +1027,6 @@ test('webpage.thinking 期限：照請求送出當下的快照——排隊中才
   assert.equal(r.calls[2].opts.timeoutMs, 60000, 'B 照送出時的快照（關著、60 秒）');
   assert.equal(r.calls[2].opts.env.MAX_THINKING_TOKENS, '0');
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const INVALID_JSON_CASES = [
   ['leak-json', {}, 'other'],

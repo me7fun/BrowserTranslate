@@ -19,9 +19,6 @@ const DEVICES = new Set(['cpu', 'cuda']);
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const area = (b) => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
 
 function interBox(a, b) {
@@ -102,9 +99,6 @@ function readingOrder(blocks, size, horizontal = false) {
 
 const isAllH = (blocks) => blocks.length > 0 && blocks.every((b) => b.dir === 'h');
 const groupOrder = (blocks) => readingOrder(blocks, undefined, isAllH(blocks));
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function checkBox(box, where, errors) {
   if (!Array.isArray(box) || box.length !== 4 || !box.every(isNum)) {
@@ -220,9 +214,6 @@ function checkPagesBasic(pages) {
 
 const runBlocks = (run) => (run && Array.isArray(run.blocks) ? run.blocks : []).map((b, i) => ({ ...b, id: b.id === undefined ? i + 1 : b.id }));
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function scoreDetect(ref, run) {
   const dets = runBlocks(run);
   if (!ref) return { noRef: true, detN: dets.length };
@@ -257,9 +248,6 @@ function scoreDetect(ref, run) {
   out.recallLoose = want.length ? (out.found + out.partial.length) / want.length : null;
   return out;
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function normalizeText(s) {
   if (typeof s !== 'string') return '';
@@ -366,9 +354,6 @@ function scoreOcr(ref, run) {
 }
 
 const hasText = (run) => runBlocks(run).some((b) => typeof b.text === 'string');
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function summarize(entries) {
   const s = {
@@ -550,9 +535,6 @@ function pageHasProblem(pp) {
       || (r.ocr && !r.ocr.noRef && r.ocr.cer > 0)));
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function unionBlocks(pageId, runs) {
   const all = [];
   for (const r of runs) for (const b of runBlocks(r)) all.push({ run: r.name, box: b.box });
@@ -571,9 +553,6 @@ function unionBlocks(pageId, runs) {
   const blocks = readingOrder(merged).map((b, i) => ({ id: i + 1, box: b.box, kind: null, translate: null, text: null, from: b.from, note: '' }));
   return { page: pageId, source: 'draft', blocks, notes: `由 ${order.join('、')} 的框合成的候選清單（IoU ≥ ${UNION_IOU} 視為同一塊）；translate／text 待填` };
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function parseImageSize(buf) {
   if (!Buffer.isBuffer(buf)) return null;

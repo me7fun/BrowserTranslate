@@ -1,6 +1,5 @@
 'use strict';
 //（plans/yakuru-components-memory.md 的 A133、修訂 R1–R4、R10）。由 server.js 持有；真正送音訊的仍是直播字幕的 worker。
-//
 //   不帶 --no-warmup、--device）＋實例 marker：--cors-origin http://<marker>.invalid（instance.js 的 hasMarker 認得；speech serve
 
 const net = require('node:net');

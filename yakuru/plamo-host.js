@@ -1,5 +1,4 @@
 'use strict';
-//
 // 寫作輔助、人名對照表不提供 PLaMo（plans/imt-lite-plamo-all.md）。圖片翻譯要 image.enabled 沒關、而且 image.translator＝plamo 才算想用 PLaMo（見 plamoWanted）。
 
 const PLAMO_SWITCH_RELEASE_MS = 60000;

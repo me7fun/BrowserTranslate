@@ -92,9 +92,6 @@ test('讀取快取失敗（例如 EBUSY）→ 記一行警告、當作未命中�
   assert.equal(deps.history.list()[0].ok, true);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const fs = require('node:fs');
 const path = require('node:path');
 const {
@@ -251,9 +248,6 @@ test('快取鍵：沒帶與空陣列同一把鍵且等於沒有 context 欄位�
   assert.ok(runs[1].prompt.includes('前文A') && !runs[0].prompt.includes('<context>'));
   assert.deepEqual(r4.cues, [{ id: 'c1', text: `譯:${ONE_CUE[0].text}` }]);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const SAME = { cues: [{ id: 's1', text: '同じ段' }], title: '作品名', targetLang: 'zh-TW', context: [{ text: '前の台詞' }] };
 const sameBody = () => JSON.parse(JSON.stringify(SAME));
@@ -587,9 +581,6 @@ test('共用：讀快取期間唯一的等待者取消、讀完之前就重送�
   assert.equal(deps.history.list().length, 1);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const { cacheInput, safeJson } = require('../subtitles');
 
 const GLOSS = [{ source: 'ハルカ', target: '遙' }, { source: 'ジン', target: '仁' }, { source: 'Kesh', target: '凱許' }];
@@ -739,9 +730,6 @@ test('流程：帶 glossary → 提示含 <glossary>；模型輸出通過驗證�
   assert.deepEqual(again.cues, r.cues);
   assert.equal(runs.length, 1);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const textOf = (call) => JSON.parse(call.opts.prompt.match(/<input>\n([\s\S]*?)\n<\/input>/)[1]).cues[0].text;
 
@@ -1006,9 +994,6 @@ test('urgent／drop 欄位不影響驗證與快取鍵', async () => {
   assert.equal(r.cached, true);
   assert.deepEqual(cacheInput(validateRequest({ cues: ONE_CUE, urgent: true, drop: [] })), cacheInput(validateRequest({ cues: ONE_CUE })));
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const BASE_SETTINGS = Object.freeze({ ...defaultConfig(), token: 't'.repeat(64) });
 const withThinking = (v) => Object.freeze({ ...BASE_SETTINGS, subtitles: { ...BASE_SETTINGS.subtitles, thinking: v } });

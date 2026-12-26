@@ -1,7 +1,4 @@
 'use strict';
-//
-//
-//
 // 選了 Google 翻譯（models.write＝'google'，plans/yakuru-google-all-tasks.md 3.3）：只有 action=translate 能用——
 
 const fs = require('node:fs');

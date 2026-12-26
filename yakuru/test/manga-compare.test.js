@@ -714,9 +714,6 @@ test('CLI：參數解析與中文字寬', () => {
   assert.equal(strWidth('ab漫畫'), 6);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function makeSampleSet() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'manga-compare-test-'));
   const root = path.join(base, 'set');

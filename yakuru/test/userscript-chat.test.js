@@ -245,8 +245,6 @@ const msgOf = (row) => row.querySelector('#message');
 const trOf = (row) => { const n = msgOf(row).nextSibling; return n && n.getAttribute('data-imt-tr') === 'chat' ? n.textContent : null; };
 const allTr = (env) => env.dom.html.querySelectorAll('[data-imt-tr="chat"]').length;
 
-// ---------------------------------------------------------------------------
-
 test('isChatPath：只有 www.youtube.com 的 /live_chat、/live_chat_replay 完全相符', () => {
   for (const p of ['/live_chat', '/live_chat_replay']) assert.equal(us.isChatPath('www.youtube.com', p), true, p);
   for (const [host, p] of [['www.youtube.com', '/live_chat/'], ['www.youtube.com', '/live_chatx'], ['www.youtube.com', '/watch'], ['www.youtube.com', '/x/live_chat'],
@@ -296,8 +294,6 @@ test('設定快取：settingsCacheFrom 帶 chat 區塊；沒有區塊 → known=
 test('退避：2、4、8…最多 60 秒', () => {
   assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 50].map(us.chatBackoffMs), [2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000]);
 });
-
-// ---------------------------------------------------------------------------
 
 test('啟動：聊天室小框直接啟動；觀看頁的其他小框、父層不是最上層、跨源最上層都照舊睡著（不讀設定、不觀察、不連線）', async () => {
   const on = makeEnv({ rows: ['Hello there'] });
@@ -615,8 +611,6 @@ test('快取沒有 chat 區塊：先當成關；讀一次 /api/settings 補上�
     }
   }
 });
-
-// ---------------------------------------------------------------------------
 
 const many = (n) => Array.from({ length: n }, (_, i) => `Message number ${i}`);
 

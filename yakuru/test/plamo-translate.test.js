@@ -31,9 +31,6 @@ async function fastKill(child) {
 }
 const codeOf = (p) => p.then(() => 'OK', (e) => e.code);
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('修訂 4 切句：不超過上限原樣一段；超過依換行、句末標點（英文句號後要有空白）切、合併到不超過上限；所有字都在（不靜默截斷）', () => {
   assert.deepEqual(splitForPlamo('短い文。', 400), [{ text: '短い文。', sep: '' }]);
   const ja = `${'あ'.repeat(150)}。${'い'.repeat(150)}。${'う'.repeat(150)}。`;
@@ -224,9 +221,6 @@ test('對外錯誤：PLaMo 的代碼都有 HTTP 狀態（缺檔／載入失敗�
   assert.deepEqual([httpError({ code: 'QUEUE_FULL' }).status, httpError({ code: 'CANCELLED' }).status], [503, undefined]);
   assert.deepEqual([httpError(new Error('x')).status, httpError(new Error('x')).code], [500, 'INTERNAL_ERROR']);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function setup(t, { env = {}, cfgPatch = {}, avail = { serverFound: true, modelFound: true }, limits = {}, hostLimits = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 't-'));

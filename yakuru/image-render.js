@@ -1,6 +1,5 @@
 'use strict';
 // 譯圖產生器的 Node 端呼叫器（plans/imt-lite-image-render.md 步驟 B 與審查後修訂 3、4）。
-//
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -38,9 +37,6 @@ function renderError(code, reason) {
   if (typeof reason === 'string' && REASON_RE.test(reason)) e.reason = reason;
   return e;
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function gifAnimated(b) {
   if (b.length < 13) return false;
@@ -136,9 +132,6 @@ function inspectRenderable(buffer, header, { long = false } = {}) {
   }
   if (mediaType === 'image/jpeg' && jpegOrientation(buffer) !== 1) throw renderError('IMAGE_UNSUPPORTED', 'exif-orientation');
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function defaultInterpreterPath(env = process.env) {
   const base = env && env.LOCALAPPDATA;

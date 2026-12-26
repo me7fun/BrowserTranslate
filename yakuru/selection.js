@@ -1,7 +1,4 @@
 'use strict';
-//
-//
-//
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -108,9 +105,6 @@ function validateSelectionOutput(data) {
   });
   return { kind: 'word', translation: data.translation, reading, senses };
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const PARTIAL_MAX_RAW = MAX_TRANSLATION_CHARS * 6 + 1000;
 const SIMPLE_ESCAPES = Object.freeze({ '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' });
@@ -591,8 +585,6 @@ function translateSelectionGoogle(req, deps, { timeoutMs, log }) {
   return { promise, cancel, progress, info };
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 const STREAM_LIMITS = Object.freeze({ maxActive: 20, idleMs: 20000, keepMs: 30000, maxKept: 50, sweepMs: 1000 });
 const STREAM_ID_RE = /^[0-9a-f]{32}$/;
 

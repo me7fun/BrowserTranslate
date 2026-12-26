@@ -1,9 +1,6 @@
 #!/usr/bin/env node
 'use strict';
 // 打包工具（開發用；plans/imt-lite-dist-stage3.md 3b）：照白名單把執行需要的檔放進 yakuru-<版本>.zip，再寫 SHA256SUMS.txt。
-//
-//
-//
 
 const fs = require('node:fs');
 const os = require('node:os');

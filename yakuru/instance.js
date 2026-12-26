@@ -1,7 +1,5 @@
 'use strict';
 // 伺服器實例檔與殘留子行程清理（plans/imt-lite-distribution.md 階段 1「子行程的殘留清理」）。
-//
-//
 
 const fs = require('node:fs');
 const path = require('node:path');

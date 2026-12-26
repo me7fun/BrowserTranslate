@@ -127,8 +127,6 @@ async function startServer(t, { env = {}, settings = {}, fakeWorker = true, live
   return s;
 }
 
-// ---------------------------------------------------------------------------
-
 test('安全：四個端點沒通行碼／錯通行碼／只有同源標頭都 401、Host 不對 403、非 JSON 415、GET 405；不啟動任何行程', async (t) => {
   const s = await startServer(t);
   for (const p of PATHS) {

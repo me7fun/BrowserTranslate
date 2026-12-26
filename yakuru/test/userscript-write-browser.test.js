@@ -16,9 +16,6 @@ const WRITE_PATH = '/write';
 const HOST_ID = 'yakuru-write';
 const KNOWN_TYPES = ['password', 'email', 'number', 'tel', 'url', 'search', 'text', 'hidden', 'date', 'checkbox'];
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function makeTarget(obj) {
   obj.ls = [];
   obj.addEventListener = function add(type, fn, opts) {
@@ -294,9 +291,6 @@ async function settle(env, rounds = 3) {
     env.clock.runTimers(250);
   }
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
 
@@ -1199,9 +1193,6 @@ test('隱私：console 不出現草稿、參考內容、結果、通行碼；儲
   }
   cleanRun(env);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('審查 #1：面板裡的 input／beforeinput／paste／copy／cut／組字／拖放事件不讓網頁看到（window 捕獲、document、body 都收不到；不擋預設行為）；字數照常更新', async () => {
   const env = makeEnv({ gmStore: known() });

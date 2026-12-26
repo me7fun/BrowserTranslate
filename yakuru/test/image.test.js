@@ -127,9 +127,6 @@ const URL_A = 'https://img.example.com/photo/QZPATH-a.png?sig=QZQUERY';
 const URL_B = 'https://cdn.example.net/other/QZPATH-b.png';
 const body = (url = URL_A, extra = {}) => ({ url, targetLang: 'zh-TW', pageOrigin: 'https://page.example/article/QZPAGEPATH?x=1', ...extra });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('validateImageRequest：正規化 url（new URL 的 href）、targetLang 預設 zh-TW、pageOrigin 只留來源（不合法或過長 → null）；多的欄位忽略', () => {
   assert.deepEqual(validateImageRequest({ url: 'HTTPS://IMG.Example.com/a b.png' }),
     { url: 'https://img.example.com/a%20b.png', targetLang: 'zh-TW', pageOrigin: null });
@@ -155,9 +152,6 @@ test('validateImageRequest：不合法 → 400 INVALID_REQUEST，錯誤訊息不
   }
   assert.doesNotThrow(() => validateImageRequest({ url: `https://h/${'a'.repeat(4096 - 10)}` }));
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const WH = { width: 1200, height: 800 };
 const blk = (over = {}) => ({ box: [10, 20, 110, 60], dir: 'h', src: '原文', dst: '譯文', ...over });
@@ -256,9 +250,6 @@ test('imageCacheKey：含圖片雜湊＋目標語言＋模型＋思考開關（�
     assert.notEqual(imageRenderCacheKey({ ...base, ...other }), rk, JSON.stringify(other));
   }
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('translateImage：未命中 → 下載一次、claude 一次（圖片 base64、像素寬高、思考關、模型與時限照設定）→ 產生譯圖一次；結果 { width, height, blocks, rendered }；寫快取與紀錄', async () => {
   const { deps, fetcher, claude, renderer, logs } = makeDeps();
@@ -435,9 +426,6 @@ test('translateImage：下載失敗、不是圖片、claude 失敗、輸出不�
   }
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function pngWithSize(w, h) {
   const b = Buffer.from(SAMPLE);
   b.writeUInt32BE(w, 16);
@@ -578,9 +566,6 @@ test('快取：內容不完整（沒有 rendered、rendered 格式不對）的�
   }
   assert.equal(claude.calls.length, 1, '文字框快取照用');
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const slowUrl = (i) => `https://slow${i}.example/QZPATH-${i}.png`;
 

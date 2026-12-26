@@ -44,9 +44,6 @@ async function rejectsCode(p, code) {
   return err;
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function pngWithChunk(type) {
   const at = 8 + 8 + 13 + 4;
   const chunk = Buffer.concat([Buffer.from([0, 0, 0, 0]), Buffer.from(type, 'latin1'), Buffer.alloc(4)]);
@@ -116,9 +113,6 @@ test('defaultInterpreterPath：固定由 LOCALAPPDATA 推得（%LOCALAPPDATA%\\Y
   assert.equal(ir.SCRIPT_PATH, path.join(__dirname, '..', 'render', 'image_render.py'));
   assert.ok(fs.existsSync(ir.SCRIPT_PATH));
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('render：一行請求（圖、寬高、塊、目標語言）→ 一行結果 → { mediaType, base64, stats }；結果的格式與寬高照實際位元組驗', async () => {
   const logFile = path.join(root, 'ok.log');
@@ -232,9 +226,6 @@ test('預設 renderer：每次呼叫才解析直譯器路徑；setRendererForTes
   assert.notEqual(d, fakeR);
   assert.equal(typeof d.available, 'function');
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const VENV = process.env.IMT_TEST_PYTHON || ir.defaultInterpreterPath(process.env);
 const HAS_VENV = !!VENV && fs.existsSync(VENV);

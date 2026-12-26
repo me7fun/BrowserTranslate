@@ -89,8 +89,6 @@ function stagedTxn(L, { from = '1.0.0', to = '1.1.0', toDir = to, source = 'inst
   }));
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 const SIM = (L) => `
 $paths = [ImtTray.UpdatePaths]::For('${L.app}', '${L.data}')
 $global:S = @{ mutex = $null; running = $null; stopFails = @{}; unhealthy = @{}; cfgBad = @{}; crash = @{}; noLaunch = $false; sync = $null; open = $null
@@ -156,9 +154,6 @@ async function sim(L, body) {
 }
 
 const R = (r) => `@{ outcome = [string]${r}.Outcome; message = ${r}.Message; start = ${r}.StartServer; exit = ${r}.Exit; version = ${r}.Version }`;
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('UpdateLogic.CompareVersions：數字逐段比（不是字串比）；格式不對丟例外', { skip: !win, timeout: 150000 }, async () => {
   const out = await ps(`
@@ -341,9 +336,6 @@ $r -join ','`);
   assert.deepEqual(listDir(path.join(L.app, 'versions')), ['1.0.0', '1.1.0', '1.1.0-20261211090807'], '不留 .staging-*');
   assert.equal(readJson(path.join(L.app, 'versions', '1.1.0', 'release.json')).version, '1.1.0');
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('交接成功：舊啟動器停伺服器 → switching、改 current.json → 放掉單一實例 → launch.vbs -ResumeUpdate；新啟動器寫「已接手」→ verifying → 健康 → committed；舊啟動器看到已接手才退出', { skip: !win, timeout: 150000 }, async () => {
   const L = layout({ current: '1.0.0', versions: ['0.9.0', '1.0.0', '1.1.0'] });
@@ -609,9 +601,6 @@ $R = @{ u = ${R('$res')} }`);
   assert.equal(exists(path.join(L.app, 'update.json')), false);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const TREE = `
 function Get-Tree {
   $out = @()
@@ -698,9 +687,6 @@ $R = @{ same = ($global:before -eq $after); res = ${R('$res')}; ok = $res.Messag
   assert.equal(r.phase, 'switching');
   assert.equal(r.running, null, '不啟動伺服器');
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 async function fileServer(dir) {
   const hits = [];
@@ -941,9 +927,6 @@ $r -join ','`);
   } finally { await new Promise((r) => srv.close(r)); }
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 async function checkRuns(mode, responses, { prepare, appVersion = "'1.0.0'" } = {}) {
   const queue = responses.slice();
   const srv = http.createServer((req, res) => {
@@ -1097,9 +1080,6 @@ test('包 3：檢查更新：公開版程式 1.1.0／腳本 0.9.0 對照 GitHub 
   assert.equal(broken.current, null, '不改讀 package.json、不用腳本版本');
   assert.match(broken.runs[0].note, /^有新版 1\.0\.0：這份不是用安裝腳本裝的/, JSON.stringify(broken.runs[0]));
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function freePort() {
   return new Promise((resolve) => {
@@ -1902,9 +1882,6 @@ foreach ($s in $global:sups) { $s.Stop() }
     assert.equal(exists(path.join(app, 'update.json')), false);
   }
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('UpdateText：選單與氣泡提示的文字（成功、失敗已回到舊版、沒能回復＋怎麼辦、git clone 只提示 git pull）', { skip: !win, timeout: 150000 }, async () => {
   const out = path.join(root, 'texts.json');

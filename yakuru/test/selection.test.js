@@ -104,9 +104,6 @@ const hasLog = (logs, re) => logs.info.some((l) => re.test(l));
 const SHARED_RE = /翻譯共用進行中工作 task=selection/;
 const key = (text, { model = 'haiku', targetLang = 'zh-TW', context = null } = {}) => selectionCacheKey({ model, targetLang, text, context });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function expectHttp(b, status, re) {
   assert.throws(() => validateSelectionRequest(b), (e) => {
     assert.equal(e.status, status);
@@ -172,9 +169,6 @@ test('驗證不合法：translateSelection 同步丟 HttpError，不等自檢、
   assert.equal(deps.history.list().length, 0);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('提示詞：PROMPT_VERSION=selection-v1；系統提示說明 text／context 是不可信資料、context 只用來消歧義、兩種 JSON 形狀、senses 最多 3 項', () => {
   assert.equal(TASK, 'selection');
   assert.equal(PROMPT_VERSION, 'selection-v1');
@@ -203,9 +197,6 @@ test('使用者訊息：text 與 context 含 </input>、<system> 與假指示 �
   assert.match(prompt, /繁體中文（台灣用語）/);
   assert.deepEqual(parsePromptInput(buildSelectionPrompt({ targetLang: 'ja', text: 'apple', context: null })), { targetLang: 'ja', text: 'apple' });
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('輸出驗證：合法的 word／text 回傳正規化結果（reading 省略或 null → ""、senses 0–3 項、只留白名單欄位）', () => {
   const sense = (n) => ({ pos: `詞性${n}`, meaning: `意思${n}` });
@@ -272,9 +263,6 @@ test('輸出驗證：譯文上限 20000 字元（text 上限 2000 的 10 倍，�
   assert.doesNotThrow(() => validateSelectionOutput({ kind: 'text', translation: 't'.repeat(20000) }));
   assert.throws(() => validateSelectionOutput({ kind: 'text', translation: 't'.repeat(20001) }), /translation 超過 20000 字元上限/);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('單字：回 word（譯文、讀音、詞性解釋）；紀錄 task=selection count=1；log 只有字數與結果', async () => {
   const runs = [];
@@ -346,9 +334,6 @@ test('runClaude 回傳不合格的資料（例如替身沒跑 validate）→ SCH
   });
   assert.equal(cache.sets.length, 0);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('快取：未命中 → claude 1 次、寫入正規化結果；同請求再送 → 不啟動 claude、cached=true；鍵含 text／context 雜湊／targetLang／model／promptVersion', async () => {
   const cache = memCache();
@@ -463,9 +448,6 @@ test('排隊中自檢結果改變：進 taskFn 時再檢查一次，不通過就
   assert.equal(deps.history.list().length, 1);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('插隊：一律以 urgent 進佇列；一般工作佔滿名額且有人排隊時，反白用臨時名額立刻開始、排在一般工作之前', T, async () => {
   const queue = new TaskQueue({ maxConcurrency: 1, maxPending: 20 });
   const seen = [];
@@ -511,9 +493,6 @@ test('排隊滿 → QUEUE_FULL（503、固定訊息、urgent 一樣被拒）且�
   await busy.release();
   await waitingNormal.promise;
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('共用：兩筆相同請求同時送 → claude 與寫快取各 1 次、兩筆都拿到結果（各自一份物件）、紀錄 1 筆', T, async () => {
   const cache = memCache();
@@ -660,9 +639,6 @@ test('publicError：已知代碼保留代碼與狀態、換成固定訊息；不
     assert.equal(publicError({ code }).status, status, code);
   }
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const SENTINEL = 'LEAKZQ7731';
 
@@ -830,9 +806,6 @@ for (const [mode, code] of LEAK_CASES) {
     assert.ok(logs.info.some((l) => new RegExp(`反白翻譯 task=selection model=haiku chars=${text.length} hasContext=true durationMs=\\d+ result=${code}`).test(l)));
   });
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const selWithThinking = (v) => makeSettings({ selection: { ...defaultConfig().selection, thinking: v } });
 const selWithoutThinkingKey = () => {

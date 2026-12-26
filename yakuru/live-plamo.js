@@ -1,14 +1,10 @@
 'use strict';
-//
 // 生命週期（plans/imt-lite-live-fast.md 修訂 2、6）：
-//
 // 共用推論層（plans/imt-lite-plamo-all.md 修訂 3、4）：所有功能共用這一個行程，一次只跑一個 /completion。
-//
 // - 譯文檢查（plans/imt-lite-plamo-quality.md；plamo-check.js 的 checkTranslation，所有呼叫端共用，在 inferOn 裡做）：殘留原文語言、
 // - 上下文照舊取最近 contextSize 句（plans/imt-lite-plamo-quality.md 第 3 樣「拿掉照抄與近似重複的舊句」用真模型比較過：
 // - 暫定字幕（plans/imt-lite-live-interim.md 包 3）：translateInterim() 翻還沒講完的那句。同是直播的優先權，但定稿的 lane 是
 // - 暫定沿用（plans/imt-lite-plamo-quality.md 第 2 樣）：定稿的原文和最後一次翻成功的暫定逐字相同，而且目標語言、上下文版本
-//
 
 const { spawn } = require('node:child_process');
 const { EventEmitter } = require('node:events');
@@ -94,9 +90,6 @@ const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArr
 const { sameLanguage } = require('./google-text');
 const clean = (s) => String(s).replace(/<\|/g, '< |');
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function plamoRoot({ env = process.env, platform = process.platform } = {}) {
   if (platform === 'win32') return path.win32.join(env.LOCALAPPDATA || '', 'Yakuru', 'plamo');
   return path.posix.join(env.HOME || '', '.local', 'share', 'yakuru', 'plamo');
@@ -175,9 +168,6 @@ function freePort() {
     });
   });
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function buildPlamoPrompt({ text, lang, history = [], glossary = [] }) {
   let p = '<|plamo:tag|>dataset<|plamo:msg|>translation';
@@ -263,9 +253,6 @@ function parseCompletion(r) {
   return { ok: true, dst };
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function requestJson({ port, method, pathname, body, timeoutMs, signal, maxBytes = DEFAULT_LIMITS.maxResponseBytes }) {
   return new Promise((resolve, reject) => {
     let done = false;
@@ -298,9 +285,6 @@ function requestJson({ port, method, pathname, body, timeoutMs, signal, maxBytes
     req.end();
   });
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function createPlamoManager({
   getConfig, log = defaultLog, env, track, killTree = claude.killTree,

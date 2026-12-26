@@ -122,8 +122,6 @@ function cue(label = 'セグメント') {
 const HEX24 = /^[0-9a-f]{24}$/;
 const ticketOf = (r) => { assert.equal(r.status, 202, r.text); return r.json.ticket; };
 
-// ---------------------------------------------------------------------------
-
 test('總開關：ticketMode=false 時網頁交件／取件回 404（與不存在的網址相同），同步端點照常 200', async (t) => {
   const s = await startServer(t, { ticketMode: false });
   const nope = await s.req({ method: 'POST', path: '/nope', body: {} });

@@ -1,10 +1,7 @@
 'use strict';
 // 計畫：plans/imt-lite-live-haas.md。
-//
 // 從設定頁「環境」裝了 Haas-ja 元件時，伺服器自己開 speech serve（haas-host.js，plans/yakuru-components-memory.md）；
-//
 // - 只收 http://；主機只收字面的 127.0.0.1、[::1]、localhost；一定要寫埠（1–65535、不可有前導 0、不可等於伺服器自己的埠）。
-//
 
 const http = require('node:http');
 

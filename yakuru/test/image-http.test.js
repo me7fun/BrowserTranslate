@@ -139,8 +139,6 @@ let seq = 0;
 const imgUrl = (label = 'p') => `https://img.example.com/QZPATH-${label}-${(seq += 1)}.png?sig=QZQUERY${seq}`;
 const req = (url, extra = {}) => ({ url, targetLang: 'zh-TW', pageOrigin: 'https://page.example/QZPAGEPATH/1?q=QZPAGEQUERY', ...extra });
 
-// ---------------------------------------------------------------------------
-
 test('安全：沒通行碼／錯通行碼 401、Host 不對 403、非 JSON 415、GET 405；都不下載、不啟動 claude', async (t) => {
   const s = await startServer(t);
   for (const p of ['/translate/image/submit', '/translate/image/poll']) {

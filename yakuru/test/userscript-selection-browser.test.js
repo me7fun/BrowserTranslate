@@ -17,9 +17,6 @@ const POLL_PATH = '/translate/selection/poll';
 const CANCEL_PATH = '/translate/selection/cancel';
 const HOST_ID = 'yakuru-selection';
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function makeTarget(obj) {
   obj.ls = [];
   obj.addEventListener = function add(type, fn, opts) {
@@ -284,9 +281,6 @@ async function settle(env, rounds = 6) {
     env.clock.runTimers(250);
   }
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
 const COLLAPSED = { isCollapsed: true, rangeCount: 0, toString: () => '', getRangeAt() { throw new Error('沒有範圍'); } };

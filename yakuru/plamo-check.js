@@ -1,8 +1,5 @@
 'use strict';
 // 本機 PLaMo 的譯文檢查與上下文挑選（plans/imt-lite-plamo-quality.md 第 1、3 樣；修訂 1 R2、R3）。純函式，不 require 本專案任何模組。
-//
-//
-//
 
 const KANA_MIN = 3;
 const HANGUL_MIN = 3;

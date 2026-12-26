@@ -12,9 +12,6 @@ const brief = (raw, lang) => {
   return r.ok ? { prefix: r.prefix, text: r.text, targetLang: r.targetLang } : r.reason;
 };
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('常數：路徑、上限、快捷鍵清單與伺服器 config.js 一致；預設開啟、Alt+I、目標英文', () => {
   assert.equal(us.INPUT_PATH, '/translate/input');
   assert.equal(us.INPUT_MAX_CHARS, 2000);
@@ -113,9 +110,6 @@ test('inputSiteReason：關閉 → off；全站停用 → site-disabled；輸入
   assert.equal(us.inputSiteReason('a.com', null), null, '沒有 view 用預設（Alt+I）');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('parseInputText：尾端的半形空白、Tab、全形空白剝掉；寫回範圍從 0（或 // 的位置）到值的結尾', () => {
   assert.deepEqual(parse('你好  '), { ok: true, prefix: '', replaceStart: 0, text: '你好', targetLang: 'en', langFromCode: false });
   assert.equal(parse('你好\t\u3000 ').text, '你好');
@@ -187,9 +181,6 @@ test('parseInputText：長度上限 2000（UTF-16 長度，看要送的那一段
   assert.equal(parse(`${'前'.repeat(3000)} // ${'b'.repeat(2000)}`).ok, true, '// 之前的不送，不算長度');
   assert.deepEqual(parse(`前 // ${'b'.repeat(2001)}`), { ok: false, reason: 'too-long' });
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('matchInputShortcut：看 code 與四個修飾鍵完全相同；off 與不認得的值一律不中', () => {
   const ev = (code, mods = {}) => ({ code, altKey: false, ctrlKey: false, shiftKey: false, metaKey: false, ...mods });

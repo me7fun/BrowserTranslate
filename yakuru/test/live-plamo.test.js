@@ -69,9 +69,6 @@ function setup(t, { env = {}, limits = {}, cfgPatch = {}, avail = { serverFound:
 const tr = (m, text, extra = {}) => m.translate({ text, targetLang: 'zh-TW', srcLang: 'ja', ...extra });
 const codeOf = (p) => p.then(() => 'OK', (e) => e.code);
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('提示格式：與 PLaMo 官方範本（/apply-template 實驗比對過）逐字相同——上下文在前、詞彙表在這句 input 正前方', () => {
   const gl = [{ source: 'スパチャ', target: 'SC' }, { source: 'ボス', target: '頭目' }];
   assert.equal(buildPlamoPrompt({ text: 'ボス戦', lang: 'zh-hant', glossary: gl }),
@@ -145,9 +142,6 @@ test('修訂 6 路徑：預設 %LOCALAPPDATA%\\Yakuru\\plamo\\（llama\\llama-se
   assert.ok(!cmd.args.includes('0.0.0.0'));
   assert.deepEqual(cmd.checkExists, ['D:\\l\\s.exe', 'D:\\m.gguf']);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('用到才啟動：建立時不 spawn；ensureStarted → loading → /health 200 才 ready；只綁 127.0.0.1 的隨機埠', async (t) => {
   const s = setup(t, { env: { FAKE_LLAMA_LOAD_MS: '150' } });

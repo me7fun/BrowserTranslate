@@ -62,9 +62,6 @@ async function rejectsCode(p, code) {
   return err;
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function fakeFetcher(behaviors = {}) {
   const calls = [];
   const fn = (url, opts) => {
@@ -200,9 +197,6 @@ function keysOf(buf = SAMPLE, { model = 'opus', targetLang = 'zh-TW', thinking =
 }
 const has = async (cache, key) => Boolean(await cache.get(key));
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const R3 = regionsFor(3);
 
 test('decodeMangaOutput：合法輸出 → items 照編號排、unboxed；合法的空 items 接受（每個編號都算 missing）；unboxed 省略＝0', () => {
@@ -294,9 +288,6 @@ test('validateRegions／checkDetectOutput：id 1..N 連號、box 在圖內的整
   assert.match(fs.readFileSync(imageManga.MANGA_RENDER_SCRIPT_PATH, 'utf8'), /^RENDER_VERSION = 'manga-render-v2'$/m);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('提示：使用者訊息只放寬、高、目標語言、編號個數；系統提示 image-manga-v2 寫明不可信、不回座標、輸出格式、五種類別、一個框一句話、振假名、口吻、unboxed', () => {
   const p = buildMangaPrompt({ width: 760, height: 1100, targetLang: 'zh-TW', langName: '繁體中文', count: 6 });
   assert.match(p, /regions=6/);
@@ -331,9 +322,6 @@ test('快取鍵：三把漫畫鍵和一段式兩把互不相同；換模型、�
   assert.equal(mangaCacheKey({ ...base, thinking: false }), text);
   assert.equal(mangaRenderCacheKey({ ...base, detector: DETECT_VERSION, renderVersion: MANGA_RENDER_VERSION }), rend);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('提示 image-manga-v2：say 的譯文用半形「|」標可換欄的位置（只用在 say）；unboxed 寫明只算人物說的話與旁白，章名、話數、作者名、招牌、商標、頁碼、擬聲不算', () => {
   const sys = loadMangaSystemPrompt();
@@ -505,9 +493,6 @@ test('版本換了：image-manga-v1 的文字快取、manga-render-v1 的譯圖�
   assert.equal(t.detector.calls.length, 0, '現行偵測版本的路線紀錄照用');
   assert.equal(r.result.rendered.base64, RENDERED_B64, '走一段式');
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('漫畫路線走通：偵測 → claude 拿標號圖與漫畫提示 → 漫畫畫法拿原圖與 [{id,dst}] → 回應形狀不變（blocks＝每個 say 的偵測框）；寫文字與譯圖快取、紀錄與 log 標 route=manga、不印原文譯文', async () => {
   const t = makeDeps();
@@ -1238,9 +1223,6 @@ test('快取讀回來用同一套驗證：漫畫文字快取內容壞掉（編�
   assert.equal(u.detector.calls.length, 1, '路線紀錄不合格：照樣偵測');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function rawRequest(port, { method = 'GET', path: p = '/', headers = {}, body: b } = {}) {
   const hdrs = { Host: `127.0.0.1:${port}`, ...headers };
   let payload = null;
@@ -1317,9 +1299,6 @@ test('HTTP：預設開著漫畫路線，假 claude（行程）讀標號圖、回
   const all = logs.join('\n');
   assert.ok(!all.includes('QZPATH') && !all.includes('原1') && !all.includes('譯1'));
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const VENV = process.env.IMT_TEST_PYTHON || imageRender.defaultInterpreterPath(process.env);
 const SKIP_PY = !(VENV && fs.existsSync(VENV)) && '本機沒有 venv';

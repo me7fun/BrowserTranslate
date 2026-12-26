@@ -56,9 +56,6 @@ function readIco(buf) {
   return out;
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('assets/yakuru.ico：八個尺寸（16、20、24、32、40、48、64、256），每格的像素尺寸正確；256 是 PNG 壓縮格且和 icon-256.png 同一份，其他是 32 位元點陣格', () => {
   const buf = fs.readFileSync(path.join(ASSETS, 'yakuru.ico'));
   const frames = readIco(buf);
@@ -188,9 +185,6 @@ try { Invoke-MakeIcon '${out}'; 'NO-ERROR' } catch { 'ERR:' + $_.Exception.Messa
   assert.deepEqual(fs.readdirSync(out), []);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const BADGE = { Running: '3ddc84', Starting: 'ffd54a', Unresponsive: 'ff9f1a', Stopped: '9aa0a6', Crashed: 'ff5252', External: '4aa3ff' };
 
 async function renderStates(assetsDir, sizes) {
@@ -304,9 +298,6 @@ test('imt-tray.ps1 用 tray-icon.ps1 做六種狀態的圖示（底圖在程式�
   for (const s of STATES) assert.ok(ps1.includes(`'${s}'`), s);
   assert.doesNotMatch(ps1, /New-DotIcon/);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('settings.html：左上角標誌與分頁小圖示（favicon）都是 icon-64.png 的 data URI，解出來和 assets/icon-64.png 位元組相同', () => {
   const html = fs.readFileSync(path.join(IMT, 'settings.html'), 'utf8');

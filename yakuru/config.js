@@ -256,9 +256,6 @@ function toResponseSettings(config) {
   return out;
 }
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function checkInt(errors, pathStr, v, min, max) {
   if (!Number.isInteger(v) || v < min || v > max) {
     errors.push({ path: pathStr, message: `必須是 ${min} 到 ${max} 之間的整數` });
@@ -619,9 +616,6 @@ function sanitizePatch(input) {
   }
   return { errors, patch: errors.length ? null : patch };
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));

@@ -17,9 +17,6 @@ const SAMPLE = [
   '</tt>',
 ].join('\n');
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function makeDom() {
   let mutationHook = () => {};
   class ClassList {
@@ -452,8 +449,6 @@ function layerOf(env) {
 }
 
 const hideStyleOf = (env) => env.dom.document.getElementById('yakuru-hide-native');
-
-// ---------------------------------------------------------------------------
 
 test('瀏覽器段（假環境）：設定頁自動配對，寫入 GM 儲存（含 uiLang）與 <html> 標記，console 不含通行碼', async () => {
   const secret = 'f'.repeat(64);
@@ -2038,9 +2033,6 @@ test('0.14.3 步驟3、修訂7：狀態標籤——讀取設定中 → 等待字
   assert.deepEqual(env3.by('error'), []);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const SAMPLE_B = SAMPLE.replace('二行目', '別の行');
 const urlOf = (input) => (typeof input === 'string' ? input : input.url);
 const PV = 'https://www.primevideo.com/detail/xyz';
@@ -2356,9 +2348,6 @@ test('問題7：一連串不到 1 秒的短句期間在播放器關字幕 → �
   assert.deepEqual(env.by('error'), []);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function nativeNode(env, player) {
   const nat = env.dom.document.createElement('span');
   nat.className = 'atvwebplayersdk-captions-text';
@@ -2663,9 +2652,6 @@ test('問題R6：<video> 被換掉後馬上 fetch 一個重新導向到 .ttml2 �
   }
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 function mediaEvent(video, type) {
   if (type === 'emptied') Object.assign(video, { readyState: 0, paused: true, seeking: false, currentTime: 0 });
   if (type === 'loadedmetadata') video.readyState = 1;
@@ -2862,9 +2848,6 @@ test('問題R12：關閉播放器再開同一集 → 字幕下載前不顯示字
   assert.deepEqual(env.by('error'), []);
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 const okBody = (rec) => ({ cues: rec.body.cues.map((c) => ({ id: c.id, text: `譯${c.id}` })) });
 
 async function openAndSeekToLast(env, secret, beforeSeek) {
@@ -2936,9 +2919,6 @@ test('跳轉搶佔：停在 auth 之後，被取消的舊請求（舊通行碼�
   assert.ok(!all.includes(secret) && !all.includes(fresh));
   assert.deepEqual(env.by('error'), []);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 const PURE = require('../userscript/translate.user.js');
 const SPK_NAMES = ['アオイ', 'リク', 'ソラ'];

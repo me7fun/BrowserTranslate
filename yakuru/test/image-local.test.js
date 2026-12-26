@@ -333,9 +333,6 @@ test('暫時改用 Google（deps.engine）：蓋過設定的 Claude、不自檢�
   assert.equal((await viaGoogle.promise).result.blocks[0].dst, 'QZDST:QZSRC1');
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('本機路線走通：analyze → Google 翻譯 → render；回應只放畫上去的塊、有譯圖；寫文字與譯圖快取；紀錄 model=local route=manga；不呼叫 Claude、不自檢', async () => {
   const t = makeDeps();
   const v = await run(req(), t.deps);

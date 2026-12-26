@@ -513,9 +513,6 @@ test('childEnv 移除工作階段標記、保留使用者自己的 CLAUDE_*／AN
   }
 });
 
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-
 test('parseProcessList：解析 FileTimeUtc、建立時間空白容錯、略過壞行', () => {
   const ms = Date.UTC(2026, 0, 1);
   const ft = (BigInt(ms) + 11644473600000n) * 10000n;
@@ -632,9 +629,6 @@ test('listProcesses（真的跑 powershell）：看得到自己，建立時間�
   const startedAt = Date.now() - process.uptime() * 1000;
   assert.ok(Math.abs(me.createdAt - startedAt) < 3000, `建立時間差 ${me.createdAt - startedAt} ms`);
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 test('buildArgs：partial 只在 stream-json 才帶 --include-partial-messages；json 與隔離自檢的參數逐字不變', () => {
   const base = { model: 'haiku', systemPrompt: 'S' };
@@ -773,9 +767,6 @@ test('runClaudeJsonStream：中文字與表情符號的位元組被切在兩塊�
   for (const t of texts) assert.ok(!t.includes('�'), `半截含替代字元：${JSON.stringify(t)}`);
   assert.equal(texts.at(-1), JSON.stringify(expected));
 });
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 
 function runSearch(env = {}, extra = {}) {
   const logFile = newLog('search');
