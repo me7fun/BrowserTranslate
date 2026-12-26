@@ -1240,7 +1240,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
           g.list.map((u) => (g.html ? toHtml(entries.get(u).text, entries.get(u).asIs) : entries.get(u).text)),
           { targetLang: req.targetLang, signal: ctl.signal, timeoutMs: settings.timeouts.webpage * 1000, format: g.html ? 'html' : 'text', stats: epStats },
         )));
-        // Google 偶爾整句回簡體 → 含簡體字的段再送一次（純文字段也是 html，只有本來就有 ⟦ ⟧ 的那組是文字模式；html 的標籤原樣保留）。轉換失敗就保留原譯文，不讓整個請求失敗（plans/imt-lite-google-html.md「後續：簡體轉繁體」）。
+        // 目標 zh-TW 時 Google 偶爾整句回簡體 → 含簡體字的譯文再送 Google 簡轉繁，最多 HANT_ROUNDS 輪；格式和原請求相同（純文字段也是 html，只有本來就有 ⟦ ⟧ 的那組是文字模式；html 的標籤原樣保留）。轉換失敗就保留原譯文，不讓整個請求失敗（plans/imt-lite-google-html.md「後續：簡體轉繁體」）。
         const cancelled = () => Object.assign(new Error('cancelled'), { code: 'CANCELLED' });
         const toHant = async (out, html, ok, until) => {
           if (req.targetLang !== 'zh-TW' || !Array.isArray(out)) return;

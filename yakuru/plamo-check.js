@@ -34,7 +34,7 @@ function isFillerOnly(text) {
   return reach[s.length] === 1;
 }
 
-// 第一行是計畫列的字；第二、三行是真模型把關後補的（繁中夾日文的段落沒有第一行的字也被判成照抄，plans/imt-lite-plamo-quality.md「真模型把關」）。
+// 第一行是計畫列的字；第二行起是真模型把關後補的（繁中夾日文的段落沒有第一行的字也被判成照抄，plans/imt-lite-plamo-quality.md「真模型把關」）。
 const CHINESE_ONLY = new Set(Array.from('這这們们嗎吗呢她妳沒說说會麼么什吧啊對对'
   + '很跟您哪啦喔哦呀嘛吃'
   + '灣臺國學體點實經發關讀寫聽覺樂歡氣戲歲錢鐵圖廣區醫藝處傳轉邊變歷樣應當從兒號舊萬來讓檔碼畫賣雞麵'

@@ -131,8 +131,8 @@ function getHeader(rawHeaders, name) {
   return null;
 }
 
-// 送往本機伺服器的請求要真的並行（plans/imt-lite-speed.md 項目 A）：Tampermonkey 5.3.2 起，GM_xmlhttpRequest 帶 redirect:'manual' 才不會把同時送出的請求排成一筆一筆。
-// 這裡也是腳本送往伺服器的所有請求的共用出口，所以腳本相容下限（plans/imt-lite-dist-stage3.md 3a）也做在這裡。
+// 送往本機伺服器的請求要真的並行（plans/imt-lite-speed.md 項目 A）：Tampermonkey 5.3.2 起，GM_xmlhttpRequest 帶 redirect:'manual' 才不會把同時送出的請求排成一筆一筆；網址完全相同的仍會排隊，所以每筆再加不重複的 _r 參數。
+// 這裡也是各功能送往伺服器的請求的共用出口（載入器查新版不經這裡），所以腳本相容下限（plans/imt-lite-dist-stage3.md 3a）也做在這裡。
 let parallelXhrSeq = 0;
 function makeParallelXhr(raw, gate = SCRIPT_GATE, notice = CREDIT_NOTICE) {
   return function parallelXhr(details) {
@@ -16012,7 +16012,7 @@ function startWrite(diag, loaderHost, field) {
   let waitingSend = false;
   let generating = false;
   let action = 'polish';
-  // 'google' 時只能用「翻譯」（plans/yakuru-google-all-tasks.md、D4：潤飾與照要點寫停用、翻譯鈕改名、語氣變灰、參考內容不送）
+  // panelModel＝面板目前套用的 models.write（面板開著時換了 AI 也會跟著換）；是 'google' 時只能用「翻譯」（plans/yakuru-google-all-tasks.md、D4：潤飾與照要點寫停用、翻譯鈕改名、語氣變灰、參考內容不送）
   let panelModel = '';
   let langTouched = false;
   let toneTouched = false;
@@ -18229,7 +18229,7 @@ function startWebpage(diag, loaderHost, live) {
       if (quotes.has(k)) { tops.push(kids[k]); continue; }
       let real = list.filter((i) => !P.tn[i].code && WEB_LETTER_RE.test(P.tn[i].text));
       if (real.length && list.length !== 1 && webCiteMark(tagOf(kids[k]), list.map((i) => P.tn[i].text))) real = [];
-      // 更長的段落整段一筆太大，會在伺服器逾時、又整段重送，所以照舊先切句（plans/yakuru-web-sentence-split.md），句段再套這條規則
+      // 公式樣的單位（webFormulaUnit）當原樣單位：只在 PLaMo，而且只用在句段或 WEB_MARK_MAX 個文字節點以內的段落。更長的段落整段一筆太大，會在伺服器逾時、又整段重送，所以照舊先切句（plans/yakuru-web-sentence-split.md），句段再套這條規則
       if (wm === 'plamo' && (P.piece || P.tn.length <= WEB_MARK_MAX) && real.length && list.length !== 1
         && webFormulaUnit(formulaNodes(P, kids[k], list))) { real = []; formula++; }
       let host = real.length ? list[0] : -1;
@@ -18261,11 +18261,11 @@ function startWebpage(diag, loaderHost, live) {
       kinds.push(real.length ? 'text' : 'keep');
       hosts.push(host);
     }
-    // Google／PLaMo 的伺服器收 1 個單位時，1 個也用新格式（Claude 不變：照順序寫得好，放寬只會讓快取鍵變、不用預熱池；plans/imt-lite-web-inline-single.md）
-    // 只有原樣單位的段落也用新格式：舊格式下 Google 會把字挪進程式碼那一格（`body` 變「正文」、`fetch()` 被拆開）；新格式的原樣單位不寫、只跟著搬（plans/imt-lite-web-inline-code.md）
+    // 引擎是 Google／PLaMo、而且伺服器接受只有 1 個單位的段落（inlineMin 是 1）時，1 個單位也用新格式（Claude 不變：照順序寫得好，放寬只會讓快取鍵變、不用預熱池；plans/imt-lite-web-inline-single.md）
+    // 同樣只限 Google／PLaMo：只有原樣單位的段落也用新格式：舊格式下 Google 會把字挪進程式碼那一格（`body` 變「正文」、`fetch()` 被拆開）；新格式的原樣單位不寫、只跟著搬（plans/imt-lite-web-inline-code.md）
     if (inlineMin === 1 && (wm === 'google' || wm === 'plamo') ? els.length < 1 : words < 2) return no('few');
     if (els.length > WEB_MARK_MAX) return no('long');
-    // 帶內容的子節點之間夾著不能搬的元素就不用新格式；例外（plans/imt-lite-web-inline-filler.md）：不佔畫面的元素（display:none，如維基段落裡的 <link>）留在原本的位置
+    // 帶內容的子節點之間夾著別的元素（圖片、<br> 等）就不用新格式；例外（plans/imt-lite-web-inline-filler.md）：不佔畫面的元素（display:none，如維基段落裡的 <link>）留在原本的位置；只裝空白、沒有底色或邊框等樣式的行內元素也可以夾著
     let a = -1;
     let b = -1;
     for (let k = 0; k < kids.length; k++) if (free.has(k) || unitAt.has(k)) { if (a === -1) a = k; b = k; }
