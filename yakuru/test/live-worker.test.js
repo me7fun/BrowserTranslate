@@ -1,5 +1,5 @@
 'use strict';
-// live/whisper_worker.py 的重轉規則（0.11.2，plans/imt-lite-live-lang.md 步驟 3、修訂 1、4、6）：
+// live/whisper_worker.py 的重轉規則（0.11.2，plans/imt-lite-live-lang.md 步驟 3、修訂 1、4、6）
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

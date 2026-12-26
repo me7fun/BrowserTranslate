@@ -201,7 +201,7 @@ function translateInput(body, deps) {
   return { promise, cancel };
 }
 
-// 譯文檢查（plans/imt-lite-plamo-quality.md）在推論層：日文或韓文原文被模型整句照抄（目標不是原文語言）、殘留原文語言、亂碼 →
+// 譯文檢查（plans/imt-lite-plamo-quality.md）在推論層：日文或韓文原文被模型整句照抄（目標不是原文語言）、殘留原文語言、亂碼 → PLAMO_INVALID（502）。
 function translateInputPlamo(req, deps, { timeoutMs, head, log, glossary }) {
   let session = null;
   let cancelled = false;

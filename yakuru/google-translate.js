@@ -1,12 +1,12 @@
 'use strict';
 // Google 翻譯：網頁翻譯的引擎選項（plans/imt-lite-google.md、plans/imt-lite-google-pa.md）。
-//   opts.urgent:true（直播、反白、輸入框、寫作的「翻譯」，plans/yakuru-google-all-tasks.md）排隊時插到一般請求（網頁、影片字幕）前面，
+//   opts.urgent:true（直播、反白、輸入框、寫作的「翻譯」，plans/yakuru-google-all-tasks.md）排隊時插到一般請求（網頁、影片字幕）前面。
 // - format 'html'（plans/imt-lite-google-html.md）：先送主端點；失敗就用同一個期限剩下的時間把同一塊退回免費端點（多帶 format=html）一次。
 
 const ENDPOINT = 'https://translate.googleapis.com/translate_a/t';
 const PA_ENDPOINT = 'https://translate-pa.googleapis.com/v1/translateHtml';
 const PA_API_KEY = 'AIzaSyATBXajvzQLTDHEQbcpq0Ihe0vWDHmO520';
-// 主端點單次嘗試的時間上限（實際用 min(這個, 這次呼叫剩下時間的一半)）。動手前量測（plans/imt-lite-google-pa.md）：
+// 主端點單次嘗試的時間上限（實際用 min(這個, 這次呼叫剩下時間的一半)）。動手前量測，成功回應最慢 470 ms，取 8 秒是多留給較慢的網路（plans/imt-lite-google-pa.md）。
 const PA_ATTEMPT_MS = 8000;
 const PA_ATTEMPT_FLOOR_MS = 2500;
 const PA_FAIL_STREAK = 2;

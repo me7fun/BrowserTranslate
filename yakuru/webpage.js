@@ -1,5 +1,5 @@
 'use strict';
-//   Google（server.js 給 deps.engine＝'google'，plans/yakuru-claude-onboarding.md）時，段落文字會送到 Google 翻譯（設定頁有說明）。
+// 使用者把網頁翻譯的引擎選成 Google，或 Claude Code 沒裝／沒登入而暫時改用 Google（server.js 給 deps.engine＝'google'，plans/yakuru-claude-onboarding.md）時，段落文字會送到 Google 翻譯（設定頁有說明）。
 //   其他功能選 Google 的路線在各自的模組（共用 google-text.js，plans/yakuru-google-all-tasks.md）；Google 的錯誤表兩邊共用 GOOGLE_PUBLIC。
 
 const fs = require('node:fs');
@@ -21,16 +21,16 @@ const { lookupUiWord, keepCapsWord } = require('./ui-words');
 const TASK = 'webpage';
 const PROMPT_VERSION = 'webpage-v3';
 const PROMPT_FILE = path.join(__dirname, 'prompts', `${PROMPT_VERSION}.md`);
-// 行內標記（僅譯文模式原地換字用，plans/imt-lite-web-redesign.md 修訂 2、3）：段落帶 marks＝n 時，text 是
+// 行內標記（僅譯文模式原地換字用，plans/imt-lite-web-redesign.md 修訂 2、3）：段落帶 marks＝n 時，text 是 ⟦1⟧…⟦/1⟧ … 共 n 對（每個文字節點一對）。
 const MARKUP_VERSION = 'webpage-markers-v4';
 const MARKUP_FILE = path.join(__dirname, 'prompts', `${MARKUP_VERSION}.md`);
 const MAX_MARKS = 60;
 const MARK_REPAIR_MIN_MS = 5000;
 const ITEM_KINDS = Object.freeze(['nav', 'button', 'label', 'heading']);
-// 片段（frag；plans/imt-lite-web-frag-empty.md）：腳本退到逐節點時，段落直屬的短片段（The、of the）帶 frag:true＝
+// 片段（frag；plans/imt-lite-web-frag-empty.md）：腳本退到逐節點時，段落直屬的短片段（The、of the）帶 frag:true＝模型回空字串不算格式錯誤。
 const FRAG_VERSION = 'webpage-frag-v1';
 const FRAG_FILE = path.join(__dirname, 'prompts', `${FRAG_VERSION}.md`);
-// 行內重排（units；plans/imt-lite-web-inline-reorder.md）：段落帶 units＝n 時，text 裡只有行內元素（連結、粗體、引用編號）
+// 行內重排（units；plans/imt-lite-web-inline-reorder.md）：段落帶 units＝n 時，text 裡只有行內元素（連結、粗體、引用編號）用 ⟦k⟧…⟦/k⟧ 包住，模型可以照譯文的語序調換。
 const INLINE_VERSION = 'webpage-inline-v1';
 const INLINE_FILE = path.join(__dirname, 'prompts', `${INLINE_VERSION}.md`);
 const MARK_TOKEN_RE = /⟦(\/?)(\d{1,3})⟧/g;
@@ -371,7 +371,7 @@ function paragraphKey({ model, targetLang, text, thinking = false, plamoGlossary
   return makeKey({ task: TASK, model, promptVersion: PROMPT_VERSION, input });
 }
 
-// 快取檔多存的原文（設定頁瀏覽與修改快取用，plans/imt-lite-cache-edit.md）：和 paragraphKey 同一套段落身分，
+// 快取檔多存的原文（設定頁瀏覽與修改快取用，plans/imt-lite-cache-edit.md）：和 paragraphKey 同一套段落身分，marks／keep／kind／frag／units 只在段落有時才帶。
 function sourceOf(e, targetLang, { thinking = false, glossary = false, pageTitle } = {}) {
   const o = { text: e.text, targetLang };
   if (e.marks) { o.marks = e.marks; if (Array.isArray(e.keep)) o.keep = e.keep; }
@@ -970,10 +970,10 @@ function routeWebpage(reqIn, deps, opts, { settings, log }) {
   return { promise, cancel, promote, progress, onProgress };
 }
 
-// - 行內重排（units；plans/imt-lite-plamo-inline.md）：⟦k⟧ 換成 <a i=k>…</a> 送（toHtml；session.translate 帶 html:true——
-// - 譯文檢查（plans/imt-lite-plamo-quality.md）：推論時判壞（PLAMO_INVALID，非致命）→ 那段退回原文、fallback、不寫快取；
-// - 舊遮法切壞的長段落（plans/yakuru-backlog-batch2.md B18a）：帶 units、超過切片上限、data 沒有 split:2、舊遮法（citeAsEnd:false）
-// - 連結前落單「〈」的舊譯文（plans/yakuru-backlog-batch4.md 問題 1）：帶 units、原文沒有〈〉、譯文有整段配不上對的〈〉→ 當沒命中、
+// - 行內重排（units；plans/imt-lite-plamo-inline.md）：⟦k⟧ 換成 <a i=k>…</a> 送（toHtml；session.translate 帶 html:true），回來 fromHtml 換回 ⟦k⟧ 再用 inlineOk 驗。
+// - 譯文檢查（plans/imt-lite-plamo-quality.md）：推論時判壞（PLAMO_INVALID，非致命）→ 那段退回原文、fallback、不寫快取；讀快取時判壞就當沒命中、重翻。
+// - 舊遮法切壞的長段落（plans/yakuru-backlog-batch2.md B18a）：帶 units、超過切片上限、data 沒有 split:2、舊遮法（citeAsEnd:false）和現行遮法切出的片段長度不同 → 當沒命中、重翻。
+// - 連結前落單「〈」的舊譯文（plans/yakuru-backlog-batch4.md 問題 1）：帶 units、原文沒有〈〉、譯文有整段配不上對的〈〉→ 當沒命中、重翻。
 function plamoNeedsResplit(e, hit) {
   if (!e || !e.units || !hit || hit.editedAt) return false;
   if (hit.data && hit.data.split === 2) return false;
@@ -1116,9 +1116,9 @@ function translateWebpagePlamo(req, deps, { settings, log, urgent }) {
 
 // - 所有段落都用 html 模式送（主端點只收 html；plans/imt-lite-google-pa.md）：⟦k⟧ → <a i=k>、& < > 跳脫、換行 → <br>（google-html.js）。
 //   請求帶 asIs 的單位寫成 <a i=k translate="no">，讀快取、檢查、簡轉繁、切片重送都用同一份 asIs 驗——plans/imt-lite-web-inline-keep.md。
-// - 帶 units 而 inlineOk 不合格的段落（多半是同一句繞圈重複）：只在句子之間切成小片再送一次（plans/imt-lite-google-piece-retry.md），
-// - 常見介面短字對照表（ui-words.js，plans/imt-lite-ui-words.md）：目標 zh-TW、純文字（沒有 units／marks／frag）、kind 是 nav／button／label、
-// - 全大寫單字（ui-words.js 的 keepCapsWord，plans/imt-lite-short-words.md）：目標 zh-TW、純文字、查表沒命中、整段是 2–10 個 A–Z（NASA）
+// - 帶 units 而 inlineOk 不合格的段落（多半是同一句繞圈重複）：只在句子之間切成小片再送一次（plans/imt-lite-google-piece-retry.md），還是不行就維持 fallback。
+// - 常見介面短字對照表（ui-words.js，plans/imt-lite-ui-words.md）：目標 zh-TW、純文字（沒有 units／marks／frag）、kind 是 nav／button／label、整段剛好是表裡的字 → 讀快取之前就用表的譯文。
+// - 全大寫單字（ui-words.js 的 keepCapsWord，plans/imt-lite-short-words.md）：目標 zh-TW、純文字、查表沒命中、整段是 2–10 個 A–Z（NASA）→ 讀快取之前攔下、回原文。
 const GOOGLE_PIECE_MAX = 300;
 const HANT_ROUNDS = 3;
 const GOOGLE_PIECE_MIN = 80;
@@ -1240,7 +1240,7 @@ function translateWebpageGoogle(req, deps, { settings, log }) {
           g.list.map((u) => (g.html ? toHtml(entries.get(u).text, entries.get(u).asIs) : entries.get(u).text)),
           { targetLang: req.targetLang, signal: ctl.signal, timeoutMs: settings.timeouts.webpage * 1000, format: g.html ? 'html' : 'text', stats: epStats },
         )));
-        // 純文字段也是 html，只有本來就有 ⟦ ⟧ 的那組是文字模式；html 的標籤原樣保留）。轉換失敗就保留原譯文，不讓整個請求失敗（plans/imt-lite-google-html.md「後續：簡體轉繁體」）。
+        // Google 偶爾整句回簡體 → 含簡體字的段再送一次（純文字段也是 html，只有本來就有 ⟦ ⟧ 的那組是文字模式；html 的標籤原樣保留）。轉換失敗就保留原譯文，不讓整個請求失敗（plans/imt-lite-google-html.md「後續：簡體轉繁體」）。
         const cancelled = () => Object.assign(new Error('cancelled'), { code: 'CANCELLED' });
         const toHant = async (out, html, ok, until) => {
           if (req.targetLang !== 'zh-TW' || !Array.isArray(out)) return;

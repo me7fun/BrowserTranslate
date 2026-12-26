@@ -1,5 +1,5 @@
 'use strict';
-// 選了 Google 翻譯（models.write＝'google'，plans/yakuru-google-all-tasks.md 3.3）：只有 action=translate 能用——
+// 選了 Google 翻譯（models.write＝'google'，plans/yakuru-google-all-tasks.md 3.3）：只有 action=translate 能用；潤飾、照要點寫丟 400 WRITE_ACTION_NEEDS_CLAUDE。
 
 const fs = require('node:fs');
 const path = require('node:path');

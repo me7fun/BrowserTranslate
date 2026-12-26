@@ -1,5 +1,5 @@
 'use strict';
-// claude-state.js（plans/yakuru-claude-onboarding.md 步驟 1、2）：effectiveEngine 純函式表格；狀態機——
+// claude-state.js（plans/yakuru-claude-onboarding.md 步驟 1、2）：effectiveEngine 純函式表格；狀態機。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 

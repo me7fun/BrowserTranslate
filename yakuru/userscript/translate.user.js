@@ -131,8 +131,8 @@ function getHeader(rawHeaders, name) {
   return null;
 }
 
-// 送往本機伺服器的請求要真的並行（plans/imt-lite-speed.md 項目 A）：Tampermonkey 5.3.2 起，GM_xmlhttpRequest 帶
-// 所以腳本相容下限（plans/imt-lite-dist-stage3.md 3a）也做在這裡：
+// 送往本機伺服器的請求要真的並行（plans/imt-lite-speed.md 項目 A）：Tampermonkey 5.3.2 起，GM_xmlhttpRequest 帶 redirect:'manual' 才不會把同時送出的請求排成一筆一筆。
+// 這裡也是腳本送往伺服器的所有請求的共用出口，所以腳本相容下限（plans/imt-lite-dist-stage3.md 3a）也做在這裡。
 let parallelXhrSeq = 0;
 function makeParallelXhr(raw, gate = SCRIPT_GATE, notice = CREDIT_NOTICE) {
   return function parallelXhr(details) {
@@ -1851,7 +1851,7 @@ function adProvisionalOffset(o) {
   return { ok: true, autoMs: next, durMs, base, reason: 'applied' };
 }
 
-// 片中廣告期間跳轉過（adProvisionalOffset 回 seeked）時的偏移窗口（plans/yakuru-prime-ad-anchor.md）：
+// 片中廣告期間跳轉過（adProvisionalOffset 回 seeked）時的偏移窗口（plans/yakuru-prime-ad-anchor.md）：[舊偏移, 舊偏移＋廣告前後的播放時間差]，兩端放寬樣本一致容差。
 function adAnchorWindow(baseAuto, durMs) {
   if (typeof baseAuto !== 'number' || !Number.isFinite(baseAuto)) return null;
   if (typeof durMs !== 'number' || !Number.isFinite(durMs) || durMs <= 0 || durMs > AD_PROVISIONAL_MAX_MS) return null;
@@ -3080,7 +3080,7 @@ const WEB_SYNC_PATH = '/translate/webpage';
 const WEB_SUBMIT_PATH = '/translate/webpage/submit';
 const WEB_POLL_PATH = '/translate/webpage/poll';
 const WEB_RESULT_FIELD = 'items';
-// 每批大小（plans/imt-lite-speed.md 項目 C）：一批的時間和輸出長度成正比（實測 8 段約 1.9 秒、20 段約 3.3 秒），
+// 每批大小（plans/imt-lite-speed.md 項目 C）：一批的時間和輸出長度成正比（實測 8 段約 1.9 秒、20 段約 3.3 秒），批小一點第一批就早一點出來。
 const WEB_BATCH_MAX_ITEMS = 8;
 const WEB_BATCH_MAX_CHARS = 1600;
 const WEB_BATCH_MAX_MARKS = 24;
@@ -3293,7 +3293,7 @@ function isSameWebTranslation(src, tr) {
 
 // ---- 僅譯文模式的原地換字：行內標記（plans/imt-lite-web-redesign.md 核心 2、修訂 2、3）----
 const WEB_MARK_MAX = 60;
-// 行內單位裡又夾格式、整個當一個可翻單位時（plans/yakuru-inline-nested-unit.md），PLaMo 的單位文字最多幾個字：
+// 行內單位裡又夾格式、整個當一個可翻單位時（plans/yakuru-inline-nested-unit.md），PLaMo 的單位文字最多幾個字：伺服器切片時不可切，取 CALLER_LIMITS.webpage.maxChunkChars（400）的一半
 const WEB_PLAMO_UNIT_MAX = 200;
 // PLaMo 逾時後分句送，每筆的目標字數＝伺服器 plamo-translate.js 的 CALLER_LIMITS.webpage.maxChunkChars（plans/yakuru-web-backlog4.md 批 1）
 const WEB_PLAMO_CHUNK_MAX = 400;
@@ -3412,7 +3412,7 @@ function webMarkJoin(tmpl, segs) {
 }
 
 // ---- 行內元素重排（plans/imt-lite-web-inline-reorder.md；伺服器 webpage.js 的 splitInline／inlineOk）----
-// plans/imt-lite-web-inline-keep.md）：Google 路徑的伺服器照它送 translate="no"、用和 webInlineDecode 同一套規則驗；
+// 有原樣單位時另帶 asIs＝那些單位的編號（1 起算；plans/imt-lite-web-inline-keep.md）：Google 路徑的伺服器照它送 translate="no"、用和 webInlineDecode 同一套規則驗。
 
 const WEB_CITE_MARK_RE = /^\[[^[\]]{0,20}\d{1,4}\]$/;
 function webCiteMark(tag, texts) {
@@ -3529,7 +3529,7 @@ function webSentChunks(text, max) {
   return parts.length >= 2 ? { parts, tmpl } : null;
 }
 
-// （plans/yakuru-web-sentence-split.md「使用者意見後的調整」）。stat（可省略）填 { soft, gap }：用到逗號類、空白切點的次數
+// 每句一段、不把相鄰的句子併起來（plans/yakuru-web-sentence-split.md「使用者意見後的調整」）。stat（可省略）填 { soft, gap }：用到逗號類、空白切點的次數
 function webSentencePieces(texts, tmpl, info, stat0) {
   const stat = isObj(stat0) ? stat0 : {};
   stat.soft = 0;
@@ -4302,7 +4302,7 @@ function webSettingsView(settings) {
   };
 }
 
-// 快照的 input 區塊：拿掉三下空白之後固定補 triggerSpaces:false——同一份快照還開著的 0.9.5 分頁也在讀，
+// 快照的 input 區塊：拿掉三下空白之後固定補 triggerSpaces:false——同一份快照還開著的 0.9.5 分頁也在讀，少了這個鍵它會當成 true（攔第三下空白）。
 function inputCacheBlock(settings) {
   const blk = inputBlockOf(settings);
   if (blk) blk.triggerSpaces = false;
@@ -4518,7 +4518,7 @@ function normalizeSelectionText(s) {
   return s.replace(/\r\n?/g, '\n').replace(/[^\S\n]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-// 已經是目標語言（反白專用；審查後修訂第 6 條，比例照 plans/yakuru-backlog-batch2.md B12 改成和整頁翻譯 isTargetLanguageText 相同）：
+// 已經是目標語言（反白專用；審查後修訂第 6 條，比例照 plans/yakuru-backlog-batch2.md B12 改成和整頁翻譯 isTargetLanguageText 相同）：zh-* 看漢字、ja 看假名＋漢字，不少於其他文字才算；其他語言一律不是。
 function isSelectionTargetLang(text, targetLang, langHint) {
   const st = scriptStats(text);
   if (targetLang === 'zh-TW' || targetLang === 'zh-CN') {
@@ -5250,7 +5250,7 @@ function imageOutcome(err) {
   return e.status === 504 ? 'selTimeout' : 'selFailed';
 }
 
-// ---- 翻譯畫面這一頁（純邏輯；plans/yakuru-page-capture.md）：漫畫閱讀器的 canvas、blob: 圖、blob: 背景圖由瀏覽器讀像素，
+// ---- 翻譯畫面這一頁（純邏輯；plans/yakuru-page-capture.md）：漫畫閱讀器的 canvas、blob: 圖、blob: 背景圖由瀏覽器讀像素，重新編碼後直接交給伺服器 ----
 
 const IMAGE_CONTENT_KEY = 'imageContent';
 const PAGE_GRID = 5;
@@ -5412,7 +5412,7 @@ function pageKeyMatch(e) {
     && (e.code === 'KeyP' || String(e.key || '').toLowerCase() === 'p');
 }
 
-// ---- 讀不到畫面的閱讀器改請瀏覽器分享這個分頁（純邏輯；plans/yakuru-tab-capture.md）：被跨來源圖污染的 canvas 讀不到像素，
+// ---- 讀不到畫面的閱讀器改請瀏覽器分享這個分頁（純邏輯；plans/yakuru-tab-capture.md）：被跨來源圖污染的 canvas 讀不到像素，改向瀏覽器要這個分頁的畫面 ----
 
 const TAB_FULL_TOL = 2;
 const TAB_MARK_PX = 8;
@@ -5453,7 +5453,7 @@ function tabCropRect(box, scale, videoW, videoH, origin) {
   return x1 > x0 && y1 > y0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
 }
 
-// ---- 只拍閱讀器容器（Element Capture；plans/yakuru-tab-element-capture.md）：跟讀開著時把分享中的串流限制成只拍閱讀器容器，
+// ---- 只拍閱讀器容器（Element Capture；plans/yakuru-tab-element-capture.md）：跟讀開著時把分享中的串流限制成只拍閱讀器容器，Yakuru 的疊層、按鈕、懸浮球拍不進去 ----
 const TAB_LIM_TRIES = 5;
 const TAB_ISO_READD = 3;
 const TAB_PING_MS = 100;
@@ -5535,7 +5535,7 @@ function twitchChannelOf(href) {
   return m && !TWITCH_RESERVED_RE.test(m[1]) ? m[1].toLowerCase() : '';
 }
 
-// Twitch 頁面的路由（plans/yakuru-twitch-vod.md 包 1）：channel＝頻道頁（id 同 twitchChannelOf）、video＝錄影 /videos/<數字>、
+// Twitch 頁面的路由（plans/yakuru-twitch-vod.md 包 1）：channel＝頻道頁（id 同 twitchChannelOf）、video＝錄影 /videos/<數字>、clip＝精華片段；其他回 null
 function twitchRouteOf(href) {
   const s = String(href || '');
   const ch = twitchChannelOf(s);
@@ -5782,7 +5782,7 @@ function vodStoreAdd(store, cue, max = VOD_STORE_MAX) {
 }
 
 // 暫定字幕（plans/imt-lite-live-interim.md）：伺服器有帶整數的 interimRev（這個會話啟用了暫定）才多帶 interimRev 與 interim
-// 一般影片（plans/imt-lite-vod-speech.md）：項目的 span（四個非負整數；不合法只丟這個欄位，不讓整份回應作廢）、settled（{ seq, ms }）、
+// 一般影片（plans/imt-lite-vod-speech.md）：項目的 span（四個非負整數；不合法只丟這個欄位，不讓整份回應作廢）、settled（{ seq, ms }）、flushed、暫定的 startSeq，合法才帶
 function livePollView(j) {
   if (!isObj(j) || typeof j.state !== 'string' || !Number.isInteger(j.cursor) || !Array.isArray(j.items)) return null;
   const str = (v) => (typeof v === 'string' ? v : '');
@@ -5924,7 +5924,7 @@ function liveIssueOf(r) {
   return { key: status === 404 ? 'serverOutdated' : 'liveFailed', act: 'stop', code };
 }
 
-// [shell-begin] 外殼範圍（共三段，都用這一對標記）：只有重裝才換得掉、新版換不掉的程式——分流、選版本、驗證、執行與隔離、
+// [shell-begin] 外殼範圍（共三段，都用這一對標記）：只有重裝才換得掉、新版換不掉的程式——分流、選版本、驗證、執行與隔離等。
 
 const SHELL_VERSION = 4;
 
@@ -8569,7 +8569,7 @@ const SUB_DRAG_EVENTS = Object.freeze(['pointerdown', 'pointermove', 'pointerup'
 const SUB_POS_PROPS = Object.freeze(['left', 'right', 'width', 'max-width', 'transform']);
 const SUB_POS_MAX_WIDTH = `${SUB_STACK_WIDTH_PCT}%`;
 
-//    （語音字幕另給，plans/imt-lite-live-caption-ux.md 設計 A；Prime Video 不給就和以前一樣）rel: 'frame'＝存的比例相對字幕層（錨點）而不是
+// rel: 'frame'＝存的比例相對字幕層（錨點）而不是可停留範圍（語音字幕另給，plans/imt-lite-live-caption-ux.md 設計 A；Prime Video 不給就和以前一樣）
 function createSubDrag(o) {
   const key = subPosKeyOf(o.kind, o.hostname);
   const toRatio = o.rel === 'frame' ? subPosAnchorRatio : subPosRatio;
@@ -10188,7 +10188,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange, onControlsChange)
     alignAnchorProv = false;
   }
 
-  // 片中廣告跳轉後的錨（plans/yakuru-prime-ad-anchor.md）：不可信期間，這句在整份字幕檔的位置都落在窗口內且一致 → 先暫定顯示；
+  // 片中廣告跳轉後的錨（plans/yakuru-prime-ad-anchor.md）：不可信期間，這句在整份字幕檔的位置都落在窗口內且一致 → 先暫定顯示；下一句一處都對不上目前偏移就推翻。
   function observeAnchor(cands, rawT, text) {
     const st = alignStateNow();
     if (st === 'provisional' && alignAnchorProv && alignAnchor) {
@@ -10414,7 +10414,7 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange, onControlsChange)
     });
   }
 
-  // 拖曳可停留範圍的診斷（plans/imt-lite-live-caption-ux.md 包 6，D2 a）：每次掛上字幕層、字幕第一次顯示時記一筆容器、畫面、視窗的寬高與
+  // 拖曳可停留範圍的診斷（plans/imt-lite-live-caption-ux.md 包 6，D2 a）：每次掛上字幕層、字幕第一次顯示時記一筆容器、畫面、視窗的寬高與畫面在容器裡的左上。
   function logArea() {
     if (areaLogged || !layout || !host || !host.parentNode) return;
     areaLogged = true;
@@ -10824,8 +10824,8 @@ function startPrimeVideo(diag, loaderHost, onPlayerOpenChange, onControlsChange)
 // 修訂 10–14；plans/imt-lite-m8-youtube.md）
 
 const LIVE_HOST_ID = 'yakuru-live';
-// plans/imt-lite-subtitle-drag.md D1 a）。字幕層高約 467px 以上時 12% 已高於下限，位置和以前一樣。
-// 字幕層掛在哪（plans/imt-lite-live-caption-ux.md 設計 A）：note＝沒有影片、只顯示提示（body、fixed 蓋滿）；page＝有影片、不是全螢幕
+// 預設位置：字幕區塊底邊在字幕層高度的 12%，但至少離底 LIVE_SAFE_BOTTOM_PX（plans/imt-lite-subtitle-drag.md D1 a）。字幕層高約 467px 以上時 12% 已高於下限，位置和以前一樣。
+// 字幕層掛在哪（plans/imt-lite-live-caption-ux.md 設計 A）：note＝沒有影片、只顯示提示（body、fixed 蓋滿）；page＝有影片、不是全螢幕；player＝全螢幕。
 const LIVE_STACK_BOTTOM_PCT = 12;
 const LIVE_STACK_BOTTOM = `max(${LIVE_STACK_BOTTOM_PCT}%, ${LIVE_SAFE_BOTTOM_PX}px)`;
 const LIVE_PLAYER_SEL = '[data-a-target="video-player"]';
@@ -10842,7 +10842,7 @@ const VOD_EVENTS = Object.freeze(['pause', 'ended', 'emptied', 'seeking', 'seeke
 function startLive(diag, loaderHost) {
   const yt = location.hostname === 'www.youtube.com';
   const tw = !yt && /(?:^|\.)twitch\.tv$/.test(location.hostname);
-  // 其他網站（plans/yakuru-asr-any-site.md）：通用介面、晚啟動。Prime Video 有自己的字幕翻譯、而且影片有版權保護讀不到聲音；
+  // 其他網站（plans/yakuru-asr-any-site.md）：通用介面、晚啟動。Prime Video 有自己的字幕翻譯、而且影片有版權保護讀不到聲音。
   const gen = !yt && !tw;
   if (gen && (isPrimeVideoPage(location.href) || isSettingsPage(location.href) || window.top !== window.self)) return null;
   const sendXhr = makeParallelXhr(GM_xmlhttpRequest);
@@ -10991,7 +10991,7 @@ function startLive(diag, loaderHost) {
     id: () => { const r = twitchRouteOf(location.href); return r ? r.id : ''; },
     ad: () => false,
     hold: () => false,
-    // 頻道頁：直播＝twitchIsLive（媒體 readyState ≥ 1）。錄影／精華片段頁（plans/yakuru-twitch-vod.md 包 2）：一般影片＝有主 video、
+    // 頻道頁：直播＝twitchIsLive（媒體 readyState ≥ 1）。錄影／精華片段頁（plans/yakuru-twitch-vod.md 包 2）：一般影片＝有主 video、已就緒、duration 是有限正數。
     probe() {
       const p = doc.querySelector(LIVE_PLAYER_SEL);
       const video = p ? p.querySelector('video') : null;
@@ -12136,7 +12136,7 @@ function startLive(diag, loaderHost) {
   }
 
   // 字幕可拖曳（plans/imt-lite-subtitle-drag.md）：直播層 shadow 裡只有 .cue 收滑鼠，所以路徑裡有宿主＝按在字幕框上（closed shadow 從外面只看得到宿主）。
-  // 拖出影片範圍（plans/imt-lite-live-caption-ux.md 設計 A）：比例相對字幕層（影片可見矩形；和 v1 的錨點相同），可停留範圍＝page 模式整個視窗、
+  // 拖出影片範圍（plans/imt-lite-live-caption-ux.md 設計 A）：比例相對字幕層（影片可見矩形；和 v1 的錨點相同），可停留範圍＝page 模式整個視窗、player 模式整個播放器盒子。
   const inHost = (r, h) => ({ left: r.left - h.left, top: r.top - h.top, right: r.right - h.left, bottom: r.bottom - h.top });
   const subDragOpts = {
     win, doc, kind: 'live', hostname: location.hostname,
@@ -12202,7 +12202,7 @@ function startLive(diag, loaderHost) {
 
 // 圖片翻譯（游標移到圖上 → 角落「譯」→ 交件／取件 → 伺服器產生的譯圖換掉原圖；plans/imt-lite-m7-image.md、
 // plans/imt-lite-image-render.md 步驟 C 與審查後修訂 1、2）
-// 每格疊在原圖可見的範圍上（plans/yakuru-image-canvas-fallback.md）；網頁 DOM 不動，還原時拿掉 canvas、收回 bitmap。
+// 換圖被網站的安全政策擋掉時，譯圖畫在宿主裡的 canvas，疊在原圖可見的範圍上（plans/yakuru-image-canvas-fallback.md）；網頁 DOM 不動，還原時拿掉 canvas、收回 bitmap。
 // 翻譯畫面這一頁（plans/yakuru-page-capture.md）：漫畫閱讀器的頁面是 canvas、blob: 的 <img> 或 blob: 背景圖，伺服器抓不到。
 
 const IMG_PROBE_MS = 5000;
@@ -12295,7 +12295,7 @@ function startImage(diag, loaderHost) {
   let tabBusy = Promise.resolve();
   let tabWatching = false;
   let grabEnd = null;
-  // 跟讀（plans/yakuru-page-follow.md）：null＝沒在跟讀。{ anchors（這一輪翻過或試過的元素）, region（閱讀區：翻好的頁靜止時所在的
+  // 跟讀（plans/yakuru-page-follow.md）：null＝沒在跟讀。{ anchors（這一輪翻過或試過的元素）, region（閱讀區：翻好的頁靜止時所在的視窗位置的聯集）等 }
   let follow = null;
   let followPend = null;
   let blindAsk = null;
@@ -16012,7 +16012,7 @@ function startWrite(diag, loaderHost, field) {
   let waitingSend = false;
   let generating = false;
   let action = 'polish';
-  //（plans/yakuru-google-all-tasks.md、D4：潤飾與照要點寫停用、翻譯鈕改名、語氣變灰、參考內容不送）
+  // 'google' 時只能用「翻譯」（plans/yakuru-google-all-tasks.md、D4：潤飾與照要點寫停用、翻譯鈕改名、語氣變灰、參考內容不送）
   let panelModel = '';
   let langTouched = false;
   let toneTouched = false;
@@ -16908,7 +16908,7 @@ const BALL_READD_MAX = 3;
 const BALL_KEY_TOP = 'ball.topPercent';
 const WEB_KEY_ACTIVE = 'web.activeSites';
 const WEB_QUEUE_DEBOUNCE_MS = 80;
-// （plans/imt-lite-web-page-title-context.md 步驟 2.4）：
+// 頁面標題變了，仍留在頁面上的短段落改用新標題重送（plans/imt-lite-web-page-title-context.md 步驟 2.4）
 const WEB_TITLE_SETTLE_MS = 1500;
 const WEB_TITLE_RESEND_MAX_ROUNDS = 3;
 const WEB_MUTATION_DEBOUNCE_MS = 250;
@@ -17102,7 +17102,7 @@ function startWebpage(diag, loaderHost, live) {
   const addedRoots = new Set();
   const removedFrom = new Set();
   const hiddenSeen = new Set();
-  // 僅譯文模式的原地換字（plans/imt-lite-web-redesign.md 核心 1、3、修訂 1）：
+  // 僅譯文模式的原地換字（plans/imt-lite-web-redesign.md 核心 1、3、修訂 1）：owned＝目前換過字的文字節點 → 原文與我們寫的值；擷取段落文字一律經 srcOf
   const owned = new Map();
   const selfWrites = new WeakMap();
   const foughtNodes = new WeakSet();
@@ -17113,7 +17113,7 @@ function startWebpage(diag, loaderHost, live) {
   // 行內重排（plans/imt-lite-web-inline-reorder.md）：照譯文的語序在同一個父元素裡搬動行內元素
   const ordered = new Map();
   const madeText = new WeakSet();
-  // 句段（plans/yakuru-web-sentence-split.md）：段落元素 → { kids（切的時候的直屬子節點，依先後）, ps（句段）}。只在僅譯文模式有；
+  // 句段（plans/yakuru-web-sentence-split.md）：段落元素 → { kids（切的時候的直屬子節點，依先後）, ps（句段）}。只在僅譯文模式有。
   const pieceGroups = new Map();
   // PLaMo 逾時後改送法（plans/yakuru-web-backlog4.md 批 1）：要切句的元素；元素 → 原文 → 每種送法用過沒（綁原文，網站重建節點不會從頭再來）
   const cutEls = new WeakSet();
@@ -17836,7 +17836,7 @@ function startWebpage(diag, loaderHost, live) {
     return false;
   }
 
-  // 內嵌內容（plans/imt-lite-web-embedded.md）：子節點一律經 kidsOf 走（open shadow root、<slot>）；僅譯文模式下
+  // 內嵌內容（plans/imt-lite-web-embedded.md）：子節點一律經 kidsOf 走（open shadow root、<slot>）；僅譯文模式下 <option> 一律自成一段、有提示字的欄位回一筆 { el, ph: true }
   function collectParas(rootEl, ctx) {
     const out = [];
     let order = 0;
@@ -18168,7 +18168,7 @@ function startWebpage(diag, loaderHost, live) {
     if (inlineOff) return no('off');
     if (P.noInline) return no('para');
     if (P.tn.length < 2) return no('few');
-    // 外殼（plans/imt-lite-web-inline-box.md）：段落元素底下只有一個帶字的子元素、全部的字都在它裡面，而它裡面又夾著行內元素
+    // 外殼（plans/imt-lite-web-inline-box.md）：段落元素底下只有一個帶字的子元素、全部的字都在它裡面，而它裡面又夾著行內元素 → 往裡走一層，把那個子元素當成搬動的範圍（box）
     let q = inlineAt(P, P.el);
     for (let depth = 0; !q.ok && q.inner && depth < WEB_INLINE_BOX_DEPTH; depth++) q = inlineAt(P, q.inner);
     return q;
@@ -18229,12 +18229,12 @@ function startWebpage(diag, loaderHost, live) {
       if (quotes.has(k)) { tops.push(kids[k]); continue; }
       let real = list.filter((i) => !P.tn[i].code && WEB_LETTER_RE.test(P.tn[i].text));
       if (real.length && list.length !== 1 && webCiteMark(tagOf(kids[k]), list.map((i) => P.tn[i].text))) real = [];
-      // 會在伺服器逾時、又整段重送，所以照舊先切句（plans/yakuru-web-sentence-split.md），句段再套這條規則
+      // 更長的段落整段一筆太大，會在伺服器逾時、又整段重送，所以照舊先切句（plans/yakuru-web-sentence-split.md），句段再套這條規則
       if (wm === 'plamo' && (P.piece || P.tn.length <= WEB_MARK_MAX) && real.length && list.length !== 1
         && webFormulaUnit(formulaNodes(P, kids[k], list))) { real = []; formula++; }
       let host = real.length ? list[0] : -1;
       if (real.length && list.length !== 1) {
-        // 單位裡又夾格式（plans/yakuru-inline-nested-unit.md）：外殼路走得通時照舊往裡走；走不通而且 nestedHost 說安全
+        // 單位裡又夾格式（plans/yakuru-inline-nested-unit.md）：外殼路走得通時照舊往裡走；走不通而且 nestedHost 說安全 → 整個單位當一個可翻單位
         const inner = unitAt.size === 1 && !free.size ? kids[k] : null;
         host = inner ? -1 : nestedHost(P, kids[k], list);
         const flat = host === -1 && !inner ? flatWrap(P, kids[k], list) : null;
@@ -18261,11 +18261,11 @@ function startWebpage(diag, loaderHost, live) {
       kinds.push(real.length ? 'text' : 'keep');
       hosts.push(host);
     }
-    // （Claude 不變：照順序寫得好，放寬只會讓快取鍵變、不用預熱池；plans/imt-lite-web-inline-single.md）
-    // （`body` 變「正文」、`fetch()` 被拆開）；新格式的原樣單位不寫、只跟著搬（plans/imt-lite-web-inline-code.md）
+    // Google／PLaMo 的伺服器收 1 個單位時，1 個也用新格式（Claude 不變：照順序寫得好，放寬只會讓快取鍵變、不用預熱池；plans/imt-lite-web-inline-single.md）
+    // 只有原樣單位的段落也用新格式：舊格式下 Google 會把字挪進程式碼那一格（`body` 變「正文」、`fetch()` 被拆開）；新格式的原樣單位不寫、只跟著搬（plans/imt-lite-web-inline-code.md）
     if (inlineMin === 1 && (wm === 'google' || wm === 'plamo') ? els.length < 1 : words < 2) return no('few');
     if (els.length > WEB_MARK_MAX) return no('long');
-    // 例外（plans/imt-lite-web-inline-filler.md）：不佔畫面的元素（display:none，如維基段落裡的 <link>）留在原本的位置
+    // 帶內容的子節點之間夾著不能搬的元素就不用新格式；例外（plans/imt-lite-web-inline-filler.md）：不佔畫面的元素（display:none，如維基段落裡的 <link>）留在原本的位置
     let a = -1;
     let b = -1;
     for (let k = 0; k < kids.length; k++) if (free.has(k) || unitAt.has(k)) { if (a === -1) a = k; b = k; }
@@ -18963,7 +18963,7 @@ function startWebpage(diag, loaderHost, live) {
     return inPlace() && P.tn.length > WEB_MARK_MAX && nodeSendIdx(P).length > WEB_MARK_MAX && !pieceCuts(P);
   }
 
-  // ---- 句段（plans/yakuru-web-sentence-split.md）：僅譯文模式下文字節點超過 WEB_MARK_MAX、送出去會落到逐節點的區塊段落，
+  // ---- 句段（plans/yakuru-web-sentence-split.md）：僅譯文模式下文字節點超過 WEB_MARK_MAX、送出去會落到逐節點的區塊段落，在排隊那一刻照句尾切成幾段 ----
   function pieceHost(P) {
     return inPlace() && !P.frag && !P.prefix && !P.ph && !P.opt;
   }
@@ -20308,7 +20308,7 @@ function startWebpage(diag, loaderHost, live) {
     scheduleReveal();
   }
 
-  // 欄位的 placeholder 屬性變了（plans/imt-lite-web-embedded.md 第 2 項）。值是我們寫的 → 不理（自己的寫入不會引起重掃）；
+  // 欄位的 placeholder 屬性變了（plans/imt-lite-web-embedded.md 第 2 項）。值是我們寫的 → 不理（自己的寫入不會引起重掃）；網站寫成新的字 → 當新原文重送。
   function onPhAttr(el) {
     if (!el || el.nodeType !== 1 || !WEB_FIELD_TAGS.has(tagOf(el)) || !inPlace()) return;
     const v = attrOfEl(el, 'placeholder');

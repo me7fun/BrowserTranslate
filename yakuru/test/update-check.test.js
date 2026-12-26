@@ -1,5 +1,5 @@
 'use strict';
-// 設定頁的「檢查更新」（plans/imt-lite-dist-stage3.md 3d）：POST /api/update/check → 伺服器查 GitHub 的 releases/latest，
+// 設定頁的「檢查更新」（plans/imt-lite-dist-stage3.md 3d）：POST /api/update/check → 伺服器查 GitHub 的 releases/latest，回 { current, latest, hasUpdate, isRelease }；上游是假的，不連 GitHub。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

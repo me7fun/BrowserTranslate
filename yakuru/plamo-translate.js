@@ -141,7 +141,7 @@ function splitForPlamo(text, max) {
 
 const HTML_ATOM_RE = /<a\b[^<>]*>[\s\S]*?<\/a>|<[^<>]*>|&(?:#[xX][0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z]{2,8});/g;
 
-// 引用編號（plans/yakuru-backlog-batch2.md B18a）：像引用編號的 <a>（文字符合 G_CITE_RE，判法同 googleMask）緊接在句末標點
+// 引用編號（plans/yakuru-backlog-batch2.md B18a）：像引用編號的 <a>（文字符合 G_CITE_RE，判法同 googleMask）緊接在句末標點後面 → 整個遮成那個標點，句號後緊接 [17] 也算句尾。
 function splitHtmlForPlamo(html, max, { citeAsEnd = true } = {}) {
   const s = String(html || '');
   if (s.length <= max) return [{ text: s, sep: '' }];
@@ -290,7 +290,7 @@ function googleSentenceAtoms(m, byEnd) {
   return atoms;
 }
 
-// toHtml 的輸出只在句子之間切（Google 的切片重送用；plans/imt-lite-google-piece-retry.md）：相鄰的句子合併到不超過 max，
+// toHtml 的輸出只在句子之間切（Google 的切片重送用；plans/imt-lite-google-piece-retry.md）：相鄰的句子合併到不超過 max，比 max 長的句子自己一片。
 function splitHtmlSentences(html, max) {
   const s = String(html || '');
   const { masked, byEnd } = googleMask(s);
@@ -427,7 +427,7 @@ function joinPieces(pieces, outs, targetLang) {
   return out;
 }
 
-// 讀 PLaMo 快取時的譯文檢查（plans/imt-lite-plamo-quality.md 包 3；寫入時的檢查在 live-plamo.js 的 inferOn）：
+// 讀 PLaMo 快取時的譯文檢查（plans/imt-lite-plamo-quality.md 包 3；寫入時的檢查在 live-plamo.js 的 inferOn）：和推論時同一個 checkTranslation，判壞就當沒命中。
 function checkCachedPlamo({ src, dst, targetLang, glossary = [] }) {
   const lang = PLAMO_TARGETS[targetLang];
   if (!lang) return { ok: true };

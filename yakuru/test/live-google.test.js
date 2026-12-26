@@ -1,5 +1,5 @@
 'use strict';
-// live.js 的 Google 翻譯引擎（live.engine＝'google'，plans/yakuru-google-all-tasks.md 3.5）：不跑 Claude 自檢、state 跟 Whisper；
+// live.js 的 Google 翻譯引擎（live.engine＝'google'，plans/yakuru-google-all-tasks.md 3.5）：不跑 Claude 自檢、state 跟 Whisper。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');

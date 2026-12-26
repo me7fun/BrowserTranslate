@@ -1,5 +1,5 @@
 'use strict';
-// 腳本相容下限（plans/imt-lite-dist-stage3.md 3a）：腳本每個請求帶 X-Imt-Script: <版本>；
+// 腳本相容下限（plans/imt-lite-dist-stage3.md 3a）：腳本每個請求帶 X-Imt-Script: <版本>；功能端點看到太舊的版本回 426 SCRIPT_TOO_OLD。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

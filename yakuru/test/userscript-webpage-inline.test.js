@@ -1,5 +1,5 @@
 'use strict';
-// 行內元素重排（plans/imt-lite-web-inline-reorder.md 階段 2）的純函式：webInlineEncode／webInlineSplit／webInlineDecode、
+// 行內元素重排（plans/imt-lite-web-inline-reorder.md 階段 2）的純函式：webInlineEncode／webInlineSplit／webInlineDecode、分批、回應欄位。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');

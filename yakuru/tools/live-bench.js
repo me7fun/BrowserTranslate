@@ -1,6 +1,6 @@
 'use strict';
-// 直播字幕延遲重播工具（開發用；plans/imt-lite-live-interim.md 修訂 2 第 5 條）：把同一個 WAV 照真實速度切成 0.5 秒一塊，
-// 快速模式另記沿用暫定（plans/imt-lite-plamo-quality.md 包 5）：伺服器在 metrics:true 的會話給定稿項目 reused／plamoMs，
+// 直播字幕延遲重播工具（開發用；plans/imt-lite-live-interim.md 修訂 2 第 5 條）：把同一個 WAV 照真實速度切成 0.5 秒一塊，直接送到本機伺服器的直播端點，關暫定與開暫定各跑一次。
+// 快速模式另記沿用暫定（plans/imt-lite-plamo-quality.md 包 5）：伺服器在 metrics:true 的會話給定稿項目 reused／plamoMs，摘要多一行「沿用暫定 N 句」。
 
 const fs = require('node:fs');
 const path = require('node:path');

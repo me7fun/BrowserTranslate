@@ -1,5 +1,5 @@
 'use strict';
-// live-plamo.js 的共用推論層（plans/imt-lite-plamo-all.md 修訂 3、4）：lane／attempt 排程——優先權、防餓死、
+// live-plamo.js 的共用推論層（plans/imt-lite-plamo-all.md 修訂 3、4）：lane／attempt 排程——優先權、防餓死、取消、期限、lane 上限。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

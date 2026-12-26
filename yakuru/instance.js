@@ -121,7 +121,7 @@ function splitArgs(commandLine, rule = 'crt') {
   return out;
 }
 
-//   --cors-origin http://<marker>.invalid（haas-host.js 的 speech serve：它不收不認得的旗標，改借允許來源帶；
+// marker 的寫法之一是 --cors-origin http://<marker>.invalid（haas-host.js 的 speech serve：它不收不認得的旗標，改借允許來源帶）。
 function hasMarker(commandLine, marker) {
   if (typeof commandLine !== 'string' || !MARKER_RE.test(marker)) return false;
   const whole = `--imt-instance=${marker}`;

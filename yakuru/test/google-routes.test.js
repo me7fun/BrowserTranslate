@@ -1,5 +1,5 @@
 'use strict';
-// 各功能可選 Google 翻譯（plans/yakuru-google-all-tasks.md 步驟 2、3.1–3.4）的 HTTP 測試：反白、輸入框、寫作輔助的「翻譯」、
+// 各功能可選 Google 翻譯（plans/yakuru-google-all-tasks.md 步驟 2、3.1–3.4）的 HTTP 測試：反白、輸入框、寫作輔助的「翻譯」、影片字幕。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

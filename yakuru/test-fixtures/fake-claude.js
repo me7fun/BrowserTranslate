@@ -1,5 +1,5 @@
 'use strict';
-// 登入狀態（plans/yakuru-claude-onboarding.md 步驟 0 的實測形狀）：
+// 登入狀態（plans/yakuru-claude-onboarding.md 步驟 0 的實測形狀）：FAKE_CLAUDE_AUTH＝ok（預設）｜not-logged-in｜unknown｜hang
 
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');

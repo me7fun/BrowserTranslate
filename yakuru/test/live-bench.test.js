@@ -1,5 +1,5 @@
 'use strict';
-// tools/live-bench.js（直播字幕延遲重播工具，plans/imt-lite-live-interim.md 修訂 2 第 5 條）：
+// tools/live-bench.js（直播字幕延遲重播工具，plans/imt-lite-live-interim.md 修訂 2 第 5 條）
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

@@ -757,7 +757,7 @@ const LEAK_CASES = [
 
 for (const [mode, code] of LEAK_CASES) {
   test(`錯誤不帶出內容（${mode}）：claude.js 的原始錯誤含頁面內容 → 對外錯誤、紀錄、log 都找不到，只有固定代碼與訊息`, T, async () => {
-    // 段落用短純文字（≤ 20 字），讓下面的實際流程裡標題真的進到提示（plans/imt-lite-web-page-title-context.md）；
+    // 段落用短純文字（≤ 20 字），讓下面的實際流程裡標題真的進到提示（plans/imt-lite-web-page-title-context.md）
     const pageText = `${SENTINEL} 秘密段落Q`;
     const { deps, logs, launches } = realDeps(mode);
 

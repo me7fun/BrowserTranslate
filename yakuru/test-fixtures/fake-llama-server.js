@@ -1,5 +1,5 @@
 'use strict';
-//   譯文檢查（plans/imt-lite-plamo-quality.md 包 2；原文要另外帶平假名，檢查的原文條件才會成立，例：QZCOPYこれはテストです）：
+// 測譯文檢查的記號（QZCOPY、QZKANA 等；plans/imt-lite-plamo-quality.md 包 2）：原文要另外帶平假名，檢查的原文條件才會成立，例：QZCOPYこれはテストです
 
 const http = require('node:http');
 const fs = require('node:fs');
@@ -93,7 +93,7 @@ const server = http.createServer((req, res) => {
         if (text.includes('QZSLOW')) timer = setTimeout(reply, Number(env.FAKE_LLAMA_SLOW_MS || 20000));
         else reply();
       };
-      //（真的 llama-server 實測要 0.5–0.7 秒才讓出，這裡不模擬那段延遲——見 plans/imt-lite-speed.md G 的已知限制）
+      // 呼叫端中途斷線：在算的馬上讓出格子（真的 llama-server 實測要 0.5–0.7 秒才讓出，這裡不模擬那段延遲——見 plans/imt-lite-speed.md G 的已知限制）
       res.on('close', () => { if (state === 'running') release(); else if (state === 'queued') state = 'done'; });
       if (active < width) { active += 1; start(); } else slotWaiters.push(start);
     });

@@ -367,7 +367,7 @@ function createSemaphore(max) {
   };
 }
 
-//           late: 判斷到期後還在 worker 裡的長圖（見 image-local.js 檔頭、plans/yakuru-webtoon-join.md〈設計二〉）}
+// late：判斷到期後還在 worker 裡的長圖（見 image-local.js 檔頭、plans/yakuru-webtoon-join.md〈設計二〉）
 const stateByQueue = new WeakMap();
 function getState(queue, signal) {
   let st = stateByQueue.get(queue);
@@ -807,7 +807,7 @@ function abortEntry(state, entry) {
   }
 }
 
-//   engine?（'google'＝暫時改用 Google，蓋過設定；plans/yakuru-image-one-pipeline.md 第 1 節） }
+// deps.engine（選填）：'google'＝暫時改用 Google，蓋過設定（plans/yakuru-image-one-pipeline.md 第 1 節）
 function translateImage(body, deps, opts = {}) { // eslint-disable-line no-unused-vars
   const req = validateImageRequest(body);
   const limit = blockLimitOf(body);

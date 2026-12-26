@@ -1,7 +1,7 @@
 'use strict';
 // 常見介面短字對照表（plans/imt-lite-ui-words.md）：Google 引擎翻網頁時，單獨的介面短字沒有上下文常翻錯
-// - 限定 kind 的字（UI_WORDS_BY_KIND，plans/imt-lite-short-words.md）：只在那個 kind 才用（run 只在 button 是「執行」；
-// - 頭尾的箭頭（UI_ARROWS，plans/imt-lite-short-words.md）：整段查不到時，剝掉頭尾連續的箭頭與空白再查一次核心詞，
+// - 限定 kind 的字（UI_WORDS_BY_KIND，plans/imt-lite-short-words.md）：只在那個 kind 才用（run 只在 button 是「執行」）。
+// - 頭尾的箭頭（UI_ARROWS，plans/imt-lite-short-words.md）：整段查不到時，剝掉頭尾連續的箭頭與空白再查一次核心詞，命中後箭頭原樣接回。
 
 const UI_WORD_KINDS = Object.freeze(['nav', 'button', 'label']);
 const UI_KIND_SET = new Set(UI_WORD_KINDS);

@@ -6025,7 +6025,7 @@ test('找不到 Claude Code 的標示：環境頁、寫作輔助、圖片翻譯�
   assert.deepEqual(marks({ iso: { ok: false, reasonCode: 'TOOLS_NOT_EMPTY' } }), [], '別的自檢原因不算');
   assert.deepEqual(marks({ iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' } }), ALL);
   assert.deepEqual(marks({ iso: { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' }, engine: 'plamo' }), ALL.filter((k) => k !== 'live-claude-gate'), '直播選 PLaMo 3（本機）不提示');
-  // 各功能都能選 Google（plans/yakuru-google-all-tasks.md）：直播選 Google 不提示；寫作選 Google 不顯示頁首「需要 Claude Code」；
+  // 各功能都能選 Google（plans/yakuru-google-all-tasks.md）：直播選 Google 不提示；寫作選 Google 不顯示頁首「需要 Claude Code」。
   const NEW_META = { plamoTasks: ['webpage', 'selection', 'input', 'subtitles'], googleTasks: ['webpage', 'selection', 'input', 'subtitles', 'write', 'live'] };
   const NF = { ok: false, reasonCode: 'CLAUDE_NOT_FOUND' };
   assert.deepEqual(marks({ iso: NF, meta: NEW_META }), ['env-claude-banner', 'img-claude-gate', 'live-claude-gate', 'm-claude-image', 'wrt-claude-gate']);

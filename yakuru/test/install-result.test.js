@@ -1,5 +1,5 @@
 'use strict';
-// plans/yakuru-rename.md 包 3：setup.exe 與移除視窗共用的結果檔（install.ps1／uninstall.ps1／uninstall-entry.ps1 的 -ResultFile）、
+// plans/yakuru-rename.md 包 3：setup.exe 與移除視窗共用的結果檔（install.ps1／uninstall.ps1／uninstall-entry.ps1 的 -ResultFile）、移除視窗與它的入口 uninstall.vbs、「最後一步」頁。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

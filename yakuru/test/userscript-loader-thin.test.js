@@ -1,5 +1,5 @@
 'use strict';
-// 載入器瘦身（plans/imt-lite-loader-thin.md）階段 1：不需要假 DOM 的部分——
+// 載入器瘦身（plans/imt-lite-loader-thin.md）階段 1：不需要假 DOM 的部分：框架啟動片段、片段紀錄的驗證、協定相容、外殼雜湊。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

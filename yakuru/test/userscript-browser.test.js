@@ -262,7 +262,7 @@ function makeTicketServer(mode) {
   return ts;
 }
 
-// Trusted Types 的假環境（plans/imt-lite-loader-csp.md 的量測）：opts＝true 或
+// Trusted Types 的假環境（plans/imt-lite-loader-csp.md 的量測）：opts＝true 或 { block, policy, script, onPolicy }。
 function installTrustedTypes(ctx, opts, log) {
   const o = opts === true ? {} : opts;
   class TrustedScript {
@@ -1529,7 +1529,7 @@ test('廣告後暫定偏移：實際廣告比倒數多 5 秒 → 樣本推翻（
   assert.deepEqual(env.by('error'), []);
 });
 
-// 片中廣告跳轉後的錨（plans/yakuru-prime-ad-anchor.md）共用：偏移 165.3 秒已確認 → 188 秒廣告開始 → 200 秒時 Prime 自己往前跳 7.9 秒
+// 片中廣告跳轉後的錨（plans/yakuru-prime-ad-anchor.md）共用：偏移 165.3 秒已確認 → 188 秒廣告開始 → 200 秒時 Prime 自己往前跳 7.9 秒 → 309 秒廣告結束。
 async function adWithJump(secret, o = {}) {
   const { jumpTo = 207.9, endSec = 309, ttml = SYNC_TTML } = o;
   const { env, player, video } = await syncedAt165(secret, 175.3, ttml);
@@ -3430,7 +3430,7 @@ test('載入器：頁面不准動態執行 → 用內建版、不清除也不隔
 });
 
 // ---------------------------------------------------------------------------
-// YouTube 的 Trusted Types（plans/imt-lite-loader-csp.md「自動測試」）：new Function 被擋時外殼改用具名政策＋間接 eval；
+// YouTube 的 Trusted Types（plans/imt-lite-loader-csp.md「自動測試」）：new Function 被擋時外殼改用具名政策＋間接 eval；只限 youtube.com 與子網域。
 // ---------------------------------------------------------------------------
 
 const YT = 'https://www.youtube.com/';

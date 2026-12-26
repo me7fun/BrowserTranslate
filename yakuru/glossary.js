@@ -20,7 +20,7 @@ const MAX_SPEAKERS = MAX_GLOSSARY_ENTRIES;
 const MAX_SPEAKER_LENGTH = MAX_GLOSSARY_SOURCE_LENGTH;
 const MAX_SPEAKERS_CHARS = 3000;
 const GLOSSARY_MAX_TIMEOUT_MS = 30000;
-// 快取鍵也用它（plans/imt-lite-plamo-all.md 修訂 2）
+// 影片字幕選了本機 PLaMo、所選 AI 是 Claude 時，人名對照表用這個模型，快取鍵也用它（plans/imt-lite-plamo-all.md 修訂 2）
 const GLOSSARY_FALLBACK_MODEL = 'sonnet';
 
 // 對照表跟著字幕的模型；字幕用 PLaMo 時用目前所選 AI 的模型（plans/yakuru-other-ai.md「作品譯名（P7）」）

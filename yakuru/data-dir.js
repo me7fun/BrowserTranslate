@@ -1,5 +1,5 @@
 'use strict';
-// 資料位置規則（config.json 與翻譯快取 cache\ 放哪裡；plans/imt-lite-dist-stage3.md「發佈後的目錄」）：
+// 資料位置規則（config.json 與翻譯快取 cache\ 放哪裡；plans/imt-lite-dist-stage3.md「發佈後的目錄」）
 
 const fs = require('node:fs');
 const path = require('node:path');

@@ -11,7 +11,7 @@ const ALLOWED_MODELS = Object.freeze(['opus', 'sonnet', 'haiku']);
 const PLAMO_MODEL = 'plamo';
 const PLAMO_TASKS = Object.freeze(['webpage', 'selection', 'input', 'subtitles']);
 // Google 翻譯引擎（網頁翻譯元件的端點＋非官方免費端點當退路，plans/imt-lite-google.md、plans/imt-lite-google-pa.md）：這幾個用途的
-// models.<用途> 可以設成 'google'（plans/yakuru-google-all-tasks.md）。寫作輔助只有「翻譯」能用（潤飾、照要點寫要 Claude，write.js 擋）；
+// models.<用途> 可以設成 'google'（plans/yakuru-google-all-tasks.md）。寫作輔助只有「翻譯」能用（潤飾、照要點寫要 Claude，write.js 擋）。
 const GOOGLE_MODEL = 'google';
 const GOOGLE_TASKS = Object.freeze(['webpage', 'selection', 'input', 'subtitles', 'write']);
 const CHAT_ENGINES = Object.freeze([GOOGLE_MODEL, PLAMO_MODEL]); // plans/yakuru-youtube-chat.md
@@ -80,7 +80,7 @@ const LIVE_ASR_ENGINES = Object.freeze(['whisper', 'haas']);
 // 圖片翻譯的翻譯引擎（image.translator，plans/yakuru-image-one-pipeline.md 第 1 節）
 const IMAGE_TRANSLATORS = Object.freeze(['google', 'plamo', 'claude']);
 const PLAMO_SIZES = Object.freeze(['2b', '8b', '31b']);
-// 模型常駐中改了會重新載入（格數只能在 llama-server 啟動時給）；每多一格多佔一點顯示卡記憶體（plans/imt-lite-speed.md G）
+// plamo.parallel＝llama-server 的格數：模型常駐中改了會重新載入（格數只能在 llama-server 啟動時給）；每多一格多佔一點顯示卡記憶體（plans/imt-lite-speed.md G）
 const PLAMO_PARALLEL_MIN = 1;
 const PLAMO_PARALLEL_MAX = 4;
 const DEFAULT_PLAMO_PARALLEL = 3;
@@ -556,7 +556,7 @@ function validateSettings(input) {
     checkInt(errors, 'plamo.parallel', pl.parallel, PLAMO_PARALLEL_MIN, PLAMO_PARALLEL_MAX);
   }
 
-  // 已退役（plans/imt-lite-google-pa.md 拿掉使用者自填的 Google 官方金鑰）：舊 config.json 帶著（不管值是什麼）也安靜丟掉，
+  // 已退役（plans/imt-lite-google-pa.md 拿掉使用者自填的 Google 官方金鑰）：舊 config.json 帶著（不管值是什麼）也安靜丟掉。
   delete value.google;
 
   const c = value.claude;
@@ -723,7 +723,7 @@ function keepValidItems(pathStr, value) {
 }
 const isListKey = (p) => SITE_LIST_KEYS.includes(p) || p === 'live.plamoGlossary';
 
-// 讀進來的內容 → { config, warnings, preserved }（不碰檔案）。規則（plans/imt-lite-dist-stage3.md 3a；新版寫過的設定檔，舊版也要讀得進去）：
+// 讀進來的內容 → { config, warnings, preserved }（不碰檔案）。規則見 plans/imt-lite-dist-stage3.md 3a（新版寫過的設定檔，舊版也要讀得進去）。
 function settleConfig(parsed, configPath) {
   const defaults = defaultConfig();
   const merged = deepMerge(defaults, parsed);
@@ -909,7 +909,7 @@ function createConfigStore(configPath, initialConfig, { fsp = fs.promises, prese
         merged.live.bilingual = mode === 'dual';
         touched.push(['live', 'bilingual']);
       }
-      // 介面語言跟著預設目標語言（plans/yakuru-ui-lang-follow.md D1）：
+      // 介面語言跟著預設目標語言（plans/yakuru-ui-lang-follow.md D1）：手動選了固定語言就關掉跟著；存完跟著是開的，uiLang 照 targetLang 重算。
       if (isPlainObject(merged.general)) {
         const pg = isPlainObject(safePatch.general) ? safePatch.general : {};
         const baseUi = isPlainObject(base.general) ? base.general.uiLang : undefined;

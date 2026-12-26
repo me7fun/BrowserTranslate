@@ -1,5 +1,5 @@
 'use strict';
-// 網頁翻譯走 Google 經 HTTP 端點（plans/imt-lite-google-pa.md）：伺服器的 googleFetch 掛鉤換成替身（不連網），
+// 網頁翻譯走 Google 經 HTTP 端點（plans/imt-lite-google-pa.md）：伺服器的 googleFetch 掛鉤換成替身（不連網）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

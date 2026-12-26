@@ -124,9 +124,9 @@ const FEATURE_PATHS = Object.freeze([
 ]);
 const FEATURE_PATH_SET = new Set(FEATURE_PATHS);
 const SCRIPT_VERSION_RE = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})$/;
-// Claude Code 沒裝／沒登入時的「暫時改用別的引擎」與新錯誤碼 CLAUDE_NOT_FOUND／CLAUDE_NOT_LOGGED_IN（plans/yakuru-claude-onboarding.md）：
+// Claude Code 沒裝／沒登入時的「暫時改用別的引擎」與新錯誤碼 CLAUDE_NOT_FOUND／CLAUDE_NOT_LOGGED_IN（plans/yakuru-claude-onboarding.md）：只對這一版以後的腳本（會顯示備援提示、認得新錯誤碼）。
 const CLAUDE_FALLBACK_SCRIPT_VERSION = '0.15.61';
-// 字幕開始時提示用哪個引擎（plans/yakuru-engine-hint.md）：只對這一版以後的腳本，影片字幕的回應（同步、號碼牌）多 engine、
+// 字幕開始時提示用哪個引擎（plans/yakuru-engine-hint.md）：只對這一版以後的腳本，影片字幕的回應（同步、號碼牌）與直播取件的項目多 engine。
 const ENGINE_HINT_SCRIPT_VERSION = '0.15.63';
 
 function parseScriptVersion(v) {
@@ -388,7 +388,7 @@ async function createServer(options = {}) {
   const whisperLocked = () => maintenance.locked('venv') || maintenance.locked('whisper-model');
   const plamoLocked = () => maintenance.locked('plamo');
 
-  // 網頁翻譯的預熱池（plans/imt-lite-speed.md 項目 D）：預開數＝並行數（最多 4）；
+  // 網頁翻譯的預熱池（plans/imt-lite-speed.md 項目 D）：預開數＝並行數（最多 4）；同一種輸入模式的啟動自檢通過才打開。
   const warmPool = createWarmPool({
     getSize: () => store.get().concurrency, idleMs: warmPoolOptions.idleMs, log, killTree: killFn,
   });
@@ -765,7 +765,7 @@ async function createServer(options = {}) {
     store, log, ensureIsolation, whisper: liveWhisper, translator: liveTranslator, plamo: livePlamo, plamoHost, google: googleTranslator, limits: liveLimits.session,
     maintenance: (engine) => whisperLocked() || (engine === 'plamo' && plamoLocked()),
   });
-  // 伺服器自己開的 Haas-ja 語音辨識服務（haas-host.js；plans/yakuru-components-memory.md）：裝了 haas-ja 元件、直播字幕開著而且選 Haas
+  // 伺服器自己開的 Haas-ja 語音辨識服務（haas-host.js；plans/yakuru-components-memory.md）：裝了 haas-ja 元件、直播字幕開著而且選 Haas 才啟動。
   const haasHost = createHaasHost({
     getConfig: () => store.get(), root: componentsRoot, serverPort: () => listeningPort || undefined, log, track: children, killTree: killFn,
     env: extraChildEnv, maintenance: haasLocked,
@@ -774,7 +774,7 @@ async function createServer(options = {}) {
     ...haasOptions,
   });
 
-  // 可選元件（plans/imt-lite-dist-stage2.md）：建構時同步讀交易紀錄、有就先鎖住資源（任何功能啟動子行程之前），
+  // 可選元件（plans/imt-lite-dist-stage2.md）：建構時同步讀交易紀錄、有就先鎖住資源（任何功能啟動子行程之前），監聽之後才在背景復原。
   const components = createComponents({
     log, maintenance, getConfig: () => store.get(),
     ...(childMarker ? { childMarker } : {}),
@@ -1267,7 +1267,7 @@ async function createServer(options = {}) {
 
   async function handleGetSettings(req, res) {
     apiAuth(req);
-    // ?claude=fresh：腳本重新翻譯「頁內對照表是暫時改用的引擎翻的」頁之前才帶（plans/yakuru-claude-onboarding.md）。這種頁的段落
+    // ?claude=fresh：腳本重新翻譯「頁內對照表是暫時改用的引擎翻的」頁之前才帶（plans/yakuru-claude-onboarding.md）。這種頁的段落全在對照表裡、不會送功能請求，所以先確認一次 Claude 的狀態再回。
     if (new URL(req.url, 'http://127.0.0.1').searchParams.get('claude') === 'fresh' && claudeUnavailable(stateOfProvider(snapshotOf('webpage').provider || aiProviderOf(store.get())))) {
       const probing = touchProvider('webpage');
       if (probing) await Promise.race([probing, delay(PROBE_TIMEOUT_MS)]);
@@ -2003,7 +2003,7 @@ if (require.main === module) {
   else main();
 }
 
-// node server.js --check-config：只載入並驗證設定檔就結束（plans/imt-lite-dist-stage3.md 3a；更新失敗回復時，系統匣用舊版的這個參數
+// node server.js --check-config：只載入並驗證設定檔就結束（plans/imt-lite-dist-stage3.md 3a；更新失敗回復時，系統匣用舊版的這個參數檢查現在的設定舊版讀不讀得進去）。
 async function checkConfigMain(env = process.env) {
   const { configPath = path.join(__dirname, 'config.json') } = startupPaths(env);
   const rejected = dataDirWarning(env);

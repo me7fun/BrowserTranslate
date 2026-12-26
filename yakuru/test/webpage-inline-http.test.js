@@ -1,5 +1,5 @@
 'use strict';
-// 行內重排（units）經 HTTP 端點（plans/imt-lite-web-inline-reorder.md 階段 1）：同步端點與交件／取件都原樣收下 units、
+// 行內重排（units）經 HTTP 端點（plans/imt-lite-web-inline-reorder.md 階段 1）：同步端點與交件／取件都原樣收下 units、合格的結果帶 inline:true。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

@@ -1,5 +1,5 @@
 'use strict';
-// PLaMo 同時翻幾段（plamo.parallel＝llama-server 的格數；plans/imt-lite-speed.md G）：
+// PLaMo 同時翻幾段（plamo.parallel＝llama-server 的格數；plans/imt-lite-speed.md G）
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

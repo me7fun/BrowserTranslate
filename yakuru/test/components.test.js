@@ -1,5 +1,5 @@
 'use strict';
-// 可選元件（components.js，plans/imt-lite-dist-stage2.md 第 1 包）：清單驗證、狀態判斷、下載／解壓／pip／Python 安裝程式、
+// 可選元件（components.js，plans/imt-lite-dist-stage2.md 第 1 包）：清單驗證、狀態判斷、下載／解壓／pip／Python 安裝程式、還原、取消、維護鎖、關機。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

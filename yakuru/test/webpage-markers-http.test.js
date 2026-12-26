@@ -1,5 +1,5 @@
 'use strict';
-// （plans/imt-lite-web-redesign.md 修訂 2；腳本先試交件、404 才走同步）。claude 指向假替身（test-fixtures/fake-claude.js）。
+// 帶行內標記（marks）的網頁段落經 HTTP 端點（plans/imt-lite-web-redesign.md 修訂 2；腳本先試交件、404 才走同步）。claude 指向假替身（test-fixtures/fake-claude.js）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

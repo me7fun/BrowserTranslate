@@ -1,5 +1,5 @@
 'use strict';
-// 資料位置規則（data-dir.js；plans/imt-lite-dist-stage3.md「發佈後的目錄」）：
+// 資料位置規則（data-dir.js；plans/imt-lite-dist-stage3.md「發佈後的目錄」）
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

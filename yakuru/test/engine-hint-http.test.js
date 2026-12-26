@@ -1,5 +1,5 @@
 'use strict';
-// 字幕開始時提示用哪個引擎（plans/yakuru-engine-hint.md）的伺服器端：
+// 字幕開始時提示用哪個引擎（plans/yakuru-engine-hint.md）的伺服器端
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

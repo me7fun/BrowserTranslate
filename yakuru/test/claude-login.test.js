@@ -1,5 +1,5 @@
 'use strict';
-// Claude Code 沒登入的判斷與登入狀態確認（plans/yakuru-claude-onboarding.md 步驟 0、1）：
+// Claude Code 沒登入的判斷與登入狀態確認（plans/yakuru-claude-onboarding.md 步驟 0、1）
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

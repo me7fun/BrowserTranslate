@@ -1,10 +1,10 @@
 'use strict';
-// 生命週期（plans/imt-lite-live-fast.md 修訂 2、6）：
+// 生命週期（plans/imt-lite-live-fast.md 修訂 2、6）：用到才啟動；常駐與釋放由 plamo-host.js 決定。
 // 共用推論層（plans/imt-lite-plamo-all.md 修訂 3、4）：所有功能共用這一個行程，一次只跑一個 /completion。
-// - 譯文檢查（plans/imt-lite-plamo-quality.md；plamo-check.js 的 checkTranslation，所有呼叫端共用，在 inferOn 裡做）：殘留原文語言、
-// - 上下文照舊取最近 contextSize 句（plans/imt-lite-plamo-quality.md 第 3 樣「拿掉照抄與近似重複的舊句」用真模型比較過：
-// - 暫定字幕（plans/imt-lite-live-interim.md 包 3）：translateInterim() 翻還沒講完的那句。同是直播的優先權，但定稿的 lane 是
-// - 暫定沿用（plans/imt-lite-plamo-quality.md 第 2 樣）：定稿的原文和最後一次翻成功的暫定逐字相同，而且目標語言、上下文版本
+// - 譯文檢查（plans/imt-lite-plamo-quality.md；plamo-check.js 的 checkTranslation，所有呼叫端共用，在 inferOn 裡做）：殘留原文語言、照抄、亂碼、短迴圈重複 → PLAMO_INVALID。
+// - 上下文照舊取最近 contextSize 句（plans/imt-lite-plamo-quality.md 第 3 樣「拿掉照抄與近似重複的舊句」用真模型比較過，變差的比變好的多，這次不生效）。
+// - 暫定字幕（plans/imt-lite-live-interim.md 包 3）：translateInterim() 翻還沒講完的那句。同是直播的優先權，兩個都在排隊時定稿先送。
+// - 暫定沿用（plans/imt-lite-plamo-quality.md 第 2 樣）：定稿的原文和最後一次翻成功的暫定逐字相同，而且目標語言、上下文版本、詞彙表命中、模型都相同 → 直接用暫定的譯文。
 
 const { spawn } = require('node:child_process');
 const { EventEmitter } = require('node:events');
@@ -49,7 +49,7 @@ const DEFAULT_LIMITS = Object.freeze({
   maxGlossaryHits: 24,
   maxResponseBytes: 1024 * 1024,
   closeWaitMs: 5000,
-  // 共用推論層（plans/imt-lite-plamo-all.md 修訂 3）：直播以外的請求（lane）同時最多這麼多個，超過回 QUEUE_FULL；
+  // 共用推論層（plans/imt-lite-plamo-all.md 修訂 3）：直播以外的請求（lane）同時最多這麼多個，超過回 QUEUE_FULL。
   maxLanes: 64,
   starveEvery: 4,
 });
@@ -768,7 +768,7 @@ function createPlamoManager({
     }
     const cfg = getConfig();
     const glossary = matchGlossary(src, { targetLang, user: cfg.live && cfg.live.plamoGlossary, max: L.maxGlossaryHits });
-    // 暫定沿用（plans/imt-lite-plamo-quality.md 第 2 樣、修訂 1 R1）：最後一次翻成功的暫定和這句的原文逐字相同，而且目標語言、
+    // 暫定沿用（plans/imt-lite-plamo-quality.md 第 2 樣、修訂 1 R1）：最後一次翻成功的暫定和這句的原文逐字相同，而且目標語言、上下文版本、詞彙表命中、模型都相同 → 用暫定的譯文當定稿、不再推論。
     const li = lastInterim;
     if (li && li.src === src && li.lang === lang && li.ctxGen === ctxGen && li.glossaryKey === JSON.stringify(glossary)
       && li.modelPath === (p.modelPath || null) && checkTranslation({ src, dst: li.dst, lang, srcLang, glossary }).ok) {

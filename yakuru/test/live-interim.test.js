@@ -1,5 +1,5 @@
 'use strict';
-// live.js 的暫定字幕（plans/imt-lite-live-interim.md 包 4、修訂 2）：會話協調層、/poll 的 interim／interimRev、
+// live.js 的暫定字幕（plans/imt-lite-live-interim.md 包 4、修訂 2）：會話協調層、/poll 的 interim／interimRev、定稿取代、(spawn, uttId) 對應。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');

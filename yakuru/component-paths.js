@@ -1,7 +1,7 @@
 'use strict';
 // 可選元件的根目錄與「受管的 Whisper 模型資料夾」規則（plans/imt-lite-dist-stage2.md 第 3 包「2c」）。
-// - 受管的 Haas-ja（plans/yakuru-components-memory.md）：<根目錄>\haas\speech\（speech.cpp 的 speech.exe＋speech.dll，
-// - 漫畫本機翻譯（plans/yakuru-manga-local.md 第 6 節）：<根目錄>\models\manga-local\ 與 <根目錄>\models\manga-ocr-vl\，
+// - 受管的 Haas-ja（plans/yakuru-components-memory.md）：<根目錄>\haas\speech\（speech.cpp 的 speech.exe＋speech.dll）與 <根目錄>\haas\models\（模型檔）。
+// - 漫畫本機翻譯（plans/yakuru-manga-local.md 第 6 節）：<根目錄>\models\manga-local\ 與 <根目錄>\models\manga-ocr-vl\。
 
 const fs = require('node:fs');
 const path = require('node:path');

@@ -277,7 +277,7 @@ function makeTarget(obj) {
 
 function makeDom() {
   const ctl = { layout: null, decode: null, probes: [], ctx2d: undefined, drawThrows: false, contexts: [], jpegSize: () => 50000, toBlobs: [], images: {} };
-  // 分頁畫面（plans/yakuru-tab-capture.md）：<video> 的 requestVideoFrameCallback 記在 vfc（noVfc＝沒有這個 API）；
+  // 分頁畫面（plans/yakuru-tab-capture.md）：<video> 的 requestVideoFrameCallback 記在 vfc（noVfc＝沒有這個 API）；frameSize(video) 回影片畫面的 { w, h }
   Object.assign(ctl, { vfc: [], noVfc: false, frameSize: null, frameDraw: null, frameTaint: false, videos: [] });
   ctl.decode = (el) => {
     const im = ctl.images[el.getAttribute('src')];
@@ -496,7 +496,7 @@ async function settle(env, rounds = 4) {
 
 const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
 
-// restrict：true＝提供 RestrictionTarget（只拍某個元素；plans/yakuru-tab-element-capture.md）。fromElement 記在 env.lims.from，
+// restrict：true＝提供 RestrictionTarget（只拍某個元素；plans/yakuru-tab-element-capture.md）。fromElement 記在 env.lims.from，行為看 env.scr.fromMode
 function makeEnv({ href = 'https://example.com/gallery', gmStore = {}, iframe = false, bitmap = false, dpr, fakeNow = false, media, restrict = false, popover = true } = {}) {
   const dom = makeDom();
   const pop = popover ? addPopover(dom) : null;
@@ -3345,7 +3345,7 @@ const ASK_OPTS = { video: { displaySurface: 'browser' }, audio: false, preferCur
 const HIDE_CSS = /\.btn,\.st,\.ov\{display:none !important;\}/;
 const M = us.MESSAGES.en;
 
-// 只拍閱讀器容器（plans/yakuru-tab-element-capture.md）的替身：
+// 只拍閱讀器容器（plans/yakuru-tab-element-capture.md）的替身：RestrictionTarget 與 track.restrictTo
 let TAB_VARIANT = null;
 const TAB_TRACE = [];
 const TAB_TESTS = [];

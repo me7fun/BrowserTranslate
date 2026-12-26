@@ -1,5 +1,5 @@
 'use strict';
-// live.js 的 YouTube 一般影片會話（plans/imt-lite-vod-speech.md 包 3、修訂 1 的 R1／R2）：/start 的 mode、/chunk 的 seg、
+// live.js 的 YouTube 一般影片會話（plans/imt-lite-vod-speech.md 包 3、修訂 1 的 R1／R2）：/start 的 mode、/chunk 的 seg、/poll 的 flushSeg／flushed／settled。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');

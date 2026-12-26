@@ -4440,7 +4440,7 @@ test('字幕可拖曳（Codex 審查 d）：一般影片拖曳中跳轉造成 RO
   assert.equal(env.by('live-subpos').filter((d) => d.action === 'cancel').length, 0);
 });
 
-// 語音字幕拖出影片範圍（plans/imt-lite-live-caption-ux.md 包 5）：page 模式（documentElement、fixed、可停留範圍＝視窗）、
+// 語音字幕拖出影片範圍（plans/imt-lite-live-caption-ux.md 包 5）：page 模式（documentElement、fixed、可停留範圍＝視窗）、player 模式（全螢幕）、控制列帶、捲動與全螢幕追蹤
 
 function followHost(env) {
   hostEl(env).getBoundingClientRect = function rect() {

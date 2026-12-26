@@ -1,5 +1,5 @@
 'use strict';
-// 預熱行程池（plans/imt-lite-speed.md 項目 D）：先把 claude 開好（--input-format stream-json，還沒送訊息）放著，
+// 預熱行程池（plans/imt-lite-speed.md 項目 D）：先把 claude 開好（--input-format stream-json，還沒送訊息）放著，網頁翻譯來一批就交出一個。
 
 const claude = require('./claude');
 

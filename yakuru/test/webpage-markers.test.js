@@ -1,5 +1,5 @@
 'use strict';
-// 網頁翻譯「僅顯示譯文」原地換字的伺服器端（plans/imt-lite-web-redesign.md 核心 2、修訂 2、3）：
+// 網頁翻譯「僅顯示譯文」原地換字的伺服器端（plans/imt-lite-web-redesign.md 核心 2、修訂 2、3）
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

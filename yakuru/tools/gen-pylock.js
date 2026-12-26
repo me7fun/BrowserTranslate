@@ -1,6 +1,6 @@
 'use strict';
 // 開發用（不在伺服器執行）：產生 components/ 的三份 pip 鎖定檔 requirements-image.txt、requirements-asr.txt、requirements-manga.txt（plans/imt-lite-dist-stage2.md 第 3 包「2c」；漫畫本機翻譯見 plans/yakuru-manga-local.md 第 6 節）。
-// - 每個套件向 https://pypi.org/pypi/<名稱>/<版本>/json 取中繼資料（不下載套件本身），挑出 CPython 3.13／Windows x64
+// - 每個套件向 https://pypi.org/pypi/<名稱>/<版本>/json 取中繼資料（不下載套件本身），挑出 CPython 3.13／Windows x64 裝得起來的 wheel，寫上它們全部的 SHA-256。
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -35,7 +35,7 @@ const PINS = Object.freeze({
   'nvidia-cublas-cu12': '12.9.2.10',
   'nvidia-cuda-nvrtc-cu12': '12.9.86',
   'nvidia-cudnn-cu12': '9.29.0.40',
-  // 漫畫本機翻譯（plans/yakuru-manga-local.md 第 6 節）：torch／torchvision 是 CUDA 12.8 版（不在 PyPI，見 DIRECT）；
+  // 漫畫本機翻譯（plans/yakuru-manga-local.md 第 6 節）：torch／torchvision 是 CUDA 12.8 版（不在 PyPI，見 DIRECT）；transformers 與 torch、torchvision 宣告的必要相依全部釘上。
   torch: '2.11.0+cu128',
   torchvision: '0.26.0+cu128',
   transformers: '5.27.1',

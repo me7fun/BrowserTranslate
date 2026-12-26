@@ -1,5 +1,5 @@
 'use strict';
-// 所有翻譯功能可選本機 PLaMo 3（plans/imt-lite-plamo-all.md）的 HTTP 測試：網頁、反白、輸入框、影片字幕選 'plamo' 時
+// 所有翻譯功能可選本機 PLaMo 3（plans/imt-lite-plamo-all.md）的 HTTP 測試：網頁、反白、輸入框、影片字幕選 'plamo' 時回應格式與 Claude 路徑相同、不經 Claude 隔離自檢。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

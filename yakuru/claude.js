@@ -596,7 +596,7 @@ function classifyInvalidJson(raw) {
 const RETRY_HINT_NO_CONTENT = '模型沒有回傳任何內容';
 const RETRY_HINT_INVALID_JSON = '回覆不是合法 JSON';
 
-// 「沒登入」的外殼（步驟 0 實測，plans/yakuru-claude-onboarding.md）：沒有任何登入資料時，json、stream-json、預熱池、
+// 「沒登入」的外殼（步驟 0 實測，plans/yakuru-claude-onboarding.md）：沒有任何登入資料時，各條路都回 is_error:true、result:"Not logged in · Please run /login"。
 function isNotLoggedIn(envelope) {
   if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return false;
   if (envelope.is_error !== true || typeof envelope.result !== 'string') return false;
@@ -706,8 +706,8 @@ async function runClaudeJson(opts) {
   });
 }
 
-// pool（選填，claude-pool.js 的預熱池，plans/imt-lite-speed.md 項目 D）：池子開著（pool.enabled()）就改用
-// onText(累積文字)／onReset()（選填，網頁翻譯的「翻好一段先顯示」用，plans/imt-lite-stream-partial.md）：語意同 runClaudeJsonStream——
+// pool（選填，claude-pool.js 的預熱池，plans/imt-lite-speed.md 項目 D）：池子開著（pool.enabled()）就向它要一個已開好的行程，沒有才自己啟動。
+// onText(累積文字)／onReset()（選填，網頁翻譯的「翻好一段先顯示」用，plans/imt-lite-stream-partial.md）：語意同 runClaudeJsonStream，每個 text_delta 呼叫一次 onText，第二次嘗試開始前呼叫 onReset。
 async function runClaudeJsonFast(opts) {
   const { model, systemPrompt, jsonSchema, validate, pool, onText, onReset } = opts;
   const pooled = Boolean(pool && typeof pool.enabled === 'function' && pool.enabled());

@@ -1,5 +1,5 @@
 'use strict';
-// PLaMo 譯文檢查的真模型把關（開發用；plans/imt-lite-plamo-quality.md「主對話審閱後的處置」：合入前用真的本機模型跑固定語料，
+// PLaMo 譯文檢查的真模型把關（開發用；plans/imt-lite-plamo-quality.md「主對話審閱後的處置」：合入前用真的本機模型跑固定語料，被判壞的每一筆人工看過，沒有誤判才算過）。
 
 const fs = require('node:fs');
 const path = require('node:path');

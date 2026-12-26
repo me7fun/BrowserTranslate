@@ -56,7 +56,7 @@ function writeRelease(dir, version, { files = releaseFiles(version), manifestVer
 
 const REAL_SCRIPT = fs.readFileSync(path.join(__dirname, '..', 'userscript', 'translate.user.js'), 'utf8');
 const userscriptText = (v) => `// ==UserScript==\n// @name         Yakuru\n// @version      ${v}\n// ==/UserScript==\nconst VERSION = '${v}';\n`;
-// 附腳本的版本內容（plans/imt-lite-version-split.md 包 4）：userscript＝zip 裡 userscript/translate.user.js 的 @version（沒給＝沒有這個檔）；
+// 附腳本的版本內容（plans/imt-lite-version-split.md 包 4）：userscript＝zip 裡 userscript/translate.user.js 的 @version（沒給＝沒有這個檔）。
 function scriptReleaseOpts(version, { userscript, scriptVersion } = {}) {
   const files = { ...releaseFiles(version) };
   if (userscript) files['userscript/translate.user.js'] = userscriptText(userscript);
@@ -1496,7 +1496,7 @@ $args2 = [ImtTray.UpdateHost]::RegisterArguments('C:\\a b\\register.ps1', 'C:\\a
 });
 
 // ---------------------------------------------------------------------------
-// 版本脫鉤 包 4（plans/imt-lite-version-split.md）：更新成功（這次交易走到 committed、Finalize 返回）而且新版附的腳本版本和更新前不同、
+// 版本脫鉤 包 4（plans/imt-lite-version-split.md）：更新成功（這次交易走到 committed、Finalize 返回）而且新版附的腳本版本和更新前不同、伺服器有回應 → 開設定頁一次。
 // ---------------------------------------------------------------------------
 
 test('包 4：UpdateLogic.ReadScriptVersionFromDir 先看 release.json 的 scriptVersion，沒有（舊版）或格式不對才讀 userscript\\translate.user.js 標頭的 @version；ScriptVersionChanged 兩邊都讀得到而且不同才是 true；ReadAppVersion 只看 release.json／package.json', { skip: !win, timeout: 150000 }, async () => {

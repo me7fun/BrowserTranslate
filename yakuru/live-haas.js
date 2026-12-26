@@ -1,6 +1,6 @@
 'use strict';
 // 計畫：plans/imt-lite-live-haas.md。
-// 從設定頁「環境」裝了 Haas-ja 元件時，伺服器自己開 speech serve（haas-host.js，plans/yakuru-components-memory.md）；
+// 從設定頁「環境」裝了 Haas-ja 元件時，伺服器自己開 speech serve（haas-host.js，plans/yakuru-components-memory.md）；沒裝時是使用者自己開的服務。
 // - 只收 http://；主機只收字面的 127.0.0.1、[::1]、localhost；一定要寫埠（1–65535、不可有前導 0、不可等於伺服器自己的埠）。
 
 const http = require('node:http');
@@ -70,7 +70,7 @@ function fetchModels(url, timeoutMs) {
 
 const cache = new Map();
 
-// 等它就緒的輪詢用（haas-host.js；plans/yakuru-components-memory.md 修訂 R10）
+// force：略過 5 秒快取與共用中的請求、立刻問一次；伺服器自己開 speech 前檢查埠、等它就緒的輪詢用（haas-host.js；plans/yakuru-components-memory.md 修訂 R10）
 async function probe(url, model, { timeoutMs = 1000, now = Date.now, force = false } = {}) {
   let base;
   try { base = validateHaasUrl(url); validateHaasModel(model); } catch { return { reachable: false, modelFound: false }; }

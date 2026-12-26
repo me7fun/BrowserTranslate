@@ -440,7 +440,7 @@ function translateSubtitles(body, deps, opts = {}) {
   return { promise, cancel, promote };
 }
 
-// 譯文檢查（plans/imt-lite-plamo-quality.md）：推論時一句判壞（PLAMO_INVALID，非致命）→ 那句顯示原文、整段不寫快取；
+// 譯文檢查（plans/imt-lite-plamo-quality.md）：推論時一句判壞（PLAMO_INVALID，非致命）→ 那句顯示原文、整段不寫快取；讀快取時逐句跑同一個檢查，有一句壞就整段重翻。
 const PLAMO_CONTEXT_ITEMS = 2;
 const PLAMO_CONTEXT_MAX_CHARS = 200;
 function plamoContextOf(context) {

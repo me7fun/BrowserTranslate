@@ -1,5 +1,5 @@
 'use strict';
-// 腳本 0.15.62：各功能可選 Google 翻譯（plans/yakuru-google-all-tasks.md 步驟 4）——反白、輸入框、寫作輔助的錯誤提示、
+// 腳本 0.15.62：各功能可選 Google 翻譯（plans/yakuru-google-all-tasks.md 步驟 4）——反白、輸入框、寫作輔助的錯誤提示、字幕停下時的提示、新提示鍵三語都有。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');

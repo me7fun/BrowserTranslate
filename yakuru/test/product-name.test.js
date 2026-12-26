@@ -1,5 +1,5 @@
 'use strict';
-// 產品身分（Yakuru）在各檔的寫死值要一致（plans/yakuru-rename.md 包 2）：同一個名稱在好幾個檔各寫一份，
+// 產品身分（Yakuru）在各檔的寫死值要一致（plans/yakuru-rename.md 包 2）：同一個名稱在好幾個檔各寫一份，只改到其中一份會互相找不到。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

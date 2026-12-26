@@ -323,7 +323,7 @@ async function settle(env, rounds = 6) {
 
 const GM_PARAMS = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_registerMenuCommand', 'GM_info', 'unsafeWindow', '__IMT_LOADER__'];
 
-// tt：模擬 YouTube 首頁的 Trusted Types（plans/imt-lite-loader-csp.md 的量測）——字串的 new Function／eval 丟 EvalError、
+// tt：模擬 YouTube 首頁的 Trusted Types（plans/imt-lite-loader-csp.md 的量測）——字串的 new Function／eval 丟 EvalError、trustedTypes.createPolicy 可用、eval(TrustedScript) 當全域程式求值
 function installTrustedTypes(ctx, opts, log) {
   const o = opts === true ? {} : opts;
   class TrustedScript {
@@ -2995,7 +2995,7 @@ function formWith(h, n, button) {
 }
 const TR_ONLY = SETTINGS({ general: { displayMode: 'translation' } });
 
-// 原地換字之後（plans/imt-lite-web-redesign.md）：按鈕不再藏帶字的子元素，一律原地換字；圖示（svg、img、CSS 背景圖、
+// 原地換字之後（plans/imt-lite-web-redesign.md）：按鈕不再藏帶字的子元素，一律原地換字；圖示（svg、img、CSS 背景圖、字型圖示、mask）原封不動
 test('G5→原地換字：直接文字的按鈕、帶字子元素裡有 svg／img、CSS 背景圖／字型圖示／mask 畫的圖示 → 都只換文字節點，圖示與按鈕的樣式、class 不動；還原後和觸發前完全相同', async () => {
   const page = (h, dom) => {
     dom.html.setAttribute('lang', 'ja');
@@ -3941,7 +3941,7 @@ test('0.9.4 審查 #2：清單同時有這個主機與上層網域 → 關掉後
 });
 
 // ---------------------------------------------------------------------------
-// 0.9.7：帶小圖示的段落、連結硬條件（譯文要在連結裡、點得到）。原地換字之後（plans/imt-lite-web-redesign.md）
+// 0.9.7：帶小圖示的段落、連結硬條件（譯文要在連結裡、點得到）。原地換字之後（plans/imt-lite-web-redesign.md）僅譯文模式不再有藏法
 // ---------------------------------------------------------------------------
 
 const isTr = (n) => !!n && n.nodeType === 1 && n.getAttribute('data-imt-tr') === '1';
@@ -4152,7 +4152,7 @@ test('0.9.7→原地換字 網站把連結裡帶字的 SPAN 換成同文字的�
 });
 
 // ---------------------------------------------------------------------------
-// 0.9.8：頁首選單 SUMMARY。原地換字之後（plans/imt-lite-web-redesign.md）不再設字級 0：SUMMARY 裡的文字節點原地換，
+// 0.9.8：頁首選單 SUMMARY。原地換字之後（plans/imt-lite-web-redesign.md）不再設字級 0：SUMMARY 裡的文字節點原地換，箭頭、背景圖、svg 都不受影響
 // ---------------------------------------------------------------------------
 
 const ALL_SCOPE = (displayMode) => SETTINGS({ general: { displayMode }, webpage: { scope: 'all' } });
@@ -5049,7 +5049,7 @@ test('0.15.0 步驟8／修訂6：橫幅文字畫在定位的 <img>／<picture> �
   }
 });
 
-// 僅譯文模式改成原地換字（plans/imt-lite-web-redesign.md 核心 1–5、審查後修訂 1–6）：
+// 僅譯文模式改成原地換字（plans/imt-lite-web-redesign.md 核心 1–5、審查後修訂 1–6）
 
 function inplacePage(h, dom) {
   dom.html.setAttribute('lang', 'en');
@@ -6436,7 +6436,7 @@ for (const mode of ['dual', 'translation']) {
 // ---------------------------------------------------------------------------
 
 const FRAME_T0 = 1750000000000;
-// 載入器瘦身（plans/imt-lite-loader-thin.md）：框架裡的握手流程有兩種跑法——外殼內建的退路，或 GM 儲存裡驗過簽章、比安裝版新的
+// 載入器瘦身（plans/imt-lite-loader-thin.md）：框架裡的握手流程有兩種跑法——外殼內建的退路，或 GM 儲存裡驗過簽章、比安裝版新的「框架啟動片段」
 const SNIPPET_VERSION = '0.15.85';
 const frameBootRecord = (secret = SECRET, version = SNIPPET_VERSION, { code = us.frameBootSource(), origin = ORIGIN } = {}) => {
   const signature = crypto.createHmac('sha256', secret).update(`${version}\n${code}`, 'utf8').digest('hex');
@@ -8341,7 +8341,7 @@ test('0.15.35 標了不翻譯（.notranslate／translate="no"）的行內程式�
   assert.deepEqual(env.by('web-error'), []);
 });
 
-// 程式文件的方法簽名（plans/imt-lite-code-signature.md）：簽名容器（Sphinx 的 sig-object／sig-name…、javadoc 的 member-signature、
+// 程式文件的方法簽名（plans/imt-lite-code-signature.md）：簽名容器（Sphinx 的 sig-object／sig-name…、javadoc 的 member-signature、rustdoc 的 code-header）裡的字當程式碼
 function sigPage(h, dom) {
   dom.html.setAttribute('lang', 'en');
   const S = (cls, ...kids) => h('span', { class: cls }, ...kids);
@@ -8486,7 +8486,7 @@ test('0.15.36 外殼：搬過之後網站把外殼裡的順序改回去 → 放�
   assert.deepEqual(env.by('web-error'), []);
 });
 
-// 0.15.65：行內單位裡又夾格式（plans/yakuru-inline-nested-unit.md）——Google／PLaMo 時，安全的 nested 單位整個當一個可翻單位：
+// 0.15.65：行內單位裡又夾格式（plans/yakuru-inline-nested-unit.md）——Google／PLaMo 時，安全的 nested 單位整個當一個可翻單位
 const NU_LONG = 'alpha beta gamma delta '.repeat(10);
 function nestedUnitPage(h, dom) {
   dom.html.setAttribute('lang', 'en');
@@ -9656,7 +9656,7 @@ test('0.15.22 行內重排：同一筆請求不同時有帶 marks 與帶 units �
 });
 
 // ---------------------------------------------------------------------------
-// 載入器瘦身（plans/imt-lite-loader-thin.md）階段 1：外殼在框架裡選片段還是內建退路、片段失敗怎麼收拾、
+// 載入器瘦身（plans/imt-lite-loader-thin.md）階段 1：外殼在框架裡選片段還是內建退路、片段失敗怎麼收拾、協定相容
 // ---------------------------------------------------------------------------
 
 const OLD_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'test-fixtures', 'translate-0.15.18.user.js'), 'utf8');
@@ -10893,7 +10893,7 @@ test('0.15.29 段落不跨框架邊界：框架夾在一段文字中間 → 外�
 });
 
 // ---------------------------------------------------------------------------
-// 0.15.50 頁面標題（plans/imt-lite-web-page-title-context.md，A121＝a）：最上層頁送出當下的分頁標題（pageTitle）；
+// 0.15.50 頁面標題（plans/imt-lite-web-page-title-context.md，A121＝a）：最上層頁送出當下的分頁標題（pageTitle）；標題變了，仍留著的短純文字段落改用新標題重送
 // ---------------------------------------------------------------------------
 
 const T_LONG = 'このマスコットは全部で九種類あり、どれが届くかはお楽しみです。';

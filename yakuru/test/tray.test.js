@@ -566,7 +566,7 @@ test('imt-tray.vbs：沒有參數、只有資料夾（git clone 與舊的開機�
 });
 
 // ---------------------------------------------------------------------------
-// 程式版本與腳本版本脫鉤（plans/imt-lite-version-split.md 包 3）：Supervisor.AppVersion() 只看 release.json／package.json 的 version，
+// 程式版本與腳本版本脫鉤（plans/imt-lite-version-split.md 包 3）：Supervisor.AppVersion() 只看 release.json／package.json 的 version，不退回腳本的 @version
 // ---------------------------------------------------------------------------
 
 const REAL_SCRIPT = fs.readFileSync(path.join(__dirname, '..', 'userscript', 'translate.user.js'), 'utf8');

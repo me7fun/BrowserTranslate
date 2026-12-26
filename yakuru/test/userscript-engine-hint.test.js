@@ -1,5 +1,5 @@
 'use strict';
-// 字幕開始時提示用哪個引擎（plans/yakuru-engine-hint.md）：腳本的純函式——engineNameOf、engineLabel、statusLabel 的優先順序、
+// 字幕開始時提示用哪個引擎（plans/yakuru-engine-hint.md）：腳本的純函式——engineNameOf、engineLabel、statusLabel 的優先順序、直播的 liveEngineHintOf／livePollView、三語字串。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const us = require('../userscript/translate.user.js');

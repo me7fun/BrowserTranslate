@@ -58,7 +58,7 @@ function resolvePythonPath(cfg, { env = process.env, platform = process.platform
   return path.posix.join(env.HOME || '', '.local', 'share', 'yakuru', 'whisper-venv', 'bin', 'python');
 }
 
-// 受管的 Whisper 模型資料夾（plans/imt-lite-dist-stage2.md 2c）：三個條件都成立才回資料夾路徑，否則 null——
+// 受管的 Whisper 模型資料夾（plans/imt-lite-dist-stage2.md 2c）：辨識引擎是 Whisper、live.whisperModel 是 large-v3-turbo、資料夾完整，三個條件都成立才回資料夾路徑，否則 null。
 function managedModelDirFor(cfg, root = defaultRoot()) {
   const live = cfg && cfg.live ? cfg.live : {};
   if (live.asrEngine === 'haas' || live.whisperModel !== WHISPER_MODEL) return null;

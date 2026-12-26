@@ -673,7 +673,7 @@ test('Google 沒翻只換單位順序：只套 Google——Claude、PLaMo 讀到
   assert.deepEqual(outP.items, [{ id: 'a', text: SIG_SCRAMBLED, inline: true }]);
 });
 
-// 常見介面短字對照表（plans/imt-lite-ui-words.md）：Google、目標 zh-TW、純文字、kind 是 nav／button／label、整段剛好是表裡的字
+// 常見介面短字對照表（plans/imt-lite-ui-words.md）：Google、目標 zh-TW、純文字、kind 是 nav／button／label、整段剛好是表裡的字 → 讀快取之前就用表的譯文
 const countGets = (deps) => {
   const gets = [];
   const get = deps.cache.get;
@@ -782,7 +782,7 @@ test('Google 介面字表：只套 Google——Claude、PLaMo 讀到快取裡的
   assert.ok(!logs.info.concat(p.logs.info).some((l) => / ui=/.test(l)));
 });
 
-// 單獨短字（plans/imt-lite-short-words.md）：對照表認得頭尾箭頭、限定 kind 的 Run、Bookmarks／Premium；
+// 單獨短字（plans/imt-lite-short-words.md）：對照表認得頭尾箭頭、限定 kind 的 Run、Bookmarks／Premium；全大寫 2–10 字母的單字原樣回傳
 test('Google 全大寫單字：NASA（heading／nav／沒帶 kind）都回原文、不讀快取、不送 Google、不寫快取；摘要行 caps=3', async () => {
   const { deps, sets, calls, logs } = makeDeps();
   const gets = countGets(deps);
