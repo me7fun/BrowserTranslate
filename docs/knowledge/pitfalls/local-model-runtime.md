@@ -1,7 +1,7 @@
 ---
 type: Pitfall
 title: 在使用者電腦跑本機模型的執行環境坑：kernels 套件、有沒有顯示卡、還剩多少顯示記憶體、輸出沒讀掉
-description: transformers 5 把 kernels 列為必要相依，載模型時預設會用它連網抓加速程式，要先設 USE_HUB_KERNELS=NO；CUDA_VISIBLE_DEVICES 設成空字串時 torch.cuda.is_available() 仍可能回 True，要一併看 device_count()；Windows 上別的程式佔著顯示記憶體時，mem_get_info 回報的剩餘量不準；常駐模型程式的輸出沒人讀，管線塞滿就卡住。
+description: transformers 5.27.1 把 kernels 列為必要相依，載模型時預設會用它連網抓加速程式，要先設 USE_HUB_KERNELS=NO；CUDA_VISIBLE_DEVICES 設成空字串時 torch.cuda.is_available() 仍可能回 True，要一併看 device_count()；Windows 上別的程式佔著顯示記憶體時，mem_get_info 回報的剩餘量不準；常駐模型程式的輸出沒人讀，管線塞滿就卡住。
 tags: [local-model, pytorch, transformers, cuda, gpu, environment, kernels, vram, nvml, mem-get-info, llama-server, stdio]
 status: stable
 sources:
@@ -14,7 +14,7 @@ sources:
 
 # 在使用者電腦跑本機模型的執行環境坑：kernels 套件、有沒有顯示卡、還剩多少顯示記憶體、輸出沒讀掉
 
-前兩個坑的共同點：開發環境測不出來，因為開發環境剛好連得到網路、有那張顯示卡。要在「只裝鎖定檔裡的套件、不連網」的乾淨環境各跑一次有顯示卡與沒有顯示卡的情況。
+前兩個坑的共同點：開發環境不容易測出來，因為開發環境通常套件齊全、連得到網路，也有顯示卡。要在「只裝鎖定檔裡的套件、不連網」的乾淨環境各跑一次有顯示卡與沒有顯示卡的情況。
 
 顯示卡第一次執行特別慢是另一件事，見 [gpu-binary-first-run-compile-cache](gpu-binary-first-run-compile-cache.md)。
 
@@ -42,6 +42,6 @@ sources:
 
 ## 常駐的模型程式，輸出要一直讀掉
 
-- **現象**：llama-server 這類程式開著一陣子後停住不回應，沒有錯誤、行程也還在。
+- **會怎樣**：llama-server 這類程式開著一陣子後會停住不回應，沒有錯誤、行程也還在（照管線的行為推得，沒有重現過）。
 - **原因**：啟動時把標準輸出、標準錯誤接成管線，卻沒有人讀。這類程式的紀錄很多，管線的緩衝區塞滿後，它就卡在寫紀錄那一步。
 - **做法**：不需要紀錄也要接一個讀掉就丟的處理。程式裡看起來什麼都不做的 `child.stderr.on('data', () => { })` 就是為了這件事，不要當成多餘的刪掉；測試用的假程式印的紀錄很少，刪了不一定測得出來。

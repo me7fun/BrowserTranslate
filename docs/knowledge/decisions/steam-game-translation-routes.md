@@ -10,7 +10,7 @@ sources:
   - yakuru/security.js、yakuru/server.js、yakuru/chat.js、yakuru/plamo-host.js、yakuru/live-plamo.js
   - plans/done/imt-lite-m1.md（通行碼不拆權限的決定）
   - 實測：對執行中的伺服器量 Google 與 PLaMo 2B 的單句延遲（沒開遊戲）
-  - 實測：遊戲開著時 PLaMo 2B 的單一小段延遲（50 段），與 Google、帶情境重翻的譯文並排 46 句
+  - 實測：遊戲開著時本機模型的單一小段延遲（50 段），與 Google、帶情境重翻的譯文並排 46 句
   - 實機試驗：一款 Unity 2021.3 的 2D 遊戲，BepInEx 5.4.23.6＋XUnity.AutoTranslator 5.6.4，看外掛紀錄檔、譯文檔與遊戲視窗截圖
   - 九題分題研究加一輪逐條反駁查證
 ---
